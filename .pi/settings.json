@@ -23,7 +23,7 @@
           "thinking": "high"
         },
         "plan": {
-          "model": "commandcode/deepseek/deepseek-v4-pro",
+          "model": "commandcode/deepseek/deepseek-v4.1-flash",
           "thinking": "high"
         },
         "impl-light": {
@@ -31,7 +31,7 @@
           "thinking": "high"
         },
         "impl-heavy": {
-          "model": "commandcode/deepseek/deepseek-v4-pro",
+          "model": "commandcode/deepseek/deepseek-v4.1-flash",
           "thinking": "max"
         }
       },
@@ -103,7 +103,7 @@
       },
       "deepseek": {
         "general-purpose": {
-          "model": "deepseek/deepseek-v4-pro",
+          "model": "deepseek/deepseek-flash",
           "thinking": "max"
         },
         "explore": {
@@ -111,7 +111,7 @@
           "thinking": "high"
         },
         "plan": {
-          "model": "deepseek/deepseek-v4-pro",
+          "model": "deepseek/deepseek-flash",
           "thinking": "high"
         },
         "impl-light": {
@@ -119,7 +119,7 @@
           "thinking": "high"
         },
         "impl-heavy": {
-          "model": "deepseek/deepseek-v4-pro",
+          "model": "deepseek/deepseek-flash",
           "thinking": "max"
         }
       }

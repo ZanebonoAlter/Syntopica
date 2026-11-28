@@ -7,16 +7,17 @@
     "commandcode/deepseek/deepseek-v4.1-flash"
   ],
   "impl-heavy": [
-    "commandcode/deepseek/deepseek-v4-pro",
     "zai-coding-cn/glm-5.4",
     "openai-codex/gpt-6.2-sol"
   ],
   "impl-light": [
+    "opencode-go/deepseek-v4.1-flash",
     "commandcode/deepseek/deepseek-v4.1-flash",
     "zai-coding-cn/glm-5.3-flash",
     "openai-codex/gpt-6.1-terra"
   ],
   "explore": [
+    "opencode-go/deepseek-v4.1-flash",
     "commandcode/deepseek/deepseek-v4.1-flash",
     "zai-coding-cn/glm-5.3-flash"
   ],
