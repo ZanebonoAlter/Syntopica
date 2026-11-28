@@ -54,6 +54,8 @@
 
 **可归档**。R-1～R-11 全部修到位：两条 Medium（R-1 壳在 listening 后 / ready 前不发关停请求、R-2 `initDone` 等待路径零测试）已有代码修复 + 单测 / 进程级覆盖；Low 九条按建议落地（R-10 落在 `deployment.md:138-158`，表述与代码一致）。复核新发现两条 Low（R-12 `run_shutdown` 未撤销揭窗等待、R-13 degraded 进程级用例在快机器上会抖），都不阻塞归档，可随手修或记入 follow-up。
 
+**部署回归补记（2026-11-28 23:00）**：按 tasks §7 把新后端部署到 5100 后的 curl 检查抓到 **R-14（High）**——SPA 兜底中间件吞掉 `POST /admin/shutdown`。这是两轮审查与全部自动化测试的盲区（进程级测试的运行目录没有 `frontend/`）。已当日修复（白名单 + 结构性放行）并补回归测试，5100 复验 415 / 403 通过；结论仍为可归档，前置条件不变（2.3–2.5 实机窗口验收）。
+
 **仍需实机验证**（树莓派 labwc 会话，人在屏幕前；命令同 tasks §7「实机验收-壳」）：
 
 1. **R-1 ready 前关窗走优雅退出**：`SYNTOPICA_SIDECAR_BIN=<新 server 二进制> cargo run -j 2 -- --local`，在 `listening` 事件后、窗口出现前（树莓派约 10s）触发会话注销 / `ExitRequested`；验 sidecar 以退出码 0 先于壳退出、壳不挂满 20s（看壳 stderr 无「强杀进程组」行、`pgrep -f syntopica-server` 无输出）。
@@ -182,6 +184,15 @@
 - **证据**：读码；本次 `-short` 跳过未实跑，树莓派上主线程跑绿不构成反证。
 - **建议**：拿到 200 时用 `ready` 事件区分两种成因——`p.eventsOf("ready")` 非空说明初始化确实跑完了（环境太快），`t.Skip("degraded window too short on this machine")`；为空说明就绪门没拦住（真回归），保持 `require.Equal` 失败。其余断言不变。
 **复核**：2026-11-28 主线程派轻量线程修复——`/health` 拿到 200 时先看 `p.eventsOf("ready")`：非空 → `t.Skip`（机器太快），为空 → 失败并写明「就绪门没拦住」；其余断言未动。实跑 `go test -count=3 -run TestProcessShutdownWhileDegraded ./cmd/server` 三轮全 PASS（degraded 期 13.9~16.9ms 命中、退出 0 用时 3.70~11.76s）；`-short` 4 条 SKIP 干净。
+
+### R-14 2026-11-28【High】SPA 兜底中间件吞掉 `POST /admin/shutdown`：`frontend/` 存在时回 200 + index.html，关停从不触发
+- **状态**：已修复（部署实测抓到，当日修复并复验）
+- **位置**：`backend-go/internal/app/static.go:spaFallback`（`SetupStaticFiles` 挂的全局中间件，按路径白名单放行）；回归测试 `backend-go/internal/app/static_test.go:TestSPAFallbackLetsSystemRoutesThrough`
+- **问题**：`spaFallback` 只放行 `/api/`、`/icons`、`/ws`、`/health`、`/_nuxt/`、`/assets/`，其余路径一律回 `200 + index.html` 并 `Abort`。新加的 `POST /admin/shutdown` 没进白名单——**只要运行目录有 `frontend/`（服务器装法、以及桌面壳从 `backend-go/` 起 sidecar 的真实布局）**，关停端点就被兜底吞掉：壳只读状态行，看到 200 以为被接受，干等 20s 再 SIGKILL。用户主故事「关窗优雅退出」在真实布局下断链；Scenario「环回 JSON 请求触发优雅关停」在真实布局下不成立。
+- **证据**：部署到 5100 后按 tasks §7 跑 curl：本机 `text/plain` POST 得 200（期望 415），局域网 JSON POST 得 200（期望 403），服务均未停；响应头 `Content-Type: text/html`、`Content-Length: 7457`、`Last-Modified` 是 `index.html` 的。两轮审查与进程级测试都没发现——进程级测试的 cwd 是临时目录、没有 `frontend/`，`SetupStaticFiles` 直接 `return`，中间件根本没挂上。
+- **修复**：两层。① 白名单补 `/admin/shutdown`（立即生效的那一行）；② 结构性防线：`c.FullPath() != ""`（请求命中了已注册路由）一律放行，兜底只服务「没有任何路由接」的路径——以后再加非静态路由不靠人记白名单。回归测试在带 `frontend/index.html` 的引擎上断言：深路由仍回 SPA、`/health` 与白名单外的随手一条新路由 `/admin/ping` 都直达 handler、`/admin/shutdown` 的 415 / 403 / 200 JSON 三态正确且异步触发一次。
+- **复核**：主线程 2026-11-28 23:05 完成——去掉修复①测试红（`非 JSON 应 415: status=200 body="<!doctype html>…"`），去掉②测试红（`/admin/ping` 被劫持），全部恢复后 `go test ./internal/app` 全过、lint 0 issues；5100 已重启到含①的构建并复验（415 / 403、服务存活、`/health` 200 ready），②随下次常规部署生效（无用户可见行为差异）。壳侧另加一道防线：关停响应必须校验 `accepted:true`，否则打日志并仍按 20s 超时兜底（见 fixup 提交）。教训入 design「Risks」。
+
 
 ## 4. Scenario 覆盖矩阵
 

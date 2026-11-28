@@ -4,7 +4,7 @@
 //! 非事件行转发壳 stderr；关停用标准库 `TcpStream` 手写环回 HTTP/1.1 POST。
 //! 本模块不依赖 tauri：事件循环的状态迁移（`transition`）与关停计划（`shutdown_plan`）可纯单测。
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -268,6 +268,11 @@ pub fn kill_process_group(child: &mut Child) {
     let _ = wait_timeout(child, KILL_REAP_GRACE);
 }
 
+/// 读响应体的上限：异常服务端（如兜底页把整页塞回来）不能把壳撑爆。
+pub const MAX_REPLY_BODY: usize = 64 * 1024;
+/// 日志里引用响应体的字节上限（任务要求「前 200 字节」）。
+pub const REPLY_SNIPPET_BYTES: usize = 200;
+
 /// 构造一次环回 HTTP/1.1 POST 请求字节（不引入 HTTP 客户端依赖）。
 pub fn build_http_post(addr: &str, path: &str, body: &str) -> Vec<u8> {
     format!(
@@ -277,8 +282,43 @@ pub fn build_http_post(addr: &str, path: &str, body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// 发送环回 HTTP POST，只读状态行，返回状态码。
-pub fn post_json(addr: &str, path: &str, body: &str, timeout: Duration) -> Result<u16, String> {
+/// 一次环回 HTTP 响应：状态码 + content-type + 响应体文本（超 `MAX_REPLY_BODY` 部分丢弃）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpReply {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: String,
+}
+
+/// 关停请求的受理结果。**HTTP 200 ≠ 关停被接受**：服务端有全局 SPA 兜底中间件
+/// （`frontend/` 存在时未放行路径一律回 `200 + index.html`），所以只认响应体 `accepted:true`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShutdownReply {
+    /// 响应体 `{"accepted":true}`。
+    Accepted,
+    /// 服务端有应答但没受理：非 2xx，或 2xx 的响应体不是 `accepted:true`（如兜底页）。
+    Rejected { status: u16, detail: String },
+    /// 没拿到可判读的应答：连接 / 写入 / 读取失败（含超时）。
+    Malformed { reason: String },
+}
+
+impl ShutdownReply {
+    /// 关停序列打的那一行（不含 `[shell]` 前缀）。未被受理时说明后续仍按原计划等待。
+    pub fn note(&self) -> String {
+        match self {
+            Self::Accepted => "sidecar 已接受关停请求".to_string(),
+            Self::Rejected { status, detail } => {
+                format!("关停请求未被接受（status={status}, {detail}），继续等进程退出，超时强杀")
+            }
+            Self::Malformed { reason } => {
+                format!("关停请求未被接受（{reason}），继续等进程退出，超时强杀")
+            }
+        }
+    }
+}
+
+/// 发送环回 HTTP/1.1 POST，把状态行、响应头与响应体都读回来（`Connection: close` 下读到 EOF）。
+pub fn post_json(addr: &str, path: &str, body: &str, timeout: Duration) -> Result<HttpReply, String> {
     let mut stream = TcpStream::connect_timeout(
         &addr.parse().map_err(|e| format!("地址无效：{e}"))?,
         timeout,
@@ -294,26 +334,129 @@ pub fn post_json(addr: &str, path: &str, body: &str, timeout: Duration) -> Resul
         .write_all(&build_http_post(addr, path, body))
         .map_err(|e| format!("写入失败：{e}"))?;
 
-    let mut reader = BufReader::new(stream);
+    read_http_reply(BufReader::new(stream))
+}
+
+/// 解析一次 HTTP 响应：状态行 → 头（取 content-type / content-length）→ 体。
+fn read_http_reply(mut reader: BufReader<TcpStream>) -> Result<HttpReply, String> {
     let mut status_line = String::new();
     reader
         .read_line(&mut status_line)
-        .map_err(|e| format!("读取失败：{e}"))?;
-    crate::nav::parse_status_line(status_line.trim()).ok_or_else(|| "响应不是 HTTP".to_string())
+        .map_err(|e| format!("读取状态行{}：{e}", timeout_note(&e)))?;
+    let status = crate::nav::parse_status_line(status_line.trim())
+        .ok_or_else(|| "响应不是 HTTP".to_string())?;
+    let (content_type, content_length) = read_headers(&mut reader)?;
+    let body = read_body(&mut reader, content_length)?;
+    Ok(HttpReply { status, content_type, body })
 }
 
-/// 向 sidecar 发关停请求：POST `/admin/shutdown`，2xx 视为已受理。
-pub fn post_shutdown(port: u16, timeout: Duration) -> Result<(), String> {
-    let code = post_json(
-        &format!("127.0.0.1:{port}"),
-        SHUTDOWN_PATH,
-        SHUTDOWN_BODY,
-        timeout,
-    )?;
-    if (200..300).contains(&code) {
-        Ok(())
-    } else {
-        Err(format!("服务端返回状态 {code}"))
+/// 读到空行（头结束）为止；EOF 提前断开也按结束处理（体当空）。只取 content-type / content-length。
+fn read_headers(reader: &mut BufReader<TcpStream>) -> Result<(Option<String>, Option<usize>), String> {
+    let mut content_type = None;
+    let mut content_length = None;
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("读取响应头{}：{e}", timeout_note(&e)))?;
+        if n == 0 {
+            break;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.trim().eq_ignore_ascii_case("content-type") {
+            content_type = Some(value.to_string());
+        } else if name.trim().eq_ignore_ascii_case("content-length") {
+            content_length = value.parse::<usize>().ok();
+        }
+    }
+    Ok((content_type, content_length))
+}
+
+/// 读体到 EOF / `Content-Length` 满足 / `MAX_REPLY_BODY` 上限为止；读失败或超时返回 Err（带原因）。
+fn read_body(reader: &mut BufReader<TcpStream>, content_length: Option<usize>) -> Result<String, String> {
+    let mut body = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if body.len() >= MAX_REPLY_BODY {
+            break;
+        }
+        if content_length.is_some_and(|len| body.len() >= len) {
+            break;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = MAX_REPLY_BODY - body.len();
+                body.extend_from_slice(&buf[..n.min(room)]);
+            }
+            Err(e) => {
+                return Err(format!("读取响应体{}：{e}", timeout_note(&e)));
+            }
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).to_string())
+}
+
+fn timeout_note(e: &std::io::Error) -> &'static str {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "超时",
+        _ => "失败",
+    }
+}
+
+/// 响应体片段（前 `REPLY_SNIPPET_BYTES` 字节，空白折叠成单空格），让日志一行读完。
+fn body_snippet(body: &str) -> String {
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return "（空）".to_string();
+    }
+    if flat.len() <= REPLY_SNIPPET_BYTES {
+        return flat;
+    }
+    let mut cut = REPLY_SNIPPET_BYTES;
+    while cut > 0 && !flat.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &flat[..cut])
+}
+
+/// 判定关停是否**真的**被受理：2xx 且响应体 `accepted:true` 才算，其余都带上原因。
+pub fn classify_shutdown_reply(reply: &HttpReply) -> ShutdownReply {
+    let status = reply.status;
+    let snippet = body_snippet(&reply.body);
+    if !(200..300).contains(&status) {
+        return ShutdownReply::Rejected { status, detail: format!("body={snippet}") };
+    }
+    match serde_json::from_str::<serde_json::Value>(&reply.body) {
+        Ok(value) if value.get("accepted").and_then(serde_json::Value::as_bool) == Some(true) => {
+            ShutdownReply::Accepted
+        }
+        Ok(_) => ShutdownReply::Rejected {
+            status,
+            detail: format!("响应体未声明 accepted:true：{snippet}"),
+        },
+        Err(_) => {
+            let content_type = reply.content_type.as_deref().unwrap_or("未提供");
+            ShutdownReply::Rejected {
+                status,
+                detail: format!("响应体不是 JSON（content-type={content_type}）：{snippet}"),
+            }
+        }
+    }
+}
+
+/// 向 sidecar 发关停请求并判定是否受理：POST `/admin/shutdown`，只认响应体 `accepted:true`。
+pub fn post_shutdown(port: u16, timeout: Duration) -> ShutdownReply {
+    match post_json(&format!("127.0.0.1:{port}"), SHUTDOWN_PATH, SHUTDOWN_BODY, timeout) {
+        Ok(reply) => classify_shutdown_reply(&reply),
+        Err(reason) => ShutdownReply::Malformed { reason },
     }
 }
 
@@ -350,10 +493,25 @@ pub fn exit_wait_timeout(post_to: Option<u16>, graceful: Duration) -> Duration {
     }
 }
 
+/// 关停请求之后的收尾：无论受理与否都按原计划等进程退出（超时强杀）——未被受理只多一行日志，
+/// 不缩短等待、也不跳过强杀。`note` 是壳打的那一行（不含 `[shell]` 前缀）。
+#[derive(Debug, PartialEq, Eq)]
+pub struct ShutdownFollowup {
+    pub note: String,
+    pub wait: Duration,
+}
+
+pub fn shutdown_followup(
+    reply: &ShutdownReply,
+    post_to: Option<u16>,
+    graceful: Duration,
+) -> ShutdownFollowup {
+    ShutdownFollowup { note: reply.note(), wait: exit_wait_timeout(post_to, graceful) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
 
     // —— stdout 行分类 ——
 
@@ -511,37 +669,208 @@ mod tests {
         assert!(text.ends_with(body));
     }
 
-    #[test]
-    fn post_json_reads_status_line_from_fake_server() {
+    /// 只应答一次请求的假服务端：返回（监听端口，服务线程：回传收到的请求文本）。
+    fn fake_server(response: Vec<u8>) -> (u16, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 1024];
             let n = stream.read(&mut buf).unwrap();
             let request = String::from_utf8_lossy(&buf[..n]).to_string();
-            assert!(request.starts_with("POST /admin/shutdown HTTP/1.1\r\n"));
-            assert!(request.contains(&format!("Content-Length: {}", SHUTDOWN_BODY.len())));
-            assert!(request.ends_with(SHUTDOWN_BODY));
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                .unwrap();
+            // 客户端可能先撤（读体上限 / 超时用例）：写失败不影响断言
+            let _ = stream.write_all(&response);
+            request
         });
+        (port, server)
+    }
 
-        let code =
-            post_json(&addr.to_string(), SHUTDOWN_PATH, SHUTDOWN_BODY, Duration::from_secs(2)).unwrap();
-        assert_eq!(code, 200);
+    fn http_response(status_line: &str, content_type: &str, body: &str) -> Vec<u8> {
+        format!(
+            "{status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn post_json_reads_status_headers_and_body_from_fake_server() {
+        let (port, server) = fake_server(http_response(
+            "HTTP/1.1 200 OK",
+            "application/json; charset=utf-8",
+            r#"{"accepted":true}"#,
+        ));
+
+        let reply = post_json(&format!("127.0.0.1:{port}"), SHUTDOWN_PATH, SHUTDOWN_BODY, Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.content_type.as_deref(), Some("application/json; charset=utf-8"));
+        assert_eq!(reply.body, r#"{"accepted":true}"#);
+
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /admin/shutdown HTTP/1.1\r\n"));
+        assert!(request.contains(&format!("Content-Length: {}", SHUTDOWN_BODY.len())));
+        assert!(request.ends_with(SHUTDOWN_BODY));
+    }
+
+    // —— 关停请求受理判定（200 ≠ accepted） ——
+
+    #[test]
+    fn post_shutdown_accepts_json_accepted_true() {
+        let (port, server) = fake_server(http_response(
+            "HTTP/1.1 200 OK",
+            "application/json; charset=utf-8",
+            r#"{"accepted":true}"#,
+        ));
+        let reply = post_shutdown(port, Duration::from_secs(2));
+        assert_eq!(reply, ShutdownReply::Accepted);
+        assert_eq!(reply.note(), "sidecar 已接受关停请求");
         server.join().unwrap();
     }
 
     #[test]
+    fn post_shutdown_rejects_spa_fallback_200_html() {
+        // 今天线上真实形态：全局 SPA 兜底把未放行的路径回 200 + index.html，旧实现会误判为已受理
+        let (port, server) = fake_server(http_response(
+            "HTTP/1.1 200 OK",
+            "text/html; charset=utf-8",
+            "<html><body><div id=app></div></body></html>",
+        ));
+        let reply = post_shutdown(port, Duration::from_secs(2));
+        match &reply {
+            ShutdownReply::Rejected { status, detail } => {
+                assert_eq!(*status, 200);
+                assert!(detail.contains("text/html"), "detail={detail}");
+                assert!(detail.contains("<html>"), "detail={detail}");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+        let note = reply.note();
+        assert!(note.contains("未被接受") && note.contains("status=200"), "note={note}");
+        assert!(note.contains("继续等进程退出，超时强杀"), "note={note}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn post_shutdown_rejects_2xx_json_without_accepted_true() {
+        for body in [r#"{"accepted":false}"#, r#"{"ok":true}"#, "{}"] {
+            let (port, server) =
+                fake_server(http_response("HTTP/1.1 200 OK", "application/json", body));
+            match post_shutdown(port, Duration::from_secs(2)) {
+                ShutdownReply::Rejected { status, detail } => {
+                    assert_eq!(status, 200);
+                    assert!(detail.contains("accepted:true"), "body={body} detail={detail}");
+                }
+                other => panic!("body={body}: expected Rejected, got {other:?}"),
+            }
+            server.join().unwrap();
+        }
+        // 空的 200（旧实现把它当成功）同样未被受理
+        let (port, server) = fake_server(http_response("HTTP/1.1 200 OK", "text/plain", ""));
+        assert!(matches!(
+            post_shutdown(port, Duration::from_secs(2)),
+            ShutdownReply::Rejected { status: 200, .. }
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn post_shutdown_rejects_non_2xx_with_status() {
+        for (status_line, code) in [
+            ("HTTP/1.1 415 Unsupported Media Type", 415u16),
+            ("HTTP/1.1 403 Forbidden", 403),
+        ] {
+            let (port, server) = fake_server(http_response(status_line, "text/plain", "nope"));
+            match post_shutdown(port, Duration::from_secs(2)) {
+                ShutdownReply::Rejected { status, detail } => {
+                    assert_eq!(status, code);
+                    assert!(detail.contains("nope"), "detail={detail}");
+                }
+                other => panic!("{code}: expected Rejected, got {other:?}"),
+            }
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn post_shutdown_reports_malformed_when_server_never_answers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        match post_shutdown(port, Duration::from_millis(150)) {
+            ShutdownReply::Malformed { reason } => {
+                assert!(reason.contains("超时"), "reason={reason}");
+            }
+            other => panic!("expected Malformed, got {other:?}"),
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn reply_body_is_capped() {
+        let huge = format!(r#"{{"accepted":true,"pad":"{}"}}"#, "x".repeat(MAX_REPLY_BODY));
+        let (port, server) = fake_server(http_response("HTTP/1.1 200 OK", "application/json", &huge));
+        let reply = post_json(
+            &format!("127.0.0.1:{port}"),
+            SHUTDOWN_PATH,
+            SHUTDOWN_BODY,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(reply.body.len(), MAX_REPLY_BODY);
+        // 被截断 → JSON 不完整 → 不得当成已受理，且日志片段也有上限
+        assert!(matches!(
+            classify_shutdown_reply(&reply),
+            ShutdownReply::Rejected { status: 200, .. }
+        ));
+        assert!(body_snippet(&reply.body).len() <= REPLY_SNIPPET_BYTES + '…'.len_utf8());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn body_snippet_flattens_and_marks_truncation() {
+        assert_eq!(body_snippet("  <html>\n\t<body>hi</body></html>  "), "<html> <body>hi</body></html>");
+        assert_eq!(body_snippet("   "), "（空）");
+        let long = body_snippet(&"a".repeat(REPLY_SNIPPET_BYTES * 2));
+        assert!(long.ends_with('…'));
+        assert_eq!(long.chars().filter(|c| *c == 'a').count(), REPLY_SNIPPET_BYTES);
+        // 多字节 UTF-8 不被截断成半个字符
+        let cjk = body_snippet(&"中".repeat(REPLY_SNIPPET_BYTES));
+        assert!(cjk.chars().all(|c| c == '中' || c == '…'));
+    }
+
+    #[test]
+    fn shutdown_followup_keeps_original_wait_plan_when_not_accepted() {
+        let full = Duration::from_secs(20);
+        let replies = [
+            ShutdownReply::Rejected { status: 200, detail: "响应体不是 JSON".into() },
+            ShutdownReply::Malformed { reason: "连接失败".into() },
+            ShutdownReply::Accepted,
+        ];
+        for reply in replies {
+            // 未被接受也照旧等满原超时（超时再强杀），不缩短、不跳过
+            let followup = shutdown_followup(&reply, Some(5100), full);
+            assert_eq!(followup.wait, full);
+            assert_eq!(followup.note, reply.note());
+        }
+    }
+
+    #[test]
     fn post_shutdown_fails_gracefully_when_nothing_listening() {
-        // 先绑定拿一个空闲端口再释放——无监听方，连接被感应返回 Err（「sidecar 不在跑」时不会走到这里，但失败只记日志）。
+        // 先绑定拿一个空闲端口再释放——无监听方，连接被感应返回 Malformed（「sidecar 不在跑」时不会走到这里，但失败只记日志）。
         let port = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap().port()
         };
-        assert!(post_shutdown(port, Duration::from_secs(1)).is_err());
+        assert!(matches!(
+            post_shutdown(port, Duration::from_secs(1)),
+            ShutdownReply::Malformed { .. }
+        ));
     }
 
     // —— 进程等待 / 强杀（真进程，Unix） ——

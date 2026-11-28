@@ -255,6 +255,7 @@ probe_server(url)（失败页「重试」）:
 ## Risks / Trade-offs
 
 - [就绪门放行瞬间仍有半初始化单例] → ready 在 `StartRuntime` 返回之后才置位；放行前一切业务路径都是 503。
+- [新加的非静态路由被 SPA 兕底吞掉] → 部署回归实测踩中（review R-14）：`frontend/` 存在时 `spaFallback` 对未放行路径回 200 + index.html，`/admin/shutdown` 曾因此拿到假 200。现改为「命中已注册路由（`c.FullPath() != ""`）一律放行」+ 白名单，回归测试 `TestSPAFallbackLetsSystemRoutesThrough` 在带 `frontend/` 的引擎上锁住；壳侧关停响应必须校验 `accepted:true`，不再只看状态行。进程级测试的运行目录没有 `frontend/`，这类「真实布局才暴露」的问题只能靠部署后的 curl 回归。
 - [listener 前移后 `Serve` 的错误被当成正常关停] → 只把 `ErrServerClosed` 当正常，其余致命。
 - [Gin `srv.Shutdown` 等待在途请求，handler 内同步关停卡 5s] → 先应答再 `go`，`sync.Once` 防双跑。
 - [stdout 被配置打印污染，壳误读] → 逐行解析，只认带 `event` 的 JSON 行；Rust 单测覆盖混排行。

@@ -4,7 +4,8 @@
 //!
 //! 远程模式：窗口装载服务端已托管的 SPA（同源 `/api`），远端不可达时加载本地失败页。
 //! 本地模式：spawn sidecar 二进制、解析 stdout 生命周期事件、就绪后导航并显示窗口；
-//!   关窗先隐藏窗口，POST `/admin/shutdown` 等其退出，超时强杀进程组，最后退出壳。
+//!   关窗先隐藏窗口，POST `/admin/shutdown` 并核对其受理应答（只认响应体 `accepted:true`），
+//!   等其退出，超时强杀进程组，最后退出壳。
 //! 平台适配：Linux 禁用 WebKitGTK 的 DMABUF 渲染器（否则整窗花屏）。
 
 mod config;
@@ -389,6 +390,7 @@ fn fail(
 /// 关窗 / 退出共用的收尾序列：隐藏窗口 → 优雅关停 sidecar（超时强杀）→ 退出壳。只跑一次。
 /// 端口已知（含 listening 后、ready 前）直接发关停请求；端口未知先短等事件循环把端口同步进来，
 /// 等不到就不发请求、只短等自然退出（此时无在途作业）再强杀，不空等满优雅关停上限。
+/// 关停请求的受理结果只影响日志：未被接受（SPA 兜底的 200、非 2xx、读超时等）也照旧等进程退出、超时强杀。
 fn run_shutdown(app: &AppHandle, window: &tauri::WebviewWindow) {
     if !SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
         let _ = window.hide();
@@ -412,12 +414,18 @@ fn run_shutdown(app: &AppHandle, window: &tauri::WebviewWindow) {
                 plan => plan,
             };
             if let (ShutdownPlan::Wait { post_to }, Some(child)) = (plan, child) {
-                if let Some(port) = post_to {
-                    if let Err(e) = sidecar::post_shutdown(port, SHUTDOWN_HTTP_TIMEOUT) {
-                        eprintln!("[shell] 关停请求失败：{e}");
-                    }
-                }
-                wait_then_kill(&child, sidecar::exit_wait_timeout(post_to, SHUTDOWN_WAIT_TIMEOUT));
+                let wait = if let Some(port) = post_to {
+                    // 200 不等于关停被接受（服务端 SPA 兜底会回 200 + index.html）：结果只决定日志，
+                    // 等待 / 强杀计划不变。
+                    let reply = sidecar::post_shutdown(port, SHUTDOWN_HTTP_TIMEOUT);
+                    let followup =
+                        sidecar::shutdown_followup(&reply, post_to, SHUTDOWN_WAIT_TIMEOUT);
+                    eprintln!("[shell] {}", followup.note);
+                    followup.wait
+                } else {
+                    sidecar::exit_wait_timeout(post_to, SHUTDOWN_WAIT_TIMEOUT)
+                };
+                wait_then_kill(&child, wait);
             }
             *lock(&sidecar) = None;
         }
