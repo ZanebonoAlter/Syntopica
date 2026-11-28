@@ -1,13 +1,20 @@
 //! 目标地址解析与本地配置读写。
 //!
-//! 优先级（spec: 窗口按配置地址装载现有 SPA）：
+//! 远程优先级（spec: 窗口按配置地址装载现有 SPA）：
 //!   启动参数 --server-url > 环境变量 SYNTOPICA_SERVER_URL > 用户本地配置 > 默认值。
+//! 本地模式：`--local` 或 `SYNTOPICA_LOCAL=1` 且无合法 `--server-url` 时进入，
+//!   sidecar 二进制取 `SYNTOPICA_SIDECAR_BIN`（缺省壳同目录 `syntopica-server`），
+//!   工作目录取 `SYNTOPICA_SIDECAR_CWD`（缺省二进制所在目录）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const ENV_VAR: &str = "SYNTOPICA_SERVER_URL";
+pub const LOCAL_ENV: &str = "SYNTOPICA_LOCAL";
+pub const SIDECAR_BIN_ENV: &str = "SYNTOPICA_SIDECAR_BIN";
+pub const SIDECAR_CWD_ENV: &str = "SYNTOPICA_SIDECAR_CWD";
 pub const DEFAULT_URL: &str = "http://127.0.0.1:5100/";
 const CONFIG_FILE: &str = "shell.json";
+const SIDECAR_BIN_NAME: &str = "syntopica-server";
 #[cfg(target_os = "windows")]
 const APP_DIR: &str = "Syntopica";
 #[cfg(not(target_os = "windows"))]
@@ -39,6 +46,20 @@ pub struct Resolved {
     pub source: Source,
 }
 
+/// 本地模式下的 sidecar 启动参数。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SidecarSpec {
+    pub bin: PathBuf,
+    pub cwd: PathBuf,
+}
+
+/// 壳的装载模式：远程（既有）或本地（spawn sidecar）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub enum Mode {
+    Remote(Resolved),
+    Local(SidecarSpec),
+}
+
 /// 应用数据目录：Windows 用 `%LOCALAPPDATA%\Syntopica`，其他平台用 `~/.syntopica`。
 pub fn data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -53,6 +74,35 @@ pub fn data_dir() -> Option<PathBuf> {
 
 pub fn config_path() -> Option<PathBuf> {
     data_dir().map(|d| d.join(CONFIG_FILE))
+}
+
+/// 壳可执行文件所在目录（本地模式缺省 sidecar 二进制位置）。
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 解析用的环境变量集合（进程读取或测试注入）。
+#[derive(Debug, Default, Clone)]
+pub struct Env {
+    pub server_url: Option<String>,
+    pub local: Option<String>,
+    pub sidecar_bin: Option<String>,
+    pub sidecar_cwd: Option<String>,
+}
+
+impl Env {
+    /// 从当前进程环境读取。
+    pub fn from_process() -> Self {
+        Self {
+            server_url: std::env::var(ENV_VAR).ok(),
+            local: std::env::var(LOCAL_ENV).ok(),
+            sidecar_bin: std::env::var(SIDECAR_BIN_ENV).ok(),
+            sidecar_cwd: std::env::var(SIDECAR_CWD_ENV).ok(),
+        }
+    }
 }
 
 /// 归一化并校验地址；空值返回 `Ok(None)`（视为未提供，交由下一优先级）。
@@ -92,24 +142,46 @@ pub fn arg_value(args: &[String]) -> Option<String> {
     None
 }
 
-/// 按优先级解析出最终地址。`saved` 为本地配置里的原始文本。
-pub fn resolve(args: &[String], env: Option<String>, saved: Option<String>) -> Resolved {
-    let candidates = [
-        (arg_value(args), Source::Arg),
-        (env, Source::Env),
-        (saved, Source::File),
-    ];
+/// 布尔开关 `--local` 是否出现。
+pub fn has_local_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--local")
+}
+
+/// 解析最终装载模式。`saved` 为本地配置里的原始文本。
+///
+/// 合法 `--server-url` 优先于本地模式；否则 `--local` 或 `SYNTOPICA_LOCAL=1` 进本地；
+/// 再否则沿用既有远程链路（env / saved / default）。
+pub fn resolve(args: &[String], env: Env, saved: Option<String>) -> Mode {
+    if let Some(raw) = arg_value(args) {
+        if let Ok(Some(url)) = normalize(&raw) {
+            return Mode::Remote(Resolved { url, source: Source::Arg });
+        }
+    }
+    if has_local_flag(args) || env.local.as_deref() == Some("1") {
+        let bin = env
+            .sidecar_bin
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| exe_dir().join(SIDECAR_BIN_NAME));
+        let cwd = env
+            .sidecar_cwd
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| bin.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")));
+        return Mode::Local(SidecarSpec { bin, cwd });
+    }
+    let candidates = [(env.server_url, Source::Env), (saved, Source::File)];
     for (value, source) in candidates {
         if let Some(raw) = value {
             if let Ok(Some(url)) = normalize(&raw) {
-                return Resolved { url, source };
+                return Mode::Remote(Resolved { url, source });
             }
         }
     }
-    Resolved {
+    Mode::Remote(Resolved {
         url: DEFAULT_URL.to_string(),
         source: Source::Default,
-    }
+    })
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -162,61 +234,187 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    fn env(server: Option<&str>) -> Env {
+        Env {
+            server_url: server.map(str::to_string),
+            ..Env::default()
+        }
+    }
+
+    fn as_remote(mode: Mode) -> Resolved {
+        match mode {
+            Mode::Remote(r) => r,
+            other => panic!("expected Remote, got {other:?}"),
+        }
+    }
+
     #[test]
     fn arg_wins_over_everything() {
-        let r = resolve(
+        let r = as_remote(resolve(
             &args(&["--server-url", "http://10.0.0.5:5100/"]),
-            Some("http://env:5100/".into()),
+            env(Some("http://env:5100/")),
             Some("http://file:5100/".into()),
-        );
+        ));
         assert_eq!(r.url, "http://10.0.0.5:5100/");
         assert_eq!(r.source, Source::Arg);
     }
 
     #[test]
     fn arg_equals_form_is_supported() {
-        let r = resolve(&args(&["--server-url=http://10.0.0.6:5100/"]), None, None);
+        let r = as_remote(resolve(
+            &args(&["--server-url=http://10.0.0.6:5100/"]),
+            Env::default(),
+            None,
+        ));
         assert_eq!(r.url, "http://10.0.0.6:5100/");
         assert_eq!(r.source, Source::Arg);
     }
 
     #[test]
     fn env_wins_over_file() {
-        let r = resolve(&[], Some("http://env:5100/".into()), Some("http://file:5100/".into()));
+        let r = as_remote(resolve(
+            &[],
+            env(Some("http://env:5100/")),
+            Some("http://file:5100/".into()),
+        ));
         assert_eq!(r.url, "http://env:5100/");
         assert_eq!(r.source, Source::Env);
     }
 
     #[test]
     fn file_used_when_no_arg_or_env() {
-        let r = resolve(&[], None, Some("http://file:5100/".into()));
+        let r = as_remote(resolve(&[], Env::default(), Some("http://file:5100/".into())));
         assert_eq!(r.url, "http://file:5100/");
         assert_eq!(r.source, Source::File);
     }
 
     #[test]
     fn default_when_nothing_provided() {
-        let r = resolve(&[], None, None);
+        let r = as_remote(resolve(&[], Env::default(), None));
         assert_eq!(r.url, DEFAULT_URL);
         assert_eq!(r.source, Source::Default);
     }
 
     #[test]
     fn blank_and_whitespace_fall_through() {
-        let r = resolve(&args(&["--server-url", "   "]), Some("\t".into()), None);
+        let r = as_remote(resolve(&args(&["--server-url", "   "]), env(Some("\t")), None));
         assert_eq!(r.source, Source::Default);
         assert_eq!(r.url, DEFAULT_URL);
     }
 
     #[test]
     fn invalid_arg_falls_through_to_next_level() {
-        let r = resolve(
+        let r = as_remote(resolve(
             &args(&["--server-url", "10.0.0.5:5100"]),
-            Some("http://env:5100/".into()),
+            env(Some("http://env:5100/")),
             None,
-        );
+        ));
         assert_eq!(r.url, "http://env:5100/");
         assert_eq!(r.source, Source::Env);
+    }
+
+    // —— 本地模式：四条优先级与缺省值 ——
+
+    #[test]
+    fn explicit_server_url_beats_local_flag_and_env() {
+        let r = as_remote(resolve(
+            &args(&["--local", "--server-url", "http://10.0.0.7:5100/"]),
+            Env { local: Some("1".into()), ..Env::default() },
+            None,
+        ));
+        assert_eq!(r.url, "http://10.0.0.7:5100/");
+        assert_eq!(r.source, Source::Arg);
+    }
+
+    #[test]
+    fn local_flag_enters_local_mode_with_defaults() {
+        let mode = resolve(&args(&["--local"]), Env::default(), Some("http://file:5100/".into()));
+        match mode {
+            Mode::Local(spec) => {
+                assert_eq!(spec.bin, exe_dir().join(SIDECAR_BIN_NAME));
+                assert_eq!(spec.cwd, exe_dir());
+            }
+            other => panic!("expected Local, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn local_env_enters_local_mode() {
+        let mode = resolve(&[], Env { local: Some("1".into()), ..Env::default() }, None);
+        assert!(matches!(mode, Mode::Local(_)));
+    }
+
+    #[test]
+    fn local_env_other_value_not_local() {
+        let mode = resolve(
+            &[],
+            Env {
+                local: Some("0".into()),
+                server_url: Some("http://env:5100/".into()),
+                ..Env::default()
+            },
+            None,
+        );
+        let r = as_remote(mode);
+        assert_eq!(r.url, "http://env:5100/");
+    }
+
+    #[test]
+    fn local_env_overrides_bin_and_cwd() {
+        let mode = resolve(
+            &[],
+            Env {
+                local: Some("1".into()),
+                sidecar_bin: Some("/opt/syntopica/server".into()),
+                sidecar_cwd: Some("/opt/syntopica".into()),
+                ..Env::default()
+            },
+            None,
+        );
+        match mode {
+            Mode::Local(spec) => {
+                assert_eq!(spec.bin, PathBuf::from("/opt/syntopica/server"));
+                assert_eq!(spec.cwd, PathBuf::from("/opt/syntopica"));
+            }
+            other => panic!("expected Local, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn local_cwd_defaults_to_bin_dir() {
+        let mode = resolve(
+            &[],
+            Env {
+                local: Some("1".into()),
+                sidecar_bin: Some("/opt/syntopica/server".into()),
+                ..Env::default()
+            },
+            None,
+        );
+        match mode {
+            Mode::Local(spec) => {
+                assert_eq!(spec.bin, PathBuf::from("/opt/syntopica/server"));
+                assert_eq!(spec.cwd, PathBuf::from("/opt/syntopica"));
+            }
+            other => panic!("expected Local, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_sidecar_env_falls_back_to_defaults() {
+        let mode = resolve(
+            &[],
+            Env {
+                local: Some("1".into()),
+                sidecar_bin: Some("  ".into()),
+                ..Env::default()
+            },
+            None,
+        );
+        match mode {
+            Mode::Local(spec) => assert_eq!(spec.bin, exe_dir().join(SIDECAR_BIN_NAME)),
+            other => panic!("expected Local, got {other:?}"),
+        }
     }
 
     #[test]

@@ -19,7 +19,21 @@ import (
 	"syntopica-backend/internal/topicgraph"
 )
 
-func SetupRoutes(r *gin.Engine) {
+// BuildBootstrapRouter 建 degraded 期的极简路由：就绪门 + /health（两态）+ /admin/shutdown。
+// 域初始化（dataenrichment.Init / InitDescriptionRepairChain）完成前完整路由还建不起来
+// （handler 注册会解引用域单例），先用它在监听上顶住：就绪门拦截一切业务请求，只放行
+// 这两条路径；域初始化完成后由 main 经 SwapHandler 原子切换到完整路由。
+func BuildBootstrapRouter(gate *ReadinessGate) *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(ReadinessMiddleware(gate))
+	r.GET("/health", healthHandler(gate))
+	r.POST("/admin/shutdown", adminShutdownHandler(requestShutdown))
+	return r
+}
+
+// SetupRoutes 注册完整路由；gate 的就绪门须在调用前挂在 r 上（Compress 之内、紧贴路由）。
+func SetupRoutes(r *gin.Engine, gate *ReadinessGate) {
 	// Serve locally downloaded feed icons at /icons — independent of the
 	// frontend build output (static.go) so dev and production both reach them
 	// through the backend origin (port 5000).
@@ -31,12 +45,8 @@ func SetupRoutes(r *gin.Engine) {
 	// response carries the security headers that neutralize stored SVG XSS.
 	r.GET("/icons/*filepath", iconsFileHandler(iconDir))
 
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(200, gin.H{
-			"status":   "healthy",
-			"database": "connected",
-		})
-	})
+	r.GET("/health", healthHandler(gate))
+	r.POST("/admin/shutdown", adminShutdownHandler(requestShutdown))
 
 	r.GET("/api/tasks/status", admin.GetTasksStatus)
 

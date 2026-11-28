@@ -3,9 +3,14 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -480,6 +485,76 @@ var (
 	listenAndServeFn = func(srv *http.Server) error { return srv.ListenAndServe() }
 )
 
+// shutdownController 是进程内唯一的关停控制器：once 保证四步序列只跑一次（信号、
+// /admin/shutdown、父进程监视共用），started 在请求到达时置位（main 据此在启动阶段之间
+// 跳过后续阶段），done 在序列结束后关闭。initDone 由 SetupGracefulShutdown 关闭（初始化
+// 结束）：degraded 期到达的关停请求等 main 跑完当前阶段、跳过后续阶段后再执行序列，
+// 这样已经启动的 runtime 也会被 registry/workers 步骤停掉；此前 rt 为 nil，序列对尚未
+// 初始化的组件 nil 安全。srv 在监听建立后登记；serveErrCh 由 ListenAndServe 写入、RunServer 消费。
+type shutdownController struct {
+	once     sync.Once
+	initOnce sync.Once
+	initDone chan struct{}
+	done     chan struct{}
+	started  atomic.Bool
+
+	mu         sync.Mutex
+	rt         *Runtime
+	srv        *http.Server
+	serveErrCh <-chan error
+}
+
+var shutdown = newShutdownController()
+
+func newShutdownController() *shutdownController {
+	return &shutdownController{
+		initDone: make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+}
+
+func (c *shutdownController) setTargets(rt *Runtime, srv *http.Server) {
+	c.mu.Lock()
+	c.rt = rt
+	c.srv = srv
+	c.mu.Unlock()
+}
+
+func (c *shutdownController) setServeErrCh(ch <-chan error) {
+	c.mu.Lock()
+	c.serveErrCh = ch
+	c.mu.Unlock()
+}
+
+func (c *shutdownController) targets() (*Runtime, *http.Server, <-chan error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rt, c.srv, c.serveErrCh
+}
+
+// RequestShutdown 触发优雅关停（幂等）：HTTP 端点、信号、父进程监视共用，序列只跑一次。
+// 返回的 done 在关停序列结束后关闭；重复调用返回同一 done。调用方须在独立 goroutine 里调
+// （handler 先应答再 go）：序列同步执行，且初始化结束前会阻塞等待。
+func RequestShutdown(reason string) <-chan struct{} {
+	shutdown.once.Do(func() {
+		shutdown.started.Store(true)
+		// defer 兜底：序列外层（事件输出 / 目标读取）panic 时 done 也必须关闭——否则 main 在
+		// RunServer 永久阻塞，而 sync.Once 已视为完成，后续调用拿到的就是这个永不关闭的 done。
+		defer close(shutdown.done)
+		<-shutdown.initDone
+		rt, srv, _ := shutdown.targets()
+		EmitLifecycle("shutdown", map[string]any{"step": "start", "reason": reason})
+		runShutdownSequence(rt, srv)
+		EmitLifecycle("shutdown", map[string]any{"step": "done", "reason": reason})
+	})
+	return shutdown.done
+}
+
+// ShutdownRequested 报告关停是否已请求（degraded 期 init 各阶段之间据此跳过后续阶段）。
+func ShutdownRequested() bool {
+	return shutdown.started.Load()
+}
+
 // runShutdownStep 执行一个关停步骤并返回其耗时。
 // 每步独立 recover：panic 只记 warn 不向外传播，保证后续步骤照走；
 // 耗时用命名返回值 + defer 赋值，panic 路径同样计入。
@@ -571,16 +646,16 @@ func runShutdownSequence(rt *Runtime, srv *http.Server) shutdownTimings {
 	return timings
 }
 
-// SetupGracefulShutdown 注册 SIGINT/SIGTERM 信号处理，并返回关停完成信号通道 done。
-// 处理 goroutine 顶层 recover 保证 done 必关闭（panic 也 fail-open，不挂死 main）。
-// done 关闭后 main 正常 return，defer 链（tracer flush / logging.Close）真实执行——
-// 不再绕过 defer 链直接终止进程。
+// SetupGracefulShutdown 登记关停目标、标记初始化结束、注册 SIGINT/SIGTERM 信号处理，并
+// 返回关停完成信号通道 done。信号触发后经 RequestShutdown 走四步序列（与 HTTP 端点 /
+// 父进程监视共用同一 sync.Once，序列只跑一次）。done 关闭后 main 正常 return，defer 链
+// （tracer flush / logging.Close）真实执行——不再绕过 defer 链直接终止进程。
 func SetupGracefulShutdown(rt *Runtime, srv *http.Server) <-chan struct{} {
-	done := make(chan struct{})
+	shutdown.setTargets(rt, srv)
+	shutdown.initOnce.Do(func() { close(shutdown.initDone) })
 	sigChan := signalChanFactory()
 
 	go func() {
-		defer close(done)
 		defer func() {
 			if r := recover(); r != nil {
 				logging.Errorf("Graceful shutdown panicked: %v", r)
@@ -589,29 +664,136 @@ func SetupGracefulShutdown(rt *Runtime, srv *http.Server) <-chan struct{} {
 
 		sig := <-sigChan
 		logging.Infof("Received signal: %v, shutting down gracefully...", sig)
-		runShutdownSequence(rt, srv)
+		RequestShutdown("signal")
 		logging.Infoln("Graceful shutdown completed")
 	}()
 
-	return done
+	return shutdown.done
 }
 
-// RunServer 启动 HTTP 服务并等待关停完成。
-// 仅当 ListenAndServe 返回非 http.ErrServerClosed 的错误时返回该错误（main 据此 Fatalf，
-// 端口占用行为不变）；ErrServerClosed（srv.Shutdown 引发）不回报、也不解除等待——Shutdown
-// 关掉 listener 后仍在排空在途请求，若此时 main 提前 return 会跳过后续关停步骤。
-func RunServer(srv *http.Server, done <-chan struct{}) error {
+// SwapHandler 允许 degraded 期先以 bootstrap 路由（/health + /admin/shutdown + 就绪门）
+// 监听，待域初始化完成后原子切换到完整路由。Gin 不支持 Serve 期间并发增删路由，
+// 切换整棵 handler 树是安全的最小化做法。
+type SwapHandler struct {
+	mu sync.RWMutex
+	h  http.Handler
+}
+
+// NewSwapHandler 创建初始 handler 为 h 的可切换 handler。
+func NewSwapHandler(h http.Handler) *SwapHandler { return &SwapHandler{h: h} }
+
+func (s *SwapHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	h := s.h
+	s.mu.RUnlock()
+	h.ServeHTTP(w, r)
+}
+
+// Swap 原子切换到完整路由。
+func (s *SwapHandler) Swap(h http.Handler) {
+	s.mu.Lock()
+	s.h = h
+	s.mu.Unlock()
+}
+
+// ListenAndServe 建立 TCP 监听并立即在独立 goroutine 里驱动 srv.Serve(ln)，返回实际
+// listener（端口经 ln.Addr() 读取）与启动错误通道（仅上报非 ErrServerClosed 的 Serve
+// 错误；ErrServerClosed 是 Shutdown 引发的正常退出）。监听失败时 ln 为 nil、错误已预置。
+func ListenAndServe(srv *http.Server, addr string) (net.Listener, <-chan error) {
+	shutdown.setTargets(nil, srv)
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		errCh := make(chan error, 1)
+		errCh <- err
+		return nil, errCh
+	}
+
 	errCh := make(chan error, 1)
+	shutdown.setServeErrCh(errCh)
 	go func() {
-		if err := listenAndServeFn(srv); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
+	return ln, errCh
+}
+
+// RunServer 等待关停完成或启动错误。走 ListenAndServe 的调用方（先监听后初始化）经
+// shutdown.serveErrCh 上报启动错误；未走 ListenAndServe 的调用方（既有单测）回退到
+// listenAndServeFn。仅当返回非 http.ErrServerClosed 的错误时返回该错误（main 据此
+// Fatalf，端口占用行为不变）；ErrServerClosed 不回报、也不解除等待。
+func RunServer(srv *http.Server, done <-chan struct{}) error {
+	_, _, serveErr := shutdown.targets()
+
+	errCh := make(chan error, 1)
+	if serveErr != nil {
+		go func() {
+			// serveErrCh 由 Serve goroutine 写入、从不关闭：正常关停路径无值可读，须随 done
+			// 退出，否则每次 RunServer 泄漏一个 goroutine。
+			select {
+			case err, ok := <-serveErr:
+				if ok {
+					errCh <- err
+				}
+			case <-done:
+			}
+		}()
+	} else {
+		go func() {
+			if err := listenAndServeFn(srv); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+	}
 
 	select {
 	case err := <-errCh:
 		return err
 	case <-done:
 		return nil
+	}
+}
+
+// ParentPID 读取 SYNTOPICA_PARENT_PID（正整数）作为父进程监视目标。未设置返回 0（不
+// 监视，服务器装法由 nohup/systemd/容器拉起，父进程先退属正常）；非整数或 ≤0 记 Warn
+// 并返回 0（不监视）。
+func ParentPID() int {
+	raw := strings.TrimSpace(os.Getenv("SYNTOPICA_PARENT_PID"))
+	if raw == "" {
+		return 0
+	}
+	pid, err := strconv.Atoi(raw)
+	if err != nil {
+		logging.Warnf("SYNTOPICA_PARENT_PID=%q is not an integer; parent watch disabled", raw)
+		return 0
+	}
+	if pid <= 0 {
+		logging.Warnf("SYNTOPICA_PARENT_PID=%d must be positive; parent watch disabled", pid)
+		return 0
+	}
+	return pid
+}
+
+// WatchParent 在 expected > 0 时启动父进程监视：每秒比较 getppid()，不一致即触发
+// RequestShutdown("parent-exited")。expected ≤ 0 时只记 Warn 不监视。
+func WatchParent(expected int) {
+	if expected <= 0 {
+		logging.Warnf("SYNTOPICA_PARENT_PID=%d ignored (must be a positive integer)", expected)
+		return
+	}
+	go watchParent(expected, os.Getppid, time.Second, func(reason string) {
+		RequestShutdown(reason)
+	})
+}
+
+// watchParent 轮询比较 getppid() 与 expected，不一致即调用 exit 并返回。壳被杀后 sidecar
+// 重挂到 init / subreaper，getppid 必变（与 pid 复用无关）。getppid 为注入缝（单测）。
+func watchParent(expected int, getppid func() int, tick time.Duration, exit func(string)) {
+	for range time.Tick(tick) {
+		if getppid() != expected {
+			exit("parent-exited")
+			return
+		}
 	}
 }

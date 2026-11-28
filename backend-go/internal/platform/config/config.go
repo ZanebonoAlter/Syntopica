@@ -72,6 +72,18 @@ type LogFileConfig struct {
 type ServerConfig struct {
 	Port string
 	Mode string // debug, release, test
+	// ListenAddr 是完整监听地址（host:port），经 env SERVER_LISTEN_ADDR 注入。
+	// 非空时优先于 Port（`:0` 表示由系统分配随机端口，实际端口经 stdout 事件报告）。
+	ListenAddr string
+}
+
+// ResolveListenAddr 返回实际监听地址：显式 ListenAddr 优先（支持 host:port 与 :0 随机端口），
+// 否则回退 ":"+Port（未设置时的既有行为）。
+func (c ServerConfig) ResolveListenAddr() string {
+	if c.ListenAddr != "" {
+		return c.ListenAddr
+	}
+	return ":" + c.Port
 }
 
 type DatabaseConfig struct {
@@ -224,6 +236,12 @@ func applyEnvOverrides(cfg *Config) {
 
 	if value := strings.TrimSpace(os.Getenv("SERVER_PORT")); value != "" {
 		cfg.Server.Port = value
+	}
+
+	// SERVER_LISTEN_ADDR 是完整监听地址（host:port），优先于 SERVER_PORT。
+	// 桌面壳传 127.0.0.1:0 请求系统分配随机端口。
+	if value := strings.TrimSpace(os.Getenv("SERVER_LISTEN_ADDR")); value != "" {
+		cfg.Server.ListenAddr = value
 	}
 
 	if value := strings.TrimSpace(os.Getenv("SERVER_MODE")); value != "" {

@@ -2,14 +2,72 @@
 
 ### GET /health
 
-健康检查。
+健康检查。两态：**服务进程已经监听、但初始化还没跑完**时返回 503，初始化完成后返回 200。消费方按状态码轮询、等到 200 再干活即可（change add-desktop-sidecar-bootstrap 起；此前这个端点只有 200 一种答案）。
+
+就绪后（200）：
 
 ```json
 {
   "status": "healthy",
-  "database": "connected"
+  "database": "connected",
+  "state": "ready"
 }
 ```
+
+启动期（503）：
+
+```json
+{
+  "status": "starting",
+  "database": "connected",
+  "state": "degraded",
+  "stage": "automigrate"
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `status` | 既有字段：启动期为 `"starting"`，就绪后为 `"healthy"` |
+| `database` | 恒为 `"connected"`——能应答就说明数据库连接已在监听之前建立 |
+| `state` | `"degraded"` / `"ready"`：要区分「进程活着但没初始化完」就看这个字段，不要靠猜端口 |
+| `stage` | 只有启动期出现：当前启动阶段名，取值 `listen`（监听刚起的那一瞬）/ `automigrate` / `migrate` / `domain` / `runtime`。`db-connect` 在监听之前就完成了，永远看不到 |
+
+启动期除 `/health` 与 `POST /admin/shutdown` 外，**所有路径**（含静态页与 `/api/*`）一律 `503` + `Retry-After: 1`，响应体 `{"error":"starting","stage":"<阶段名>"}`，不执行任何业务逻辑；就绪后全部放行。所以重启窗口内打开页面会看到 503 而不是「连接被拒」——按状态码轮询的脚本语义不变，只是多了这一段可重试的等待。
+
+### POST /admin/shutdown
+
+环回专用的优雅停机入口（change add-desktop-sidecar-bootstrap）：本机请求触发与 `SIGTERM` **完全相同**的关停序列。桌面壳关窗走这条路径；服务器装法也可以用它手动停服（Windows 没有 SIGTERM 语义、或者只想停一个裸跑进程时）。
+
+**请求**：`POST /admin/shutdown`，必须带 `Content-Type: application/json`（`charset` 等参数可以有），体可以为空。
+
+```bash
+curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
+  -H 'Content-Type: application/json' -d '{"reason":"manual"}'
+```
+
+```json
+{ "reason": "manual" }
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `reason` | 否 | 关停原因，进 `shutdown` 生命周期事件与关停日志。空或省略记 `http:unspecified`，带值记 `http:<reason>` |
+
+**响应**：两道闸都过就**立即** `200` + `{"accepted":true}`，然后异步执行关停（先应答再关，否则 `srv.Shutdown` 会等在途请求、把这次响应自己卡到超时）。这个响应不在 `/api` 的 `success`/`data` 信封里——它是进程控制端点，不是业务接口。关停序列的步骤见 [runtime.md](../architecture/runtime.md)「优雅退出怎么做」。
+
+| 状态码 | 条件 | 后续 |
+| --- | --- | --- |
+| `200` | 连接来自环回地址且 `Content-Type` 是 `application/json` | 返回 `{"accepted":true}`，进程随后按四步序列退出（退出码 0） |
+| `400` | 两道闸都过了，但请求体不是合法 JSON | 服务继续运行 |
+| `403` | 连接对端不是环回地址（`127.0.0.0/8`、`::1`） | 服务继续运行 |
+| `415` | `Content-Type` 不是 `application/json` | 服务继续运行 |
+
+**闸门语义**：
+
+- **环回按连接对端地址判定**（`RemoteAddr`），不看 `X-Forwarded-For`、不用客户端 IP 推断。经反向代理或隧道转发过来时对端是代理进程，会拿到 403——这个端点只在同机直连时可用。
+- JSON 闸顺带挡掉跨源「简单请求」CSRF：跨源发 JSON 需要预检，而 CORS 中间件对未授权 Origin 不回 ACAO。
+- **幂等**：关停序列在进程内只跑一次（与信号、父进程监视共用同一个 `sync.Once`）。重复发请求每次都回 200，但序列不会双跑。
+- **启动期也可用**：初始化中途（`/health` 还报 degraded）收到关停请求时，当前阶段跑完后跳过后续阶段，直接进关停序列——期间不会置 ready、也不会发 `ready` 事件。
 
 ### GET /api/image-proxy
 

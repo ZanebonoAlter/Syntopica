@@ -84,6 +84,9 @@ func newShutdownTestFixture(t *testing.T) *shutdownTestFixture {
 	}
 
 	logging.SetWriters(f.log, f.log)
+	// 关停控制器的 once/done 是进程级幂等态（信号、端点共用），用例间必须复位，
+	// 否则第二个触发 RequestShutdown 的用例会被 once 吞掉。
+	resetShutdownForTest()
 	// 三个上限统一收敛到 200ms：单文件总时长目标 <15s（test-cases.md 禁项 3）。
 	httpShutdownTimeout = 200 * time.Millisecond
 	registryShutdownTimeout = 200 * time.Millisecond

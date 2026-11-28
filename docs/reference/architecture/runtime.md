@@ -2,21 +2,42 @@
 
 ## 先看启动主线
 
-当前 Go 后端真实启动顺序在 `backend-go/cmd/server/main.go`，顺序如下：
+当前 Go 后端真实启动顺序在 `backend-go/cmd/server/main.go`，顺序是「连接 → 监听 → 初始化 → 置 ready」（change add-desktop-sidecar-bootstrap 重排；此前是初始化全部跑完才 `ListenAndServe`）：
 
 1. `config.LoadConfig("./configs")` 读取配置
-2. `database.InitDB(config.AppConfig)` 初始化 PostgreSQL、建表和索引
-3. 各业务域 `InitRepository(database.DB)`：`admin`、`reader`、`taggingdomain`、`topicgraph`
-4. `taggingdomain.EnsureVectorDimensionOnce()` 校正 `semantic_labels.embedding` 向量维度与 embedder 一致
-5. `tracing.InitTracerProvider(database.DB, traceCfg)` 初始化 OpenTelemetry tracing
-6. 根据配置切换 Gin `debug/release` 模式
-7. 创建 `gin.Engine`，挂载 CORS 与 Recovery、otelgin 中间件
-8. `app.SetupStaticFiles(r)` + `app.SetupRoutes(r)` 注册静态资源与 HTTP / WebSocket 路由
-9. `app.StartRuntime()` 启动后台 scheduler 与内容补全服务（`DEMO_READ_ONLY=1` 时跳过，`runtime` 传 nil）
-10. `app.SetupGracefulShutdown(runtime, srv)` 注册优雅退出（所有模式都注册）
-11. `app.RunServer(srv, done)` 开始监听；收到 SIGTERM/SIGINT 并完成关停序列后 main 正常 return（不再 `os.Exit`，`tracer Shutdown` / `logging.Close` 等 defer 真实执行）
+2. `database.Connect(config.AppConfig)` 只建 PostgreSQL 连接、不跑迁移——连不上直接非零退出，此时**还没开始监听**
+3. `net.Listen` 开始监听（`ResolveListenAddr()`：`SERVER_LISTEN_ADDR` 优先，否则 `:<SERVER_PORT>`），先只挂 **bootstrap 路由**（`/health`、`/admin/shutdown` + 就绪门），并向 stdout 打 `{"event":"listening","port":N}`
+4. `database.RunAutoMigrate` + `RunMigrations` 建表与版本化迁移（监听之后才跑；失败语义不变：AutoMigrate 失败只 warn，版本化迁移失败致命）
+5. 各业务域 `InitRepository(database.DB)`：`admin`、`reader`、`taggingdomain`、`topicgraph`
+6. `taggingdomain.EnsureVectorDimensionOnce()` 校正 `semantic_labels.embedding` 向量维度与 embedder 一致
+7. `tracing.InitTracerProvider(database.DB, traceCfg)` 初始化 OpenTelemetry tracing
+8. 根据配置切换 Gin `debug/release` 模式
+9. 创建**完整** `gin.Engine`（CORS / Recovery / otelgin / Compress / 就绪门 + `app.SetupStaticFiles` + `app.SetupRoutes`），再用 `SwapHandler` 原子替掉 bootstrap 路由——完整路由的 handler 会解引用域单例，只能在域初始化之后建
+10. `app.StartRuntime()` 启动后台 scheduler 与内容补全服务（`DEMO_READ_ONLY=1` 时跳过，`runtime` 传 nil）
+11. `app.SetupGracefulShutdown(runtime, srv)` 注册优雅退出（所有模式都注册；这一步同时标记「初始化结束」，degraded 期挂起的关停请求从这里才能开跑）
+12. 置 ready：`gate.SetReady()` + `{"event":"ready","port":N,"stages":{...}}`
+13. `SYNTOPICA_PARENT_PID` 为正整数时启动父进程监视
+14. `app.RunServer(srv, done)` 等关停序列完成；main 正常 return（不再 `os.Exit`，`tracer Shutdown` / `logging.Close` 等 defer 真实执行）
 
 所以 `cmd/server` 现在只是薄入口，真正的运行时装配已经集中在 `internal/app/`。
+
+### 两态健康检查与就绪门
+
+把监听提到初始化之前，是为了让壳（或任何拉起这个进程的人）**1 秒内**拿到端口，而不是等初始化全部跑完：
+
+- 监听后先只挂两条路由 + 就绪门，此时 `/health` 回 503 + `{"status":"starting","database":"connected","state":"degraded","stage":"<阶段名>"}`
+- 初始化完成、`StartRuntime` 返回之后才置 ready：`/health` 变 200 + `{"status":"healthy","database":"connected","state":"ready"}`，其余路径（含静态页与 `/api`）同时放行
+- degraded 期间除了这两条路由，所有请求都是 503 + `Retry-After: 1`，不触达任何业务 handler（就绪门挂在 Compress / CORS / Recovery 之内、紧贴路由）
+
+stdout 生命周期事件（每行一个 JSON，始终输出，中间可以夹普通日志）：
+
+| 事件 | 何时输出 | 字段 |
+| --- | --- | --- |
+| `listening` | 监听成功 | `port`（系统分配的实际端口） |
+| `ready` | 初始化完成、置 ready 时 | `port`、`stages`（`db-connect` / `listen` / `automigrate` / `migrate` / `domain` / `runtime` 各阶段毫秒） |
+| `shutdown` | 关停序列开始与结束时各一行 | `step`（`start` / `done`）、`reason`（`signal` / `http:<原因>` / `parent-exited`） |
+
+消费方（桌面壳）按行解析：只把能解析成 JSON 且带 `event` 字段的行当事件，其余输出转给自己的 stderr。
 
 ## Runtime 里实际启动了什么
 
@@ -70,6 +91,12 @@
 - 有环境变量就用环境变量
 - 没有就回落到 `http://localhost:11235`
 
+监听地址与进程级开关（都只走环境变量）：
+
+- **监听地址**：`SERVER_LISTEN_ADDR`（`host:port`）优先于 `:<SERVER_PORT>`；端口写 `0` 由系统分配，实际端口看 `listening` 事件。不设则与以前完全一样，监听全接口。
+- **父进程监视**：`SYNTOPICA_PARENT_PID` 为正整数时每秒比较自身父进程号，不一致即优雅关停（`reason=parent-exited`）；不设则不监视（服务器装法必须不设）。
+- **阶段耗时**：上面每个启动阶段都单独计时，随 `ready` 事件的 `stages` 字段输出——它是「ready 到底慢在哪」的唯一数据源。
+
 ## 当前路由面
 
 `backend-go/internal/app/router.go` 目前把后端接口分成这些入口。
@@ -77,7 +104,8 @@
 ### 基础入口
 
 - `GET /`：API 概览
-- `GET /health`：健康检查
+- `GET /health`：健康检查，两态——启动期 503（`state=degraded` + `stage`），就绪后 200（`state=ready`）；启动期除本端点与 `POST /admin/shutdown` 外，所有路径都 503 + `Retry-After: 1`
+- `POST /admin/shutdown`：环回关停入口（仅 `Content-Type: application/json`），先回 `200 {"accepted":true}` 再跑与 SIGTERM 相同的序列；未就绪期间同样可用。详见 [api/system.md](../api/system.md)
 - `GET /api/tasks/status`：聚合 summary queue、content completion、firecrawl 的实时任务概览
 - `GET /ws`：WebSocket 连接入口
 
@@ -171,13 +199,13 @@
 
 ### 链路 1：服务启动到定时任务进入运行态
 
-1. 进程启动后完成配置和数据库初始化
-2. `SetupRoutes` 先把所有 HTTP / WS 接口挂到 Gin
-3. `StartRuntime` 再启动 scheduler
+1. 进程启动后完成配置与数据库连接，随即开始监听（此时 `/health` 报 degraded，壳已经从 `listening` 事件拿到端口）
+2. 迁移、各域 `InitRepository`、`SetupRoutes` 都在监听之后完成，然后 `SwapHandler` 切到完整路由
+3. `StartRuntime` 启动 scheduler，返回后才置 ready（`/health` 转 200、业务路径放行）
 4. 每个 scheduler 在 `Start()` 阶段会初始化或修复自己的 `scheduler_tasks` 记录
 5. 前端随后就可以查 `/api/schedulers/status` 看到所有调度器状态
 
-这个顺序意味着：即使某个 scheduler 启动失败，HTTP API 仍然会起来，只是状态接口会暴露失败结果或缺失的 runtime 引用。
+这个顺序意味着：即使某个 scheduler 启动失败，HTTP API 仍然会起来，只是状态接口会暴露失败结果或缺失的 runtime 引用。启动期按状态码轮询 `/health` 的脚本会在这一段拿到 503——等到 200 为止即可，不是失败。
 
 ### 链路 2：手动触发自动刷新
 
@@ -205,7 +233,15 @@
 
 ## 优雅退出怎么做
 
-`SetupGracefulShutdown(runtime, srv)` 监听 `SIGINT` / `SIGTERM`，返回 `done` channel 供 `RunServer` 等待。收到信号后按**固定五步**执行（graceful-shutdown-hardening change 重构、board-health-triage-advice 插入 repair 步；实现见 `backend-go/internal/app/runtime.go`）：
+关停只有一个流程、一个入口函数 `RequestShutdown(reason)`：`sync.Once` 保证一个进程里只跑一次序列。三条路都能触发它（change add-desktop-sidecar-bootstrap 起；此前只有信号这一条）：
+
+| 触发路径 | 入口 | `reason` |
+| --- | --- | --- |
+| 信号 | `SIGINT` / `SIGTERM`（`SetupGracefulShutdown` 注册） | `signal` |
+| HTTP | `POST /admin/shutdown`（仅环回 + JSON；先回 200 再 `go` 关停） | `http:<请求体 reason>`，空则 `http:unspecified` |
+| 父进程监视 | `SYNTOPICA_PARENT_PID` 为正整数时每秒比较父进程号 | `parent-exited` |
+
+序列开始与结束各往 stdout 打一行 `shutdown` 事件（`step` 分别是 `start` 与 `done`，`reason` 带触发原因），壳据此知道「已经在下线」还是「已经下完」。序列本身按**固定五步**执行（graceful-shutdown-hardening change 重构、board-health-triage-advice 插入 repair 步；实现见 `backend-go/internal/app/runtime.go`）：
 
 1. **① `srv.Shutdown`（5s 上限）**：先关 listener——**端口立即释放**（不再等进程退出），同时排空在途 HTTP 请求；超时强制关闭（有界优先）
 2. **② 描述修复 worker 停止（外包 10s 上限）**：先 `appCancel()` 取消应用生命周期 ctx，再在独立 goroutine 里 `stopRepairExecutorFn()` join worker（DB 释放前不允许还有 worker 在写）；超时只告警、不谎称已 join，也不阻断后续步骤。demo 模式（`runtime == nil`）时 worker 从未启动，本步为 no-op
@@ -214,6 +250,11 @@
 5. **⑤ 耗时汇总**：单行日志 `shutdown steps: http=…s repair=…s registry=…s workers=…s total=…s`，一次关停即可看清各步构成
 
 任一步 panic / 异常 / 超时都**不阻断后续步骤**（每步独立 recover，失败记 warn）；序列结束 `close(done)` → main 正常 return → defer 链（tracer flush、`logging.Close()`）真实执行。`DEMO_READ_ONLY=1`（`runtime == nil`）跳过 ② 但仍做 HTTP 摘端口与 ③；端口占用等真实启动错误仍走 `logging.Fatalf`（非 0 退出码）。
+
+两个边界值得记住：
+
+- **degraded 期收到关停**（迁移途中用户关窗、或初始化阶段 `curl` 一下）：当前阶段跑完后跳过后续阶段——不置 ready、不发 `ready` 事件——到 `SetupGracefulShutdown` 注册点才执行序列。这样序列拿到的是完整 runtime，不会出现「刚起的 registry / workers 没被停」；domain 阶段关停时 runtime 可能仍为 nil，四步对 nil 安全。
+- **幂等**：信号、HTTP、父进程监视各触发几次，序列都只跑一次；但 HTTP 端点每次都回 `200 {"accepted":true}`（不告诉你「已经关过了」）。
 
 关停预算：http 5s + repair 10s + registry 30s + workers 10s，但**端口在第一步就释放**（通常 1~2s），容器编排的 SIGTERM 宽限期与 `scripts/dev/start-dev.sh stop` 的观察窗都只关心端口与进程存活。
 

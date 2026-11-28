@@ -135,6 +135,26 @@ init.sh 部署流程
 bash deploy/init.sh
 ```
 
+### 优雅停机与启动期健康检查
+
+**停机入口**：`POST /admin/shutdown`（change add-desktop-sidecar-bootstrap）。只接受**本机直连** + `Content-Type: application/json`，通过后立即回 `200 {"accepted":true}`，再跑与 `SIGTERM` 相同的四步关停序列；非环回 403、非 JSON 415、体非法 400。
+
+```bash
+# 裸跑（非 Docker）实例的标准停法；Windows 没有 SIGTERM 语义，只能用这条
+curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
+  -H 'Content-Type: application/json' -d '{"reason":"deploy"}'
+```
+
+- 判定按**连接对端地址**（不看 `X-Forwarded-For`），所以得在机器本机执行（或 `ssh <host> 'curl ...'`）。**两个部署前提要知道**：① 同机反向代理（nginx / Caddy → `127.0.0.1:5100`）或本机隧道会把外部请求伪装成环回，环回闸失效、只剩 JSON 闸——此时别把后端暴露给反代，或在反代层屏蔽 `/admin/shutdown`；② 别把 `CORS_ORIGINS` 设成 `*`——那会让本机浏览器里任意网页的跨源 JSON 预检放行，等于把停机入口开放给浏览器（默认白名单下预检不过，安全）。
+- 幂等：重复发、期间再送 SIGTERM，序列都只跑一次，进程仍退出码 0。
+- Docker 装法不用管它：`docker compose stop/down` 发 SIGTERM，走同一条序列。端口映射进容器后，连接对端是 Docker 网关地址而不是环回，在宿主 `curl` 这个端点会拿到 403（闸门就是这么设计的）；它的用户是桌面壳和裸跑进程（`scripts/dev/start-dev.sh` 拉起的那个）。
+
+**启动期 `/health` 是 503**：重排后服务**先监听、后迁移与初始化**，这段时间 `/health` 返回 503 + `{"state":"degraded","stage":"<阶段名>"}`，其余路径（含页面）一律 503 + `Retry-After: 1`。含义是「进程已经起来了、还在初始化」，不是故障。
+
+- 既有脚本（`scripts/dev/start-dev.sh`、`scripts/dev/deploy-frontend.sh`、`deploy/init.sh`、`scripts/deploy/deploy-remote.sh`）都按状态码轮询到 200：重启窗口内以前拿到的是「连接被拒」，现在会先拿到一串 503，到 200 为止——语义等价，无需改脚本。
+- 自己写检查脚本时：**看到 503 不要判死**，看 `state` 字段；`degraded` + `stage` 就是还在启动。
+- 需要「端口已就绪」而不是「能服务」时，看 stdout：监听成功一行 `{"event":"listening","port":N}`，初始化完成一行 `{"event":"ready","port":N,"stages":{...}}`。`stages` 是各阶段毫秒数，排查启动慢先看它（树莓派实测 `automigrate` 是大头）。
+
 ### Docker Compose 拓扑
 
 ```
@@ -164,14 +184,16 @@ deploy/compose/docker-compose.yml            deploy/compose/docker-compose.firec
 | Ollama | 本地 LLM 推理，已有模型管理 | 已安装 Ollama 或偏好其模型管理时 |
 | Redis | 持久化任务队列后端 | Topic 分析任务需要持久化队列时 |
 
-## 桌面壳（远程模式）
+## 桌面壳（远程模式 / 本地模式）
 
-桌面壳是 Tauri 2 应用（`desktop/shell/`），**当前只实现远程模式**：窗口装载服务端已托管的 SPA，所有请求走同一 origin 的 `/api`，**不启动本地后端、不需要本地数据库**。
+桌面壳是 Tauri 2 应用（`desktop/shell/`），有**远程模式**（默认）与**本地模式**（`--local`）两种。远程模式：窗口装载服务端已托管的 SPA，所有请求走同一 origin 的 `/api`，**不启动本地后端、不需要本地数据库**。本地模式：壳自己拉起一个 Go sidecar，等它就绪再导航到本机随机端口（见下方「本地模式」），目前**只用于开发验证、不出安装包**。
+
+下表是**远程模式**的配置，本地模式见下方「本地模式」。
 
 | 项 | 说明 |
 |------|------|
 | 适用场景 | 已有可访问的 Syntopica 服务端（本机或局域网），想要一个「双击即用」的窗口而不是浏览器 tab |
-| 不适用场景 | 无网络/服务端不可达时的本地离线使用（需等待 sidecar + embedded PG 形态，尚未实现） |
+| 不适用场景 | 完全离线使用——本地模式能拉起 Go sidecar，但数据库仍是**外部 PG**（自带 embedded PG 属后续切片 `embedded-postgres-runtime`） |
 | 地址配置 | 启动参数 `--server-url` > 环境变量 `SYNTOPICA_SERVER_URL` > 本地配置 > 默认 `http://127.0.0.1:5100/`；失败页可改地址并持久化。详见[配置指南](configuration.md)「桌面壳」 |
 | 服务端要求 | 无额外要求——沿用现有静态托管与 `/api`；同源访问不涉及 CORS 白名单 |
 | 安全边界 | 仅支持 `http://` / `https://`；明文 HTTP 只应用在可信网络（本机 / 家庭局域网） |
@@ -192,9 +214,50 @@ cargo tauri build        # 产出 target/release/bundle/nsis/*-setup.exe（per-u
 - **Linux**：启动时强制 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（壳内置，无需用户设置）——2026-11-02 实测：默认 GL 路径在 Pi/Mesa 上整窗花屏，关闭后阅读页/日报页/矩阵页均正常（62fps、p95 17ms）。
 - **Windows**：WebView2（Chromium）默认渲染，无额外开关；关窗走进程退出（无 SIGTERM 语义）。
 
+### 本地模式（`--local`，开发验证用）
+
+壳 spawn 一个 Go 服务端二进制（sidecar）：固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，按行读它的 stdout 事件，收到 `ready` 才显示窗口并导航到 `http://127.0.0.1:<port>/`；关窗时先隐藏窗口、`POST /admin/shutdown`、等它退出，超时强杀进程组。数据库仍是**外部 PG**（开发库 `docker-compose.pg.yml` 或既有 DSN），本机得先有可连的库。
+
+1. 现编服务端二进制（别覆盖既有基线，另存一个名字）：
+
+```bash
+cd backend-go && go build -p 2 -o ~/.syntopica/bench/server-bin-s0 ./cmd/server
+```
+
+2. 跑壳：
+
+```bash
+cd desktop/shell
+SYNTOPICA_SIDECAR_BIN=~/.syntopica/bench/server-bin-s0 \
+SYNTOPICA_SIDECAR_CWD=~/software/Syntopica/backend-go \
+cargo run -j 2 -- --local
+```
+
+`SYNTOPICA_SIDECAR_CWD` 是必须盯住的一项：服务端的 `configs/`、`frontend/`、`logs/` 全是 cwd 相对路径，仓库里对应 `backend-go/`（里面已有 `configs/` 与铺好的 `frontend/`）；缺省值「二进制所在目录」在开发态通常不对。参数与环境变量的完整优先级见[配置指南](configuration.md)「桌面壳」。
+
+**异常与关窗行为**：
+
+| 场景 | 壳的行为 |
+| --- | --- |
+| 关窗 | 先隐藏窗口 → `POST /admin/shutdown`（5s 超时）→ 等 sidecar 退出（≤20s）→ 超时强杀进程组 → 壳退出 0 |
+| sidecar 就绪前退出 | 失败页「启动失败（退出码 N）」；二进制找不到 / 起不来时提示具体原因 |
+| 60s 未就绪 | 强杀进程组，失败页「启动超时」 |
+| 就绪后 sidecar 退出 | 转失败页「本地服务已退出」，点「重试」重新拉起（新随机端口） |
+| 壳被强杀 | sidecar 靠父进程监视自行退出（Unix）；Windows 上这条**未做**（Job Object 归打包片） |
+
+**已知限制**：
+
+- **窗口要等 ready 才出现**：树莓派上 ready 约 4~5 秒（`automigrate` ≈4s 是大头），这段时间屏幕上什么都没有；进度页属 S1。
+- 启动超时写死 60s——embedded PG 首启 initdb 可能不够，S1 要改成按阶段续期。
+- 失败页的「修改地址」在本地模式被拒绝（不写 `shell.json`）；模式切换界面属首启页切片。
+- 不自动重启 sidecar（防崩循环），只能手动点「重试」。
+- sidecar 的非事件输出只转发到壳的 stderr，不落盘；日志落盘目录归 S1 数据目录布局。
+
+树莓派上的工具链注意（rustup shim 挂起 / `CARGO_TARGET_DIR` 外置 / `-j 2`）见 [`desktop/README.md`](../../desktop/README.md)「开发」。
+
 ### 卸载与回滚
 
-卸载应用即可，服务器与数据完全未涉及：无迁移、无回滚脚本、不产生服务端残留。
+卸载应用即可，服务器与数据完全未涉及：无迁移、无回滚脚本、不产生服务端残留（远程模式本来就不带本地进程；本地模式不写 `shell.json`，sidecar 的日志只落在它 cwd 下的 `logs/`）。
 
 ## 构建流水线
 
@@ -606,7 +669,14 @@ docker compose -f demo/docker-compose.demo.yml up -d --build
 
 ## 回滚步骤
 
-没有 CI/CD 流水线，回滚为手动操作：
+没有 CI/CD 流水线，回滚为手动操作。**裸跑装法（`scripts/dev/start-dev.sh`）先优雅停机**，Docker 装法直接跳到第 1 步：
+
+```bash
+curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
+  -H 'Content-Type: application/json' -d '{"reason":"rollback"}'
+```
+
+等价于一次 SIGTERM（详见上文「优雅停机与启动期健康检查」）。别直接 `kill -9`：在途请求与队列收尾会被跳过——租约能靠过期回收续跑，但没必要丢。
 
 1. 停止正在运行的容器：
    ```bash

@@ -11,12 +11,14 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 | 变量 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
 | `SERVER_PORT` | 否 | `"5100"` | 后端 HTTP 监听端口（避开 Windows 5000 端口 WSD/svchost 保留段冲突；该冲突为 Windows 特有，其他平台沿用同一默认值以保持跨平台统一） |
+| `SERVER_LISTEN_ADDR` | 否 | *(未设置，等效 `:<SERVER_PORT>`)* | 完整监听地址 `host:port`，设置时**优先于 `SERVER_PORT`**（后者被忽略）。端口写 `0` = 由系统分配，实际端口只能从 stdout 的 `listening` 事件读（`{"event":"listening","port":N}`）——桌面壳本地模式用 `127.0.0.1:0` 走的就是这条。**服务器装法不要设**：设了就只监该地址，不再监听全接口 |
 | `SERVER_MODE` | 否 | `"debug"` | Gin 模式：`"debug"`、`"release"` 或 `"test"` |
 | `DATABASE_DRIVER` | 否 | `"postgres"` | 数据库驱动，主分支仅支持 `"postgres"` |
 | `DATABASE_DSN` | 否 | `"host=127.0.0.1 user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable TimeZone=Asia/Shanghai"` | PostgreSQL 连接字符串 |
 | `CORS_ORIGINS` | 否 | `"http://localhost:3000,http://localhost:3000"` | 逗号分隔的允许 CORS 来源列表（首尾空白会被裁剪）。**精确匹配**（`middleware/cors.go` 逐条比对，无通配回退）：跨 origin 部署时须逐个列出浏览器地址栏里的 origin；同源部署（前端由后端同源托管或反代提供）下不参与。见[部署指南](deployment.md)「多机 / 远程访问」节。 |
 | `MIGRATIONS_ALLOW_DESTRUCTIVE` | 否 | *(未设置)* | 仅设为 `"1"` 时启用破坏性数据库迁移（含 `TRUNCATE`/`DROP` 的历史数据清理迁移）。**生产环境绝不设置**；dev/本地开发设 `"1"` 以执行历史数据清理。见 [部署指南](deployment.md#破坏性迁移开关)。 |
 | `DEMO_READ_ONLY` | 否 | *(未设置)* | 公开只读 demo 开关，**仅裸 `1` 生效**（`middleware.IsDemoReadOnly()` 去空白后比较，但 `cmd/server/main.go` 用原值比较——写成 ` 1 ` 会出现「API 只读已生效、后台调度却照常启动」的半开状态）。置 `1` 时：① `/api` 挂 `middleware.ReadOnly()`——放行 OPTIONS 与 GET，其余方法 405 `read-only demo`，两个 merge-preview SSE GET 流也拦；② 不注册 `/ws`；③ 整个 `StartRuntime()` 跳过（无调度器、无启动自愈/序列对齐/孤儿收敛，保证演示快照零写入）。见[部署指南](deployment.md)「公开只读 Demo」与 `demo/docker-compose.demo.yml`（`DEMO_READ_ONLY: "1"`） |
+| `SYNTOPICA_PARENT_PID` | 否 | *(未设置 = 不监视)* | 要监视的父进程号，必须是正整数。设置后每秒比较自身父进程号，一旦不一致即触发优雅关停（stdout 的 `shutdown` 事件 `reason` 为 `parent-exited`）。桌面壳 spawn sidecar 时自动注入壳的 pid，壳被强杀后 sidecar 数秒内自尽。非整数或 ≤0 记一条 Warn 后忽略。**服务器装法不要设**——nohup / setsid / systemd / 容器拉起时父进程先退是常态，设了会被误杀 |
 | `TRACE_SAMPLE_RATIO` | 否 | `0.05` | OTel root span 采样比例（`ParentBased(TraceIDRatioBased)`）。`1.0`=全采；`<1.0` 按比例降采样；被采 root 的所有子 span（DB/出站 HTTP/业务）完整保留。非法值（不可解析或超出 0.0–1.0）回退默认 `0.05` 并打 warn。全采样下 otel_spans 日增 ~82 万行/600MB，故默认低采样；排障时临时设 `1.0` 重启即可恢复全采。 |
 | `TRACE_INSTRUMENT_GORM` | 否 | *(未设置，等效启用)* | 设为 `"0"` 关闭 GORM DB 操作自动埋点（自写 `GORMTracePlugin`）。非 `"0"` 均视为启用。 |
 | `TRACE_INSTRUMENT_HTTP` | 否 | *(未设置，等效启用)* | 设为 `"0"` 关闭出站 HTTP 自动埋点（`httpclient` 工厂的 otelhttp 包装）。非 `"0"` 均视为启用。 |
@@ -39,7 +41,19 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 
 ### 桌面壳（desktop shell）
 
-桌面壳当前是**远程模式**：窗口装载服务端已托管的 SPA（同源 `/api`），不启动本地后端。目标地址按以下优先级解析（`desktop/shell/src/config.rs`）：
+桌面壳有两种模式：**远程模式**（默认）窗口装载服务端已托管的 SPA（同源 `/api`），不启动本地后端；**本地模式**（`--local`）由壳自己 spawn 一个 Go 服务端二进制（sidecar），等它就绪后再导航到本机随机端口。模式只决定壳怎么拿页面，前端零改动。
+
+模式解析顺序（`desktop/shell/src/config.rs:resolve`）：
+
+| 优先级 | 来源 | 结果 |
+| --- | --- | --- |
+| 1 | `--server-url http://host:5100/`（或 `--server-url=...`） | 远程模式——显式地址最高优先，同时给了 `--local` 也走远程 |
+| 2 | `--local` 或 `SYNTOPICA_LOCAL=1` | 本地模式 |
+| 3 | `SYNTOPICA_SERVER_URL` > 本地配置 > 默认 `http://127.0.0.1:5100/` | 远程模式（地址优先级见下表） |
+
+`SYNTOPICA_LOCAL` 只认裸 `1`，其他值视为未设置。
+
+**远程模式的地址优先级**（即上表第 3 级展开）：
 
 | 来源 | 形式 | 说明 |
 |---|---|---|
@@ -47,6 +61,18 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 | 环境变量 | `SYNTOPICA_SERVER_URL` | 同上语义 |
 | 本地配置 | Windows `%LOCALAPPDATA%\Syntopica\shell.json`；Linux/macOS `~/.syntopica/shell.json`（字段 `server_url`） | 由失败页「修改地址」写入（临时文件 + rename 原子写）；文件损坏时回退默认且不覆写 |
 | 默认值 | `http://127.0.0.1:5100/` | 全部缺省时使用 |
+
+**本地模式的参数与环境变量**：
+
+| 变量 | 必填 | 缺省 | 说明 |
+| --- | --- | --- | --- |
+| `--local`（参数）/ `SYNTOPICA_LOCAL=1` | 是（二选一） | — | 进入本地模式；显式 `--server-url` 在场时不生效 |
+| `SYNTOPICA_SIDECAR_BIN` | 否 | 壳可执行文件同目录的 `syntopica-server` | sidecar 二进制路径。开发态（`cargo run`）下「壳同目录」是 `target/debug/`，实际用都要显式给 |
+| `SYNTOPICA_SIDECAR_CWD` | 否 | 二进制所在目录 | sidecar 的工作目录。服务端的 `configs/`、`frontend/`、`logs/` 全是 cwd 相对路径，给错就找不到配置与静态页（仓库里对应 `backend-go/`） |
+
+壳 spawn 时固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，其余环境（`DATABASE_DSN` 等）原样继承；sidecar 跑在独立进程组里，壳按行解析它的 stdout 事件（详见[架构文档](architecture/runtime.md)「先看启动主线」）。本地模式**不写** `shell.json`——失败页的「修改地址」在本地模式下被拒绝并提示（模式切换属首启页切片）。
+
+编译与运行方式、已知限制见 [deployment.md](deployment.md)「桌面壳」与 [`desktop/README.md`](../../desktop/README.md)「本地壳」。
 
 ### 前端（Nuxt）
 

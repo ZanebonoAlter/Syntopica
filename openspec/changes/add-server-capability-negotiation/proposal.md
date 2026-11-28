@@ -2,6 +2,8 @@
 <!-- ui-impact: none -->
 <!-- constraint-domains: scheduler -->
 
+> ⚠️ **制品已失效（2026-11-28 用户拍板，由 `add-desktop-sidecar-bootstrap` 建档时标注）**：本 change 的 `client_mode` 三态（off/tier1/tier2）与注册期过滤语义已被 SRS 收敛为单形态后的基线判失效——见 `docs/srs/syntopica-client/SRS.md` §9 依赖标记 R-14 与归档 change `2026-11-20-adopt-local-first-single-form` tasks 2.3。**不要按本目录的 proposal / design / tasks 实施**；`GET /api/capabilities`「能力就绪度自述」由后续「能力自述」切片（`add-desktop-sidecar-bootstrap` explore-findings 的 S3）重写接管，接管时本目录一并处置。目录保留仅作溯源。
+
 ## Why
 
 前端目前**硬假定「我访问的这台机器就是那台干活的服务器」**——全仓没有任何部署形态感知（`grep -rniE "client_mode|tier1|tier2"` 在 `front/app` 与 `backend-go` 均 0 命中）。后果已经可测：

@@ -107,6 +107,16 @@ func OpenTestDB(t *testing.T) *gorm.DB {
 	return cachedDB
 }
 
+// TestDBDSN 返回一次性测试容器的连接串（postgres://…?sslmode=disable），供进程级测试
+// 经 DATABASE_DSN 注入被测子进程（设计 D11）。容器未启动时先经 OpenTestDB 启动；
+// 与本包其他入口一样，它只会指向 testcontainers 容器，不读任何可能指向开发库的环境变量。
+// 调用方若同时需要「生产首次启动后」的 schema，先调 SetupTestDB 再调本函数。
+func TestDBDSN(t *testing.T) string {
+	t.Helper()
+	_ = OpenTestDB(t)
+	return cachedDSN
+}
+
 // startContainerAndConnect starts the isolated pgvector container and opens a
 // cached *gorm.DB against it. Runs exactly once per process via startOnce.
 func startContainerAndConnect() error {

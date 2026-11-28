@@ -39,6 +39,7 @@ flowchart LR
 | 基础设施 | 架构文档 | 入口 |
 | --------- | --------- | ------ |
 | 运行时 / 启动 / 优雅退出 | [runtime.md](runtime.md) | `internal/app/runtime.go`、`cmd/server/main.go` |
+| 桌面壳本地模式（sidecar 托管） | [runtime.md](runtime.md) §先看启动主线 | `desktop/shell/src/{main,sidecar}.rs` → sidecar 进程契约（`listening` / `ready` / `shutdown` 事件、环回 `/admin/shutdown`、`SYNTOPICA_PARENT_PID`）→ `backend-go/internal/app/{readiness,shutdown_endpoint,lifecycle}.go`；见 [change add-desktop-sidecar-bootstrap](../../../openspec/changes/add-desktop-sidecar-bootstrap) |
 | 路由面 | [runtime.md](runtime.md) §当前路由面 | `internal/app/router.go` |
 | 链路追踪（OpenTelemetry） | [tracing.md](tracing.md) | `internal/platform/tracing/` |
 | WebSocket / 事件流 | [frontend.md](frontend.md) §实时事件流 | `internal/platform/ws/`、前端 `composables/useEventStream` |
