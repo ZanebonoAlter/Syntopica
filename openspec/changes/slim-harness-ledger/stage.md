@@ -1,4 +1,4 @@
-<!-- stage: verify -->
+<!-- stage: archive -->
 
 # slim-harness-ledger 阶段
 

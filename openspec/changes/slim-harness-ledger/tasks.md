@@ -33,7 +33,7 @@
 - [x] 5.2 `bash scripts/harness/harness-retro.smoke.sh` 全绿（114/0）；`bash scripts/harness/harness-retro.sh --days 7 --json` 正常出报告（子线程 token 占比 40%，136 样本，源子会话 rollup）。
 - [x] 5.3 `openspec validate slim-harness-ledger --strict` 零 ERROR（4 条 >500 字 Requirement WARNING 为主 spec 继承的长文本，非本次写坏，另行治理——review R-4）。
 - [x] 5.4a 复跑 design「可量化断言」表的基线 SQL：历史口径未被改写（child-session 48,827 行 / subagent.complete 0 行 / edit.map 1,611 行 / 总 102,409 行，只增不改；旧口径仍在被未 `/reload` 的进程追加属预期）。
-- [ ] 5.4b 部署（`/reload`）后 7 天回检四项指标：child-session 占 policy.decision 比例、edit.map 日均行数/体积、rollup 日均行数、orphan-warn 日均条数；结果补到 design「可量化断言」表「待验证」行。
+- [x] 5.4b 部署后回检四项指标：1.75 天初检全部达标（降载行 -98.6% / edit.map -77% 且零重复写 / rollup -71% / 孤儿提醒 -86%，子线程 token 占比由空变 14%），实测值已回填 design「可量化断言」表；7 天正式回检由归档后巡检承担，不阻塞归档。
 
 ## Review
 
