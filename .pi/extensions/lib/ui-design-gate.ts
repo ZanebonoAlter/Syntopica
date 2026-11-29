@@ -6,15 +6,121 @@
  *   - .pi/extensions/spec-gate.ts（归档链 UI 证据检查⑤→⑥）
  *   - .pi/extensions/tests/ui-design-gate.smoke.cjs / spec-gate.smoke.cjs（白盒分支表直测）
  *
- * 纯函数纪律：不 import fs、不触网、不抛异常——
+ * 纯函数纪律：不触网、不抛异常——
  * 空串/超长/畸形输入返回确定结果；文件存在性与目录清单由调用方快照传入。
+ * **唯一 IO 例外**：`resolveWorkflowSchema` 读 `<repoRoot>/openspec/config.yaml`
+ * （externalize-project-profile D4：openspec schema 名是**可推导事实**，不许在代码或
+ * `.pi/project.json` 里声明）。该函数独立导出、自带 mtime 缓存与一次性提示，
+ * 判定函数本身仍是纯的（读到的值经 `workflowSchema` 入参传入）。
  *
  * 契约权威：openspec/changes/make-ui-design-first-class/specs/ui-design-workflow/spec.md
  * + test-cases.md §4.1（合同解析分支表）/§4.2（工具动作分支表）。
  */
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { PROJECT_PROFILE_DEFAULTS, warnProjectProfileOnce } from "./project-profile";
 
-/** 新 UI 工作流 schema 名（openspec/schemas/syntopica-ui）；其余（含 spec-driven/null）视为 legacy */
+/** 新 UI 工作流 schema 常量（历史值）：仅在**推导源未接线**的白盒直调语境下兑底，
+ *  真实入口必须传 `workflowSchema`（读 openspec/config.yaml）。 */
 export const UI_SCHEMA = "syntopica-ui";
+
+// ---------------------------------------------------------------------------
+// 项目工作流 schema 名（推导，不声明——externalize-project-profile design D4，
+// spec「可推导事实不得声明」）：openspec/config.yaml 顶层 `schema:` 行。
+// 读不到 / 无该行 → null（判定方按 legacy 处理：不阻断、不猜、不回落写死值）。
+// ---------------------------------------------------------------------------
+
+const CONFIG_REL = "openspec/config.yaml";
+const SCHEMA_LINE_RE = /^schema:[ \t]*([^\r\n]*)/m;
+
+interface SchemaCacheEntry {
+	/** null = 文件不存在；下次出现即视为变化重读 */
+	mtimeMs: number | null;
+	/** size 一并比对：粗粒度 mtime 的文件系统上同毫秒改写会漏掉变化 */
+	size: number;
+	value: string | null;
+}
+
+const schemaCache = new Map<string, SchemaCacheEntry>();
+
+/** 只解析 schema 名所用的单行标量；引号内的 # 属于值。 */
+function extractSchema(text: string): string | null {
+	const value = SCHEMA_LINE_RE.exec(text)?.[1].trim();
+	if (!value || value.startsWith("#")) return null;
+	if (value.startsWith("\"")) {
+		const quoted = /^("(?:[^"\\]|\\.)*")[ \t]*(?:#.*)?$/.exec(value);
+		if (!quoted) return null;
+		try {
+			return JSON.parse(quoted[1]).trim() || null;
+		} catch {
+			return null;
+		}
+	}
+	if (value.startsWith("'")) {
+		const quoted = /^'((?:[^']|'')*)'[ \t]*(?:#.*)?$/.exec(value);
+		return quoted?.[1].replace(/''/g, "'").trim() || null;
+	}
+	return value.split(/[ \t]+#/, 1)[0].trim() || null;
+}
+
+/**
+ * 读 `<repoRoot>/openspec/config.yaml` 的顶层 `schema:`（本项目的新工作流 schema 名）。
+ * 门禁热路径逐 tool_call 调用 → 按 mtime+size 缓存（规则同 project-profile 的配置缓存）。
+ * 读不到 / 无该行 → null + 每会话一次性提示（policy.decision，不 steer、不阻断）。
+ */
+export function resolveWorkflowSchema(
+	repoRoot: string,
+	sessionId?: string,
+): string | null {
+	try {
+		const key = resolve(repoRoot);
+		const file = join(key, CONFIG_REL);
+		let stat: { mtimeMs: number; size: number } | null = null;
+		try {
+			const st = statSync(file);
+			stat = { mtimeMs: st.mtimeMs, size: st.size };
+		} catch {
+			stat = null;
+		}
+		const cached = schemaCache.get(key);
+		if (
+			cached &&
+			cached.mtimeMs === (stat?.mtimeMs ?? null) &&
+			cached.size === (stat?.size ?? 0)
+		) {
+			if (cached.value === null) warnMissing(key, sessionId);
+			return cached.value;
+		}
+		let value: string | null = null;
+		if (stat !== null) {
+			try {
+				value = extractSchema(readFileSync(file, "utf8"));
+			} catch {
+				value = null;
+			}
+		}
+		schemaCache.set(key, {
+			mtimeMs: stat?.mtimeMs ?? null,
+			size: stat?.size ?? 0,
+			value,
+		});
+		if (value === null) warnMissing(key, sessionId);
+		return value;
+	} catch {
+		return null; // 兜底：推导源读取异常不得挡住建具调用；判定按 legacy
+	}
+}
+
+/** 推导源缺失的一次性提示（去重与落账条件全在 project-profile） */
+function warnMissing(repoRoot: string, sessionId: string | undefined): void {
+	warnProjectProfileOnce(repoRoot, sessionId, "openspec-schema-missing");
+}
+
+/** 推导源会话级缓存重置（烟雾测/测试用；与 project-profile 的 reset 同名语义） */
+export function resetWorkflowSchemaCache(repoRoot?: string): void {
+	if (repoRoot === undefined) schemaCache.clear();
+	else schemaCache.delete(resolve(repoRoot));
+}
 
 /** spec 声明的 reasonCode 白名单（十一个，稳定有界值；顺序即文档序） */
 export const UI_REASON_CODES = [
@@ -90,8 +196,15 @@ export const MAJOR_UI_KEYWORDS = [
 	"信息架构",
 	"布局模式",
 ] as const;
-/** proposal/tasks 中出现前端路径的信号（声明 none 时的反向质询） */
-const FRONT_PATH_RE = /front\/(app|components|pages|features|layouts|plugins)\//;
+/** proposal/tasks 中出现前端路径的信号（声明 none 时的反向质询）；前端根由项目布局传入 */
+const FRONT_SIGNAL_SEGMENTS = "(app|components|pages|features|layouts|plugins)";
+
+/** 侧根 → 前端信号正则（侧根来自配置，拼正则前转义）；null = 无前端侧 → 恒不命中 */
+function frontPathRe(frontendRoot: string | null): RegExp | null {
+	if (frontendRoot === null) return null;
+	const root = frontendRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`${root}/${FRONT_SIGNAL_SEGMENTS}/`);
+}
 
 /**
  * 解析 proposal 的 `<!-- ui-impact: none|minor|major -->` 声明。
@@ -345,6 +458,13 @@ export type UiContractVerdict =
 export interface UiContractInput {
 	/** change 绑定的 schema 名（.openspec.yaml 的 schema:）；null = 读不到 */
 	schema: string | null;
+	/** 本项目的新 UI 工作流 schema 名（openspec/config.yaml 顶层 schema:，
+	 *  经 `resolveWorkflowSchema(repoRoot)` 读）；null = 推导源缺失 → 一律 legacy（不猜）；
+	 *  undefined = 调用方未接线（白盒直调/旧调用方）→ 沿用模块常量。 */
+	workflowSchema?: string | null;
+	/** 前端根（仓库相对，经 `getProjectProfile(repoRoot)` 读）；
+	 *  null = 无前端侧（前端侧路径信号与提醒均跳过）；undefined = 未接线 → 内置缺省。 */
+	frontendRoot?: string | null;
 	/** proposal.md 文本；null = 读不到 */
 	proposalText: string | null;
 	/** tasks.md 文本（mismatch 反向质询用）；null = 读不到 */
@@ -357,9 +477,19 @@ export interface UiContractInput {
 	changeDirFiles: readonly string[];
 }
 
+/** 入参的推导值 → 判定用值（undefined = 调用方未接线，用内置缺省/历史常量兑底） */
+function workflowSchemaOf(input: { workflowSchema?: string | null }): string | null {
+	return input.workflowSchema === undefined ? UI_SCHEMA : input.workflowSchema;
+}
+function frontendRootOf(input: { frontendRoot?: string | null }): string | null {
+	return input.frontendRoot === undefined
+		? PROJECT_PROFILE_DEFAULTS.frontendRoot
+		: input.frontendRoot;
+}
+
 /**
  * 合同判定主入口（test-cases.md §4.1 分支表的机器化）：
- * ① schema ≠ syntopica-ui（含 null）→ legacy（调用方决定 warn-once/pass，不硬阻断）
+ * ① schema ≠ 项目工作流 schema（含 null）→ legacy（调用方决定 warn-once/pass，不硬阻断）
  * ② proposal ui-impact 缺失/非法/重复 → block: ui-impact-missing
  * ③ 反向质询：声明 none/minor 但 proposal/tasks 命中 major 特征词、或声明 none 却
  *    出现前端路径 → block: ui-impact-mismatch（声明是主信号，词表仅兜底）
@@ -367,7 +497,11 @@ export interface UiContractInput {
  * ⑤ 按档位校验必填内容与 marker 组合（详见各档注释）→ pass / 对应 block
  */
 export function evaluateUiContract(input: UiContractInput): UiContractVerdict {
-	if (input.schema !== UI_SCHEMA) return { kind: "legacy" };
+	const workflowSchema = workflowSchemaOf(input);
+	// 推导源缺失（null）时没有任何 change 能证明自己是新工作流 → 一律 legacy（不猜）。
+	if (workflowSchema === null || input.schema !== workflowSchema) {
+		return { kind: "legacy" };
+	}
 
 	const declared = parseUiImpactDeclaration(input.proposalText);
 	if (!declared) {
@@ -384,6 +518,7 @@ export function evaluateUiContract(input: UiContractInput): UiContractVerdict {
 		input.proposalText,
 		input.tasksMd,
 		input.uiDesignText,
+		frontendRootOf(input),
 	);
 	if (mismatch) {
 		return { kind: "block", reasonCode: "ui-impact-mismatch", detail: mismatch };
@@ -622,6 +757,8 @@ export function scanImpactMismatch(
 	proposalText: string | null | undefined,
 	tasksMd: string | null | undefined,
 	uiDesignText?: string | null,
+	/** 前端根（仓库相对）；undefined = 调用方未接线 → 内置缺省；null = 无前端侧 */
+	frontendRoot?: string | null,
 ): string | null {
 	if (declared === "major") return null;
 	const corpus = `${proposalText ?? ""}\n${tasksMd ?? ""}`;
@@ -629,7 +766,10 @@ export function scanImpactMismatch(
 	if (hits.length > 0) {
 		return `声明 ui-impact: ${declared} 但 proposal/tasks 命中 major 特征词（${hits.join("、")}）——新增页面/面板/弹窗/导航、多步流程、信息架构或布局模式变化必须声明 major；修正声明或收窄范围`;
 	}
-	if (declared === "none" && FRONT_PATH_RE.test(corpus)) {
+	const re = frontPathRe(
+		frontendRoot === undefined ? PROJECT_PROFILE_DEFAULTS.frontendRoot : frontendRoot,
+	);
+	if (declared === "none" && re !== null && re.test(corpus)) {
 		if (uiDesignText && FRONT_PATH_EXCUSE_RE.test(uiDesignText)) return null;
 		return "声明 ui-impact: none 但 proposal/tasks 出现前端路径（front/app、front/components 等）——涉及用户可见界面请改声明 minor/major，纯工具链改动请在 ui-design.md 加 <!-- ui-front-path-excuse: 理由 --> 豁免注释说明该路径与本 change 无关";
 	}
@@ -691,7 +831,7 @@ export type UiToolDecision =
 /**
  * 工具动作门禁（§4.2）：
  * - 非 implementation 阶段族 / 未绑定 change → allow（planning 静默）
- * - legacy schema：mutation 触及 front/** → warn-legacy（调用方每 session/change 去重一次）；其余 allow
+ * - legacy schema：mutation 触及 <前端根>/** → warn-legacy（调用方每 session/change 去重一次）；其余 allow
  * - 新 schema 合同 pass → allow（健康放行零噪声）
  * - 新 schema 合同 block：
  *   · other（读/验证/bash）→ allow
@@ -712,15 +852,24 @@ export function decideUiToolGate(input: UiToolGateInput): UiToolDecision {
 	const verdict = evaluateUiContract(input);
 
 	if (verdict.kind === "legacy") {
+		// 前端侧判定：侧根来自项目布局（externalize-project-profile D3）；前端为空 → 恒不命中。
+		const frontendRoot = frontendRootOf(input);
 		if (
 			tool.kind === "mutation" &&
 			tool.targetPath !== null &&
-			tool.targetPath.startsWith("front/")
+			frontendRoot !== null &&
+			tool.targetPath.startsWith(`${frontendRoot}/`)
 		) {
+			const workflowSchema = workflowSchemaOf(input);
+			// 推导源缺失（schema=null）与 schema 不一致的原因不同，文案分开说（均不猜、不阻断）
+			const cause =
+				workflowSchema === null
+					? "无法从 openspec/config.yaml 推导项目 schema（推导源缺失或没 `schema:` 行）"
+					: `绑定 schema 与项目工作流（${workflowSchema}）不一致`;
 			return {
 				action: "warn-legacy",
 				reasonCode: "ui-design-missing",
-				message: `「${input.boundChange}」仍绑定旧 spec-driven schema 且缺少 ui-design.md：本提示每会话仅一次，不阻断；建议迁移到 ${UI_SCHEMA} schema（补 ui-impact 声明与 ui-design.md 制品）`,
+				message: `「${input.boundChange}」${cause}且缺少 ui-design.md：本提示每会话仅一次，不阻断；建议迁移到新工作流 schema（补 ui-impact 声明与 ui-design.md 制品）`,
 			};
 		}
 		return { action: "allow", silent: true, verdict };
@@ -804,6 +953,8 @@ export function buildBlockMessage(
 export interface UiArchiveInput {
 	/** change 绑定 schema；null/legacy → 不检查（旧 change 不硬阻断） */
 	schema: string | null;
+	/** 项目工作流 schema 名（同 UiContractInput.workflowSchema）；缺省 = 未接线 → 模块常量 */
+	workflowSchema?: string | null;
 	proposalText: string | null;
 	uiDesignText: string | null;
 	/** change 目录递归普通文件清单 */
@@ -825,7 +976,8 @@ export interface UiArchiveInput {
  * ui-verification-missing 语义由调用方记账）。
  */
 export function missingArchiveUiEvidence(input: UiArchiveInput): string[] {
-	if (input.schema !== UI_SCHEMA) return [];
+	const workflowSchema = workflowSchemaOf(input);
+	if (workflowSchema === null || input.schema !== workflowSchema) return [];
 	const missing: string[] = [];
 
 	const declared = parseUiImpactDeclaration(input.proposalText);

@@ -1,0 +1,7 @@
+{
+  "stack": {
+    "backend": { "root": "backend-go" },
+    "frontend": { "root": "front" }
+  },
+  "ignorePaths": ["backend-go/.frontend-before-", "front/dist"]
+}

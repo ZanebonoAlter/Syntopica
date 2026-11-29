@@ -45,6 +45,10 @@ function mkrepo() {
 	fs.mkdirSync(path.join(repo, 'front', 'app'), { recursive: true });
 	fs.writeFileSync(path.join(repo, 'backend-go', 'a.go'), 'package x\n');
 	fs.writeFileSync(path.join(repo, 'backend-go', 'b.go'), 'package x\n');
+	// 包锚点（# <module>/<pkg> / FAIL <module>/<pkg>）的 module→目录映射来自 go.mod（可推导
+	// 事实，externalize-project-profile D4）；fixture 项目必须像真项目一样带上它。此前
+	// extractFailurePaths 未传 repoRoot，误读引擎进程所在仓库的 go.mod 才通过。
+	fs.writeFileSync(path.join(repo, 'backend-go', 'go.mod'), 'module syntopica-backend\n');
 	fs.writeFileSync(path.join(repo, 'front', 'app', 'x.ts'), 'export {}\n');
 	return repo;
 }
@@ -130,6 +134,73 @@ const setup = (router) => {
 };
 
 (async () => {
+	// Scenario: 禁用前端后不再唤醒
+	{
+		setPlatform('windows');
+		const repo = mkrepo();
+		try {
+			const layout = path.join(repo, '.pi', 'project.json');
+			fs.mkdirSync(path.dirname(layout), { recursive: true });
+			fs.writeFileSync(layout, '{"stack":{"frontend":{"root":"front"}}}');
+			let files = '';
+			let down = false;
+			const ctx = mkctx('sid-disable-frontend');
+			const { handlers, messages, execCalls } = setup(async (cmd, args) => {
+				if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
+				if (cmd === 'cmd.exe' && args.includes('echo ok')) return { code: down ? 1 : 0, stdout: '', stderr: '' };
+				if (cmd === 'cmd.exe' && args.some((a) => a.includes('eslint'))) return { code: 1, stdout: '', stderr: 'lint failed' };
+				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+			});
+			await handlers.session_start({ reason: 'new' }, ctx);
+			files = 'front/app/x.ts';
+			await handlers.turn_end(EDIT_TURN, ctx);
+			check('禁用前端后不再唤醒：前置 eslint 确实失败并记账',
+				execCalls.some((call) => call.includes('eslint'))
+				&& q(repo, "SELECT 1 FROM events WHERE kind='gate.check' AND payload LIKE '%pnpm lint%'").length === 1);
+			const start = execCalls.length;
+			const messageStart = messages.length;
+			down = true;
+			fs.writeFileSync(layout, '{"stack":{"frontend":{"root":null}}}');
+			await handlers.turn_end(CHAT_TURN, ctx);
+			check('禁用前端后不再唤醒：纯对话不派 interop 探针、不发告警或记 interop-down',
+				execCalls.slice(start).every((call) => call.startsWith('git '))
+				&& !messages.slice(messageStart).some(({ m }) => m.customType === 'quality-gate-interop-down')
+				&& q(repo, "SELECT 1 FROM events WHERE payload LIKE '%interop-down%'").length === 0);
+			const disabled = execCalls.length;
+			fs.writeFileSync(layout, '{"stack":{"frontend":{"root":"front"}}}');
+			await handlers.turn_end(CHAT_TURN, ctx);
+			check('禁用前端后不再唤醒：重启前端配置也不会恢复旧 sticky', execCalls.length === disabled);
+		} finally {
+			fs.rmSync(repo, { recursive: true, force: true });
+		}
+	}
+
+	// Scenario: 目录名含 CMD 元字符（仓库根也不得进入 CMD 文本）
+	{
+		setPlatform('windows');
+		const original = mkrepo();
+		const repo = `${original} with-space`;
+		try {
+			fs.renameSync(original, repo);
+			fs.mkdirSync(path.join(repo, '.pi'), { recursive: true });
+			fs.writeFileSync(path.join(repo, '.pi/project.json'), '{}');
+			let files = '';
+			const ctx = mkctx('sid-wsl-unsafe-root');
+			const { handlers, execCalls } = setup(async (cmd, args) => {
+				if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
+				return { code: 0, stdout: '', stderr: '' }; // 不执行任何真实 CMD
+			});
+			await handlers.session_start({ reason: 'new' }, ctx);
+			files = 'backend-go/a.go\nfront/app/x.ts';
+			await handlers.turn_end(EDIT_TURN, ctx);
+			check('目录名含 CMD 元字符：有空白的仓库根不用于任何 CMD 封装',
+				execCalls.some((call) => call.includes('rev-parse')) && !execCalls.some((call) => call.startsWith('cmd.exe ')));
+		} finally {
+			fs.rmSync(original, { recursive: true, force: true });
+			fs.rmSync(repo, { recursive: true, force: true });
+		}
+	}
+
 	// ============ 场景 A：正常态（探测通过 → 既有门禁行为不变） ============
 	{
 		setPlatform('windows');

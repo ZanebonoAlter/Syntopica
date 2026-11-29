@@ -1,7 +1,7 @@
 # pi harness 扩展机制（全景 + 注入 + 门禁）
 
 <!--
-doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json, .pi/harness.json, scripts/harness/harness-retro, scripts/harness/domain-history.sh, scripts/harness/constraint-digest.sh, scripts/harness/change-scope.sh, scripts/harness/change-abandon.sh
+doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json, .pi/project.json, .pi/harness.json, scripts/harness/harness-retro, scripts/harness/domain-history.sh, scripts/harness/constraint-digest.sh, scripts/harness/change-scope.sh, scripts/harness/change-abandon.sh
 -->
 
 > **权威源**：本文件是 pi harness 扩展**机制参考**的唯一权威——扩展全景表、约束注入/质量门禁的工作原理、事件账本入口。改 harness 相关代码或排查「为什么注入了/为什么被拦」先读这里。agent 日常行为红线（[回归]必修、测试范围、平台分流）在 AGENTS.md，流程编排在《开发执行规范》§0.6，两文互引不重复。事件考古查 skill `harness-facts`，改进复盘查 skill `harness-retro`。
@@ -26,6 +26,26 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 | dev-process-guard | `session_start`/`turn_end`/`session_shutdown` | 会话结束扫描仓库内泄漏类 dev 进程（go run/pnpm dev/nuxt dev 等且无终端、非 pidfile 白名单）：窗口内自动清；turn_end 只提醒**本会话制造**的泄漏（`kills>0`），纯历史残留静默（slim-harness-ledger D5） | 自动清（仅 session_shutdown，组杀 TERM→2s→KILL）+ 软 steer 提醒（每会话至多一次 + 同 pgid 跨会话至多一次，只覆盖本会话制造） | fail-open（扫描/杀/记账异常逐目标跳过）；非 Linux no-op | policy.decision（orphan-killed / orphan-warn；orphan-warn payload 含 `inWindow` 与 `historicalOnly`（本轮静默的历史残留条数）；健康路径零记录） |
 | （非门禁）browser-leak-guard | 用户级 systemd timer（10 分钟） | `bash scripts/harness/browser-leak-guard.sh --apply --quiet`：回收窗口外无主 agent-browser 栈（跨轮次冻结 × 无客户端 × 年龄 ≥1800s × 组首自证） | 自动回收（优雅 close 优先，失败降级组杀）；手动跑默认 dry-run | fail-open（状态目录不可写/单目标异常 → 只跳过不回收） | journal（不写 events.db，D7） |
 | harness-telemetry | `session_start`/`turn_end`/`tool_call`/`tool_result` | 通用事实采集（不干预）；turn_end 节流写 session.rollup 效能快照（轮次/token/成本/时长/**逐模型 models map**/**子会话 parentSessionId**，每 20 turn 或 token 增量>50%，slim-harness-ledger D3；同 session 取最新一条即终值）；session_start 回填 prev 终值（**自扫 sessions 目录**定位 prev——pi 事件从不携带 previousSessionFile，task-cost-metrics）；tool_result 配对 bash 归档命令成功 → `change.archive`（归档成功锚点，成功侧记账例外之一）；tool_result(Agent) → `subagent.dispatch` **携带 change 归属**（与 session.rollup 快照同源 detectActiveChange 判定，add-review-trace-gate；历史无归属行不回填——事件追加不可变约束）；`status` 为**派发时刻快照**（后台派发恒 `running`，不承诺终态），子线程终态与成本以子会话 `session.rollup` 终值经 `parentSessionId` 归父为准——`subagent.complete` 已于 slim-harness-ledger D4 退役（全库 0 条，锚点从未命中） | — | fail-safe（断链不伪造，jsonl 缺失/坏行零写入；归档提取不到名零记录；change 解析不到记 null 不阻断派发） | session.start / session.rollup / subagent.dispatch / change.archive |
+
+## 项目布局配置（project-profile，自动，管"项目长什么样"）
+
+`.pi/project.json` + `.pi/constraint-injection.json` 两个键，把「这个项目长什么样」从引擎代码里挪出来（externalize-project-profile；为抽成可复用 pi package 做准备，Syntopica 自己当第一个消费者）。loader 在 `.pi/extensions/lib/project-profile.ts`，各门禁经 `getProjectProfile(repoRoot)` 读取，按文件 mtime 缓存。
+
+| 事实 | 放哪 | 消费者 | 缺省（= 外置前硬编码值） |
+| --- | --- | --- | --- |
+| 后端根目录 | `.pi/project.json` → `stack.backend.root` | quality-gate（路径归一 / 后端 cwd / 触发判定）、test-scope-guard（全量判定）、failure-classify（go.mod 定位） | `backend-go` |
+| 前端根目录 | `stack.frontend.root` | quality-gate（前端触发）、ui-design-gate（前端路径前缀）、constraint-injection（判栈路径信号） | `front`；`null` = 无前端侧，相关判定跳过 |
+| 额外忽略前缀 | `ignorePaths` | edit-map（git 忽略语义之外的补充） | `[]`（Syntopica 实配两条：`backend-go/.frontend-before-`、`front/dist`——后者是符号链接，git 无法评估） |
+| 约束域文档目录 | `constraint-injection.json` → `domainDir` | constraint-injection（合法域 = 该目录下 `*.md` basename）；`constraint-digest.sh` 等脚本仍写死缺省 | `docs/reference/flow` |
+| 红线节名 | `redlineSection` | constraint-injection（声明域红线层提取） | `业务约束与不变量` |
+
+**能推导的不声明**：Go module 名读 `<backend.root>/go.mod`；仓库根前缀用运行时 repoRoot；openspec schema 名读 `openspec/config.yaml`。写进配置会被忽略并提示一次。
+
+**缺省与回落**：文件缺失 / JSON 非法 / 字段类型不符 / 绝对路径 / 含 `..` → 该字段按缺省处理；每会话每类原因只提示一次（`policy=project-profile` 记账，不 steer 不 block）。删掉 `.pi/project.json` 引擎照常运行，等同于外置前。
+
+**忽略路径以 git 忽略语义为主**：edit-map 每次调用用一次 `git check-ignore --stdin -z` 批量判定（index-aware：已跟踪文件不受忽略规则影响，仅未跟踪路径按 .gitignore 模式判定），`ignorePaths` 只是补充；个别路径无法评估（如符号链接之下）导致整批 fatal 时逐条重试；git 不可用退化为仅按 `ignorePaths` 并提示一次。
+
+**不在范围**：测试 / lint 命令集仍假设 Go + pnpm；`scripts/harness/` 项目专属脚本仍写死路径（模板化留待 init 脚手架）。
 
 ## 派发期红线取数（constraint-digest.sh）
 
@@ -68,7 +88,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 **业务域声明（两处并集，D1 协作契约）**：`proposal.md` 头部 `<!-- constraint-domains: 域, ... -->`（存量位置，保持不变）∪ `stage.md` 头部同名 marker（实现期活口径，补实施过程中新发现的域；**只增不减**——多声明只是多推几行红线，不会漏推）。域名 = `docs/reference/flow/*.md` basename；纯工具链 change 可不写，widget 提示「无域声明」属预期。
 
-**注入源（声明域红线层）**：flow「业务约束与不变量」节内**顶层列表项首个加粗红线句逐行** + 细节层 read 指引；提取复用 `lib/constraint-redlines.ts` 的 `extractRedlines`（与 `constraint-digest.sh` 双引同一实现，**禁止第二份正则**）；红线层提取 0 条、低于 `minSectionBytes`（缺省 512B）或约束节缺失 → 回退为**取数指引行**（路径 + 节名 + `constraint-digest.sh` 命令，零正文——整节回退已退役，「正文永不主动推」恒成立）。格式规范见 `standard/shared/doc-authoring.md`「约束节红线句格式」。另有 `pin_finding` 工具持久化探索发现（有活跃 change 落其 `explore-findings.md`，无 change 落 `docs/research/`）。
+**注入源（声明域红线层）**：域文档 `redlineSection` 节（缺省「业务约束与不变量」；域文档目录缺省 `docs/reference/flow`——两者均可由 `.pi/constraint-injection.json` 的 `redlineSection` / `domainDir` 改，见「项目布局配置」节）内**顶层列表项首个加粗红线句逐行** + 细节层 read 指引；提取复用 `lib/constraint-redlines.ts` 的 `extractRedlines`（与 `constraint-digest.sh` 双引同一实现，**禁止第二份正则**）；红线层提取 0 条、低于 `minSectionBytes`（缺省 512B）或约束节缺失 → 回退为**取数指引行**（路径 + 节名 + `constraint-digest.sh` 命令，零正文——整节回退已退役，「正文永不主动推」恒成立）。格式规范见 `standard/shared/doc-authoring.md`「约束节红线句格式」。另有 `pin_finding` 工具持久化探索发现（有活跃 change 落其 `explore-findings.md`，无 change 落 `docs/research/`）。
 
 **退役通道（全局生效，与 stage 是否存在无关，D4 末段）**：
 
@@ -105,7 +125,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 ## 增量质量门禁（quality-gate，自动，管"做到"）
 
-`.pi/extensions/quality-gate.ts` 已挂 `turn_end`，按**会话内增量路由**触发——会话开始时的 git 脏文件进基线不触发，仅本回合新增/变化路径命中后端（`backend-go/**.go`）才跑 `golangci-lint`+`go vet`+`go build`+影响包 `go test -short`（经 `scripts/harness/change-scope.sh` 判定，DB 集成测试 -short 下自动 skip），命中前端（`front/` 非 .md）才跑 eslint（带 `--cache` 增量；windows 模式经 cmd.exe 调 Windows 原生（实测 2~6s，WSL DrvFS 跑同命令 ~17 倍慢），native 模式本机直接跑；`front/package.json` 的 `pnpm lint` 仍全量供人工/归档用）；lint 先行作短路哨兵——lint 报编译失败（typechecking error）时 vet/build/test 必红同因，跳过执行不记账，无短路时 vet/build 并行。
+`.pi/extensions/quality-gate.ts` 已挂 `turn_end`，按**会话内增量路由**触发——会话开始时的 git 脏文件进基线不触发，仅本回合新增/变化路径命中后端（`<backend.root>/**.go`，根目录缺省 `backend-go`、读自 `.pi/project.json`，见「项目布局配置」节）才跑 `golangci-lint`+`go vet`+`go build`+影响包 `go test -short`（经 `scripts/harness/change-scope.sh` 判定，DB 集成测试 -short 下自动 skip），命中前端（`front/` 非 .md）才跑 eslint（带 `--cache` 增量；windows 模式经 cmd.exe 调 Windows 原生（实测 2~6s，WSL DrvFS 跑同命令 ~17 倍慢），native 模式本机直接跑；`front/package.json` 的 `pnpm lint` 仍全量供人工/归档用）；lint 先行作短路哨兵——lint 报编译失败（typechecking error）时 vet/build/test 必红同因，跳过执行不记账，无短路时 vet/build 并行。
 
 **执行链路按宿主平台分流**（linux-native-dev-environment）：`cmd.exe` 不可达（Linux/macOS）走 native 模式（本机 PATH 的 go/golangci-lint/pnpm，工作目录经 `ExecOptions.cwd` 传入），可达则维持 windows 模式（cmd.exe interop，vsock 故障时整轮短路 + 记账）；平台身份会话内稳定。上回合失败未转绿的命令粘性重跑（催修，防"口头修复"漂移）。
 
@@ -275,6 +295,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 | --- | --- | --- | --- |
+| 2026-11-29 | externalize-project-profile | 项目布局配置外置：新增 `.pi/project.json`（stack 根 / ignorePaths）+ `constraint-injection.json` 加 `domainDir` / `redlineSection`；loader `lib/project-profile.ts`；六处门禁改读配置（quality-gate / test-scope-guard / ui-design-gate / failure-classify / edit-map / constraint-injection）；可推导事实（go.mod / repoRoot / openspec schema）不声明；edit-map 忽略判定改 gitignore 为主。行为零变化（现有 smoke 不改断言全绿）。补「项目布局配置」节 | ../../../openspec/changes/externalize-project-profile（待归档） |
 | 2026-11-27 | slim-harness-ledger | 事实账簿降噪五件（信噪比/体积，非性能）：① child-session 降载记账降为每会话至多一条（判重以事实库既有记录为准，跨 `/reload` 有效）；② `edit.map` 路径集合未变化时不写（append-only 与「最新一条=完整集合」不变）；③ `session.rollup` 节流抬到每 20 turn 或 token 增量>50%（`final` 终值与 `session_start` 回填不变）；④ 下线 `subagent.complete`（全库 0 条，后台派发锚点从未命中）——子线程成本/终态改由子会话 `session.rollup` 经 `parentSessionId` 归父，dispatch 的 `status` 明确为派发时刻快照；⑤ dev-process-guard 的 turn_end 提醒收窄到本会话制造（pgid 跨会话去重，`orphan-warn` 新增 `historicalOnly`） | ../../../openspec/changes/slim-harness-ledger（待归档） |
 | 2026-11-18 | stage-driven-constraint-injection | 约束注入形态换代：**红线层 + 路由清单 + 模型自主 read**（keyword/jit-path 两条整节正文通道退役）;进度真相源从 mode 档位改为 change 目录的 `stage.md`（6 档 stage + 阶段族派生，missing/invalid 降级不阻断）；路由清单数据源 = 配置 `stages.<stage>.docs`（路径）+ `lib/stage.ts` 的 `ROUTING_DOC_CATALOG`（节名）；事实库 `mode.set` → `stage.set`（双读过渡）+ 新增 `constraint.read` 与归档对账 `constraint-read-trace.sh` | ../../../openspec/changes/archive/2026-11-19-stage-driven-constraint-injection |
 | 2026-11-15 | add-ui-stage-accounting | ui-design-gate 新增「按路径触发」的 stage 记账通道：`<!-- ui-stage: l0\|skeleton\|interaction\|data\|approved -->` marker + 路径解析 change 身份（绕过只认 implementation 档的盲区）+ l0/skeleton 禁写 `ui-prototype/`（skeleton 另放行 `ui-prototype/skeleton/`）；本阶段只记 `warn`（ui-stage-missing / ui-stage-invalid / ui-stage-scope-out，**不进阻断码九个白名单**），不改任何既有裁决 | ../../../openspec/changes/add-ui-stage-accounting（待归档） |

@@ -284,6 +284,10 @@ const check = (name, ok) => checks.push([name, ok]);
 	try {
 		// F4 全工具自管 trigger：零事件（不落库，不产生污染快照）
 		const t1 = mktmp(); tmps.push(t1);
+		require('node:child_process').execFileSync('git', ['init', '-q'], { cwd: t1 });
+		fs.writeFileSync(path.join(t1, '.gitignore'), 'backend-go/frontend/\n');
+		fs.mkdirSync(path.join(t1, '.pi'), { recursive: true });
+		fs.writeFileSync(path.join(t1, '.pi/project.json'), '{"ignorePaths":["backend-go/.frontend-before-"]}');
 		logEvent(t1, { kind: 'stage.set', sessionId: 's1', change: 'foo', payload: { stage: 'implement', stageFamily: 'implementation', boundChange: 'foo', source: 'command' } });
 		syncEditMap(t1, 's1', ['openspec/changes/archive/2026-09-05-x/.openspec.yaml', 'openspec/changes/foo/.openspec.yaml']);
 		check('F4 全工具自管 trigger 零事件', lastPaths(t1, 'foo') === null);

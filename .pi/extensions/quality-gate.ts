@@ -102,6 +102,7 @@ import {
 } from "./lib/failure-classify";
 import { logPolicyDecision } from "./lib/policy-decision";
 import { isChildSession } from "./lib/child-session";
+import { getProjectProfile, isCommandSafeStackPath } from "./lib/project-profile";
 import { computeTriggerSet, type FileStat } from "./lib/trigger-set";
 import {
 	initGateOkState,
@@ -337,18 +338,32 @@ function statGitFiles(repoRoot: string, files: string): Map<string, FileStat> {
 	return out;
 }
 
+/** 侧根来自配置（externalize-project-profile D3），拼正则前必须转义字面量 */
+function escapeRegExp(s: string): string {
+	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * 归属比对集合的侧相对形态展开（attribute-concurrent-gate-noise D6 落地配套）：
- * golangci-lint / go vet 以 backend-go/ 为 cwd 报侧相对路径（events.db 实测
- * internal/tagmanagement/... 形态），eslint 在 front/ 下报 front 相对路径——mine 与
+ * golangci-lint / go vet 以 <backendRoot>/ 为 cwd 报侧相对路径（events.db 实测
+ * internal/tagmanagement/... 形态），eslint 在 <frontendRoot>/ 下报 front 相对路径——mine 与
  * foreign 同等注册「repo 根相对 + 侧相对」两种形态，文件锚点才能精确命中；两侧对称
  * 展开不改保守方向（mine 命中优先于 foreign，混合一律回现状本会话失败）。
+ * 侧根读项目布局（externalize-project-profile D3）：前端为空 → 该分支整体跳过。
  */
-function expandSideForms(paths: ReadonlySet<string>): Set<string> {
+function expandSideForms(
+	paths: ReadonlySet<string>,
+	backendRoot: string,
+	frontendRoot: string | null,
+): Set<string> {
 	const out = new Set(paths);
+	const backendPrefix = `${backendRoot}/`;
+	const frontendPrefix = frontendRoot === null ? null : `${frontendRoot}/`;
 	for (const p of paths) {
-		if (p.startsWith("backend-go/")) out.add(p.slice("backend-go/".length));
-		else if (p.startsWith("front/")) out.add(p.slice("front/".length));
+		if (p.startsWith(backendPrefix)) out.add(p.slice(backendPrefix.length));
+		else if (frontendPrefix !== null && p.startsWith(frontendPrefix)) {
+			out.add(p.slice(frontendPrefix.length));
+		}
 	}
 	return out;
 }
@@ -554,9 +569,19 @@ export default function (pi: ExtensionAPI) {
 			return; // git 不可用（非 git 仓库/异常），静默放行，不阻塞 agent
 		}
 		const curr = statGitFiles(repoRoot, files);
+		// 项目布局（externalize-project-profile D3/D4）：侧根前缀、后端 cwd、前端触发判定的
+		// 唯一来源。repoRoot 刚解析完即可读；loader 自带 mtime 缓存，不用在这里再缓存一层。
+		// sessionId 在此取一次（下方开户与 profile 一次性提示共用）：纯 getter，提前无副作用。
+		const sessionId = ctx.sessionManager?.getSessionId?.();
+		const profile = getProjectProfile(repoRoot, sessionId);
+		if (profile.frontendRoot === null) {
+			stickyFailures.delete("pnpm lint");
+			failureReports.delete("pnpm lint");
+		}
 		if (snapshot === null) snapshot = curr; // lazy 兜底：session_start 未初始化时以当前状态为基线
 		const trigger = computeTriggerSet(snapshot, curr);
 		snapshot = curr; // 判定后更新快照（无论本回合是否跑门禁）
+		if (!touchedCode && stickyFailures.size === 0) return;
 
 		// 2.5 edit.map 归属聚合（coordinate-concurrent-changes；门控收紧见
 		//     fix-doc-impact-misattribution）：仅本回合有纯编辑工具（edit/write/apply_patch）
@@ -573,15 +598,30 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		// D1 兑底：eslint 配置文件本会话变更过 → 缓存不可信（一旦命中，会话内持续全量）
-		if ([...trigger].some((p) => /^front\/eslint\.config\.[^/]+$/.test(p))) {
+		// 前端为空（无前端项目）→ 无 eslint 配置文件可言，该兑底分支整体不成立。
+		const frontendRootEsc =
+			profile.frontendRoot === null ? "" : escapeRegExp(profile.frontendRoot);
+		if (
+			profile.frontendRoot !== null &&
+			[...trigger].some((p) =>
+				new RegExp(`^${frontendRootEsc}/eslint\\.config\\.[^/]+$`).test(p),
+			)
+		) {
 			eslintCacheOff = true;
 		}
 
 		// 3. 增量路由两侧：触发集命中，或该侧存在粘性失败命令（重跑催修）
-		const trigBackend = [...trigger].some((p) => /^backend-go\/.*\.go$/.test(p));
-		const trigFrontend = [...trigger].some(
-			(p) => /^front\//.test(p) && !/\.md$/.test(p),
+		// 触发正则由侧根构造（externalize-project-profile D3）：不得写死目录名；前端为空
+		// → 前端侧恒不触发，旧粘性失败已清除。
+		const backendTriggerRe = new RegExp(
+			`^${escapeRegExp(profile.backendRoot)}/.*\\.go$`,
 		);
+		const frontendTriggerRe =
+			profile.frontendRoot === null ? null : new RegExp(`^${frontendRootEsc}/`);
+		const trigBackend = [...trigger].some((p) => backendTriggerRe.test(p));
+		const trigFrontend =
+			frontendTriggerRe !== null &&
+			[...trigger].some((p) => frontendTriggerRe.test(p) && !/\.md$/.test(p));
 		// 粘性命令永远不是 "pnpm lint" 即后端侧；pnpm lint 即前端侧
 		const stickyBackend = [...stickyFailures].some((c) => c !== "pnpm lint");
 		const stickyFrontend = stickyFailures.has("pnpm lint");
@@ -599,13 +639,17 @@ export default function (pi: ExtensionAPI) {
 		//     仍需每回合执行（vsock 健康是逐回合属性）。探测超时/exit≠0/抛异常同走
 		//     down；故障期重试无意义（design Non-Goals），恢复交给人。edit.map
 		//     （step 2.5）已在探测前记账，归属地图不受短路影响。
-		const sessionId = ctx.sessionManager?.getSessionId?.();
 		const probeT0 = Date.now();
 		if (execPlatform === null) {
 			execPlatform = cmdExeReachable() ? "windows" : "native";
 		}
 		let interopDown = false;
 		if (execPlatform === "windows") {
+			// CMD 的 cd 参数只能拼接已校验的路径；仓库根不是 loader 的配置字段，也要检查。
+			if (!isCommandSafeStackPath(repoRoot)) return;
+			isBackend = isBackend && isCommandSafeStackPath(profile.backendRoot);
+			isFrontend = isFrontend && profile.frontendRoot !== null && isCommandSafeStackPath(profile.frontendRoot);
+			if (!isBackend && !isFrontend) return;
 			try {
 				const probe = await pi.exec("cmd.exe", ["/C", "echo ok"], {
 					signal: ctx.signal,
@@ -755,7 +799,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			// 绑定取数：stage.set（**双读**：无该类行时回退 legacy mode.set——D7 过渡期）
 			boundChangeName = sessionId ? latestBoundChange(repoRoot, sessionId) : null;
-			for (const [change, paths] of latestEditMapByChange(repoRoot)) {
+			for (const [change, paths] of latestEditMapByChange(repoRoot, sessionId)) {
 				const target =
 					change === boundChangeName ? boundChangePaths : otherChangePaths;
 				for (const p of paths) target.add(p);
@@ -770,8 +814,16 @@ export default function (pi: ExtensionAPI) {
 		for (const p of boundChangePaths) minePaths.add(p);
 		const foreignPaths = new Set(baselinePaths);
 		for (const p of otherChangePaths) foreignPaths.add(p);
-		const mineJudge = expandSideForms(minePaths);
-		const foreignJudge = expandSideForms(foreignPaths);
+		const mineJudge = expandSideForms(
+			minePaths,
+			profile.backendRoot,
+			profile.frontendRoot,
+		);
+		const foreignJudge = expandSideForms(
+			foreignPaths,
+			profile.backendRoot,
+			profile.frontendRoot,
+		);
 
 		// 4. 跑快门禁（单条命令量级秒级；命令集与执行平台正交，仅链路不同）
 		const failures: string[] = [];
@@ -841,7 +893,7 @@ export default function (pi: ExtensionAPI) {
 				//（保守，宁可多报不误判外部/漏催修）。归因降级（判定异常/解析不出/基线信号
 				// 缺席）显式记账不静默，判定结果与门禁行为不变。
 				const diag = truncateDiagGate(output);
-				const fp = normalizeDiagFingerprint(diag);
+				const fp = normalizeDiagFingerprint(diag, repoRoot);
 				const prev = failureReports.get(cmd);
 				ownership = "mine";
 				let hitPaths: string[] = [];
@@ -854,7 +906,7 @@ export default function (pi: ExtensionAPI) {
 					const stripRepoRoot = (p: string): string =>
 						p.startsWith(`${repoRoot}/`) ? p.slice(repoRoot.length + 1) : p;
 					hitPaths = expandPkgAnchorDirs(
-						extractFailurePaths(output).map(stripRepoRoot),
+						extractFailurePaths(output, { repoRoot, sessionId }).map(stripRepoRoot),
 						mineJudge,
 						foreignJudge,
 					);
@@ -1012,8 +1064,8 @@ export default function (pi: ExtensionAPI) {
 			//              铁律 #4），实测 `cd /d "D:\\..." && go build` 报
 			//              "文件名、目录名或卷标语法不正确"。项目根无空格，正斜杠裸路径最稳。
 			const isNative = execPlatform === "native";
-			const backendDir = join(repoRoot, "backend-go");
-			const backendWin = `${winPath(repoRoot)}/backend-go`;
+			const backendDir = join(repoRoot, profile.backendRoot);
+			const backendWin = `${winPath(repoRoot)}/${profile.backendRoot}`;
 			// native 走 PATH；windows 用 Windows 绝对路径，不依赖 PATH——pi extension 的
 			// Node.js 进程在 WSL PATH 下找 cmd.exe，但 cmd.exe 继承的环境可能不含
 			// %USERPROFILE%\go\bin 等用户 PATH 条目。
@@ -1106,7 +1158,10 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
-		if (isFrontend) {
+		// 前端 cwd 由项目布局给出（externalize-project-profile 2.1 补遗：此前写死 "front"，自定义前端根会跑错目录）；
+		// 前端为空（无前端侧）→ 整段不跑（D3：前端侧判定恒 false，粘性旧失败也不例外）
+		if (isFrontend && profile.frontendRoot !== null) {
+			const frontendRoot = profile.frontendRoot;
 			// D1：门禁走 eslint --cache（增量；windows 分支经 cmd.exe 跑 Windows 侧——
 			// 实测 WSL DrvFS I/O 慢 ~17 倍：热缓存 WSL 35s vs Windows 2.1s，eslint 计算本身
 			// 只占零头；native 分支本机直接跑，无 DrvFS 开销）。
@@ -1120,7 +1175,7 @@ export default function (pi: ExtensionAPI) {
 			const r =
 				execPlatform === "native"
 					? await pi.exec("bash", ["-c", `pnpm exec eslint .${cacheArgs}`], {
-							cwd: join(repoRoot, "front"),
+							cwd: join(repoRoot, frontendRoot),
 							signal: ctx.signal,
 							timeout: 120_000,
 						})
@@ -1128,7 +1183,7 @@ export default function (pi: ExtensionAPI) {
 							"cmd.exe",
 							[
 								"/C",
-								`cd /d ${winPath(repoRoot)}/front && pnpm exec eslint .${cacheArgs}`,
+								`cd /d ${winPath(repoRoot)}/${frontendRoot} && pnpm exec eslint .${cacheArgs}`,
 							],
 							{ signal: ctx.signal, timeout: 120_000 },
 						);

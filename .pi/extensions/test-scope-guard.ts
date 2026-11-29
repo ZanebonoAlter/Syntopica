@@ -29,6 +29,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { logPolicyDecision, type PolicyDecisionInput } from "./lib/policy-decision";
+import { getProjectProfile } from "./lib/project-profile";
 
 type GuardMode = "soft" | "hard" | "off";
 
@@ -92,9 +93,11 @@ export default function (pi: ExtensionAPI) {
 
 		const cwd = typeof ctx.cwd === "string" ? ctx.cwd : "";
 		const repoRoot = cwd ? await resolveRepoRoot(pi, cwd) : null;
+		// 读项目布局时带会话 id（externalize-project-profile 2.9）：缺省回落 / 非法取值的一次性提示落本会话账本
+		const sessionId = ctx.sessionManager?.getSessionId?.();
 		let hit: string | null = null;
 		for (const c of candidates) {
-			if (classifyTestRun(c, cwd, repoRoot ?? "") === "full") {
+			if (classifyTestRun(c, cwd, repoRoot ?? "", sessionId) === "full") {
 				hit = c;
 				break;
 			}
@@ -173,27 +176,44 @@ export function extractCommands(toolName: string, input: Record<string, unknown>
 
 export type TestRunVerdict = "full" | "scoped" | "none";
 
-/** 判定命令是否真·全量后端测试：裸 `./...`/`...` + 生效 cwd === <repoRoot>/backend-go。
- *  纯函数、无 IO、无事件依赖；任何解析失败一律 `none`（宁漏报不误伤）。 */
-export function classifyTestRun(command: string, sessionCwd: string, repoRoot: string): TestRunVerdict {
+/** 判定命令是否真·全量后端测试：裸 `./...`/`...` + 生效 cwd === <repoRoot>/<stack.backend.root>。
+ *  无事件依赖、不起外部进程；仅读一次项目布局配置（loader 内 mtime 缓存）；
+ *  任何解析失败一律 `none`（宁漏报不误伤）。sessionId 可选（向后兼容）：传则 loader 的一次性提示落账。 */
+export function classifyTestRun(
+	command: string,
+	sessionCwd: string,
+	repoRoot: string,
+	sessionId?: string,
+): TestRunVerdict {
 	if (!command || !sessionCwd || !repoRoot) return "none";
 	try {
-		return classifyLevel(command, sessionCwd, repoRoot, 0);
+		return classifyLevel(command, sessionCwd, repoRoot, 0, sessionId);
 	} catch {
 		return "none";
 	}
 }
 
 /** 单层判定：① -c 原文抽取递归 → ② 掩蔽 → ③④ 切段扫描（cd 追踪 + 候选段判定） */
-function classifyLevel(text: string, baseCwd: string, repoRoot: string, depth: number): TestRunVerdict {
+function classifyLevel(
+	text: string,
+	baseCwd: string,
+	repoRoot: string,
+	depth: number,
+	sessionId?: string,
+): TestRunVerdict {
 	if (depth > CLASSIFY_DEPTH_LIMIT) return "none";
 	for (const { payload, index } of extractDashC(text)) {
 		// `-c` 调用点之前的文本段解析继承 cwd；解析失败保守放行
-		const prefixScan = scanSegments(maskShellText(text.slice(0, index)), baseCwd, repoRoot);
+		const prefixScan = scanSegments(
+			maskShellText(text.slice(0, index)),
+			baseCwd,
+			repoRoot,
+			sessionId,
+		);
 		if (prefixScan.cwdBroken) return "none";
-		if (classifyLevel(payload, prefixScan.cwd, repoRoot, depth + 1) === "full") return "full";
+		if (classifyLevel(payload, prefixScan.cwd, repoRoot, depth + 1, sessionId) === "full") return "full";
 	}
-	return scanSegments(maskShellText(text), baseCwd, repoRoot).verdict;
+	return scanSegments(maskShellText(text), baseCwd, repoRoot, sessionId).verdict;
 }
 
 // ---------- ① `-c` 结构抽取（原始文本，先于掩蔽） ----------
@@ -300,9 +320,18 @@ const DURATION_RE = /^\d+(\.\d+)?[smhd]?$/;
 type ScanResult = { verdict: TestRunVerdict; cwd: string; cwdBroken: boolean };
 
 /** 线性扫描掩蔽产物：追踪最后一个字面 `cd` 更新生效 cwd；候选段（go test + 裸 ./...）
- *  按 cwd 是否等于 <repoRoot>/backend-go 判 full/scoped；cd 解析失败 → cwdBroken（保守 none） */
-function scanSegments(masked: string, sessionCwd: string, repoRoot: string): ScanResult {
-	const backendRoot = normalizePath(repoRoot + "/backend-go");
+ *  按 cwd 是否等于 <repoRoot>/<stack.backend.root> 判 full/scoped；cd 解析失败 → cwdBroken（保守 none） */
+function scanSegments(
+	masked: string,
+	sessionCwd: string,
+	repoRoot: string,
+	sessionId?: string,
+): ScanResult {
+	// 后端根读项目布局（externalize-project-profile D3）：缺配置 → 内置缺省 backend-go，
+	// 与写死时逐字相同；loader 自带 mtime 缓存，逐段调用不产生额外 IO。
+	const backendRoot = normalizePath(
+		`${repoRoot}/${getProjectProfile(repoRoot, sessionId).backendRoot}`,
+	);
 	let cwd = normalizePath(sessionCwd);
 	let cwdBroken = false;
 	let verdict: TestRunVerdict = "none";

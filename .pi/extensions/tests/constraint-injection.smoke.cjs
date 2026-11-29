@@ -1715,6 +1715,18 @@ const present = (sp, marker, heading) =>
 		);
 		check('R-4: 发起未回执（无 end）不算读', !crPaths.includes('docs/reference/standard/backend/lint.md'));
 
+		console.log('\n—— Scenario: 相对目录写法被规范化 ——');
+		writeCfg({ ...bigCfg, domainDir: './docs//rules/' }, 17);
+		fs.mkdirSync(path.join(tmp, 'docs/rules'), { recursive: true });
+		fs.writeFileSync(path.join(tmp, 'docs/rules/billing.md'), '# Billing\n');
+		for (const [ev, args] of rd('rd-normalized', 'docs/rules/billing.md')) await emit(ev, args, crCtx);
+		const normalizedDb = new EvDb(path.join(tmp, '.pi', 'harness', 'events.db'), { readOnly: true });
+		const normalizedReads = normalizedDb.prepare("SELECT payload FROM events WHERE kind='constraint.read' AND session_id='ci-smoke-read'").all();
+		normalizedDb.close();
+		check('constraint.read: ./docs//rules/ 按规范路径记账',
+			normalizedReads.filter((r) => JSON.parse(r.payload).path === 'docs/rules/billing.md').length === 1);
+		writeCfg(bigCfg, 18);
+
 		// 22. stage 标识与阶段路由清单（stage-driven-constraint-injection 任务组 1：lib/stage.ts 纯函数）
 		//     载体 = change 目录内 stage.md 头部 `<!-- stage: <值> -->` marker，三态 missing/invalid/ok。
 		//     本组只测纯函数与清单装配（扩展管线接入属任务组 3）。

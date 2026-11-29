@@ -21,7 +21,15 @@ process.on('warning', (w) => {
 });
 const { DatabaseSync } = require('node:sqlite');
 
-const mktmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sgate-smoke-'));
+// fixture 前置（externalize-project-profile 2.7）：spec-gate 检查⑥' 现在从仓库根 openspec/config.yaml 推导
+// 项目工作流 schema 名（不再回落模块常量），故每个 fixture 都是「syntopica-ui 项目」；legacy 用例靠
+// change 自身 .openspec.yaml 的 schema 值区分（与真实仓库 openspec/config.yaml 同值，断言不改）
+const mktmp = () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sgate-smoke-'));
+	fs.mkdirSync(path.join(dir, 'openspec'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'openspec', 'config.yaml'), 'schema: syntopica-ui\n');
+	return dir;
+};
 const policyRows = (cwd) => {
 	const dbFile = path.join(cwd, '.pi', 'harness', 'events.db');
 	if (!fs.existsSync(dbFile)) return [];

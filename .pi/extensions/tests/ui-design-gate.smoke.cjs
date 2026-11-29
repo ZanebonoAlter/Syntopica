@@ -51,7 +51,15 @@ const {
 
 const checks = [];
 const check = (name, ok) => checks.push([name, ok]);
-const mktmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'uig-smoke-'));
+// fixture 项目级 openspec 配置：schema 名已改为可推导事实（读 openspec/config.yaml，
+// externalize-project-profile D4），临时 fixture 项目必须像真项目一样带上它；
+// 缺它时门禁按「推导源缺失 → legacy」处理（都是断言的前提，不改任何断言）。
+const mktmp = () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uig-smoke-'));
+	fs.mkdirSync(path.join(dir, 'openspec'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'openspec/config.yaml'), `schema: ${UI_SCHEMA}\n`);
+	return dir;
+};
 const loadFresh = (p) => {
 	delete require.cache[require.resolve(p)];
 	return require(p);
@@ -422,6 +430,15 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		seedStageSet(t5, 's5', 'implementation', 'none-chg');
 		const r5 = await runTool(loadFresh('./.uige.cjs'), t5, 's5', 'edit', { path: path.join(t5, 'backend-go/x.go'), edits: [] });
 		check('C5 none 合同齐备 → 放行零记账', r5.result === undefined && policyRows(t5).length === 0);
+
+		// Scenario: schema 行带行尾注释
+		const commented = mktmp(); tmps.push(commented);
+		fs.writeFileSync(path.join(commented, 'openspec/config.yaml'), 'schema: "example-ui" # New UI workflow\n');
+		writeChange(commented, 'commented-chg', { '.openspec.yaml': 'schema: example-ui\n', 'proposal.md': PROP_MINOR });
+		seedStageSet(commented, 's-schema-comment', 'implementation', 'commented-chg');
+		const rCommented = await runTool(loadFresh('./.uige.cjs'), commented, 's-schema-comment', 'edit', { path: path.join(commented, 'docs/example.md'), edits: [] });
+		check('schema 行带行尾注释：工具入口仍阻断缺失的 UI 合同',
+			rCommented.result?.block === true && rCommented.result.reason.includes('ui-design-missing'));
 
 		// C6 legacy：front mutation → warn 一次（policy warn）；同 session 第二次零新增；非 front 零提醒
 		const t6 = mktmp(); tmps.push(t6);

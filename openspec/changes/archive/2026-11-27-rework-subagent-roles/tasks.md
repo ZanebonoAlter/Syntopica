@@ -61,7 +61,7 @@
 
 ## 10. 文档
 
-<!-- doc-impact: harness=AGENTS.md 与开发执行规范 的子线程档位段改写; dev=模型链配置约定 -->
+<!-- doc-impact: none(纯子线程档位与模型链配置，无业务 flow/api/db 影响；原声明的 harness/dev 不是合法域，补正) -->
 
 - `AGENTS.md`（6.1）
 - `docs/reference/开发执行规范.md`（6.2）

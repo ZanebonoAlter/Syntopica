@@ -47,7 +47,7 @@
 
 ## 7. 文档
 
-<!-- doc-impact: harness=AGENTS.md 与开发执行规范 的模型段改写; dev=配置约定 -->
+<!-- doc-impact: none(纯 harness 模型路由配置与规范改写，无业务 flow/api/db 影响；原声明的 harness/dev 不是合法域，补正) -->
 
 - `AGENTS.md`（2.1）
 - `docs/reference/开发执行规范.md` §供应商与模型选择（2.2）

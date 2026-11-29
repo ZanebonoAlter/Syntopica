@@ -41,8 +41,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { logPolicyDecision, type PolicyDecisionInput } from "./lib/policy-decision";
 import { queryByChange, queryLatestStageSet } from "./lib/harness-log";
+import { getProjectProfile, resolveRepoRoot } from "./lib/project-profile";
 import {
-	UI_SCHEMA,
+	resolveWorkflowSchema,
 	changeNameFromPath,
 	checkStageScope,
 	parseUiStage,
@@ -158,9 +159,18 @@ async function check(
 	const { boundChange } = stageInfo;
 	const changeDir = join(cwd, "openspec/changes", boundChange);
 
-	// 2. 磁盘快照（每次重读，不缓存——批准后即时生效）
+	// 2. 项目推导事实（externalize-project-profile D4）：项目级 schema 名读 openspec/config.yaml，
+	//    前端根读项目布局（不传 sessionId —— 前端根缺失不是该门禁的「决策」，零记账避免噪声）。
+	//    repoRoot 用运行时仓库根（只有 cwd 的入口经 resolveRepoRoot 解析，不靠 import.meta.url）。
+	const repoRoot = resolveRepoRoot(cwd);
+	const profile = getProjectProfile(repoRoot);
+	const workflowSchema = resolveWorkflowSchema(repoRoot, sessionId);
+
+	// 3. 磁盘快照（每次重读，不缓存——批准后即时生效）
 	const input: UiToolGateInput = {
 		schema: readSchemaName(changeDir),
+		workflowSchema,
+		frontendRoot: profile.frontendRoot,
 		proposalText: safeRead(join(changeDir, "proposal.md")),
 		tasksMd: safeRead(join(changeDir, "tasks.md")),
 		uiDesignText: safeRead(join(changeDir, "ui-design.md")),
@@ -371,11 +381,20 @@ function checkChainByPath(
 
 		const changeDir = join(cwd, "openspec/changes", change);
 		if (!existsSync(changeDir)) return null;
-		if (readSchemaName(changeDir) !== UI_SCHEMA) return null; // legacy 不追溯
+		// 项目工作流 schema 名读 openspec/config.yaml（externalize-project-profile D4）；
+		// 推导源缺失（null）→ 新旧无从判定，按 legacy 不追溯（不猜、不阻断）→ 直接返回 null。
+		const repoRoot = resolveRepoRoot(cwd);
+		const workflowSchema = resolveWorkflowSchema(
+			repoRoot,
+			ctx.sessionManager?.getSessionId?.(),
+		);
+		if (workflowSchema === null) return null;
+		if (readSchemaName(changeDir) !== workflowSchema) return null; // legacy 不追溯
 
 		const detail = checkPrototypeChain(
 			{
-				schema: UI_SCHEMA,
+				schema: workflowSchema,
+				workflowSchema,
 				proposalText: safeRead(join(changeDir, "proposal.md")),
 				tasksMd: safeRead(join(changeDir, "tasks.md")),
 				uiDesignText: safeRead(join(changeDir, "ui-design.md")),

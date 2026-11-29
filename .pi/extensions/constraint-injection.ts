@@ -3,7 +3,8 @@
  *
  * 源自用户另一项目实战 extension（快照：docs/research/extensions/extensions/constraint-injection.ts，
  * 移植 change：openspec/changes/port-constraint-injection，设计决策见其 design.md）。
- * 配置文件：.pi/constraint-injection.json（命令表/关键词表/栈信号）。
+ * 配置文件：.pi/constraint-injection.json（命令表/关键词表/栈信号/域目录 `domainDir`/红线节名 `redlineSection`；
+ * 栈路径信号 `<root>/` 不在 json 里写，由 `.pi/project.json` 的 stack roots 派生——externalize-project-profile D1/D6）。
  *
  * 形态（stage-driven-constraint-injection D1~D8，本文件为任务组 3 的落地）：
  * - **进度真相源 = change 目录内 `stage.md` 的 `<!-- stage: -->` marker**（6 档：
@@ -99,11 +100,19 @@ import {
 import { isChildSession, parentSessionId } from "./lib/child-session";
 import { extractRedlines } from "./lib/constraint-redlines";
 import {
+	getProjectProfile,
+	normalizeRepoRelativeDir,
+	resolveRepoRoot,
+	type ProjectProfile,
+} from "./lib/project-profile";
+import {
 	readStageFile,
 	stageFamilyOf,
 	buildStageRouting,
 	normalizeRepoPath,
 	isConstraintDocPath,
+	DEFAULT_DOMAIN_DIR,
+	DEFAULT_REDLINE_SECTION,
 	type Stage,
 	type StageFamily,
 	type StageRoutingItem,
@@ -156,6 +165,11 @@ interface ConstraintConfig {
 	// skill 文件路径片段（agent 自动 read openspec skill 时触发绑定，覆盖斜杠命令外的真实工作流）
 	skillSignals?: { requirements: string[]; implementation: string[] };
 	indexDoc: string;
+	// 业务域文档目录（仓库根相对；缺省 docs/reference/flow，externalize-project-profile D1）：
+	// 合法域名 = 该目录 *.md 的 basename；声明域红线层与路由清单的文档路径均由此派生
+	domainDir: string;
+	// 域文档红线节名（缺省「业务约束与不变量」）：声明域注入提取该节（loadConfig 补齐，恒有值）
+	redlineSection: string;
 	findingsFile: string;
 	findingsDigestThreshold: number;
 	// change 级词汇表文件名（默认 ubiquitous-language.md）；实现档注入，主线程定义→子线程可见
@@ -327,6 +341,13 @@ function realSessionId(state: SessionState): string | undefined {
 	return state.sessionId === FALLBACK_SESSION_KEY ? undefined : state.sessionId;
 }
 
+/** ctx → 真实 sessionId（无会话管理器 / 桩 → undefined）：给 loadConfig 等在建 state 之前就要
+ *  会话 id 的读取点用（2.9：project-profile 一次性提示落账需要它），不产生 stateFor 的建条目副作用 */
+function ctxSessionId(ctx: ExtCtx | undefined): string | undefined {
+	const sid = ctx?.sessionManager?.getSessionId?.();
+	return sid || undefined;
+}
+
 /** 烟测观测面（session 作用域状态有界性）：当前存活会话 key 列表，按 LRU 时间戳排序
  *  （旧→新）。仅供测试断言，不参与注入逻辑。 */
 export function sessionStateKeysForTest(): string[] {
@@ -443,14 +464,14 @@ function resetSessionState(state: SessionState): void {
 	state.lastDeliveredStage = null;
 }
 
-let configCache: { config: ConstraintConfig; mtime: number } | null = null;
+let configCache: { key: string; config: ConstraintConfig } | null = null;
 // doc-impact-applies 标签扫描缓存（design D3）：文档相对路径 → mtime + 解析结果（无标签为 null）
 const appliesTagCache = new Map<
 	string,
 	{ mtime: number; entry: { signals: string[]; section: string | null } | null }
 >();
-// 合法业务域缓存（docs/reference/flow/*.md basename）：目录 mtime + 名单
-let flowDomainsCache: { mtime: number; names: string[] } | null = null;
+// 合法业务域缓存（<domainDir>/*.md basename）：目录路径 + mtime + 名单（换 domainDir 不得复用旧名单）
+let flowDomainsCache: { dir: string; mtime: number; names: string[] } | null = null;
 // read 调用在途登记（review R-4）：tool_execution_start 记 toolCallId → 原始 path，
 // tool_execution_end（成功回执）取回记账后删除；end 事件不带 args，只能经此中转。
 const pendingReadCalls = new Map<string, string>();
@@ -467,15 +488,59 @@ const matcherCache = new WeakMap<ConstraintConfig, Map<string, RegExp | null>>()
 
 /* ---------- 配置加载（按 mtime 热更新） ---------- */
 
-function loadConfig(cwd: string): ConstraintConfig | null {
+/** 非空字符串；其余 → null（回落缺省） */
+function nonEmptyString(raw: unknown): string | null {
+	return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+/** 栈信号列表：非数组 → 空；非字符串项丢弃 */
+function signalList(raw: unknown): string[] {
+	return Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : [];
+}
+
+/**
+ * 补齐缺省 + 派生路径信号（externalize-project-profile D1 / D6）。
+ * 路径信号由项目布局派生（`<root>/`）：json 不再手写 `front/` / `backend-go/`（两处维护必漂移）；
+ * frontendRoot 为 null = 无前端侧 → 不派生、不提示（design D3）。关键词信号（.go / .vue …）原样保留。
+ */
+function finalizeConfig(raw: ConstraintConfig, profile: ProjectProfile): ConstraintConfig {
+	const stack = (raw.stackSignals ?? {}) as Partial<Record<"backend" | "frontend", unknown>>;
+	const backend = signalList(stack.backend);
+	const frontend = signalList(stack.frontend);
+	return {
+		...raw,
+		domainDir: normalizeRepoRelativeDir(raw.domainDir) ?? DEFAULT_DOMAIN_DIR,
+		redlineSection: nonEmptyString(raw.redlineSection) ?? DEFAULT_REDLINE_SECTION,
+		stackSignals: {
+			backend: [`${profile.backendRoot}/`, ...backend],
+			frontend:
+				profile.frontendRoot === null
+					? frontend
+					: [`${profile.frontendRoot}/`, ...frontend],
+		},
+	};
+}
+
+/**
+ * 读 `.pi/constraint-injection.json`，经 finalizeConfig 补齐缺省与派生信号后返回。
+ * 缓存 key = cwd + json mtime + 生效 stack roots：`.pi/project.json` 单独变更（json 未动）也必须
+ * 刷新派生信号，否则本扩展的判栈与 quality-gate 等直接读 profile 的消费者漂移。
+ * repoRoot：本文件没有自己的仓库根推导，统一走 resolveRepoRoot(cwd)——loader 不向上查找，必须传仓库根；
+ * 不用 import.meta.url（smoke 是 esbuild bundle 后在 tests/ 下跑的，模块路径没有意义）。
+ * sessionId（可选，向后兼容）：传真实会话 id 让 project-profile 的一次性提示能落账（2.9）；
+ * 桩会话 / 无会话语境省略即可（loader 只去重不落账）。
+ */
+function loadConfig(cwd: string, sessionId?: string): ConstraintConfig | null {
 	const path = join(cwd, CONFIG_PATH);
 	if (!existsSync(path)) return null;
 	const mtime = statSync(path).mtimeMs;
-	if (configCache && configCache.mtime === mtime) return configCache.config;
+	const profile = getProjectProfile(resolveRepoRoot(cwd), sessionId);
+	const key = `${cwd}\u0000${mtime}\u0000${profile.backendRoot}\u0000${profile.frontendRoot ?? ""}`;
+	if (configCache && configCache.key === key) return configCache.config;
 	try {
 		const raw = readFileSync(path, "utf8");
-		const config = JSON.parse(raw) as ConstraintConfig;
-		configCache = { config, mtime };
+		const config = finalizeConfig(JSON.parse(raw) as ConstraintConfig, profile);
+		configCache = { key, config };
 		return config;
 	} catch {
 		return null;
@@ -563,18 +628,18 @@ export function parseDomainDeclaration(text: string): string[] {
 	return out;
 }
 
-/** 合法业务域名单 = docs/reference/flow/*.md 的 basename（README 除外），目录 mtime 缓存 */
-function listFlowDomains(cwd: string): string[] {
-	const dir = join(cwd, "docs/reference/flow");
+/** 合法业务域名单 = `<domainDir>/*.md` 的 basename（README 除外；domainDir 取配置，缺省 docs/reference/flow），目录 mtime 缓存 */
+function listFlowDomains(cwd: string, domainDir: string): string[] {
+	const dir = join(cwd, domainDir);
 	try {
 		const mtime = statSync(dir).mtimeMs;
-		if (flowDomainsCache && flowDomainsCache.mtime === mtime) {
+		if (flowDomainsCache && flowDomainsCache.dir === dir && flowDomainsCache.mtime === mtime) {
 			return flowDomainsCache.names;
 		}
 		const names = readdirSync(dir)
 			.filter((f) => f.endsWith(".md") && f !== "README.md")
 			.map((f) => f.slice(0, -3));
-		flowDomainsCache = { mtime, names };
+		flowDomainsCache = { dir, mtime, names };
 		return names;
 	} catch {
 		return [];
@@ -689,13 +754,14 @@ function* walkDocs(
  */
 export function scanAppliesTags(
 	cwd: string,
+	domainDir: string = DEFAULT_DOMAIN_DIR,
 ): Map<string, { signals: string[]; section: string | null }> {
 	const out = new Map<
 		string,
 		{ signals: string[]; section: string | null }
 	>();
 	const files = [
-		...walkDocs(cwd, "docs/reference/flow", 1),
+		...walkDocs(cwd, domainDir, 1),
 		...walkDocs(cwd, "docs/reference/standard", 2),
 	];
 	for (const rel of files) {
@@ -1070,13 +1136,15 @@ function buildRoutingItems(
 		seen.add(it.path);
 		items.push(it);
 	};
-	// ① 基础清单（索引 + 声明域 + 配置的阶段文档清单 / 无配置回退代码常量）
+	// ① 基础清单（索引 + 声明域 + 配置的阶段文档清单 / 无配置回退代码常量；域目录 / 红线节名取配置）
 	const stack = stackForRouting(stacks);
 	for (const it of buildStageRouting(stage, {
 		domainDocs: declDomains,
 		stack,
 		select: config.stages?.[stage]?.docs,
 		indexDoc: config.indexDoc,
+		domainDir: config.domainDir,
+		redlineSection: config.redlineSection,
 	})) {
 		push(it);
 	}
@@ -1116,38 +1184,41 @@ function renderRoutingList(items: StageRoutingItem[]): string {
 }
 
 /**
- * 声明域红线层条目（阶段首推的核心载体）：取 flow 文档「业务约束与不变量」节的
+ * 声明域红线层条目（阶段首推的核心载体）：取 `<domainDir>/<domain>.md` 的 `redlineSection` 节的
  * **顶层加粗红线句逐行**（复用 lib/constraint-redlines.ts 的 extractRedlines，零第二份正则）。
+ * 目录 / 节名由配置决定（缺省 docs/reference/flow / 「业务约束与不变量」）。
  * 红线层为空/过短/节缺失 → **回退为取数指引行**（路径 + 节名 + digest 命令，review R-3：
  * 整节正文回退已退役——「正文永不主动推」对全部域恒成立，注入体量断言才有意义）。
  */
 function buildRedlineItem(
 	cwd: string,
 	domain: string,
+	domainDir: string,
+	redlineSection: string,
 	minSectionBytes: number,
 ): PlanItem | null {
-	const rel = `docs/reference/flow/${domain}.md`;
+	const rel = `${domainDir}/${domain}.md`;
 	const content = readDoc(cwd, rel);
 	if (content == null) return null;
 	const display = basename(rel);
 	const digestCmd = `bash scripts/harness/constraint-digest.sh --brief --domains ${domain}`;
-	const sec = extractSection(content, "业务约束与不变量");
+	const sec = extractSection(content, redlineSection);
 	let body: string;
 	let injectMode: InjectedDocEntry["mode"] = "section";
 	let layer: "redline" | "pointer" = "redline";
 	if (sec) {
 		const red = extractRedlines(sec);
 		if (red && red.bytes >= minSectionBytes) {
-			body = `${red.lines.join("\n")}\n\n细节层：read \`${rel}\`「业务约束与不变量」节`;
+			body = `${red.lines.join("\n")}\n\n细节层：read \`${rel}\`「${redlineSection}」节`;
 		} else {
 			// 红线层为空 / 低于最小字节 → 取数指引（零正文）
 			layer = "pointer";
-			body = `红线层提取为空或过短（< ${minSectionBytes}B）——正文不自动注入。\n细节层：read \`${rel}\`「业务约束与不变量」节\n红线摘要：\`${digestCmd}\``;
+			body = `红线层提取为空或过短（< ${minSectionBytes}B）——正文不自动注入。\n细节层：read \`${rel}\`「${redlineSection}」节\n红线摘要：\`${digestCmd}\``;
 		}
 	} else {
 		// 节不存在 → 取数指引（零正文，不静默跳过）
 		layer = "pointer";
-		body = `「业务约束与不变量」节缺失——正文不自动注入。\n细节层：read \`${rel}\`（整篇）\n红线摘要：\`${digestCmd}\``;
+		body = `「${redlineSection}」节缺失——正文不自动注入。\n细节层：read \`${rel}\`（整篇）\n红线摘要：\`${digestCmd}\``;
 	}
 	return {
 		key: rel,
@@ -1205,7 +1276,7 @@ function planInjection(
 	const declDomains: string[] = [];
 	const declUnknown: string[] = [];
 	if (analysisChange) {
-		const valid = new Set(listFlowDomains(cwd));
+		const valid = new Set(listFlowDomains(cwd, config.domainDir));
 		const seen = new Set<string>();
 		const addDomains = (text: string | null): void => {
 			if (!text) return;
@@ -1271,7 +1342,13 @@ function planInjection(
 
 	// ③ 声明域红线层（动态层：阶段首推送达；同阶段内零重复——指纹去重）
 	for (const d of declDomains) {
-		const item = buildRedlineItem(cwd, d, minSectionBytes);
+		const item = buildRedlineItem(
+			cwd,
+			d,
+			config.domainDir,
+			config.redlineSection,
+			minSectionBytes,
+		);
 		if (!item) continue;
 		docList.push(item.docLabel ?? item.short);
 		items.push(item);
@@ -2045,7 +2122,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (event, ctx) => {
 		const reason = (event as { reason?: string }).reason ?? "";
 		// cfg 仅用于解析会话条目上限（拿不到就退回默认，不影响注入语义）
-		const state = stateFor(ctx, ctx?.cwd ? loadConfig(ctx.cwd) : null);
+		const state = stateFor(ctx, ctx?.cwd ? loadConfig(ctx.cwd, ctxSessionId(ctx)) : null);
 		// startup 双面孔（真实链路实测 6.5）：① pi 进程冷启动恢复会话——quit 重启后
 		// reason 是 startup 而非 resume；② pi-subagents 派发子线程 / pi /fork——独立进程、
 		// 各自 sessionId，session header（或 forks/ 路径）带 parentSession。
@@ -2092,7 +2169,7 @@ export default function (pi: ExtensionAPI) {
 			// 事件经 sendMessage(steer) 承载（deliverChildInitStable）；配置缺失则跳过（保持
 			// 下方 return 语义）。主会话（父子不可证）零变化。
 			if (ctx?.cwd && isChildSession(ctx)) {
-				const cfg = loadConfig(ctx.cwd);
+				const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 				if (cfg) deliverChildInitStable(pi, ctx, cfg, state);
 			}
 			return;
@@ -2143,7 +2220,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	// 1. 输入 → 绑定 change（阶段由其 stage.md 决定；命令/skill 不再直接决定档位）
 	pi.on("input", async (event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		const state = stateFor(ctx, cfg);
 		// 最近 N 条用户输入入窗（无论是否命令），参与关键词/栈判定（入窗限本会话）
@@ -2176,7 +2253,7 @@ export default function (pi: ExtensionAPI) {
 	// 1.5 skill 文件读取即绑定（agent 自动 read skill 是斜杠命令外的真实触发源）；
 	//     已绑定时，写 openspec/changes/<name>/ 下文件修正绑定（propose 先建 change 后写产物 / apply 勾选 tasks 的场景）
 	pi.on("tool_execution_start", async (event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		if (
 			event.toolName !== "read" &&
@@ -2230,7 +2307,7 @@ export default function (pi: ExtensionAPI) {
 		//    出现在路由清单里，由模型自主 read。
 		let jitAdded = false;
 		if (event.toolName === "write" || event.toolName === "edit") {
-			for (const [doc, tag] of scanAppliesTags(ctx.cwd)) {
+			for (const [doc, tag] of scanAppliesTags(ctx.cwd, cfg.domainDir)) {
 				if (tag.signals.some((s) => p.includes(s))) {
 					if (!state.jitDocHits.has(doc)) {
 						state.jitDocHits.set(doc, { doc, section: tag.section ?? undefined });
@@ -2294,10 +2371,11 @@ export default function (pi: ExtensionAPI) {
 		const rawPath = pendingReadCalls.get(event.toolCallId) ?? null;
 		pendingReadCalls.delete(event.toolCallId);
 		if (!rawPath || event.isError) return;
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		const rel = normalizeRepoPath(rawPath, ctx.cwd);
-		if (!rel || !isConstraintDocPath(rel)) return;
+		// 域目录取配置（2.8）：自定义 domainDir 下的文档读取同样记 constraint.read
+		if (!rel || !isConstraintDocPath(rel, cfg.domainDir)) return;
 		const state = stateFor(ctx, cfg);
 		const sessionId = realSessionId(state);
 		if (sessionId) logConstraintRead(ctx.cwd, sessionId, rel, state.boundChange);
@@ -2307,7 +2385,7 @@ export default function (pi: ExtensionAPI) {
 	// 2. 约束注入（混合通道 D1~D4）：稳定层进 system prompt（阶段族生命周期内字节恒定）；
 	//    动态层走追加消息（指纹 diff，零变化零投递）。channel="legacy" 回退旧全量行为。
 	pi.on("before_agent_start", async (event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		const state = stateFor(ctx, cfg);
 		// turn 起点释放绑定锁（D5：同 turn 锁定、跳 turn 再可切）——只解本会话的锁
@@ -2490,7 +2568,7 @@ export default function (pi: ExtensionAPI) {
 
 	// 2.5 compaction 补偿（D4）：消息会被摘要，下一注入时机重发一次约束快照
 	pi.on("session_compact", async (_event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg || cfg.channel === "legacy") return;
 		// 只置本会话的待重发标记（他会话的 compact 不得触发本会话重发）
 		stateFor(ctx, cfg).channel.pendingSnapshot = true;
@@ -2533,7 +2611,7 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const cfg = loadConfig(ctx.cwd);
+			const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 			if (!cfg) {
 				return {
 					content: [

@@ -34,7 +34,7 @@
 
 ## 6. 文档
 
-<!-- doc-impact: harness=新增汇报叙事规范并接入 AGENTS.md -->
+<!-- doc-impact: none(纯 harness 规范与 AGENTS.md，无业务 flow/api/db 影响；原声明的 harness 不是合法域，补正) -->
 
 - `docs/reference/standard/shared/doc-authoring.md`（1.x）
 - `AGENTS.md`（2.1）

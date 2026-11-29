@@ -46,7 +46,7 @@
 
 ## 7. 文档
 
-<!-- doc-impact: harness=索引瘦身与头部声明格式迁移 -->
+<!-- doc-impact: none(纯约束索引瘦身与声明格式迁移，无业务 flow/api/db 影响；原声明的 harness 不是合法域，补正) -->
 
 - `docs/reference/constraints-index.md`（1.x）
 - `docs/reference/开发执行规范.md` §13（2.x）

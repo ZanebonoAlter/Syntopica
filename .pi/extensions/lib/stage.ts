@@ -179,6 +179,10 @@ export interface StageRoutingOptions {
 	select?: StageDocsSelect;
 	/** 索引文档路径（缺省取 ROUTING_INDEX_DOC；配置 `indexDoc` 变更时由调用方传入） */
 	indexDoc?: string;
+	/** 域文档目录（配置 `domainDir`，缺省 DEFAULT_DOMAIN_DIR）：声明域文档路径由此拼出 */
+	domainDir?: string;
+	/** 域文档红线节名（配置 `redlineSection`，缺省 DEFAULT_REDLINE_SECTION） */
+	redlineSection?: string;
 }
 
 /** 配置里的阶段文档清单：路径集合（节名由 ROUTING_DOC_CATALOG 唯一维护） */
@@ -302,8 +306,13 @@ export function catalogSection(path: string): string | null {
 	return ROUTING_DOC_CATALOG[path] ?? null;
 }
 
-/** flow 文档的约束节名（业务红线所在节） */
-const FLOW_SECTION = "业务约束与不变量";
+/**
+ * 域文档目录与红线节名的内置缺省（externalize-project-profile D1）：等于外置前的写死值。
+ * 配置键 `domainDir` / `redlineSection` 缺省或非法时由 constraint-injection 回落到这两个值；
+ * 本模块只做「传了就用、没传用缺省」，不读配置（纯函数纪律）。
+ */
+export const DEFAULT_DOMAIN_DIR = "docs/reference/flow";
+export const DEFAULT_REDLINE_SECTION = "业务约束与不变量";
 
 /** read 取数指引（不含正文，只给路径 + 节名） */
 function readHow(path: string, section: string | null): string {
@@ -351,16 +360,18 @@ export function buildStageRouting(
 	const indexSection = catalogSection(indexPath);
 	push(indexPath, indexSection, readHow(indexPath, indexSection));
 
-	// ② 声明域 flow 文档（业务红线：细节层指引 + 红线摘要命令）
+	// ② 声明域 flow 文档（业务红线：细节层指引 + 红线摘要命令；目录 / 节名取配置，缺省同外置前）
 	const domains = options?.domainDocs ?? [];
+	const domainDir = options?.domainDir ?? DEFAULT_DOMAIN_DIR;
+	const flowSection = options?.redlineSection ?? DEFAULT_REDLINE_SECTION;
 	for (const raw of domains) {
 		const domain = typeof raw === "string" ? raw.trim() : "";
 		if (domain.length === 0 || !isLegalDomain(domain)) continue;
-		const p = `docs/reference/flow/${domain}.md`;
+		const p = `${domainDir}/${domain}.md`;
 		push(
 			p,
-			FLOW_SECTION,
-			`${digestHow(domain)}（红线摘要）+ ${readHow(p, FLOW_SECTION)}（细节层）`,
+			flowSection,
+			`${digestHow(domain)}（红线摘要）+ ${readHow(p, flowSection)}（细节层）`,
 		);
 	}
 
@@ -413,9 +424,19 @@ export function buildStageRouting(
 
 /* ---------- 约束文档路径归一化（constraint.read 白名单判定用） ---------- */
 
-/** 约束文档白名单：flow 域文档顶层 .md + standard 规范文档（任意层级 .md） */
-const FLOW_DOC_RE = /^docs\/reference\/flow\/[^/]+\.md$/;
+/** 约束文档白名单：flow 域文档顶层 .md（域目录取配置 domainDir，缺省同外置前）+ standard 规范文档（任意层级 .md） */
 const STANDARD_DOC_RE = /^docs\/reference\/standard\/.+\.md$/;
+
+/** 域文档目录 → 顶层 .md 白名单正则（externalize-project-profile 2.8：目录随配置派生，不写死；
+ *  目录转义后字面匹配，首尾斜杠归一；非字符串 / 空串回退内置缺省） */
+function flowDocRe(domainDir?: string | null): RegExp {
+	const raw =
+		typeof domainDir === "string" && domainDir.trim()
+			? domainDir.trim().replace(/^\/+|\/+$/g, "")
+			: DEFAULT_DOMAIN_DIR;
+	const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`^${escaped}/[^/]+\\.md$`);
+}
 
 /**
  * 读取路径 → 仓库根相对路径（正斜杠）。纯函数（不查盘）：
@@ -462,9 +483,14 @@ export function normalizeRepoPath(
 	return out.join("/");
 }
 
-/** 路径是否命中约束文档白名单（flow 域文档 / standard 规范文档） */
-export function isConstraintDocPath(relPath: string | null | undefined): boolean {
+/** 路径是否命中约束文档白名单（flow 域文档 / standard 规范文档）。
+ *  domainDir 省略 = 内置缺省（向后兼容）；调用方持有配置时应传 cfg.domainDir，
+ *  否则自定义域目录下的文档读取不记 constraint.read（归档对账漏记）。 */
+export function isConstraintDocPath(
+	relPath: string | null | undefined,
+	domainDir?: string | null,
+): boolean {
 	if (typeof relPath !== "string" || relPath.length === 0) return false;
 	const p = relPath.replaceAll("\\", "/");
-	return FLOW_DOC_RE.test(p) || STANDARD_DOC_RE.test(p);
+	return flowDocRe(domainDir).test(p) || STANDARD_DOC_RE.test(p);
 }

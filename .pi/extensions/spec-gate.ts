@@ -54,7 +54,11 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { logPolicyDecision, type PolicyDecisionInput } from "./lib/policy-decision";
-import { missingArchiveUiEvidence } from "./lib/ui-design-gate";
+import { resolveRepoRoot } from "./lib/project-profile";
+import {
+	missingArchiveUiEvidence,
+	resolveWorkflowSchema,
+} from "./lib/ui-design-gate";
 import { queryByChange } from "./lib/harness-log";
 
 // ---------- 配置常量（环境变量可覆盖） ----------
@@ -478,7 +482,9 @@ async function runScript(
  *  spawn `bash scripts/harness/ui-verification-trace.sh <changeDir>` 取退出码（判定单一事实源
  *  在脚本：major report.md 建账+截图实物 / minor 指名道姓 / none N/A 节 / 旧 schema fail-open）。
  *  脚本 exit 1 → 返回失败文案（上层 block，reasonCode 沿用 ui-verification-missing）；
- *  spawn 失败（code -1）沿既有 fail-open 语义：console.warn 不阻断（脚本缺席/沙箱不可用不误伤）。 */
+ *  spawn 失败（code -1）沿既有 fail-open 语义：console.warn 不阻断（脚本缺席/沙箱不可用不误伤）。
+ *  项目工作流 schema 名读 openspec/config.yaml（externalize-project-profile 2.7 / D4：不传则 lib 落
+ *  模块常量兜底，别的项目的 change 归档检查会被误判 legacy 而零检查）；推导源缺失的提示落本会话账本。 */
 async function checkUiEvidence(
 	pi: ExtensionAPI,
 	ctx: GateCtx,
@@ -491,6 +497,10 @@ async function checkUiEvidence(
 		missing.push(
 			...missingArchiveUiEvidence({
 				schema: readSchemaLine(safeRead(join(absDir, ".openspec.yaml"))),
+				workflowSchema: resolveWorkflowSchema(
+					resolveRepoRoot(cwd),
+					ctx.sessionManager?.getSessionId?.(),
+				),
 				proposalText: safeRead(join(absDir, "proposal.md")),
 				uiDesignText: safeRead(join(absDir, "ui-design.md")),
 				changeDirFiles: listRegularFiles(absDir),

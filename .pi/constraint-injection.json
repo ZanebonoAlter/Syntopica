@@ -150,6 +150,8 @@
     ]
   },
   "indexDoc": "docs/reference/constraints-index.md",
+  "domainDir": "docs/reference/flow",
+  "redlineSection": "业务约束与不变量",
   "budgetBytes": 32768,
   "keywordDocs": [
     {
@@ -256,7 +258,6 @@
   ],
   "stackSignals": {
     "frontend": [
-      "front/",
       ".vue",
       "nuxt",
       "Nuxt",
@@ -268,7 +269,6 @@
       "前端"
     ],
     "backend": [
-      "backend-go/",
       "internal/",
       ".go",
       "gorm",

@@ -47,7 +47,7 @@
 
 ## 7. 文档
 
-<!-- doc-impact: harness=AGENTS.md 与开发执行规范 的子线程档位段改写 -->
+<!-- doc-impact: none(纯阶段路由规范改写，无业务 flow/api/db 影响；原声明的 harness 不是合法域，补正) -->
 
 - `AGENTS.md`（3.1）
 - `docs/reference/开发执行规范.md`（3.2）
