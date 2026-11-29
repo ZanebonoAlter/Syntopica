@@ -1,5 +1,6 @@
 <!-- complexity: complex -->
 <!-- ui-impact: none -->
+<!-- diagrams: none(纯 harness 记账口径调整：无页面、路由、数据模型与跨模块协议的结构变化，作图与现状无异) -->
 
 ## Why
 

@@ -35,6 +35,12 @@
 - [x] 5.4a 复跑 design「可量化断言」表的基线 SQL：历史口径未被改写（child-session 48,827 行 / subagent.complete 0 行 / edit.map 1,611 行 / 总 102,409 行，只增不改；旧口径仍在被未 `/reload` 的进程追加属预期）。
 - [x] 5.4b 部署后回检四项指标：1.75 天初检全部达标（降载行 -98.6% / edit.map -77% 且零重复写 / rollup -71% / 孤儿提醒 -86%，子线程 token 占比由空变 14%），实测值已回填 design「可量化断言」表；7 天正式回检由归档后巡检承担，不阻塞归档。
 
+## 6. 测试
+
+- [x] 6.1 `bash .pi/extensions/tests/run-harness-smoke.sh`：harness 扩展烟测（harness-log / quality-gate / quality-gate.behavior / telemetry / dev-process-guard / session-rollup / failure-classify），本 change 新增与改写的断言全绿；唯一红为域外欠账 `spec-gate-smoke:block-target-only-names`（已记账，context `add-ui-pseudocode-chain-gate`）。
+- [x] 6.2 `bash scripts/harness/harness-retro.smoke.sh`：retro 报告烟测 114 / 0（含「子线程 token 占比 20% 可复算」新场景）。
+- [x] 6.3 `bash .pi/extensions/tests/run-smoke.sh`：constraint-injection 等扩展烟测（review 子线程实测，同上仅既有域外红）。
+
 ## Review
 
 - [x] 派子线程聚焦 review（审查制品 + diff，对照本 change 的 5 份 delta spec 与 design D1–D5），意见按 High/Medium/Low 处置后写 `review.md` 建账（High 0 / Medium 4 / Low 8，全部已修复或已采纳，`review-trace.sh` 通过）。
