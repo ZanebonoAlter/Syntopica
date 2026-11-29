@@ -17,7 +17,12 @@
  * - 只观测、不阻断（软提醒；与「靠自觉 vs 靠机制」那条教训呼应——但硬阻断会误伤小修）
  * - 每会话每类信号各提醒一次（低噪声，避免刷屏）
  * - 全程 fail-open：扩展自身异常绝不影响工具执行
- * - 记录 policy.decision（policy=router-discipline, action=warn）供 retro 回检
+ * - 记录 policy.decision（policy=router-discipline, action=warn）供 retro 回检；**记账与提醒同步**——
+ *   只在真正投递 steer 时写一条，streak 继续增长不重复记（fix-router-discipline-noise：原来记账在
+ *   if 外，一个会话 6 次 edit 就 6 行，retro 把 26 次提醒读成了 85 次）
+ * - 制品路径不计 streak（fix-router-discipline-noise）：openspec 制品 / docs / AGENTS.md / 两个 pi 配置
+ *   的连续 edit 是主线程本职（逐项打勾、改规范），不是调试循环。排除只到 .md 与两个 json——
+ *   ui-prototype 目录下的 html/css/js 仍计数（主线程反复改原型正是该派 ui-design 的信号）
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -28,6 +33,34 @@ import { isChildSession } from "./lib/child-session";
 
 const READ_LINE_LIMIT = 200; // 规范「约 200 行内定点核对」
 const EDIT_STREAK_LIMIT = 3; // 同一文件连续 edit 次数
+
+/** 制品路径：连续 edit 是主线程本职（写制品 / 改规范 / 调配置），不计 streak。
+ *  只排除 .md 与两个 json；openspec/changes/<name>/ui-prototype/ 下的 html/css/js、openspec/specs/、
+ *  源码、脚本、.pi/ 下其它文件都不在此列。路径按相对 cwd 判定，绝对路径先剥 cwd。 */
+const ARTIFACT_PATTERNS: RegExp[] = [
+	// openspec/changes/<name>/**.md，但 ui-prototype/ 下的除外（原型目录的 md 是原型的一部分，
+	// 主线程连改它正是该派 ui-design 的信号；账本里有真实样本 city-rules.md）
+	/^openspec\/changes\/[^/]+\/(?!ui-prototype\/)(?:[^/]+\/)*[^/]+\.md$/,
+	/^docs\/(?:[^/]+\/)*[^/]+\.md$/, // docs 下任意深度的 .md
+	/^AGENTS\.md$/,
+	/^\.pi\/settings\.json$/,
+	/^\.pi\/model-chains\.json$/,
+];
+function isArtifactPath(cwd: string, p: string): boolean {
+	let rel = p;
+	// 绝对路径先剥 cwd（cwd 带不带尾斜杠都认）
+	const cwdNorm = cwd.replace(/\/+$/, "");
+	if (rel.startsWith(cwdNorm + "/")) rel = rel.slice(cwdNorm.length + 1);
+	// ./ 前缀与 cwd 内的 ../ 回退都归一化；逃出 cwd 的 ../ 不匹配任何制品 glob（fail-safe：照常计数）
+	if (rel.startsWith("./")) rel = rel.slice(2);
+	const segs: string[] = [];
+	for (const sgm of rel.split("/")) {
+		if (sgm === "..") segs.pop();
+		else if (sgm !== "." && sgm !== "") segs.push(sgm);
+	}
+	rel = segs.join("/");
+	return ARTIFACT_PATTERNS.some((re) => re.test(rel));
+}
 
 interface SessionNudgeState {
 	readWarned: boolean;
@@ -162,6 +195,7 @@ export default function (pi: any) {
 				const input = (event.input ?? {}) as { path?: unknown };
 				const path = typeof input.path === "string" ? input.path : null;
 				if (!path) return;
+				if (isArtifactPath(ctx.cwd ?? process.cwd(), path)) return;
 				const prev = st.editStreak.get(path) ?? 0;
 				// 换文件即重置：清掉其它文件的计数（只关心"连续同一文件"）
 				if (st.editStreak.size > 0 && !st.editStreak.has(path)) st.editStreak.clear();
@@ -173,22 +207,23 @@ export default function (pi: any) {
 						pi,
 						[
 							`💡 [router-discipline] 你对同一文件连续第 ${next} 次 edit（${path}）——这通常是「改—跑—挂—改」调试循环。`,
-							"这类循环（实现 + 调试 + 反复验证）应派 general-purpose 子线程，主线程只留判断与验收（§主线程纪律的五类活分工表）。",
+							"这类循环（实现 + 调试 + 反复验证）应派 impl-light / impl-heavy 子线程，主线程只留判断与验收（§主线程纪律的活分工表）。",
 							"确实不值得派时：bash scripts/harness/router-discipline.sh --excuse \"<理由>\"（理由进事实库可回检）。",
 							"本次会话此类提醒只出一次；继续由你判断。",
 						].join("\n"),
 					);
-				}
-				try {
-					logPolicyDecision(ctx.cwd ?? process.cwd(), {
-						sessionId,
-						policy: "router-discipline",
-						action: "warn",
-						reasonCode: "router-edit-streak",
-						target: path,
-					});
-				} catch {
-					/* 记账失败不改变行为 */
+					// 记账与提醒同步：只在真正投递 steer 时写一条
+					try {
+						logPolicyDecision(ctx.cwd ?? process.cwd(), {
+							sessionId,
+							policy: "router-discipline",
+							action: "warn",
+							reasonCode: "router-edit-streak",
+							target: path,
+						});
+					} catch {
+						/* 记账失败不改变行为 */
+					}
 				}
 			}
 		} catch (err) {

@@ -62,6 +62,7 @@ node quality-gate.behavior.smoke.cjs || rc=$?
 node ui-design-gate.smoke.cjs || rc=$?
 node quant-claim.smoke.cjs || rc=$?
 node policy-decision.smoke.cjs || rc=$?
+node router-discipline.smoke.cjs || rc=$?
 node sql-safety-guard.smoke.cjs || rc=$?
 node session-rollup.smoke.cjs || rc=$?
 node telemetry-archive.smoke.cjs || rc=$?
