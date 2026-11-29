@@ -29,17 +29,17 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 ### Requirement: 事件类型词汇与保留期
 
-事实库 SHALL 支持十七类事件：`session.start`（90 天）、`session.rollup`（90 天）、`constraint.inject`（30 天）、`constraint.read`（30 天）、`pin.write`（永久）、`pin.read`（30 天）、`gate.check`（30 天）、`subagent.dispatch`（30 天）、`subagent.complete`（30 天）、`stage.set`（30 天）、`spill.write`（30 天）、`policy.decision`（30 天）、`edit.map`（30 天）、`change.archive`（30 天）、`change.abandon`（30 天）、`mode.set`（legacy 已停写，30 天保留期自然消退）、`patrol.check`（30 天，测试欠账巡检）。每条事件 MUST 携带单调递增 id、ISO 8601 UTC 时间戳、session_id、kind，change 列可空。开库时 MUST 按 kind 分保留期清扫过期行；库文件超过 100MB 时 MUST 触发删最老一半的保险丝。除 TTL 清扫与保险丝外 MUST NOT 修改或删除既有事件（完成回填以追加新事件表达，MUST NOT 改写既有 dispatch 行）。
+事实库 SHALL 支持十六类事件：`session.start`（90 天）、`session.rollup`（90 天）、`constraint.inject`（30 天）、`constraint.read`（30 天）、`pin.write`（永久）、`pin.read`（30 天）、`gate.check`（30 天）、`subagent.dispatch`（30 天）、`stage.set`（30 天）、`spill.write`（30 天）、`policy.decision`（30 天）、`edit.map`（30 天）、`change.archive`（30 天）、`change.abandon`（30 天）、`mode.set`（legacy 已停写，30 天保留期自然消退）、`patrol.check`（30 天，测试欠账巡检）。每条事件 MUST 携带单调递增 id、ISO 8601 UTC 时间戳、session_id、kind，change 列可空。开库时 MUST 按 kind 分保留期清扫过期行；库文件超过 100MB 时 MUST 触发删最老一半的保险丝。除 TTL 清扫与保险丝外 MUST NOT 修改或删除既有事件。
 
 `stage.set` 事件取代原 `mode.set` 事件（档位机制退役，见 `constraint-injection` capability 的 REMOVED Requirements）。payload 含 `stage`（`explore` / `propose` / `design` / `implement` / `verify` / `archive`）、`stageFamily`（`planning` / `implementation`，派生值）、`boundChange`（可空）与 `source`（归因来源，与原 `mode.set` 同枚举：`command` / `skill` / `edit-dir` / `recover` / `inherit` / `fallback`）。既有 `mode.set` 行 MUST NOT 改写或删除——读方 SHALL 在过渡期双读（先查 `stage.set`，无结果时查 `mode.set` 并按 `requirements`→`planning`、`implementation`→`implementation` 映射回族），30 天保留期自然消退后双读可移除。
 
 `constraint.read` 事件由 constraint-injection 在 agent `read` 工具**成功完成**（tool_execution_end 且非 error）且命中约束文档路径时追加：change 列为读取时刻会话绑定的 change（可空），payload 含被读文档的仓库根相对路径与 boundChange；失败/未回执的读取不记。该事件是归档对账（`constraint-read-trace.sh`）的单一事实源——对账 MUST NOT 依赖其他信号推断「读过没读过」。
 
-`edit.map` 事件由 quality-gate 在 turn_end 聚合追加：change 列为会话绑定的 change，payload 含该 change 累计编辑路径集合；聚合语义（冲突标记、无绑定会话不计入）见 `concurrent-change-coordination` capability。
+`edit.map` 事件由 quality-gate 在 turn_end 聚合追加：change 列为会话绑定的 change，payload 含该 change 累计编辑路径集合；合并后集合与该 change 已有快照逐项全等时 MUST NOT 追加新快照（未变化不落库）。聚合语义（冲突标记、无绑定会话不计入）见 `concurrent-change-coordination` capability。
 
 `session.rollup` 事件由 harness-telemetry 追加快照：change 列为快照写入时刻会话绑定的 change（可空）；查询侧对同一 session_id MUST 取最新一条作为终值（中间快照不参与聚合），语义对齐 `edit.map` 的快照覆盖取终值约定。
 
-`subagent.dispatch` 事件由 harness-telemetry 追加：change 列为派发落账时刻的活跃 change（与 session.rollup 快照同源的 detectActiveChange 判定；解析不到为 null）。后台派发的 agentId→change 绑定快照与 subagent.complete 回填共用同一判定结果（agentChangeBindings）；dispatch 与 complete 两侧 change 值以各自落账时刻为准，不做跨时刻一致性承诺（会话中途切阶段属正常）。既有无 change 归属的历史 dispatch 行不改写，归属统计自改造落地后有效。
+`subagent.dispatch` 事件由 harness-telemetry 追加：change 列为派发落账时刻的活跃 change（与 session.rollup 快照同源的 detectActiveChange 判定；解析不到为 null）。`status` 字段 SHALL 表示**派发时刻**的快照（前台派发多为终态、后台派发恒为 `running`），MUST NOT 被读方当作终态；子线程终态与成本以该子会话自身的 `session.rollup` 终值为准（经 `parentSessionId` 归父）。既有无 change 归属的历史 dispatch 行不改写，归属统计自改造落地后有效。
 
 #### Scenario: TTL 分级清扫
 
@@ -56,11 +56,6 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 - **WHEN** spill 扩展成功 spill 一次工具结果
 - **THEN** events.db 新增一条 kind 为 `spill.write` 的事件行，payload 含工具名与字节数；31 天后被 TTL 清扫（无 DB schema 迁移，kind 为 TEXT 列）
 
-#### Scenario: subagent.complete 随词汇扩展落库
-
-- **WHEN** 后台子线程完成，harness-telemetry 追加完成事件
-- **THEN** events.db 新增一条 kind 为 `subagent.complete` 的事件行（既有 `subagent.dispatch` 行内容不变）；31 天后被 TTL 清扫
-
 #### Scenario: policy.decision 随词汇扩展落库
 
 - **WHEN** 任一纳管策略扩展产生显著裁决
@@ -68,8 +63,8 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 #### Scenario: edit.map 随词汇扩展落库
 
-- **WHEN** 绑定 change 的会话在 turn_end 检出新增/变化编辑路径
-- **THEN** events.db 新增一条 kind 为 `edit.map` 的事件行（change 列为绑定 change，payload 含累计路径集合）；31 天后被 TTL 清扫，既有数据库无需 schema 迁移
+- **WHEN** 绑定 change 的会话在 turn_end 检出**新的**编辑路径（合并后集合相对已有快照发生变化）
+- **THEN** events.db 新增一条 kind 为 `edit.map` 的事件行（change 列为绑定 change，payload 含累计路径集合）；路径集合未变化时零写入；31 天后被 TTL 清扫，既有数据库无需 schema 迁移
 
 #### Scenario: session.rollup 随词汇扩展落库
 
@@ -85,6 +80,16 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 - **WHEN** detectActiveChange 解析出活跃 change（openspec/changes/ 下存在非 archive change 目录）时派发 Agent 子线程
 - **THEN** events.db 新增一条 kind 为 `subagent.dispatch` 的事件行，change 列为该 change 名，payload 契约不变（仅新增归属列值）
+
+#### Scenario: subagent.complete 随词汇扩展落库
+
+- **WHEN** 旧版本曾写入 `subagent.complete` 行（历史账本），或读方在账本中查到该 kind
+- **THEN** 该 kind 保持**只读可解析**（新版本 MUST NOT 再写入该事件），历史行 31 天后被 TTL 清扫
+
+#### Scenario: 后台派发的 status 不承诺终态
+
+- **WHEN** 后台派发一个子线程后该子线程完成
+- **THEN** 既有 `subagent.dispatch` 行 MUST NOT 被改写（status 仍为 `running`）；子线程的终态与成本由该子会话的 `session.rollup` 终值提供
 
 #### Scenario: 无活跃 change 时 dispatch 归属可空
 
@@ -108,12 +113,17 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 ### Requirement: session 效能汇总记账（session.rollup）
 
-harness-telemetry SHALL 从 pi 的 session jsonl 提取单会话效能汇总并写入 `session.rollup` 快照事件：payload MUST 含 `turns`（user 轮数）、`steps`（assistant 消息数）、`toolCalls`（工具结果数）、`tokens`（input/output/cacheRead/cacheWrite/total 五值）、`cost`（元，可空）、`durationSec`、`model`、`final`（布尔，终值标记）；SHALL 含 `models`（逐模型聚合 map：`{[modelId]: {tokens 五值, cost}}`，按 assistant 消息自身携带的 model 字段归属，无 model 字段的消息计入 `unknown` 桶）；子会话 SHALL 含 `parentSessionId`（从自身 jsonl session 头的 `parentSession` 提取的父会话 id；主会话无此头时省略该字段）。写入路径有二：① turn_end 节流快照（节流条件实现自定义，但 MUST 保证会话最后一条快照与终值偏差有界）；② session_start 时回填 prev session 终值——prev jsonl 的定位 SHALL 由 telemetry 自行扫描 sessions 目录（当前会话文件所在目录下、mtime 最新且文件名会话 id 非本会话的 `*.jsonl`；pi 的 session_start 事件 payload 从不携带 previousSessionFile，MUST NOT 依赖之），该 jsonl 仍存在且账本中该 session 无 `final=true` 快照时，补写一条 `final=true` 终值。jsonl 缺失、损坏或解析失败 MUST 零写入并 fail-open（不阻断任何扩展钩子），仅旁路告警。
+harness-telemetry SHALL 从 pi 的 session jsonl 提取单会话效能汇总并写入 `session.rollup` 快照事件：payload MUST 含 `turns`（user 轮数）、`steps`（assistant 消息数）、`toolCalls`（工具结果数）、`tokens`（input/output/cacheRead/cacheWrite/total 五值）、`cost`（元，可空）、`durationSec`、`model`、`final`（布尔，终值标记）；SHALL 含 `models`（逐模型聚合 map：`{[modelId]: {tokens 五值, cost}}`，按 assistant 消息自身携带的 model 字段归属，无 model 字段的消息计入 `unknown` 桶）；子会话 SHALL 含 `parentSessionId`（从自身 jsonl session 头的 `parentSession` 提取的父会话 id；主会话无此头时省略该字段）。写入路径有二：① turn_end 节流快照（节流条件实现自定义，SHALL 为「每 20 回合或 token 增量超过 50%」量级，且 MUST 保证会话最后一条快照与终值偏差有界）；② session_start 时回填 prev session 终值——prev jsonl 的定位 SHALL 由 telemetry 自行扫描 sessions 目录（当前会话文件所在目录下、mtime 最新且文件名会话 id 非本会话的 `*.jsonl`；pi 的 session_start 事件 payload 从不携带 previousSessionFile，MUST NOT 依赖之），该 jsonl 仍存在且账本中该 session 无 `final=true` 快照时，补写一条 `final=true` 终值。jsonl 缺失、损坏或解析失败 MUST 零写入并 fail-open（不阻断任何扩展钩子），仅旁路告警。
 
 #### Scenario: turn_end 节流快照落库
 
-- **WHEN** 会话内 turn_end 多次触发且满足节流条件
+- **WHEN** 会话内 turn_end 多次触发且满足节流条件（第 20 的整数倍回合，或 token 增量超过 50%）
 - **THEN** 每次命中节流条件追加一条快照（`final=false`），payload 数值随会话推进单调不减（tokens 累计口径）
+
+#### Scenario: 未达阈值不写
+
+- **WHEN** 会话仅完成 19 个 turn 且 token 增量未超过 50%
+- **THEN** 不追加中间快照；会话结束时仍由 `final=true` 终值快照落库
 
 #### Scenario: 同 session 取最新一条即终值
 
@@ -376,30 +386,6 @@ constraint-injection SHALL 在**阶段或绑定变化的全部路径**自报 `st
 
 - **WHEN** 事实库写入异常（库锁/磁盘），档位命令命中
 - **THEN** 档位照常激活、注入照常执行，console 报记账失败，会话不中断
-
-### Requirement: 子线程完成回填（subagent.complete）
-
-harness-telemetry SHALL 在后台派发的子线程真实结束时追加一条 `subagent.complete` 事件，payload 至少含 agentId、status、ms、tokens、toolUses、turnCount、isError，经 agentId 与派发时的 `subagent.dispatch` 事件关联。同一 agentId 的完成事件至多一条（重复完成信号幂等去重）。既有 `subagent.dispatch` 事件 MUST NOT 改写（append-only）。完成信号涵盖成功 / 失败 / 用户取消；取消 SHALL 记 status=cancelled。未观察到完成信号（如进程退出断链）MUST NOT 伪造完成事件——断链本身可经「有 dispatch 无 complete」的查询发现。记账失败 MUST 不影响子线程结果装配（fail-safe）。change 归属 SHALL 复用派发时的绑定（完成回填不重检测）。
-
-#### Scenario: 后台完成回填
-
-- **WHEN** 后台子线程（派发时记 status=background 的 dispatch 事件）成功结束
-- **THEN** 追加一条 subagent.complete（payload 含 agentId、ms、tokens、toolUses），原 dispatch 行不变，两事件经 agentId 可关联审计
-
-#### Scenario: 取消记 cancelled
-
-- **WHEN** 用户在后台子线程结束前取消派发
-- **THEN** 追加一条 subagent.complete，status=cancelled，isError=false
-
-#### Scenario: 断链不伪造
-
-- **WHEN** 子线程派发后进程退出，完成信号缺失
-- **THEN** 不产生 subagent.complete 事件；查询侧按 agentId 无 complete 对应可发现断链，不阻塞不报错
-
-#### Scenario: edit.map 随词汇扩展落库
-
-- **WHEN** 绑定 change 的会话在 turn_end 检出新增/变化编辑路径
-- **THEN** events.db 新增一条 kind 为 `edit.map` 的事件行（change 列为绑定 change，payload 含累计路径集合）；31 天后被 TTL 清扫，既有数据库无需 schema 迁移
 
 ### Requirement: 巡检事件记账（patrol.check）
 
