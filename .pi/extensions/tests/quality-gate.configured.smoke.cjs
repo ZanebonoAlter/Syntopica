@@ -693,6 +693,59 @@ try {
 	}
 
 	/* ============================================================
+	 * shortCircuit（migrate-syntopica-gate-to-config design D2）：loader 校验 + 纯函数判定
+	 * ============================================================ */
+	section('gate-command-config · 同侧命令短路：shortCircuit 校验（resolveGateCommands）与判定（shouldShortCircuit）');
+	{
+		const lint = (shortCircuit) => ({ id: 'lint', kind: 'lint', label: 'golangci-lint', argv: ['golangci-lint', 'run', './...'], ...(shortCircuit === undefined ? {} : { shortCircuit }) });
+		/** resolveGateCommands 吃的是 qualityGate 节的原值（{sides:…}）；getProjectProfile 经 .pi/project.json 时再包一层 qualityGate */
+		const withRest = (c) => ({ sides: { backend: { commands: [c, { id: 'vet', kind: 'vet', label: 'go vet', argv: ['go', 'vet', './...'] }] } } });
+		const ok = pp.resolveGateCommands(withRest(lint({ onOutputIncludes: ['typechecking error', '[build failed]'], scope: 'rest-of-side' })), ROOTS);
+		check('shortCircuit 合法声明：求值结果带上 {onOutputIncludes 原样, scope:"rest-of-side"}，零提示；未声明者 shortCircuit === null',
+			ok.gate !== null && ok.invalid.length === 0 && ok.warnings.length === 0
+			&& J(ok.gate.sides.backend.commands[0].shortCircuit) === J({ onOutputIncludes: ['typechecking error', '[build failed]'], scope: 'rest-of-side' })
+			&& ok.gate.sides.backend.commands[1].shortCircuit === null, J(ok));
+		const bad = [
+			['onOutputIncludes 空数组', { onOutputIncludes: [], scope: 'rest-of-side' }, 'backend.lint.shortCircuit.onOutputIncludes'],
+			['onOutputIncludes 含空串', { onOutputIncludes: [''], scope: 'rest-of-side' }, 'backend.lint.shortCircuit.onOutputIncludes'],
+			['onOutputIncludes 含非字符串', { onOutputIncludes: ['a', 1], scope: 'rest-of-side' }, 'backend.lint.shortCircuit.onOutputIncludes'],
+			['onOutputIncludes 非数组', { onOutputIncludes: 'typechecking error', scope: 'rest-of-side' }, 'backend.lint.shortCircuit.onOutputIncludes'],
+			['onOutputIncludes 缺失', { scope: 'rest-of-side' }, 'backend.lint.shortCircuit.onOutputIncludes'],
+			['scope 为 all', { onOutputIncludes: ['x'], scope: 'all' }, 'backend.lint.shortCircuit.scope'],
+			['scope 缺失', { onOutputIncludes: ['x'] }, 'backend.lint.shortCircuit.scope'],
+			['shortCircuit 为字符串', 'x', 'backend.lint.shortCircuit'],
+			['shortCircuit 为 null', null, 'backend.lint.shortCircuit'],
+		];
+		const badRes = bad.map(([name, sc, at]) => {
+			const r = pp.resolveGateCommands(withRest(lint(sc)), ROOTS);
+			return { name, at, dropped: r.gate.sides.backend.commands.map((c) => c.id), invalid: r.invalid, warnings: r.warnings };
+		});
+		check('spec「命令非法被丢弃」shortCircuit：空数组 / 空串 / 非字符串 / 非数组 / 缺 onOutputIncludes / scope≠rest-of-side / 缺 scope / 非对象 / null → 整条丢弃并定位到 <side>.<id>.shortCircuit[.<field>]，同侧其余合法命令照常；invalid-quality-gate 一条（target 为定位路径）',
+			badRes.every((b) => J(b.dropped) === J(['vet']) && J(b.invalid) === J([b.at])
+				&& b.warnings.length === 1 && b.warnings[0].reasonCode === 'invalid-quality-gate' && b.warnings[0].target === b.at), J(badRes));
+		const unk = pp.resolveGateCommands(withRest(lint({ onOutputIncludes: ['x'], scope: 'rest-of-side', extra: 1 })), ROOTS);
+		check('shortCircuit 内未知键 → unknown-key（qualityGate.sides 不另报），命令保留', unk.gate.sides.backend.commands.length === 2 && J(unk.unknown) === J(['backend.lint.shortCircuit.extra']) && unk.invalid.length === 0, J(unk));
+		const root = mkrepo('qgc-sc-clone-');
+		mkpi(root);
+		write(root, '.pi/project.json', J({ qualityGate: withRest(lint({ onOutputIncludes: ['typechecking error'], scope: 'rest-of-side' })) }));
+		const p1 = pp.getProjectProfile(root, 'qgc-sc-clone');
+		p1.qualityGate.sides.backend.commands[0].shortCircuit.onOutputIncludes.push('polluted');
+		const p2 = pp.getProjectProfile(root, 'qgc-sc-clone');
+		check('getProjectProfile 返回值深拷贝 shortCircuit（改返回值不污染缓存）', J(p2.qualityGate.sides.backend.commands[0].shortCircuit) === J({ onOutputIncludes: ['typechecking error'], scope: 'rest-of-side' }), J(p2.qualityGate.sides.backend.commands[0]));
+		const spec = { onOutputIncludes: ['typechecking error', '[build failed]'], scope: 'rest-of-side' };
+		check('shouldShortCircuit：非零退出 + stdout 命中 / 仅 stderr 命中 / 第二个模式命中 → true；成功退出即使命中 → false',
+			gc.shouldShortCircuit({ code: 1, output: 'internal/x/a.go:1:1: expected declaration: typechecking error\n' }, spec) === true
+			&& gc.shouldShortCircuit({ code: 2, output: '\n# pkg [build failed]' }, spec) === true
+			&& gc.shouldShortCircuit({ code: 1, output: '# syntopica-backend/internal/x [build failed]\n' }, spec) === true
+			&& gc.shouldShortCircuit({ code: 0, output: '0 issues. typechecking error' }, spec) === false);
+		check('shouldShortCircuit：非零退出但未命中 / 未声明(null|undefined) / 空模式兜底 → false（MUST NOT 短路）',
+			gc.shouldShortCircuit({ code: 1, output: 'internal/x/a.go:1:1: unused-var' }, spec) === false
+			&& gc.shouldShortCircuit({ code: 1, output: 'typechecking error' }, null) === false
+			&& gc.shouldShortCircuit({ code: 1, output: 'typechecking error' }, undefined) === false
+			&& gc.shouldShortCircuit({ code: 1, output: 'anything' }, { onOutputIncludes: [''], scope: 'rest-of-side' }) === false);
+	}
+
+	/* ============================================================
 	 * quality-gate.ts 接线（tasks 2.1-2.4）+ test-scope-guard（2.6）：照 quality-gate.behavior.smoke.cjs 的 harness 驱动扩展
 	 * ============================================================
 	 * mock pi + ctx 驱动 quality-gate bundle（.qgateb.cjs）与 test-scope-guard bundle（.tsg.cjs），账本落临时仓库。
@@ -1333,6 +1386,164 @@ try {
 				cfg.backend && cfg.frontend && J(cfg.unknown) === J(['bogus']), J(cfg));
 			check('I3 配置化：前端 label 失败不映射到后端（旧规则「非 pnpm lint 即后端」不再适用）',
 				J(qgate.routeStickySides(['frontend.lint'], registry)) === J({ backend: false, frontend: true, unknown: [] }));
+		}
+		/* ---- shortCircuit 接线（spec gate-command-config「同侧命令短路」四 Scenario；migrate design D2）---- */
+		await withPath(P_LEGACY, async () => {
+			const scriptOut2 = J({ targets: [
+				{ cmd: 'go test -short ./internal/a/...', tier: 'domain', cwd: 'server' },
+				{ cmd: 'go test -short ./internal/b/...', tier: 'domain', cwd: 'server' },
+			] });
+			const scriptPathSC = (repo) => path.join(repo, 'scripts/harness/scope.sh');
+			const SC = { onOutputIncludes: ['typechecking error'], scope: 'rest-of-side' };
+			const scCfg = (lintSc, selectorSc) => ({ qualityGate: { sides: { backend: { commands: [
+				{ id: 'lint', kind: 'lint', label: 'golangci-lint', argv: ['golangci-lint', 'run', './...'], ...(lintSc ? { shortCircuit: lintSc } : {}) },
+				{ id: 'vet', kind: 'vet', label: 'go vet', argv: ['go', 'vet', './...'] },
+				{ id: 'build', kind: 'build', label: 'go build', argv: ['go', 'build', './...'] },
+				{ id: 'scope', kind: 'test', selector: { adapter: 'json-script', script: 'scripts/harness/scope.sh', tier: 'domain' }, ...(selectorSc ? { shortCircuit: selectorSc } : {}) },
+			] } } } });
+			/** 驱动：lint 可控输出；其余静态命令全绿；selector 脚本输出 scriptOut2；target 结果可控 */
+			const drive = async (repo, sid, lintResult, targetResults = {}) => {
+				const files = { v: '' };
+				const s = setupQg(async (cmd, args) => {
+					if (cmd === 'git') return gitRouterQ(repo, files.v)(cmd, args);
+					if (cmd === 'go') return { code: 0, stdout: '', stderr: '' };
+					if (cmd === 'golangci-lint') return lintResult;
+					if (cmd === 'bash' && args[0] === scriptPathSC(repo)) return { code: 0, stdout: scriptOut2, stderr: '' };
+					if (cmd === 'bash' && args[0] === '-c') return targetResults[args[1]] ?? { code: 0, stdout: '', stderr: '' };
+					throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+				});
+				const ctx = mkctxQ(sid);
+				await s.handlers.session_start({ reason: 'new' }, ctx);
+				files.v = 'server/A.java';
+				await s.handlers.turn_end(EDIT, ctx);
+				return { ...s, ctx, repo };
+			};
+			const gateCmdsOf = (repo) => gateRows(repo).map((r) => r.cmd);
+			const nonGit = (s) => s.execs.filter((e) => e.cmd !== 'git').map((e) => e.cmd);
+			// SC1 spec「lint 编译错误短路同侧」
+			const r1 = await drive(mkJavaRepo('qgc-sc1-', scCfg(SC)), 'qgc-sc1', { code: 1, stdout: 'server/A.java:1:1: expected declaration, found package: typechecking error\n', stderr: '' });
+			check('SC1 spec「lint 编译错误短路同侧」：lint 非零且输出含 typechecking error → 本回合 vet / build / selector 脚本均不执行（非 git 执行恰 1 次）、账本仅 1 条 gate.check（golangci-lint ok=false）、无 selector-failed、无 quality-gate-config-notice',
+				J(nonGit(r1)) === J(['golangci-lint']) && J(gateCmdsOf(r1.repo)) === J(['golangci-lint'])
+				&& !polRows(r1.repo).some((r) => r.reasonCode === 'selector-failed') && r1.messages.filter(({ m }) => m.customType === 'quality-gate-config-notice').length === 0,
+				J([r1.execs.map((e) => `${e.cmd} ${e.args.join(' ')}`), gateRows(r1.repo), polRows(r1.repo)]));
+			check('SC1 短路不提示跳过：failure steer 只含 lint 失败块（全文无「跳过」字样）；锁已释放',
+				r1.messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[golangci-lint (本机)] exit 1'))
+				&& !r1.messages.some(({ m }) => m.content.includes('跳过')) && !lockHeld(r1.repo), J(r1.messages.map(({ m }) => m.content)));
+			await r1.handlers.turn_end(CHAT, r1.ctx);
+			check('SC1 spec「短路只在本回合生效」：下回合（纯对话，lint 粘性）重新从 lint 开始 → lint 重跑 1 次并再次短路（vet / build / selector 零执行），账本 golangci-lint 累计 2 条',
+				J(nonGit(r1)) === J(['golangci-lint', 'golangci-lint']) && gateRows(r1.repo).filter((r) => r.cmd === 'golangci-lint').length === 2, J([nonGit(r1), gateCmdsOf(r1.repo)]));
+			// SC3 spec「普通 lint 失败不短路」
+			const r3 = await drive(mkJavaRepo('qgc-sc3-', scCfg(SC)), 'qgc-sc3', { code: 1, stdout: 'server/A.java:1:1: unused-variable\n', stderr: '' });
+			check('SC3 spec「普通 lint 失败不短路」：声明了 shortCircuit 的 lint 非零但输出未命中 → vet / build / selector 脚本与 2 条 target 照常执行（非 git 执行 6 次），账本 lint 失败 1 条 + 其余四个 label 首次成功锚点各 1 条 = 5 条',
+				J(nonGit(r3)) === J(['golangci-lint', 'go', 'go', 'bash', 'bash', 'bash'])
+				&& J(gateRows(r3.repo).map((r) => [r.cmd, r.ok])) === J([
+					['golangci-lint', false], ['go vet', true], ['go build', true], ['go test -short ./internal/a/...', true], ['go test -short ./internal/b/...', true],
+				]), J([nonGit(r3), gateRows(r3.repo)]));
+			// SC4 spec「selector 的 target 失败不短路后续目标」
+			const r4 = await drive(mkJavaRepo('qgc-sc4-', scCfg(null, SC)), 'qgc-sc4', { code: 0, stdout: '0 issues.\n', stderr: '' }, {
+				'go test -short ./internal/a/...': { code: 1, stdout: 'server/A.java:1:1: typechecking error\n', stderr: '' },
+			});
+			check('SC4 spec「selector 的 target 失败不短路后续目标」：selector 命令声明 shortCircuit，首条 target 非零且输出命中 → target 不继承：第二条 target 照常执行；lint / vet / build 在 selector 之前照常；账本首条 target ok=false、次条 ok=true',
+				J(nonGit(r4)) === J(['golangci-lint', 'go', 'go', 'bash', 'bash', 'bash'])
+				&& J(gateRows(r4.repo).filter((r) => r.cmd.startsWith('go test')).map((r) => [r.cmd, r.ok])) === J([['go test -short ./internal/a/...', false], ['go test -short ./internal/b/...', true]])
+				&& !polRows(r4.repo).some((r) => r.reasonCode === 'selector-failed'), J([nonGit(r4), gateRows(r4.repo), polRows(r4.repo)]));
+			// 「另一侧不受影响」：后端 lint 短路时前端 lint 照常
+			const repo5 = mkJavaRepo('qgc-sc5-', { qualityGate: { sides: { backend: scCfg(SC).qualityGate.sides.backend, frontend: GATE_CFG.frontend } } });
+			const r5 = await (async () => {
+				const files = { v: '' };
+				const s = setupQg(async (cmd, args) => {
+					if (cmd === 'git') return gitRouterQ(repo5, files.v)(cmd, args);
+					if (cmd === 'golangci-lint') return { code: 1, stdout: 'server/A.java:1:1: typechecking error\n', stderr: '' };
+					if (cmd === 'pnpm') return { code: 0, stdout: '', stderr: '' };
+					throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+				});
+				const ctx = mkctxQ('qgc-sc5');
+				await s.handlers.session_start({ reason: 'new' }, ctx);
+				files.v = 'server/A.java\nweb/x.ts';
+				await s.handlers.turn_end(EDIT, ctx);
+				return s;
+			})();
+			check('shortCircuit「另一侧不受影响」：后端 lint 短路（vet / build / selector 零执行）时前端 pnpm lint 照常执行并入账（golangci-lint ok=false + frontend.lint ok=true）',
+				J(nonGit(r5)) === J(['golangci-lint', 'pnpm']) && J(gateRows(repo5).map((r) => [r.cmd, r.ok])) === J([['golangci-lint', false], ['frontend.lint', true]]), J([nonGit(r5), gateRows(repo5)]));
+		});
+		// SC2 spec「Maven 编译失败也可短路」（PATH 只含 mvn：短路不依赖 Go 工具链）
+		await withPath(P_MVN, async () => {
+			const repo = mkJavaRepo('qgc-sc2-', { qualityGate: { sides: { backend: { commands: [
+				{ id: 'compile', kind: 'build', argv: ['mvn', '-B', '-DskipTests', 'compile'], shortCircuit: { onOutputIncludes: ['COMPILATION ERROR'], scope: 'rest-of-side' } },
+				{ id: 'test', kind: 'test', argv: ['mvn', '-B', 'test'] },
+				{ id: 'scope', kind: 'test', selector: { adapter: 'json-script', script: 'scripts/harness/scope.sh', tier: 'domain' } },
+			] } } } });
+			const files = { v: '' };
+			const s = setupQg(async (cmd, args) => {
+				if (cmd === 'git') return gitRouterQ(repo, files.v)(cmd, args);
+				if (cmd === 'mvn' && args.includes('compile')) return { code: 1, stdout: '', stderr: '[ERROR] COMPILATION ERROR :\n[ERROR] /x/Foo.java:[1,1] class, interface, or enum expected\n' };
+				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+			});
+			const ctx = mkctxQ('qgc-sc2');
+			await s.handlers.session_start({ reason: 'new' }, ctx);
+			files.v = 'server/A.java';
+			await s.handlers.turn_end(EDIT, ctx);
+			check('SC2 spec「Maven 编译失败也可短路」：mvn compile 声明 COMPILATION ERROR 短路 → 后续 mvn test 与 selector 均不执行（非 git 执行恰 1 次）、账本仅 backend.compile 一条 ok=false、无 selector-failed；短路不依赖 Go 工具链',
+				J(s.execs.filter((e) => e.cmd !== 'git').map((e) => `${e.cmd} ${e.args.join(' ')}`)) === J(['mvn -B -DskipTests compile'])
+				&& J(gateRows(repo).map((r) => [r.cmd, r.ok])) === J([['backend.compile', false]]) && !polRows(repo).some((r) => r.reasonCode === 'selector-failed'),
+				J([s.execs.map((e) => `${e.cmd} ${e.args.join(' ')}`), gateRows(repo), polRows(repo)]));
+		});
+
+		/* ---- change-scope.sh --json 协议（migrate design D5 / spec change-scope-gate「机器可读输出」+「quality-gate 消费」）：targets+cwd 真脚本 → parseSelectorTargets → 执行 cwd ---- */
+		{
+			const scriptRel = 'scripts/harness/change-scope.sh';
+			const scriptSrc = fs.readFileSync(path.resolve(REAL_REPO, scriptRel), 'utf8'); // 只读真脚本，拷进临时仓跑（脚本以自身位置定仓库根）
+			const root = mkrepo('qgc-scope-');
+			write(root, scriptRel, scriptSrc, 0o755);
+			write(root, 'backend-go/internal/topicgraph/x.go', 'package topicgraph\n');
+			write(root, 'backend-go/internal/platform/p/y.go', 'package p\n');
+			write(root, 'front/app/Foo.vue', '<template/>\n');
+			write(root, 'README.md', '# x\n');
+			const run = spawnSync('bash', [path.join(root, scriptRel), '--json'], { cwd: root, encoding: 'utf8' });
+			const parsed = JSON.parse(run.stdout);
+			check('change-scope.sh --json：真实脚本在临时仓输出合法 JSON，键 base / paths / targets / testTargets / notices；targets 每项带 cwd（domain/platform/skeleton → backend-go，frontend → front）；testTargets 为同一数组的 legacy 别名；.md / scripts / .pi 不产生目标',
+				run.status === 0 && parsed.base === 'HEAD' && parsed.paths.length === 5
+				&& J(parsed.targets.map((t) => [t.cmd, t.tier, t.cwd])) === J([
+					['go test -short ./internal/topicgraph/...', 'domain', 'backend-go'],
+					['go vet ./...', 'platform', 'backend-go'],
+					['pnpm lint', 'frontend', 'front'],
+				])
+				&& J(parsed.testTargets) === J(parsed.targets) && Array.isArray(parsed.notices) && parsed.notices.length >= 1, J([run.status, run.stdout, run.stderr]));
+			const sel = gc.parseSelectorTargets(run.stdout, 'domain');
+			check('spec change-scope-gate「quality-gate 消费」：parseSelectorTargets(out, "domain") 可解析，targets 含 {"cmd":"go test -short ./internal/topicgraph/...","tier":"domain","cwd":"backend-go"}（platform / frontend 档被 tier 过滤）',
+				sel !== null && J(sel.targets) === J([{ cmd: 'go test -short ./internal/topicgraph/...', cwd: 'backend-go' }]), J(sel));
+			const ts = gc.buildTargetSpawn(sel.targets[0], null, { repoRoot: '/repo', sideRoot: 'backend-go', platform: 'linux' });
+			const tf = gc.buildTargetSpawn(gc.parseSelectorTargets(run.stdout, 'frontend').targets[0], null, { repoRoot: '/repo', sideRoot: 'backend-go', platform: 'linux' });
+			check('target cwd 被采用：buildTargetSpawn 的 cwd = <repoRoot>/<target.cwd>（优先于声明 selector 的侧根）——frontend 档 target 即使声明在 backend 侧也在 <repoRoot>/front 执行',
+				J(ts) === J({ file: 'bash', args: ['-c', 'go test -short ./internal/topicgraph/...'], cwd: '/repo/backend-go', timeoutMs: 120000 })
+				&& J(tf) === J({ file: 'bash', args: ['-c', 'pnpm lint'], cwd: '/repo/front', timeoutMs: 120000 }), J([ts, tf]));
+			// 接线：mock exec 对 selector 脚本真跑（脚本内用真 git 读临时仓）→ 引擎在 <repoRoot>/<cwd> 执行 target
+			const repo = mkrepo('qgc-scope2-');
+			mkpi(repo);
+			write(repo, '.pi/project.json', J({ stack: { backend: { root: 'backend-go' }, frontend: { root: null } }, qualityGate: { sides: { backend: { commands: [
+				{ id: 'domain-test', kind: 'test', selector: { adapter: 'json-script', script: scriptRel, args: ['--json'], tier: 'domain' } },
+			] } } } }));
+			write(repo, scriptRel, scriptSrc, 0o755);
+			write(repo, 'backend-go/internal/topicgraph/x.go', 'package topicgraph\n');
+			const files = { v: '' };
+			const s = setupQg(async (cmd, args, opts) => {
+				if (cmd === 'git') return gitRouterQ(repo, files.v)(cmd, args);
+				if (cmd === 'bash' && args[0] === path.join(repo, scriptRel)) {
+					const r = spawnSync('bash', [args[0], ...args.slice(1)], { cwd: opts?.cwd, encoding: 'utf8' });
+					return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+				}
+				if (cmd === 'bash' && args[0] === '-c') return { code: 0, stdout: '', stderr: '' };
+				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+			});
+			const ctx = mkctxQ('qgc-scope2');
+			await s.handlers.session_start({ reason: 'new' }, ctx);
+			files.v = 'backend-go/internal/topicgraph/x.go';
+			await s.handlers.turn_end(EDIT, ctx);
+			const tcall = s.execs.find((e) => e.cmd === 'bash' && e.args[0] === '-c');
+			check('接线：selector 真跑 change-scope.sh --json（协议 targets+cwd）→ 引擎执行 target bash -c "go test -short ./internal/topicgraph/..." 于 cwd=<repo>/backend-go，账本 $.cmd = cmd 原文；selector-failed 零',
+				!!tcall && tcall.args[1] === 'go test -short ./internal/topicgraph/...' && tcall.opts.cwd === path.join(repo, 'backend-go')
+				&& gateRows(repo).map((r) => r.cmd).join() === 'go test -short ./internal/topicgraph/...' && !polRows(repo).some((r) => r.reasonCode === 'selector-failed'),
+				J([s.execs.map((e) => `${e.cmd} ${e.args.join(' ')}`), gateRows(repo), polRows(repo)]));
 		}
 		check('I 接线段：真实 PATH 已还原', process.env.PATH === REAL_PATH, process.env.PATH);
 	}

@@ -254,7 +254,7 @@ try {
 					if (args[0] === 'ls-files') return { code: 0, stdout: cur, stderr: '' };
 					if (args[0] === 'rev-parse') return { code: 0, stdout: root, stderr: '' };
 				}
-				if (cmd === 'bash' && args.join(' ').includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+				if (cmd === 'bash' && args.join(' ').includes('change-scope')) return { code: 0, stdout: '{"targets":[],"testTargets":[]}', stderr: '' }; // 协议键 targets + legacy 别名（migrate design D5）
 				if (cmd === 'bash' && args.join(' ').includes('eslint')) return { code: 0, stdout: '', stderr: '' }; // 前端 lint 全绿
 				throw new Error(`unexpected: ${cmd} ${args.join(' ')}`);
 			};

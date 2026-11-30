@@ -117,8 +117,10 @@ import {
 	checkRequires,
 	compileTrigger,
 	parseSelectorTargets,
+	shouldShortCircuit,
 	withinBudget,
 	type CheckRequiresResult,
+	type GateCommandResult,
 	type SelectorTarget,
 	type SpawnRejection,
 	type SpawnSpec,
@@ -401,16 +403,22 @@ interface ConfiguredGateDeps {
  * target 的 cmd 撞静态 label / 另一侧 label → 拒绝该 target、提示一次、落账 gate-label-collision。
  * buildSpawn 的 rejected：not-found（argv[0] 执行前解析不到）= 环境故障，exe-unresolved 落账；其余（元字符 /
  * interop 路径）= 配置拒绝，spawn-rejected 落账。两者都：提示一次、跳过该命令、不计粘性，同侧其余照常。
+ * shortCircuit（migrate-syntopica-gate-to-config design D2）：声明了 shortCircuit 的 argv 命令非零退出且输出命中 →
+ * 同侧其后命令（含 selector 及其全部 target）本回合跳过——不执行、不落 gate.check、不提示；另一侧不受影响，
+ * 下回合该侧入选时照常从第一条开始。selector 的 target 不继承 shortCircuit（它属于声明它的命令，target 失败不短路
+ * 其它 target）；selector 脚本自身失败仍走 selector-failed 既有口径。
  */
 async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 	const platform = process.platform;
 	const interop = execPlatform === "windows";
 	const exec = (s: SpawnSpec) => d.pi.exec(s.file, s.args, { cwd: s.cwd, signal: d.signal, timeout: s.timeoutMs });
-	const run = async (label: string, s: SpawnSpec, parser: GateParserKind): Promise<void> => {
+	const run = async (label: string, s: SpawnSpec, parser: GateParserKind): Promise<GateCommandResult> => {
 		touchGateLockCmd(d.repoRoot, d.lockSessionId, label.slice(0, 60));
 		const t0 = Date.now();
 		const r = await exec(s);
-		d.gateLog(label, r.code, Date.now() - t0, `${r.stdout}\n${r.stderr}`, parser);
+		const output = `${r.stdout}\n${r.stderr}`;
+		d.gateLog(label, r.code, Date.now() - t0, output, parser);
+		return { code: r.code, output };
 	};
 	for (const side of d.sides) {
 		const spec = d.gate.sides[side];
@@ -493,7 +501,9 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 				}
 				continue;
 			}
-			await run(cmd.label, s, spec.parser);
+			const r = await run(cmd.label, s, spec.parser);
+			// D2：命中短路 → 跳出本侧命令循环（其后命令与 selector 不执行、不落账、不提示；下回合照常从第一条开始）
+			if (shouldShortCircuit(r, cmd.shortCircuit)) break;
 		}
 	}
 }

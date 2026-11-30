@@ -65,6 +65,18 @@ export interface GateTriggerSpec {
 	excludeSuffixes: string[];
 }
 
+/**
+ * 命令级同侧短路（migrate-syntopica-gate-to-config design D2）：该命令非零退出且 stdout+stderr 含 onOutputIncludes 任一子串时，
+ * 同侧其后的命令与 selector 后续 target 本回合跳过（不执行、不落 gate.check、不提示）；只在本回合生效。
+ * selector 的 target 不继承（它属于声明它的命令）。
+ */
+export interface GateShortCircuitSpec {
+	/** 非空字符串数组（每项非空）；纯字符串包含匹配 */
+	onOutputIncludes: string[];
+	/** 目前仅允许 rest-of-side（同侧其余命令 + 该侧 selector 的后续 target） */
+	scope: "rest-of-side";
+}
+
 /** 选择器 `json-script`（design D5）：`bash <repoRoot>/<script> <args…>` 输出 `{targets:[{cmd,tier,cwd?}]}` */
 export interface GateSelectorSpec {
 	adapter: "json-script";
@@ -88,6 +100,8 @@ export interface GateCommandBase {
 	/** 仓库相对工作目录（已规范化）；"" = 仓库根；未声明时已填为侧根 */
 	cwd: string;
 	timeoutMs: number;
+	/** null = 未声明；非零退出且输出命中 → 同侧其余命令本回合跳过（design D2） */
+	shortCircuit: GateShortCircuitSpec | null;
 }
 
 /** argv 与 selector 二选一：判别字段为 selector（null = argv 命令） */
@@ -382,8 +396,9 @@ const GATE_ID_RE = /^[a-z0-9-]+$/;
 const GATE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const GATE_SIDE_KEYS = ["commands", "trigger", "requires", "env", "parser"];
 const GATE_TRIGGER_KEYS = ["includeSuffixes", "includeNames", "excludeSuffixes"] as const;
-const GATE_COMMAND_KEYS = ["id", "kind", "argv", "selector", "label", "cwd", "timeoutMs"];
+const GATE_COMMAND_KEYS = ["id", "kind", "argv", "selector", "label", "cwd", "timeoutMs", "shortCircuit"];
 const GATE_SELECTOR_KEYS = ["adapter", "script", "args", "tier", "timeoutMs", "budgetMs"];
+const GATE_SHORT_CIRCUIT_KEYS = ["onOutputIncludes", "scope"];
 
 export interface ResolveGateCommandsOptions {
 	/** 仓库相对侧根（stack 节已解析）；frontendRoot 为 null = 无前端侧 */
@@ -489,6 +504,37 @@ function resolveGateSelector(
 	return { adapter: "json-script", script, args, tier, timeoutMs, budgetMs };
 }
 
+/**
+ * shortCircuit 校验（migrate-syntopica-gate-to-config design D2 / spec「门禁命令集的声明与缺失语义」）：
+ * 必须是对象 {onOutputIncludes, scope}；onOutputIncludes 为非空字符串数组（每项非空）；scope 仅允许 rest-of-side。
+ * 任一项非法 → 返回 null（调用方丢弃该命令并提示，定位到 `<side>.<id>.shortCircuit[.<field>]`）。
+ */
+function resolveGateShortCircuit(
+	sRaw: unknown,
+	where: string,
+	invalid: string[],
+	unknown: string[],
+): GateShortCircuitSpec | null {
+	const at = `${where}.shortCircuit`;
+	if (!isPlainObject(sRaw)) {
+		invalid.push(at);
+		return null;
+	}
+	for (const k of Object.keys(sRaw)) {
+		if (!GATE_SHORT_CIRCUIT_KEYS.includes(k)) unknown.push(`${at}.${k}`);
+	}
+	const patterns = sRaw.onOutputIncludes;
+	if (!Array.isArray(patterns) || patterns.length === 0 || !patterns.every(isNonEmptyString)) {
+		invalid.push(`${at}.onOutputIncludes`);
+		return null;
+	}
+	if (sRaw.scope !== "rest-of-side") {
+		invalid.push(`${at}.scope`);
+		return null;
+	}
+	return { onOutputIncludes: [...patterns], scope: "rest-of-side" };
+}
+
 /** 命令级校验（design D3 表）：任一项非法 → 整条丢弃 + 定位路径；只有全合法的命令才登记 label */
 function resolveGateCommand(
 	cRaw: unknown,
@@ -567,6 +613,11 @@ function resolveGateCommand(
 		}
 		timeoutMs = cRaw.timeoutMs;
 	}
+	let shortCircuit: GateShortCircuitSpec | null = null;
+	if (cRaw.shortCircuit !== undefined) {
+		shortCircuit = resolveGateShortCircuit(cRaw.shortCircuit, where, invalid, unknown);
+		if (shortCircuit === null) return null;
+	}
 	if (labelSide.has(label)) {
 		// label 是粘性 / 报告 / 采样的键：跨侧（含同侧）重复 → 后声明的命令丢弃（design D2）
 		invalid.push(where);
@@ -574,7 +625,7 @@ function resolveGateCommand(
 	}
 	ids.add(id);
 	labelSide.set(label, side);
-	const base = { side, id, kind: cRaw.kind as GateCommandKind, label, cwd, timeoutMs };
+	const base = { side, id, kind: cRaw.kind as GateCommandKind, label, cwd, timeoutMs, shortCircuit };
 	return argv ? { ...base, argv, selector: null } : { ...base, argv: null, selector: selector as GateSelectorSpec };
 }
 
@@ -840,7 +891,15 @@ function cloneProfile(p: ProjectProfile): ProjectProfile {
 }
 
 function cloneGateCommand(c: GateCommandSpec): GateCommandSpec {
-	const base = { side: c.side, id: c.id, kind: c.kind, label: c.label, cwd: c.cwd, timeoutMs: c.timeoutMs };
+	const base = {
+		side: c.side,
+		id: c.id,
+		kind: c.kind,
+		label: c.label,
+		cwd: c.cwd,
+		timeoutMs: c.timeoutMs,
+		shortCircuit: c.shortCircuit ? { onOutputIncludes: [...c.shortCircuit.onOutputIncludes], scope: c.shortCircuit.scope } : null,
+	};
 	return c.selector
 		? { ...base, argv: null, selector: { ...c.selector, args: [...c.selector.args] } }
 		: { ...base, argv: [...(c as GateArgvCommand).argv], selector: null };

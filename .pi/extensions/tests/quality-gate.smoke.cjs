@@ -315,10 +315,13 @@ const check = (name, ok) => checks.push([name, ok]);
 
 /* ---------- B2 系：门禁命令形态（tune-quality-gate-concurrency D2：限核） ----------
  * 事件形状回放（behavior smoke 同模式的最小 mock）：native/windows 两轮 turn_end 捕获
- * pi.exec 调用，断言 GOMAXPROCS=2 前缀两形态 / lint --concurrency=2 / vet-build 串行 / eslint 不变。
+ * pi.exec 调用，断言 GOMAXPROCS=2 两形态 / lint --concurrency=2 / vet-build 串行 / eslint 不变。
  * B2-4 串行判定：vet 分支经 setImmediate 异步结算后置 vetSettled；build 分支若在 vet
  * 结算前发起（Promise.all 并发窗口）则记违规——同步 mock 分不出并发窗口，必须异步间隔。
- * 本段异步（await turn_end），包 IIFE；汇总段同步先跑，B2 断言异常/失败均置 exitCode=1。 */
+ * 形状（migrate-syntopica-gate-to-config design D7 / D8 第一步）：native 轮 fixture 写 Syntopica 的 qualityGate，
+ * 后端命令为 `env GOMAXPROCS=2 <argv0> …` 直接参数（限核经侧级 env），前端为 `pnpm exec eslint …` 直接参数；
+ * windows 轮（B2-2）仍走 legacy cmd.exe 封装，属第二步删除面。本段异步（await turn_end），包 IIFE；
+ * 汇总段同步先跑，B2 断言异常/失败均置 exitCode=1。 */
 (async () => {
 	const fs = require('fs');
 	const os = require('os');
@@ -343,12 +346,31 @@ const check = (name, ok) => checks.push([name, ok]);
 	};
 	const mkctx = (sid) => ({ signal: undefined, sessionManager: { getSessionId: () => sid } });
 	const EDIT_TURN = { toolResults: [{ toolName: 'edit' }] };
+	/** Syntopica 配置化门禁 fixture（design D7 对照表；与 behavior smoke 的 GATE_CFG 同形） */
+	const GATE_CFG = {
+		qualityGate: { sides: {
+			backend: { requires: ['go', 'golangci-lint'], trigger: { includeSuffixes: ['.go'] }, env: { GOMAXPROCS: '2' }, commands: [
+				{ id: 'lint', kind: 'lint', label: 'golangci-lint', argv: ['golangci-lint', 'run', '--allow-parallel-runners', '--concurrency=2', './...'],
+					shortCircuit: { onOutputIncludes: ['typechecking error', '[build failed]'], scope: 'rest-of-side' } },
+				{ id: 'vet', kind: 'vet', label: 'go vet', argv: ['go', 'vet', './...'] },
+				{ id: 'build', kind: 'build', label: 'go build', argv: ['go', 'build', './...'] },
+				{ id: 'domain-test', kind: 'test', selector: { adapter: 'json-script', script: 'scripts/harness/change-scope.sh', args: ['--json'], tier: 'domain' } },
+			] },
+			frontend: { requires: ['pnpm'], trigger: { excludeSuffixes: ['.md'] }, commands: [
+				{ id: 'lint', kind: 'lint', label: 'pnpm lint', argv: ['pnpm', 'exec', 'eslint', '.', '--cache', '--cache-location', 'node_modules/.cache/eslint/.eslintcache'] },
+			] },
+		} },
+	};
 
-	/** 跑一轮 turn_end（session_start 空基线 → files 触发 → EDIT_TURN），返回 execCalls */
-	const runGateTurn = async (platform, triggerFiles, routerExtra) => {
+	/** 跑一轮 turn_end（session_start 空基线 → files 触发 → EDIT_TURN），返回 execCalls；configured=true 时 fixture 写 qualityGate */
+	const runGateTurn = async (platform, triggerFiles, routerExtra, configured) => {
 		process.env.PATH =
 			platform === 'windows' ? `${fakeWin}${path.delimiter}${REAL_PATH}` : fakeNative;
 		const repo = mkrepo();
+		if (configured) {
+			fs.mkdirSync(path.join(repo, '.pi'), { recursive: true });
+			fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify(GATE_CFG));
+		}
 		const handlers = {};
 		const execCalls = [];
 		let files = ''; // 基线阶段空，turn_end 前才放触发文件（否则进基线不触发）
@@ -372,14 +394,14 @@ const check = (name, ok) => checks.push([name, ok]);
 		return execCalls;
 	};
 
-	// ---- B2-1/B2-3/B2-4：native 命令形态与串行 ----
+	// ---- B2-1/B2-3/B2-4：native 命令形态与串行（配置化直接参数：env GOMAXPROCS=2 <argv0> …） ----
 	{
 		let vetSettled = false;
 		let buildRacedVet = false;
 		const calls = await runGateTurn('native', 'backend-go/a.go', (cmd, args) => {
-			const cl = args.join(' ');
-			if (cmd === 'bash' && cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-			if (cmd === 'bash') {
+			if (cmd === 'bash') return { code: 0, stdout: '{"targets":[]}', stderr: '' }; // selector 脚本
+			if (cmd === 'env') { // 去掉 env 前缀后的命令行
+				const cl = args.slice(1).join(' ');
 				if (/\bvet\b/.test(cl)) {
 					return (async () => {
 						await new Promise((r) => setImmediate(r)); // 异步结算窗口（见头部说明）
@@ -393,12 +415,13 @@ const check = (name, ok) => checks.push([name, ok]);
 				}
 				return { code: 0, stdout: '0 issues.', stderr: '' }; // lint
 			}
-			throw new Error(`unexpected: ${cmd} ${cl}`);
-		});
-		const backendCls = calls.filter((c) => c.cmd === 'bash' && !c.cl.includes('change-scope')).map((c) => c.args[1]);
+			throw new Error(`unexpected: ${cmd} ${args.join(' ')}`);
+		}, true);
+		const backendCalls = calls.filter((c) => c.cmd === 'env');
+		const backendCls = backendCalls.map((c) => c.args.slice(1).join(' '));
 		const goCls = backendCls.filter((cl) => /golangci-lint|\bgo (vet|build)\b|\bgo test\b/.test(cl));
-		check('B2-1 native 模式 go 类门禁命令统一 GOMAXPROCS=2 前缀（bash -c 语境）',
-			goCls.length >= 3 && goCls.every((cl) => cl.startsWith('GOMAXPROCS=2 ')));
+		check('B2-1 native 模式 go 类门禁命令统一经侧级 env 施加 GOMAXPROCS=2（配置化直接参数：file=env，args[0]=GOMAXPROCS=2）',
+			goCls.length >= 3 && backendCalls.every((c) => c.args[0] === 'GOMAXPROCS=2'));
 		check('B2-3 golangci-lint 同时含 --concurrency=2 与 --allow-parallel-runners',
 			backendCls.some((cl) => cl.includes('golangci-lint') && cl.includes('--concurrency=2') && cl.includes('--allow-parallel-runners')));
 		check('B2-4 vet 与 build 串行（build 发起不早于 vet 结算）', !buildRacedVet);
@@ -419,18 +442,18 @@ const check = (name, ok) => checks.push([name, ok]);
 				&& gateCmds.every((c) => /cd \/d \S+\/backend-go && set GOMAXPROCS=2 && /.test(c.args[1] ?? '')));
 	}
 
-	// ---- B2-5：前端 eslint 命令零改动 ----
+	// ---- B2-5：前端 eslint 命令零改动（配置化直接参数：file=pnpm，cache 参数原样） ----
 	{
 		const calls = await runGateTurn('native', 'front/app/x.ts', (cmd, args) => {
-			const cl = args.join(' ');
-			if (cmd === 'bash' && cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-			if (cmd === 'bash' && cl.includes('eslint')) return { code: 0, stdout: '', stderr: '' };
-			throw new Error(`unexpected: ${cmd} ${cl}`);
-		});
-		const eslintCls = calls.filter((c) => c.cmd === 'bash' && c.cl.includes('eslint')).map((c) => c.args[1]);
-		check('B2-5 前端 eslint 命令零改动（无 GOMAXPROCS，--cache 参数原样）',
-			eslintCls.length === 1 && !eslintCls[0].includes('GOMAXPROCS')
-				&& eslintCls[0].includes('--cache --cache-location node_modules/.cache/eslint/.eslintcache'));
+			if (cmd === 'bash') return { code: 0, stdout: '{"targets":[]}', stderr: '' }; // selector 脚本
+			if (cmd === 'pnpm' && args.join(' ').includes('eslint')) return { code: 0, stdout: '', stderr: '' };
+			throw new Error(`unexpected: ${cmd} ${args.join(' ')}`);
+		}, true);
+		const eslintCalls = calls.filter((c) => c.cmd === 'pnpm' && c.args.join(' ').includes('eslint'));
+		check('B2-5 前端 eslint 命令零改动（pnpm 直接参数：无 GOMAXPROCS，--cache 参数原样）',
+			eslintCalls.length === 1 && eslintCalls[0].args.join(' ').includes('exec eslint .')
+				&& !eslintCalls[0].args.join(' ').includes('GOMAXPROCS')
+				&& eslintCalls[0].args.join(' ').includes('--cache --cache-location node_modules/.cache/eslint/.eslintcache'));
 	}
 
 	process.env.PATH = REAL_PATH;

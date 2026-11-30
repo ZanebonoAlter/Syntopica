@@ -40,6 +40,7 @@ import {
 	GATE_COMMAND_TIMEOUT_DEFAULT_MS,
 	normalizeGateDir,
 	type GateSelectorSpec,
+	type GateShortCircuitSpec,
 	type GateTriggerSpec,
 } from "./project-profile.ts";
 
@@ -479,4 +480,28 @@ export function parseSelectorTargets(
 /** 预算判断（每条 target 开始前比较）：nowMs ≤ deadlineMs 才算在预算内；非有限数一律视为超预算（不跑） */
 export function withinBudget(deadlineMs: number, nowMs: number): boolean {
 	return Number.isFinite(deadlineMs) && Number.isFinite(nowMs) && nowMs <= deadlineMs;
+}
+
+/* ---------- 同侧命令短路（migrate-syntopica-gate-to-config design D2） ---------- */
+
+/** 一条门禁命令的执行结果（与 gateLog 收到的 code / output 同源） */
+export interface GateCommandResult {
+	/** 退出码 */
+	code: number;
+	/** stdout + stderr 合并文本 */
+	output: string;
+}
+
+/**
+ * 短路判定（纯函数，spec gate-command-config「同侧命令短路」）：命令声明了 shortCircuit、非零退出、
+ * 且输出含 onOutputIncludes 任一子串 → true（调用方跳过同侧其后命令与 selector 后续 target：不执行、
+ * 不落 gate.check、不提示，只在本回合生效）。成功退出 / 未声明 / 未命中 → MUST NOT 短路。
+ * 纯字符串包含（与 legacy isCompileFailure 同口径），同输出字节同判定；空串模式不参与匹配（loader 已拒绝，此处兜底）。
+ */
+export function shouldShortCircuit(
+	result: GateCommandResult,
+	spec: GateShortCircuitSpec | null | undefined,
+): boolean {
+	if (!spec || result.code === 0) return false;
+	return spec.onOutputIncludes.some((p) => p.length > 0 && result.output.includes(p));
 }

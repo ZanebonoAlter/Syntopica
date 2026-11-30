@@ -7,7 +7,8 @@
 # 用法：
 #   bash scripts/harness/change-scope.sh [--base <ref>] [--json]
 #     --base   base ref，默认 HEAD（工作区视角，匹配 turn_end「本轮编辑未提交」场景）
-#     --json   机器可读输出 {base, paths[], testTargets[{cmd,tier}], notices[]}（quality-gate 消费）
+#     --json   机器可读输出 {base, paths[], targets[{cmd,tier,cwd}], notices[]}（配置化 quality-gate 消费；
+#              testTargets 为同一数组的 legacy 别名键，legacy 门禁删除后去掉）
 #
 # 映射档位（design.md §决策3；domain 目录运行时发现，零白名单维护）：
 #   domain    backend-go/internal/<domain>/**（internal/ 下除 app/models/platform 的目录）
@@ -76,13 +77,23 @@ while IFS= read -r d; do
 done < <(ls backend-go/internal 2>/dev/null | grep -vE '^(app|models|platform)$')
 
 # ---------------------------------------------------------------------------
-# 逐文件分类 → 聚合 testTargets / notices
+# 逐文件分类 → 聚合 targets / notices
 # ---------------------------------------------------------------------------
 declare -a TG_CMDS=() TG_TIERS=() NOTICES=()
 SEEN_PLATFORM=0
 SEEN_SKELETON=0
 SEEN_FRONTEND=0
 SEEN_DEPMOD=0
+
+# tier → 仓库相对 cwd：JSON 的 targets[].cwd 与人类模式的 `cd <cwd>` 同源（migrate-syntopica-gate-to-config
+# design D5：引擎按 target 显式 cwd 执行，不再依赖「声明 selector 的侧根恰等于目标 cwd」）
+tier_cwd() {
+	case "$1" in
+	domain | platform | skeleton) echo "backend-go" ;;
+	frontend) echo "front" ;;
+	*) echo "" ;;
+	esac
+}
 
 add_target() { # $1=cmd $2=tier（同 cmd 去重）
 	local i
@@ -166,18 +177,21 @@ json_escape() { # 简单转义 \ 与 "
 }
 
 if [ "$JSON_MODE" = 1 ]; then
+	# targets 数组：同一数组以 targets（配置化引擎 parseSelectorTargets 只认此键）与 testTargets
+	# （legacy quality-gate 分支仍读此键；legacy 删除后下一波去掉）两个键各输出一份
+	TARGETS_JSON=""
+	for i in "${!TG_CMDS[@]}"; do
+		[ "$i" -gt 0 ] && TARGETS_JSON+=","
+		TARGETS_JSON+=$(printf '{"cmd":"%s","tier":"%s","cwd":"%s"}' \
+			"$(json_escape "${TG_CMDS[$i]}")" "${TG_TIERS[$i]}" "$(tier_cwd "${TG_TIERS[$i]}")")
+	done
 	{
 		printf '{"base":"%s","paths":[' "$(json_escape "$BASE")"
 		for i in "${!PATHS[@]}"; do
 			[ "$i" -gt 0 ] && printf ','
 			printf '"%s"' "$(json_escape "${PATHS[$i]}")"
 		done
-		printf '],"testTargets":['
-		for i in "${!TG_CMDS[@]}"; do
-			[ "$i" -gt 0 ] && printf ','
-			printf '{"cmd":"%s","tier":"%s"}' "$(json_escape "${TG_CMDS[$i]}")" "${TG_TIERS[$i]}"
-		done
-		printf '],"notices":['
+		printf '],"targets":[%s],"testTargets":[%s],"notices":[' "$TARGETS_JSON" "$TARGETS_JSON"
 		for i in "${!NOTICES[@]}"; do
 			[ "$i" -gt 0 ] && printf ','
 			printf '"%s"' "$(json_escape "${NOTICES[$i]}")"
@@ -200,9 +214,7 @@ if [ "${#TG_CMDS[@]}" -eq 0 ]; then
 	echo "  （无代码改动，无需测试命令）"
 fi
 for i in "${!TG_CMDS[@]}"; do
-	printf '  [%-8s] cd %s && %s\n' "${TG_TIERS[$i]}" \
-		"$([ "${TG_TIERS[$i]}" = frontend ] && echo front || echo backend-go)" \
-		"${TG_CMDS[$i]}"
+	printf '  [%-8s] cd %s && %s\n' "${TG_TIERS[$i]}" "$(tier_cwd "${TG_TIERS[$i]}")" "${TG_CMDS[$i]}"
 done
 if [ "${#NOTICES[@]}" -gt 0 ]; then
 	echo

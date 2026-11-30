@@ -17,6 +17,14 @@
 // 模块级状态（sticky/snapshot/gateOkStates/execPlatform）由各场景前的 session_start 重置。
 // 由 run-harness-smoke.sh 调用（先 esbuild 产出 .qgateb.cjs）。断言失败 exit 1。
 //
+// 配置化形状（migrate-syntopica-gate-to-config design D7 / D8 第一步）：native 模式场景的 fixture 写
+// Syntopica 的 qualityGate（GATE_CFG），router 只换执行形状——`bash -c "GOMAXPROCS=2 …"` →
+// `env GOMAXPROCS=2 <argv0> …` 直接参数、`bash -c "pnpm exec eslint …"` → `pnpm exec eslint …`、selector
+// target → `env GOMAXPROCS=2 bash -c <cmd>`、selector 脚本仍 `bash <repoRoot>/scripts/harness/change-scope.sh --json`；
+// 断言原文不动（记账字段 / 粘性 / 采样 / 归属 / steer 文案 / 锁 / toolchain-down 语义不变）。
+// Windows / 预探专属场景（预探、cmd.exe 封装、interop-down）本步不动，仍走 legacy 分支，第二步删除。
+// parser 省略（= 缺省规则集）：`go-toolchain` 改名属第二波。
+//
 // 平台控制：quality-gate 的 cmdExeReachable() 按 PATH 找 cmd.exe。场景 A-D 将假 cmd.exe
 // 所在目录置于 PATH 首位以造出 windows 模式（保护既有 interop 语义不回归）；场景 E/F 将
 // PATH 置空以造出 native 模式。cmdExeReachable 是 bundle 内部函数，PATH 是外部可注入的
@@ -52,6 +60,30 @@ function mkrepo() {
 	fs.writeFileSync(path.join(repo, 'front', 'app', 'x.ts'), 'export {}\n');
 	return repo;
 }
+
+/** Syntopica 配置化门禁 fixture（design D7 对照表）：四个静态 label 保旧名 + domain selector；后端 lint 带 shortCircuit（D2） */
+const GATE_CFG = {
+	qualityGate: { sides: {
+		backend: { requires: ['go', 'golangci-lint'], trigger: { includeSuffixes: ['.go'] }, env: { GOMAXPROCS: '2' }, commands: [
+			{ id: 'lint', kind: 'lint', label: 'golangci-lint', argv: ['golangci-lint', 'run', '--allow-parallel-runners', '--concurrency=2', './...'],
+				shortCircuit: { onOutputIncludes: ['typechecking error', '[build failed]'], scope: 'rest-of-side' } },
+			{ id: 'vet', kind: 'vet', label: 'go vet', argv: ['go', 'vet', './...'] },
+			{ id: 'build', kind: 'build', label: 'go build', argv: ['go', 'build', './...'] },
+			{ id: 'domain-test', kind: 'test', selector: { adapter: 'json-script', script: 'scripts/harness/change-scope.sh', args: ['--json'], tier: 'domain' } },
+		] },
+		frontend: { requires: ['pnpm'], trigger: { excludeSuffixes: ['.md'] }, commands: [
+			{ id: 'lint', kind: 'lint', label: 'pnpm lint', argv: ['pnpm', 'exec', 'eslint', '.', '--cache', '--cache-location', 'node_modules/.cache/eslint/.eslintcache'] },
+		] },
+	} },
+};
+const writeGateConfig = (repo, extra) => {
+	fs.mkdirSync(path.join(repo, '.pi'), { recursive: true });
+	fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify({ ...extra, ...GATE_CFG }));
+};
+/** selector 脚本 stub 的「无 domain 目标」输出（协议键 targets，migrate design D5） */
+const SELECTOR_NONE = { code: 0, stdout: '{"targets":[]}', stderr: '' };
+/** 直接参数形态去掉 env 前缀后的命令行：`golangci-lint run …` / `go vet ./...` / `bash -c <target cmd>` */
+const gateCl = (args) => args.slice(1).join(' ');
 
 const mkctx = (sid) => ({ signal: undefined, sessionManager: { getSessionId: () => sid } });
 /** 子线程 ctx（父子可证，harden-subagent-constraint-channel）：header parentSession 指向
@@ -323,14 +355,14 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let fileAdded = false;
 		const backendCmds = [];
 		const router = async (cmd, args, opts) => {
 			if (cmd === 'git') return gitRouter(repo, fileAdded ? 'backend-go/a.go' : '')(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-				backendCmds.push({ cl, cwd: opts?.cwd });
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') { // 直接参数：env GOMAXPROCS=2 golangci-lint|go …
+				backendCmds.push({ cl: gateCl(args), cwd: opts?.cwd });
 				return { code: 0, stdout: '0 issues.', stderr: '' };
 			}
 			throw new Error(`unexpected: ${cmd}`); // native 下不应出现 cmd.exe
@@ -352,15 +384,16 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let fileAdded = false;
 		let turn = 1;
 		let lintReran = 0;
 		const VSOCK = '<3>WSL (1751 - ) ERROR: UtilAcceptVsock:251: accept4 failed 110';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, fileAdded ? 'backend-go/a.go' : '')(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) {
 					if (turn === 2) lintReran++;
 					return turn === 2
@@ -388,16 +421,12 @@ const setup = (router) => {
 	{
 		setPlatform('native-pnpm-only');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let files = ''; // 空基线（session_start 后再放文件，与场景 A-F 同模式）
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-				if (cl.includes('eslint')) return { code: 0, stdout: '', stderr: '' }; // 前端 lint 全绿
-				throw new Error(`unexpected bash gate cmd: ${cl}`); // 后端命令被短路，不应到达
-			}
-			throw new Error(`unexpected: ${cmd}`);
+			if (cmd === 'pnpm') return { code: 0, stdout: '', stderr: '' }; // 前端 lint 全绿（直接参数）
+			throw new Error(`unexpected: ${cmd} ${args.join(' ')}`); // 后端被短路（requires 缺 go / golangci-lint），selector 也不应到达
 		};
 		const { handlers, messages, execCalls } = setup(router);
 		await handlers['session_start']({ reason: 'new' }, mkctx('smoke-g'));
@@ -425,15 +454,16 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let files = '';
 		let turn = 1;
 		let gateCmdsTurn2 = 0;
 		const NOT_FOUND = 'bash: line 1: go: command not found';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (turn === 2) gateCmdsTurn2++;
 				if (cl.includes('golangci-lint')) return { code: 127, stdout: '', stderr: 'bash: line 1: golangci-lint: command not found' };
 				return { code: 127, stdout: '', stderr: NOT_FOUND }; // vet/build
@@ -537,14 +567,12 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let files = '';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-				return { code: 0, stdout: '0 issues.', stderr: '' };
-			}
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') return { code: 0, stdout: '0 issues.', stderr: '' };
 			throw new Error(`unexpected: ${cmd}`);
 		};
 		const { handlers, messages } = setup(router);
@@ -567,9 +595,11 @@ const setup = (router) => {
 	// ============ 场景 L：边沿触发注入（aggregate-concurrent-gate-warns） ============
 	// 首次完整块 → 同指纹连续回合零注入（粘性照跑、无单行摘要无「未修」）→ 指纹变化
 	// 重新完整块 → 转绿 ✓ 收尾（每失败段至多一次）；粘性重跑语义不变。
+	// 指纹状态机与平台无关：fixture 写 qualityGate、走配置化 native 形状（cmd.exe 封装属第二步删除面）
 	{
-		setPlatform('windows');
+		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let files = '';
 		let lintCalls = 0;
 		let lintGreen = false; // 后续回合翻绿验证转绿收尾
@@ -578,10 +608,9 @@ const setup = (router) => {
 		let lintOut = LINT_FAIL;
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-			if (cmd === 'cmd.exe') {
-				const cl = args.join(' ');
-				if (cl.includes('echo ok')) return { code: 0, stdout: 'ok', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) {
 					lintCalls++;
 					return lintGreen
@@ -635,16 +664,16 @@ const setup = (router) => {
 	// ============ 场景 M：会话边界重置指纹（4.1 ③ + A9） ============
 	// 新会话同 diag 仍出完整块（跨会话不复用指纹）。
 	{
-		setPlatform('windows');
+		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let files = '';
 		const LINT_FAIL = 'internal/x/a.go:1:1: expected declaration, found package';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-			if (cmd === 'cmd.exe') {
-				const cl = args.join(' ');
-				if (cl.includes('echo ok')) return { code: 0, stdout: 'ok', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) return { code: 1, stdout: LINT_FAIL, stderr: '' };
 				return { code: 0, stdout: '', stderr: '' };
 			}
@@ -671,6 +700,7 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'x'), { recursive: true });
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'mine'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'internal', 'x', 'y.go'), 'package x\n');
@@ -680,9 +710,9 @@ const setup = (router) => {
 		let lintOut = Y_FAIL;
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) return { code: 1, stdout: lintOut, stderr: '' };
 				return { code: 0, stdout: '', stderr: '' }; // vet/build
 			}
@@ -742,6 +772,7 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.writeFileSync(path.join(repo, 'front', 'app', 'new.vue'), '<template/>\n');
 		fs.writeFileSync(path.join(repo, 'front', 'app', 'new2.vue'), '<template/>\n');
 		const hlog = require('./.hlog.cjs'); // 事实库种子（走真 writer，app_id/schema 合法）
@@ -752,14 +783,10 @@ const setup = (router) => {
 		let eslintCalls = 0;
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-				if (cl.includes('eslint')) {
-					eslintCalls++;
-					return { code: 1, stdout: 'app/legacy.vue\n  1:1  error  boom  no-rule', stderr: '' };
-				}
-				throw new Error(`unexpected bash gate cmd: ${cl}`);
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'pnpm') { // 前端 lint 直接参数：pnpm exec eslint . --cache …
+				eslintCalls++;
+				return { code: 1, stdout: 'app/legacy.vue\n  1:1  error  boom  no-rule', stderr: '' };
 			}
 			throw new Error(`unexpected: ${cmd}`);
 		};
@@ -788,15 +815,16 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.mkdirSync(path.join(repo, '.pi', 'harness'), { recursive: true });
 		fs.writeFileSync(path.join(repo, '.pi', 'harness', 'events.db'), 'this is not a sqlite database');
 		let files = '';
 		let lintCalls = 0;
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) {
 					lintCalls++;
 					return { code: 1, stdout: 'internal/x/a.go:1:1: bad', stderr: '' };
@@ -858,15 +886,16 @@ const setup = (router) => {
 		// B1-4/B1-5 turn_end 驱动：held 跳过零记账 + 粘性保留 + 正常轮锁释放
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		let files = '';
 		let lintCalls = 0;
 		let lockSeenDuringGate = false;
 		const repoLockPath = path.join(repo, '.pi', 'harness', 'gate.lock');
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) {
 					lintCalls++;
 					if (fs.existsSync(repoLockPath)) lockSeenDuringGate = true;
@@ -905,14 +934,12 @@ const setup = (router) => {
 		// B1-6 命令异常仍 finally 释放锁（异常冒泡，锁文件不残留）
 		setPlatform('native');
 		const repo6 = mkrepo();
+		writeGateConfig(repo6);
 		let files6 = '';
 		const router6 = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo6, files6)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-				throw new Error('gate command exploded'); // 首条门禁命令即炸
-			}
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') throw new Error('gate command exploded'); // 首条门禁命令（env GOMAXPROCS=2 golangci-lint …）即炸
 			throw new Error(`unexpected: ${cmd}`);
 		};
 		const h6 = setup(router6);
@@ -974,6 +1001,7 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'x'), { recursive: true });
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'mine'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'internal', 'x', 'y.go'), 'package x\n');
@@ -992,9 +1020,9 @@ const setup = (router) => {
 		let vetOut = '';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) return lintGreen
 					? { code: 0, stdout: '0 issues.', stderr: '' }
 					: { code: 1, stdout: lintOut, stderr: '' };
@@ -1091,6 +1119,7 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'pkgowner'), { recursive: true });
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'mine'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'internal', 'pkgowner', 'p_test.go'), 'package pkgowner\n');
@@ -1100,9 +1129,9 @@ const setup = (router) => {
 		let lintOut = '# syntopica-backend/internal/pkgowner [build failed]';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) return { code: 1, stdout: lintOut, stderr: '' };
 				return { code: 0, stdout: '', stderr: '' }; // vet/build
 			}
@@ -1150,6 +1179,7 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'mine'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'internal', 'mine', 'a.go'), 'package mine\n');
 		let files = '';
@@ -1157,9 +1187,9 @@ const setup = (router) => {
 		let errBody = 'undefined: Foo';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) {
 					call++;
 					// 实账形态：秒级时间戳逐轮递进 + 绝对路径 + :行号（时间戳/行号均动态）
@@ -1205,6 +1235,7 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'x'), { recursive: true });
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'mine'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'internal', 'x', 'y.go'), 'package x\n');
@@ -1215,9 +1246,9 @@ const setup = (router) => {
 		let buildOut = '';
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) return lintOut ? { code: 1, stdout: lintOut, stderr: '' } : { code: 0, stdout: '0 issues.', stderr: '' };
 				if (cl.includes('vet')) return vetOut ? { code: 1, stdout: vetOut, stderr: '' } : { code: 0, stdout: '', stderr: '' };
 				return buildOut ? { code: 1, stdout: buildOut, stderr: '' } : { code: 0, stdout: '', stderr: '' };
@@ -1258,6 +1289,7 @@ const setup = (router) => {
 		// 降级：无 mine 命中的失败 ownership 覆写 attribution-degraded，两命令仅 1 条降级事件。
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'x'), { recursive: true });
 		fs.mkdirSync(path.join(repo, 'backend-go', 'internal', 'mine'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'internal', 'x', 'y.go'), 'package x\n');
@@ -1270,9 +1302,9 @@ const setup = (router) => {
 				if (!gitOk) throw new Error('git lock contention during session_start');
 				return gitRouter(repo, files)(cmd, args);
 			}
-			if (cmd === 'bash') {
-				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) return { code: 1, stdout: 'internal/x/y.go:1:1: boom', stderr: '' };
 				if (cl.includes('vet')) return { code: 1, stdout: 'internal/x/z.go:9:9: bam', stderr: '' };
 				return { code: 0, stdout: '', stderr: '' };
@@ -1307,6 +1339,7 @@ const setup = (router) => {
 	{
 		setPlatform('native');
 		const repo = mkrepo();
+		writeGateConfig(repo);
 		const readerDir = path.join(repo, 'backend-go', 'internal', 'reader');
 		fs.mkdirSync(readerDir, { recursive: true });
 		for (const f of ['svc.go', 'svc2.go', 'svc3.go', 'svc4.go']) {
@@ -1321,9 +1354,13 @@ const setup = (router) => {
 		let failOnSvc = true; // T-a 失败打在物主文件；false = T-b 打在无人归属文件
 		const router = async (cmd, args) => {
 			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
-			if (cmd === 'bash') {
+			if (cmd === 'bash') { // selector 脚本：输出协议键 targets（带 cwd，design D5）
 				const cl = args.join(' ');
-				if (cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[{"cmd":"go test -short ./internal/reader/...","tier":"domain"}]}', stderr: '' };
+				if (cl.includes('change-scope')) return { code: 0, stdout: '{"targets":[{"cmd":"go test -short ./internal/reader/...","tier":"domain","cwd":"backend-go"}]}', stderr: '' };
+				throw new Error(`unexpected: ${cmd} ${cl}`);
+			}
+			if (cmd === 'env') { // 直接参数：lint / vet / build；selector target：env GOMAXPROCS=2 bash -c <cmd>
+				const cl = gateCl(args);
 				if (cl.includes('golangci-lint')) return { code: 0, stdout: '0 issues.', stderr: '' };
 				if (cl.includes('vet') || cl.includes('build')) return { code: 0, stdout: '', stderr: '' };
 				if (cl.includes('go test')) {
