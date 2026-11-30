@@ -26,6 +26,8 @@
  *    hard 阻断 → block（reasonCode 均为 full-go-test）；off/未命中/豁免零记账。
  *
  * 配置：TEST_SCOPE_GUARD=soft|hard|off（默认 soft，非法/缺省值回退 soft）。
+ * 适配器：`.pi/project.json` 的 `testScopeGuard.adapter`（externalize-toolchain-commands D7）：`off` 入口放行
+ * （不分类、不记账、不提示）；缺省 / `go-test` / 非法值（loader 归一为 go-test 并提示）走现分类器。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { logPolicyDecision, type PolicyDecisionInput } from "./lib/policy-decision";
@@ -95,6 +97,9 @@ export default function (pi: ExtensionAPI) {
 		const repoRoot = cwd ? await resolveRepoRoot(pi, cwd) : null;
 		// 读项目布局时带会话 id（externalize-project-profile 2.9）：缺省回落 / 非法取值的一次性提示落本会话账本
 		const sessionId = ctx.sessionManager?.getSessionId?.();
+		// 守卫适配器（externalize-toolchain-commands D7）：`off` 入口放行——不分类、不记账、不提示；
+		// 缺省 / go-test / 非法值（loader 已归一为 go-test 并提示）走现行为。非 git 目录以 cwd 读配置。
+		if (getProjectProfile(repoRoot ?? cwd, sessionId).testScopeGuardAdapter === "off") return;
 		let hit: string | null = null;
 		for (const c of candidates) {
 			if (classifyTestRun(c, cwd, repoRoot ?? "", sessionId) === "full") {

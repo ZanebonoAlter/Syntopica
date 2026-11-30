@@ -45,7 +45,111 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 **忽略路径以 git 忽略语义为主**：edit-map 每次调用用一次 `git check-ignore --stdin -z` 批量判定（index-aware：已跟踪文件不受忽略规则影响，仅未跟踪路径按 .gitignore 模式判定），`ignorePaths` 只是补充；个别路径无法评估（如符号链接之下）导致整批 fatal 时逐条重试；git 不可用退化为仅按 `ignorePaths` 并提示一次。
 
-**不在范围**：测试 / lint 命令集仍假设 Go + pnpm；`scripts/harness/` 项目专属脚本仍写死路径（模板化留待 init 脚手架）。
+**不在范围**：legacy 路径的测试 / lint 命令集仍写死 Go + pnpm（要配置化见下一节「工具链命令集配置」）；`scripts/harness/` 项目专属脚本仍写死路径（模板化留待 init 脚手架）。
+
+## 工具链命令集配置（qualityGate）
+
+**这是什么**：门禁跑哪几条命令、用什么工具、改什么文件才触发，原来全写死在 `.pi/extensions/quality-gate.ts` 里（`golangci-lint` / `go vet` / `go build` / `pnpm exec eslint`，探测 `go` / `golangci-lint` / `pnpm`）。现在这些可以写进 `.pi/project.json` 的可选节 `qualityGate`。**Syntopica 自己没加这一节**——所以你现在观察到的行为一点没变，仍是原来那套 Go + pnpm 命令。**对你有什么影响**：给别的栈（Java + Maven、Vue 3、Gradle…）配 harness 不用改引擎代码，写配置就行；反过来不写这一节，引擎等同于外置前。
+
+**侧级字段**（`qualityGate.sides.backend` / `.frontend`；这张表回答「这一侧怎么触发、要什么工具、失败输出怎么读」）：
+
+| 字段 | 缺省 | 规则 |
+| --- | --- | --- |
+| `commands[]` | `[]`（该侧不跑自动门禁） | 数组顺序即执行顺序；空的一侧不执行命令、不探测工具链、不抢锁 |
+| `trigger` | 不声明 = 侧根下全部路径 | `includeSuffixes` / `includeNames` 取并集，再减 `excludeSuffixes`；`includeNames` 只匹配侧根**直属**文件名；写错视同未声明（全纳：多跑不少跑） |
+| `requires` | `[]` = 不探测 | 可执行文件名数组（不含路径分隔符与空白）；任一不可达 → 整侧跳过（fail-open + 记 `toolchain-down`），另一侧照跑 |
+| `env` | `{}` | 叠加在进程环境之上（怎么施加见下方执行矩阵） |
+| `parser` | `legacy-gate` | 失败输出解析规则，见「解析器与守卫开关」 |
+
+**命令级字段**（`commands[]` 的元素；这张表回答「一条命令要写哪些键、哪些写法会让它被丢弃」）：
+
+| 字段 | 必填 | 规则 |
+| --- | --- | --- |
+| `id` | 是 | 侧内唯一，`[a-z0-9-]+` |
+| `kind` | 是 | `lint` / `vet` / `build` / `test` / `typecheck`，只作分类，不改变行为 |
+| `argv` / `selector` | 二选一 | `argv` 是「可执行文件 + 各参数」的非空字符串数组；`selector` 见下文「选择器 JSON 协议」。两者都给、或都不给 → 丢弃该命令 |
+| `label` | 否 | 账本 `$.cmd` 与所有提示里的名字，缺省 `<side>.<id>`；两侧全部命令中必须唯一（重名时后声明的丢弃） |
+| `cwd` | 否 | 缺省该侧根；必须仓库内相对路径（绝对路径 / 含 `..` → 丢弃） |
+| `timeoutMs` | 否 | 缺省 120000，上限 180000（= 门禁锁 TTL） |
+
+**写错了会怎样**：整节非法（不是对象 / `sides` 不是对象）→ 视同没写，回落 legacy + 提示一次；单条命令非法（缺 `id` / `id` 重复 / `argv` 与 `selector` 冲突 / `cwd` 越界 / `label` 跨侧重名 / `timeoutMs` 越界）→ 只丢那一条，同侧其余命令照跑。所有配置告警都会话内每键提示一次并落账本：配置本身的校验问题（整节 / 单条非法）记在 `policy=project-profile`；执行期的拒绝（参数含元字符、可执行文件解析失败、未知 label、selector target 撞名）记在 `policy=gate-command-config`，事后用 harness-facts 按 policy 查得到。
+
+**一个完整可抄的例子**（Maven 后端 + Vue 3 前端）：
+
+```json
+{
+  "stack": { "backend": { "root": "backend" }, "frontend": { "root": "front" } },
+  "qualityGate": { "sides": {
+    "backend": {
+      "requires": ["mvn", "java"],
+      "trigger": { "includeSuffixes": [".java"], "includeNames": ["pom.xml"] },
+      "env": { "JAVA_TOOL_OPTIONS": "-Dfile.encoding=UTF-8" },
+      "parser": "generic-path",
+      "commands": [
+        { "id": "compile", "kind": "build", "label": "mvn compile", "argv": ["mvn", "-B", "-DskipTests", "compile"] },
+        { "id": "spotless", "kind": "lint", "argv": ["mvn", "-B", "spotless:check"], "timeoutMs": 180000 }
+      ]
+    },
+    "frontend": {
+      "requires": ["pnpm"],
+      "trigger": { "includeSuffixes": [".ts", ".vue"] },
+      "commands": [
+        { "id": "lint", "kind": "lint", "argv": ["pnpm", "exec", "eslint", "."] },
+        { "id": "typecheck", "kind": "typecheck", "argv": ["pnpm", "exec", "vue-tsc", "--noEmit"] }
+      ]
+    }
+  } },
+  "testScopeGuard": { "adapter": "off" }
+}
+```
+
+Syntopica 哪天迁过来（本 change 不做），后端大致这么写——`label` 要**原样沿用**旧命令名，因为它是账本历史的分组键：
+
+```json
+"backend": {
+  "requires": ["go", "golangci-lint"],
+  "trigger": { "includeSuffixes": [".go"] },
+  "env": { "GOMAXPROCS": "2" },
+  "commands": [
+    { "id": "lint", "kind": "lint", "label": "golangci-lint", "argv": ["golangci-lint", "run", "--allow-parallel-runners", "--concurrency=2", "./..."] },
+    { "id": "vet", "kind": "vet", "label": "go vet", "argv": ["go", "vet", "./..."] }
+  ]
+}
+```
+
+（`--concurrency=2` 与 `GOMAXPROCS=2` 是树莓派 4 核的限制，照旧保留。）
+**执行方式没有模式开关**：按「`argv[0]` 在 PATH 上解析到的文件类型 × 运行平台」决定（这张表回答「同一条 `mvn -B compile` 在三个平台上被怎么执行」）：
+
+| `argv[0]` 解析成 | Linux / macOS | win32 原生 | WSL（非 win32 但 `cmd.exe` 可达） |
+| --- | --- | --- | --- |
+| 普通可执行文件（`/usr/bin/go` 这类） | 直接参数 | — | 直接参数 |
+| `.exe` / `.com` | — | 直接参数（绝对路径；该侧 `env` 非空时改走 cmd.exe 行） | `cmd.exe /d /c` + `cd /d <Windows 路径>` |
+| `.cmd` / `.bat` | 不可达（没有 interop） | `cmd.exe /d /c` + `cd /d <cwd>` | 同上 |
+
+**三条为什么**：Windows 上 `mvn` / `pnpm` 必须经 `cmd.exe`，因为它们是 `.cmd` 垫片——文本批处理文件而非可执行体，直接 spawn 会被系统拒绝，`.cmd` 只有 `cmd.exe` 认识。参数要逐个独立传，因为 pi 的执行通道只有 `{cwd, shell:false}`，既没有 `env` 选项也没有「原样传参」开关；拼成一整个带内层引号的串，node 会再把 `"` 转义一层，cmd 收到的就不是原来那条命令——独立参数由执行通道自己补引号，恰好是 cmd 认的形态（`set "K=V"` 也是这么来的），环境变量因此绕开通道：直接参数用 `env K=V …` 前缀、cmd 形态用 `set K=V &&`。含 `&` `"` `%` 这类字符的参数会被拒绝，是因为走 `cmd.exe` 的命令里任何一项（cwd / `K=V` / 可执行文件 / 参数）含 `"` `^` `&` `|` `<` `>` `%` `!` `(` `)` 或换行，就等于让配置内容改写命令行结构（`&` 分句、`%` 展开变量、`"` 切引号、括号分组），引擎不猜——该命令不执行、不落 `gate.check`、不计粘性，只提示一次，同侧其余命令照跑；WSL 下仓库不在 `/mnt/<盘符>/` 里也同样拒绝。
+
+**命令身份四分离**（这张表回答「想改一条命令的某样东西，会动到账本哪部分」）。粘性失败：上一回合没转绿的命令，下一回合接着跑：
+
+| 身份 | 写在哪 | 干什么 | 改了会怎样 |
+| --- | --- | --- | --- |
+| `id` | 命令字段 | 侧内稳定标识，只在配置内部用 | 只影响配置自身唯一性 |
+| 所属侧 | 命令所在的容器（`sides.backend` / `.frontend`） | 决定 `cwd` 缺省、锁名、触发口径 | — |
+| `label` | 命令字段，缺省 `<side>.<id>` | 账本 `gate.check.payload.cmd`、所有提示里的名字；粘性失败 / 失败报告 / 采样状态三个内存表的键；侧路由查「label → 侧」登记表 | **改 label = 断历史**：`harness-retro` 与 `gate-status.sh` 都按 `$.cmd` 分组，改名等于把同一条命令算成新命令，红绿态与「红→绿耗时」会断成两段 |
+| `argv` | 命令字段 | 真正执行什么 | 只影响执行，不动账本历史 |
+
+**选择器 JSON 协议**（命令不写 `argv`、写 `selector` 时）：`{adapter:"json-script", script:"scripts/harness/change-scope.sh", args:["--json"], tier:"domain", timeoutMs, budgetMs}`。引擎跑 `bash <仓库根>/<script> <args…>`（15s，上限 30s），读 stdout 的 JSON：`{"targets":[{"cmd":"go test -short ./internal/a/...","tier":"domain","cwd":"backend-go"}]}`；按 `tier` 过滤（不写 `tier` = 不过滤，全跑）后按序串行，每个 target 以 `bash -c <cmd>` 执行，`label` = `cmd` 原文，所属侧 = 声明它的那条命令的侧，并继承该侧 `env`。每条开始前比一次预算 `budgetMs`（缺省 5 分钟），超了跳过 + 提示、不落账；脚本非零退出 / JSON 非法 / 被超时中止 → 跳过这条命令，**不回落任何静态命令**（不猜也不补）。注意 Syntopica 现有 `scripts/harness/change-scope.sh --json` 的输出键是 `testTargets` 而不是 `targets`、也没有 `cwd`——legacy 路径自己内联解析不受影响，但真要迁过来得先让脚本改输出键（下一个 change 的事）。
+
+**解析器与守卫开关**：`parser` 管「失败输出怎么抽文件路径」（抽出来的路径用于判定失败归本会话、外部还是并发）。两个值：`legacy-gate`（缺省，现有全部规则，含 Go 包锚点与 go.mod 读取）/ `generic-path`（通用 `file.ext:行[:列]`、整行裸路径、`file:[行]` / `file:[行,列]` 方括号形式；不走 Go 包锚点、不读 go.mod、不发 `go-mod-missing` 提示）。另有一节 `testScopeGuard.adapter` 管「全量 `go test` 软提醒」这个扩展：`go-test`（缺省 = 现有分类器）/ `off`（入口直接放行、不记账、不提示）；写别的值视同 `go-test` + 提示一次。
+
+**已知边界**：
+
+- Windows 两种执行方式（win32 原生 `.cmd` 包装、WSL 的 `cmd.exe` + `cd /d`）在开发机上只断言了拼出来的**形状**，真实执行要用户在 Windows 上各跑一遍验收。
+- Maven 冷启动可能撞 180s 上限：首次编译要下依赖，超时记一次失败并在下回合粘性重跑（那时依赖已缓存），预热一次即可；上限不能放宽——它等于门禁锁的存活期。
+- `generic-path` 只保证「给出路径」，不做失败原因分类：Maven surefire 的报错不会进 diag 分类，`harness-retro` 里那些 Go 特征匹配对新栈不起作用（不报错，只是不归类）。
+- `scripts/harness/test-patrol.sh` / `check-standards.sh` / `dev-process-scan.ts` 仍是 Go + pnpm 假设，配了 `qualityGate` 也改不了它们。
+- 会话中途改配置会作废该侧粘性：生效配置（label 集 / `requires` / `env` / `parser` / 命令内容）任一变化 → 该侧粘性、报告、采样、工具链探测缓存全清 + 提示 `quality-gate-reloaded`；最坏代价是少跑一轮粘性复检。
+
+**不在本 change**：Syntopica 自己迁移到配置化路径（仍是 legacy 命令集，两条路径并存到那时，维护面是两份）；删 legacy 路径；Maven / Gradle / pytest / vitest 专用失败解析器与守卫适配器（`parser` 只两种、守卫只 `go-test` / `off`）；`change-scope.sh` 模板化与改输出键；清掉 `test-patrol.sh` / `check-standards.sh` / `dev-process-scan.ts` 里的栈耦合；把 harness 搬成 pi package。
 
 ## 派发期红线取数（constraint-digest.sh）
 
@@ -126,6 +230,8 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 ## 增量质量门禁（quality-gate，自动，管"做到"）
 
 `.pi/extensions/quality-gate.ts` 已挂 `turn_end`，按**会话内增量路由**触发——会话开始时的 git 脏文件进基线不触发，仅本回合新增/变化路径命中后端（`<backend.root>/**.go`，根目录缺省 `backend-go`、读自 `.pi/project.json`，见「项目布局配置」节）才跑 `golangci-lint`+`go vet`+`go build`+影响包 `go test -short`（经 `scripts/harness/change-scope.sh` 判定，DB 集成测试 -short 下自动 skip），命中前端（`front/` 非 .md）才跑 eslint（带 `--cache` 增量；windows 模式经 cmd.exe 调 Windows 原生（实测 2~6s，WSL DrvFS 跑同命令 ~17 倍慢），native 模式本机直接跑；`front/package.json` 的 `pnpm lint` 仍全量供人工/归档用）；lint 先行作短路哨兵——lint 报编译失败（typechecking error）时 vet/build/test 必红同因，跳过执行不记账，无短路时 vet/build 并行。
+
+**命令来自哪**：`.pi/project.json` 无 `qualityGate` 时走 legacy 命令集（写死的 Go + pnpm），Syntopica 目前就是这种状态；有这一节则按配置执行，字段与执行方式见「工具链命令集配置」节。
 
 **执行链路按宿主平台分流**（linux-native-dev-environment）：`cmd.exe` 不可达（Linux/macOS）走 native 模式（本机 PATH 的 go/golangci-lint/pnpm，工作目录经 `ExecOptions.cwd` 传入），可达则维持 windows 模式（cmd.exe interop，vsock 故障时整轮短路 + 记账）；平台身份会话内稳定。上回合失败未转绿的命令粘性重跑（催修，防"口头修复"漂移）。
 
@@ -295,6 +401,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 | --- | --- | --- | --- |
+| 2026-11-30 | externalize-toolchain-commands | 门禁命令集外置：`.pi/project.json` 新增可选节 `qualityGate`（两侧 `commands[]` / `trigger` / `requires` / `env` / `parser`）+ `testScopeGuard.adapter`；绞杀者路线——无该节走 legacy 代码路径一行不动，有则按配置执行（命令身份四分离：`id` / 侧 / `label`（账本 `$.cmd`）/ `argv`；执行方式按「文件类型 × 平台」自动选，Windows `.cmd` 垫片经 cmd.exe 独立参数 + 元字符拒绝；选择器 JSON 协议 `{targets:[{cmd,tier,cwd?}]}`；新增 `lib/gate-commands.ts`，`failure-classify` 加 `generic-path` 解析器）。Syntopica 本 change 不迁移。补「工具链命令集配置」节 | ../../../openspec/changes/archive/2026-11-30-externalize-toolchain-commands/（待归档） |
 | 2026-11-29 | externalize-project-profile | 项目布局配置外置：新增 `.pi/project.json`（stack 根 / ignorePaths）+ `constraint-injection.json` 加 `domainDir` / `redlineSection`；loader `lib/project-profile.ts`；六处门禁改读配置（quality-gate / test-scope-guard / ui-design-gate / failure-classify / edit-map / constraint-injection）；可推导事实（go.mod / repoRoot / openspec schema）不声明；edit-map 忽略判定改 gitignore 为主。行为零变化（现有 smoke 不改断言全绿）。补「项目布局配置」节 | ../../../openspec/changes/externalize-project-profile（待归档） |
 | 2026-11-27 | slim-harness-ledger | 事实账簿降噪五件（信噪比/体积，非性能）：① child-session 降载记账降为每会话至多一条（判重以事实库既有记录为准，跨 `/reload` 有效）；② `edit.map` 路径集合未变化时不写（append-only 与「最新一条=完整集合」不变）；③ `session.rollup` 节流抬到每 20 turn 或 token 增量>50%（`final` 终值与 `session_start` 回填不变）；④ 下线 `subagent.complete`（全库 0 条，后台派发锚点从未命中）——子线程成本/终态改由子会话 `session.rollup` 经 `parentSessionId` 归父，dispatch 的 `status` 明确为派发时刻快照；⑤ dev-process-guard 的 turn_end 提醒收窄到本会话制造（pgid 跨会话去重，`orphan-warn` 新增 `historicalOnly`） | ../../../openspec/changes/slim-harness-ledger（待归档） |
 | 2026-11-18 | stage-driven-constraint-injection | 约束注入形态换代：**红线层 + 路由清单 + 模型自主 read**（keyword/jit-path 两条整节正文通道退役）;进度真相源从 mode 档位改为 change 目录的 `stage.md`（6 档 stage + 阶段族派生，missing/invalid 降级不阻断）；路由清单数据源 = 配置 `stages.<stage>.docs`（路径）+ `lib/stage.ts` 的 `ROUTING_DOC_CATALOG`（节名）；事实库 `mode.set` → `stage.set`（双读过渡）+ 新增 `constraint.read` 与归档对账 `constraint-read-trace.sh` | ../../../openspec/changes/archive/2026-11-19-stage-driven-constraint-injection |

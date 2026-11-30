@@ -13,6 +13,9 @@
  *   - 任何输入都返回一份合法 profile。配置是可选增强，读坏写坏不得挡住工具调用（D2）。
  *   - 每会话每类原因只提示一次，走 policy.decision 记账——不走 steer、不阻断、不刷屏。
  *   - 可推导事实（Go module 名 / 仓库根 / openspec schema）不在此声明，出现即忽略（D4）。
+ *   - 门禁命令集（externalize-toolchain-commands）：可选节 `qualityGate` / `testScopeGuard` 在此校验求值
+ *     （resolveGateCommands）；节缺失 = legacy 命令集（qualityGate 为 null），不提示。执行侧纯函数在
+ *     lib/gate-commands；本模块只做「配置 → 合法命令集」，不碰进程。
  *   - 导入约束：failure-fingerprint.smoke.ts 用 `node --experimental-strip-types` 直跑
  *     failure-classify.ts → 本模块，ESM 直跑不解析无扩展名相对导入，故本模块的静态导入
  *     只允许 `node:*`；记账 helper 走守卫 require（见 loadPolicyDecision）。
@@ -37,6 +40,90 @@ function loadPolicyDecision(): typeof import("./policy-decision") | null {
 	return policyDecisionModule;
 }
 
+/* ---------- 门禁命令集类型（externalize-toolchain-commands design D2 / D3 / D5 / D6 / D7） ---------- */
+
+export type GateSide = "backend" | "frontend";
+export type GateCommandKind = "lint" | "vet" | "build" | "test" | "typecheck";
+/** 门禁失败输出的路径解析器（design D6）：legacy-gate = 现有全部规则；generic-path = 通用文件定位，不走 Go 包锚点 */
+export type GateParserKind = "legacy-gate" | "generic-path";
+/** 全量测试守卫适配器（design D7）：go-test = 现分类器（缺省）；off = 入口放行、不记账、不提示 */
+export type TestScopeGuardAdapter = "go-test" | "off";
+
+export const GATE_COMMAND_KINDS: readonly GateCommandKind[] = ["lint", "vet", "build", "test", "typecheck"];
+/** 命令级 timeoutMs 缺省；上限 = 门禁锁 TTL（design Risks），超锁存活期的命令会被当 stale 锁覆盖 */
+export const GATE_COMMAND_TIMEOUT_DEFAULT_MS = 120_000;
+export const GATE_COMMAND_TIMEOUT_MAX_MS = 180_000;
+/** selector 脚本执行超时（design D5：15s，上限 30s）与 target 串行总预算缺省（5min） */
+export const GATE_SELECTOR_TIMEOUT_DEFAULT_MS = 15_000;
+export const GATE_SELECTOR_TIMEOUT_MAX_MS = 30_000;
+export const GATE_SELECTOR_BUDGET_DEFAULT_MS = 300_000;
+
+/** 触发范围：include 并集 − exclude；include 皆空 = 侧根下全部路径。includeNames 匹配侧根直属文件名 */
+export interface GateTriggerSpec {
+	includeSuffixes: string[];
+	includeNames: string[];
+	excludeSuffixes: string[];
+}
+
+/** 选择器 `json-script`（design D5）：`bash <repoRoot>/<script> <args…>` 输出 `{targets:[{cmd,tier,cwd?}]}` */
+export interface GateSelectorSpec {
+	adapter: "json-script";
+	/** 仓库相对路径（已规范化） */
+	script: string;
+	args: string[];
+	/** null = 不过滤 tier（全部 target） */
+	tier: string | null;
+	timeoutMs: number;
+	budgetMs: number;
+}
+
+export interface GateCommandBase {
+	/** 所属侧 = 所在容器（命令身份四分离，design D2） */
+	side: GateSide;
+	/** 侧内稳定键 */
+	id: string;
+	kind: GateCommandKind;
+	/** 账本 `$.cmd` 与提示名；缺省 `<side>.<id>`，登记表内唯一 */
+	label: string;
+	/** 仓库相对工作目录（已规范化）；"" = 仓库根；未声明时已填为侧根 */
+	cwd: string;
+	timeoutMs: number;
+}
+
+/** argv 与 selector 二选一：判别字段为 selector（null = argv 命令） */
+export interface GateArgvCommand extends GateCommandBase {
+	argv: string[];
+	selector: null;
+}
+
+export interface GateSelectorCommand extends GateCommandBase {
+	argv: null;
+	selector: GateSelectorSpec;
+}
+
+export type GateCommandSpec = GateArgvCommand | GateSelectorCommand;
+
+export interface GateSideSpec {
+	side: GateSide;
+	/** 侧根（仓库相对）；null = 无该侧（命令集恒空） */
+	root: string | null;
+	/** 顺序即执行顺序；非法命令已被丢弃 */
+	commands: GateCommandSpec[];
+	/** null = 未声明 trigger = 侧根下全部路径命中 */
+	trigger: GateTriggerSpec | null;
+	/** 可执行文件名；[] = 不探测 */
+	requires: string[];
+	/** 叠加在进程环境上 */
+	env: Record<string, string>;
+	parser: GateParserKind;
+}
+
+export interface GateCommandSet {
+	sides: Record<GateSide, GateSideSpec>;
+	/** label → side 登记表（design D2）：粘性失败侧路由的唯一依据；未知 label 不唤醒任何侧 */
+	labelSide: Map<string, GateSide>;
+}
+
 export interface ProjectProfile {
 	/** 仓库相对路径，无首尾斜杠 */
 	backendRoot: string;
@@ -46,6 +133,10 @@ export interface ProjectProfile {
 	ignorePaths: string[];
 	/** file = `.pi/project.json` 已读到；default = 整份派生自内置缺省 */
 	source: "file" | "default";
+	/** 门禁命令集求值结果；null = 节缺失或整节非法 → legacy 命令集（design D1） */
+	qualityGate: GateCommandSet | null;
+	/** 全量测试守卫适配器；非法取值已归一为 go-test */
+	testScopeGuardAdapter: TestScopeGuardAdapter;
 }
 
 const PROFILE_REL = ".pi/project.json";
@@ -62,16 +153,40 @@ export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze(
 	frontendRoot: DEFAULT_FRONTEND_ROOT,
 	ignorePaths: EMPTY_IGNORE_PATHS,
 	source: "default",
+	qualityGate: null,
+	testScopeGuardAdapter: "go-test",
 });
 
 /* ---------- 一次性提示（policy.decision 记账） ---------- */
+
+/**
+ * loader 一次性提示的 reasonCode 全集（类型集合 + 文案）。文案仅供文档 / 排查对照，
+ * 不进账本 payload（policy.decision 只收 reasonCode + 有界 target）。
+ */
+export const PROJECT_PROFILE_REASON_TEXT = {
+	"missing-file": "仓库无 .pi/project.json，使用内置缺省项目布局",
+	"invalid-json": ".pi/project.json 不是合法 JSON 或顶层不是对象，整份配置视同缺失",
+	"invalid-stack": "stack 不是对象，stack 节视同缺失",
+	"invalid-backend-root": "stack.backend.root 非法（非字符串 / 绝对 / 含 .. / 含空白或 shell 元字符），回落缺省",
+	"invalid-frontend-root": "stack.frontend.root 非法（类型不符 / 绝对 / 含 .. / 含空白或 shell 元字符），回落缺省",
+	"invalid-ignore-paths": "ignorePaths 不是数组或含非法元素（非字符串 / 绝对 / 含 ..），非法元素被丢弃",
+	"unknown-key": "配置含不采纳的键（可推导事实或未知键），已忽略",
+	"go-mod-missing": "推导 Go module 名时读不到 <backendRoot>/go.mod，包锚点归一规则跳过（不猜）",
+	"openspec-schema-missing": "读不到 openspec/config.yaml 的 schema，UI 规划制品检查按 legacy 处理",
+	"git-unavailable": "git 不可用，产物忽略判定退化为内置规则",
+	"invalid-quality-gate": "qualityGate 含非法内容：整节非法回落 legacy；命令级非法被丢弃（target 为定位路径）",
+	"invalid-test-scope-guard": "testScopeGuard 节或 adapter 取值非法，视同 go-test",
+	"quality-gate-reloaded": "会话内 profile 模式或命令集身份变化，粘性 / 报告 / 采样 / 工具链缓存已清空",
+	"selector-failed": "selector 脚本非零退出或输出不是合法 JSON，该命令本轮跳过（不回落静态命令）",
+} as const;
+export type ProjectProfileReasonCode = keyof typeof PROJECT_PROFILE_REASON_TEXT;
 
 /**
  * reasonCode 即「每类原因只提示一次」的去重粒度；target 只放键名等有界短摘要，
  * 不放配置原文（policy.decision 的 payload 禁止自由文本）。
  */
 interface ProfileWarning {
-	reasonCode: string;
+	reasonCode: ProjectProfileReasonCode;
 	target?: string;
 }
 
@@ -116,10 +231,57 @@ function emitWarnings(
 export function warnProjectProfileOnce(
 	repoRoot: string,
 	sessionId: string | undefined,
-	reasonCode: string,
+	reasonCode: ProjectProfileReasonCode,
 	target?: string,
 ): void {
 	emitWarnings(resolve(repoRoot), sessionId, [{ reasonCode, target }]);
+}
+
+/* ---------- 配置化门禁运行期一次性提示（externalize-toolchain-commands review R-3） ---------- */
+
+/**
+ * quality-gate 配置化路径运行期告警的 reasonCode 全集（文案仅供排查对照，不进 payload）。
+ * 与 loader 的 project-profile 分账（policy 固定 gate-command-config）：harness-retro / harness-facts 按 policy
+ * 过滤即可单独看「被拒绝 / 解析不到 / 未知 label / 撞名」四类运行期裁决，不与配置读取告警混在一起。
+ */
+export const GATE_WARN_REASON_TEXT = {
+	"spawn-rejected": "配置化命令被拒绝执行（cmd 元字符 / WSL interop 路径不可映射），本轮 fail-open 跳过、不计粘性",
+	"exe-unresolved": "配置化命令的 argv[0] 执行前解析不到（环境问题），本轮未执行、不落 gate.check、不计粘性",
+	"unknown-gate-label": "粘性失败键不在当前命令集登记表（配置变更残留），已丢弃、不唤醒任何侧",
+	"gate-label-collision": "selector target 的 cmd 与静态 label / 另一侧 label 重名，该 target 已拒绝执行",
+} as const;
+export type GateWarnReasonCode = keyof typeof GATE_WARN_REASON_TEXT;
+
+const gateWarned = new Set<string>();
+
+/**
+ * 配置化门禁运行期告警（quality-gate 在发 steer 的同一边沿调用）：去重键 = sessionId + reasonCode + target，
+ * 即「每 label 每会话一条」（loader 的 emitWarnings 只按 reasonCode 去重，做不到按 label）。
+ * 落账条件与 emitWarnings 相同：无 sessionId 只去重不落库；仓库无 .pi 只去重不落账；账本故障不影响门禁。
+ */
+export function warnGateOnce(
+	repoRoot: string,
+	sessionId: string | undefined,
+	reasonCode: GateWarnReasonCode,
+	target: string,
+): void {
+	const key = `${sessionId ?? "global"}:${reasonCode}:${target}`;
+	if (gateWarned.has(key)) return;
+	gateWarned.add(key);
+	if (!sessionId) return;
+	const root = resolve(repoRoot);
+	if (!existsSync(join(root, ".pi"))) return;
+	try {
+		loadPolicyDecision()?.logPolicyDecision(root, {
+			sessionId,
+			policy: "gate-command-config",
+			action: "warn",
+			reasonCode,
+			target,
+		});
+	} catch {
+		/* 旁路记账：账本故障不得反过来影响门禁 */
+	}
 }
 
 /* ---------- 取值校验 ---------- */
@@ -150,11 +312,12 @@ function normalizeStackRoot(raw: unknown): string | null {
 }
 
 /**
- * 只允许 `stack.backend.root` / `stack.frontend.root` / `ignorePaths`。
+ * 只允许 `stack.backend.root` / `stack.frontend.root` / `ignorePaths` / `qualityGate` / `testScopeGuard`。
  * 多出来的键不采纳只提示：module / schema / repoRoot 这类事实由引擎各自推导，
- * 允许声明就等于允许两份真相源漂移（D4）。
+ * 允许声明就等于允许两份真相源漂移（D4）。两个命令集节缺失时不得被当作未知键（spec
+ * harness-project-profile「命令集节缺失时只有布局生效」）。
  */
-const TOP_KEYS = ["stack", "ignorePaths"];
+const TOP_KEYS = ["stack", "ignorePaths", "qualityGate", "testScopeGuard"];
 const STACK_KEYS = ["backend", "frontend"];
 
 function collectUnknownKeys(obj: Record<string, unknown>): string[] {
@@ -182,6 +345,344 @@ function rawSideRoot(side: unknown): {
 	return { ok: true, present: "root" in side, value: side.root };
 }
 
+/* ---------- 门禁命令集求值（externalize-toolchain-commands design D1 / D3 / D8） ---------- */
+
+/** 门禁 cwd / selector 脚本路径：`.` / `./` = 仓库根（""）；其余复用栈目录的双重校验（R-6 绝对 / `..` 拒绝，R-7 空白 / shell 元字符拒绝） */
+export function normalizeGateDir(raw: unknown): string | null {
+	if (typeof raw !== "string") return null;
+	if (raw === "." || raw === "./") return "";
+	if (!isCommandSafeStackPath(raw)) return null;
+	return normalizeRepoRelativeDir(raw);
+}
+
+function isNonEmptyString(v: unknown): v is string {
+	return typeof v === "string" && v.length > 0;
+}
+
+function isPositiveInt(v: unknown): v is number {
+	return typeof v === "number" && Number.isInteger(v) && v > 0;
+}
+
+function isStringArray(v: unknown): v is string[] {
+	return Array.isArray(v) && v.every((s) => typeof s === "string");
+}
+
+/** 逐元素抢救（与 ignorePaths 同纪律）：非数组 → ok:false 且空；非法元素丢弃后 ok:false */
+function salvageStringArray(
+	v: unknown,
+	pred: (s: string) => boolean,
+): { ok: boolean; value: string[] } {
+	if (!Array.isArray(v)) return { ok: false, value: [] };
+	const value = v.filter((s): s is string => typeof s === "string" && pred(s));
+	return { ok: value.length === v.length, value };
+}
+
+const GATE_SIDES: readonly GateSide[] = ["backend", "frontend"];
+const GATE_ID_RE = /^[a-z0-9-]+$/;
+const GATE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const GATE_SIDE_KEYS = ["commands", "trigger", "requires", "env", "parser"];
+const GATE_TRIGGER_KEYS = ["includeSuffixes", "includeNames", "excludeSuffixes"] as const;
+const GATE_COMMAND_KEYS = ["id", "kind", "argv", "selector", "label", "cwd", "timeoutMs"];
+const GATE_SELECTOR_KEYS = ["adapter", "script", "args", "tier", "timeoutMs", "budgetMs"];
+
+export interface ResolveGateCommandsOptions {
+	/** 仓库相对侧根（stack 节已解析）；frontendRoot 为 null = 无前端侧 */
+	backendRoot: string;
+	frontendRoot: string | null;
+}
+
+export interface ResolvedGateCommands {
+	/** null = 节缺失（不提示）或整节非法（提示）→ legacy 命令集 */
+	gate: GateCommandSet | null;
+	/** invalid-quality-gate 的定位路径：`qualityGate` / `qualityGate.sides` / `<side>` / `<side>.<field>` / `<side>.<id>.<field>` / `<side>.commands[<i>]` */
+	invalid: string[];
+	/** unknown-key 的定位路径（配置内未知键） */
+	unknown: string[];
+	/** invalid / unknown 折算成的提示（每类至多一条，由 loader 去重落账） */
+	warnings: ProfileWarning[];
+}
+
+function emptyGateSide(side: GateSide, root: string | null): GateSideSpec {
+	return { side, root, commands: [], trigger: null, requires: [], env: {}, parser: "legacy-gate" };
+}
+
+function resolveGateTrigger(
+	tRaw: unknown,
+	side: GateSide,
+	invalid: string[],
+	unknown: string[],
+): GateTriggerSpec | null {
+	const at = `${side}.trigger`;
+	if (!isPlainObject(tRaw)) {
+		invalid.push(at);
+		return null;
+	}
+	for (const k of Object.keys(tRaw)) {
+		if (!(GATE_TRIGGER_KEYS as readonly string[]).includes(k)) unknown.push(`${at}.${k}`);
+	}
+	const spec: GateTriggerSpec = { includeSuffixes: [], includeNames: [], excludeSuffixes: [] };
+	for (const f of GATE_TRIGGER_KEYS) {
+		const v = tRaw[f];
+		if (v === undefined) continue;
+		const r = salvageStringArray(v, (s) => s.length > 0 && !/[\r\n]/.test(s));
+		if (!r.ok) invalid.push(`${at}.${f}`);
+		spec[f] = r.value;
+	}
+	return spec;
+}
+
+function resolveGateSelector(
+	sRaw: unknown,
+	where: string,
+	invalid: string[],
+	unknown: string[],
+): GateSelectorSpec | null {
+	const at = `${where}.selector`;
+	if (!isPlainObject(sRaw)) {
+		invalid.push(at);
+		return null;
+	}
+	for (const k of Object.keys(sRaw)) {
+		if (!GATE_SELECTOR_KEYS.includes(k)) unknown.push(`${at}.${k}`);
+	}
+	if (sRaw.adapter !== "json-script") {
+		invalid.push(`${at}.adapter`);
+		return null;
+	}
+	const script = normalizeGateDir(sRaw.script);
+	if (script === null || script === "") {
+		invalid.push(`${at}.script`);
+		return null;
+	}
+	let args: string[] = [];
+	if (sRaw.args !== undefined) {
+		if (!isStringArray(sRaw.args)) {
+			invalid.push(`${at}.args`);
+			return null;
+		}
+		args = [...sRaw.args];
+	}
+	let tier: string | null = null;
+	if (sRaw.tier !== undefined) {
+		if (!isNonEmptyString(sRaw.tier)) {
+			invalid.push(`${at}.tier`);
+			return null;
+		}
+		tier = sRaw.tier;
+	}
+	let timeoutMs = GATE_SELECTOR_TIMEOUT_DEFAULT_MS;
+	if (sRaw.timeoutMs !== undefined) {
+		if (!isPositiveInt(sRaw.timeoutMs) || sRaw.timeoutMs > GATE_SELECTOR_TIMEOUT_MAX_MS) {
+			invalid.push(`${at}.timeoutMs`);
+			return null;
+		}
+		timeoutMs = sRaw.timeoutMs;
+	}
+	let budgetMs = GATE_SELECTOR_BUDGET_DEFAULT_MS;
+	if (sRaw.budgetMs !== undefined) {
+		if (!isPositiveInt(sRaw.budgetMs)) {
+			invalid.push(`${at}.budgetMs`);
+			return null;
+		}
+		budgetMs = sRaw.budgetMs;
+	}
+	return { adapter: "json-script", script, args, tier, timeoutMs, budgetMs };
+}
+
+/** 命令级校验（design D3 表）：任一项非法 → 整条丢弃 + 定位路径；只有全合法的命令才登记 label */
+function resolveGateCommand(
+	cRaw: unknown,
+	side: GateSide,
+	root: string,
+	ids: Set<string>,
+	labelSide: Map<string, GateSide>,
+	index: number,
+	invalid: string[],
+	unknown: string[],
+): GateCommandSpec | null {
+	const at = `${side}.commands[${index}]`;
+	if (!isPlainObject(cRaw)) {
+		invalid.push(at);
+		return null;
+	}
+	const id = cRaw.id;
+	if (typeof id !== "string" || !GATE_ID_RE.test(id)) {
+		invalid.push(at);
+		return null;
+	}
+	const where = `${side}.${id}`;
+	for (const k of Object.keys(cRaw)) {
+		if (!GATE_COMMAND_KEYS.includes(k)) unknown.push(`${where}.${k}`);
+	}
+	if (ids.has(id)) {
+		invalid.push(where);
+		return null;
+	}
+	if (!GATE_COMMAND_KINDS.includes(cRaw.kind as GateCommandKind)) {
+		invalid.push(`${where}.kind`);
+		return null;
+	}
+	const hasArgv = cRaw.argv !== undefined;
+	const hasSelector = cRaw.selector !== undefined;
+	if (hasArgv === hasSelector) {
+		// 并存 / 皆缺：定位到 argv 字段或命令本身
+		invalid.push(hasArgv ? `${where}.argv` : where);
+		return null;
+	}
+	let argv: string[] | null = null;
+	let selector: GateSelectorSpec | null = null;
+	if (hasArgv) {
+		const a = cRaw.argv;
+		if (!isStringArray(a) || a.length === 0 || a[0] === "") {
+			invalid.push(`${where}.argv`);
+			return null;
+		}
+		argv = [...a];
+	} else {
+		selector = resolveGateSelector(cRaw.selector, where, invalid, unknown);
+		if (!selector) return null;
+	}
+	let label = where;
+	if (cRaw.label !== undefined) {
+		if (!isNonEmptyString(cRaw.label) || /[\u0000-\u001f\u007f]/.test(cRaw.label)) {
+			invalid.push(`${where}.label`);
+			return null;
+		}
+		label = cRaw.label;
+	}
+	let cwd = root;
+	if (cRaw.cwd !== undefined) {
+		const c = normalizeGateDir(cRaw.cwd);
+		if (c === null) {
+			invalid.push(`${where}.cwd`);
+			return null;
+		}
+		cwd = c;
+	}
+	let timeoutMs = GATE_COMMAND_TIMEOUT_DEFAULT_MS;
+	if (cRaw.timeoutMs !== undefined) {
+		if (!isPositiveInt(cRaw.timeoutMs) || cRaw.timeoutMs > GATE_COMMAND_TIMEOUT_MAX_MS) {
+			invalid.push(`${where}.timeoutMs`);
+			return null;
+		}
+		timeoutMs = cRaw.timeoutMs;
+	}
+	if (labelSide.has(label)) {
+		// label 是粘性 / 报告 / 采样的键：跨侧（含同侧）重复 → 后声明的命令丢弃（design D2）
+		invalid.push(where);
+		return null;
+	}
+	ids.add(id);
+	labelSide.set(label, side);
+	const base = { side, id, kind: cRaw.kind as GateCommandKind, label, cwd, timeoutMs };
+	return argv ? { ...base, argv, selector: null } : { ...base, argv: null, selector: selector as GateSelectorSpec };
+}
+
+function resolveGateSide(
+	sideRaw: Record<string, unknown>,
+	side: GateSide,
+	root: string | null,
+	labelSide: Map<string, GateSide>,
+	invalid: string[],
+	unknown: string[],
+): GateSideSpec {
+	const spec = emptyGateSide(side, root);
+	for (const k of Object.keys(sideRaw)) {
+		if (!GATE_SIDE_KEYS.includes(k)) unknown.push(`${side}.${k}`);
+	}
+	const commandsRaw = sideRaw.commands;
+	if (root === null) {
+		// 无该侧（frontendRoot 为 null）却声明了命令：无法给出缺省 cwd，整侧命令不采纳 + 定位到侧
+		if (commandsRaw !== undefined && !(Array.isArray(commandsRaw) && commandsRaw.length === 0)) {
+			invalid.push(side);
+		}
+	} else if (commandsRaw !== undefined) {
+		if (!Array.isArray(commandsRaw)) invalid.push(`${side}.commands`);
+		else {
+			const ids = new Set<string>();
+			for (const [i, c] of commandsRaw.entries()) {
+				const cmd = resolveGateCommand(c, side, root, ids, labelSide, i, invalid, unknown);
+				if (cmd) spec.commands.push(cmd);
+			}
+		}
+	}
+	if (sideRaw.trigger !== undefined) {
+		const t = resolveGateTrigger(sideRaw.trigger, side, invalid, unknown);
+		// trigger 非法 → 视同未声明（全纳）：多跑不少跑，与 fail-open 反向
+		if (t) spec.trigger = t;
+	}
+	if (sideRaw.requires !== undefined) {
+		// requires 是可执行文件名（不含路径分隔符 / 空白），探测与 spawn 用同一解析结果
+		const r = salvageStringArray(sideRaw.requires, (s) => s.length > 0 && !/[\s/\\]/.test(s));
+		if (!r.ok) invalid.push(`${side}.requires`);
+		spec.requires = r.value;
+	}
+	if (sideRaw.env !== undefined) {
+		if (!isPlainObject(sideRaw.env)) invalid.push(`${side}.env`);
+		else {
+			let bad = false;
+			for (const [k, v] of Object.entries(sideRaw.env)) {
+				if (GATE_ENV_KEY_RE.test(k) && typeof v === "string") spec.env[k] = v;
+				else bad = true;
+			}
+			if (bad) invalid.push(`${side}.env`);
+		}
+	}
+	if (sideRaw.parser !== undefined) {
+		if (sideRaw.parser === "legacy-gate" || sideRaw.parser === "generic-path") {
+			spec.parser = sideRaw.parser;
+		} else invalid.push(`${side}.parser`);
+	}
+	return spec;
+}
+
+/**
+ * `.pi/project.json` 的 `qualityGate` 原值 → 合法命令集（纯函数，不碰进程 / 文件系统）。
+ *   - 节缺失（undefined）→ gate null、零提示 = legacy 命令集（design D1）
+ *   - 整节非法（非对象 / sides 非对象）→ gate null + invalid-quality-gate
+ *   - 侧级 / 命令级非法 → 丢弃该侧该命令 + 定位路径（design D8：一条写错不让整侧门禁消失）
+ *   - 侧级缺省：commands [] / trigger 全纳 / requires [] / env {} / parser legacy-gate
+ */
+export function resolveGateCommands(
+	raw: unknown,
+	opts: ResolveGateCommandsOptions,
+): ResolvedGateCommands {
+	const invalid: string[] = [];
+	const unknown: string[] = [];
+	const finish = (gate: GateCommandSet | null): ResolvedGateCommands => {
+		const warnings: ProfileWarning[] = [];
+		if (invalid.length > 0) warnings.push({ reasonCode: "invalid-quality-gate", target: invalid.join(",") });
+		if (unknown.length > 0) warnings.push({ reasonCode: "unknown-key", target: unknown.join(",") });
+		return { gate, invalid, unknown, warnings };
+	};
+	if (raw === undefined) return finish(null);
+	if (!isPlainObject(raw)) {
+		invalid.push("qualityGate");
+		return finish(null);
+	}
+	for (const k of Object.keys(raw)) if (k !== "sides") unknown.push(`qualityGate.${k}`);
+	const sidesRaw = raw.sides;
+	if (!isPlainObject(sidesRaw)) {
+		invalid.push("qualityGate.sides");
+		return finish(null);
+	}
+	for (const k of Object.keys(sidesRaw)) {
+		if (!(GATE_SIDES as readonly string[]).includes(k)) unknown.push(`qualityGate.sides.${k}`);
+	}
+	const labelSide = new Map<string, GateSide>();
+	const sides = {} as Record<GateSide, GateSideSpec>;
+	for (const side of GATE_SIDES) {
+		const root = side === "backend" ? opts.backendRoot : opts.frontendRoot;
+		const sideRaw = sidesRaw[side];
+		if (sideRaw === undefined) sides[side] = emptyGateSide(side, root);
+		else if (!isPlainObject(sideRaw)) {
+			invalid.push(side);
+			sides[side] = emptyGateSide(side, root);
+		} else sides[side] = resolveGateSide(sideRaw, side, root, labelSide, invalid, unknown);
+	}
+	return finish({ sides, labelSide });
+}
+
 /* ---------- 解析 ---------- */
 
 function defaultProfile(): ProjectProfile {
@@ -190,6 +691,8 @@ function defaultProfile(): ProjectProfile {
 		frontendRoot: PROJECT_PROFILE_DEFAULTS.frontendRoot,
 		ignorePaths: [],
 		source: "default",
+		qualityGate: null,
+		testScopeGuardAdapter: PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter,
 	};
 }
 
@@ -203,6 +706,8 @@ function buildProfile(obj: Record<string, unknown>): {
 		frontendRoot: DEFAULT_FRONTEND_ROOT,
 		ignorePaths: [],
 		source: "file",
+		qualityGate: null,
+		testScopeGuardAdapter: PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter,
 	};
 
 	const stackRaw = obj.stack;
@@ -249,7 +754,33 @@ function buildProfile(obj: Record<string, unknown>): {
 		}
 	}
 
-	const unknown = collectUnknownKeys(obj);
+	// 门禁命令集（externalize-toolchain-commands D1 / D8）：节缺失 → null（legacy，不提示）；整节非法 → null + 提示；
+	// 命令级非法 → 丢弃 + 提示。布局先解析完再求值（命令 cwd 缺省 = 侧根）。
+	const gate = resolveGateCommands(obj.qualityGate, {
+		backendRoot: profile.backendRoot,
+		frontendRoot: profile.frontendRoot,
+	});
+	profile.qualityGate = gate.gate;
+	warnings.push(...gate.warnings.filter((w) => w.reasonCode !== "unknown-key"));
+
+	// 全量测试守卫适配器（design D7）：缺省 go-test；其它取值视同 go-test + 提示
+	const unknown = [...collectUnknownKeys(obj), ...gate.unknown];
+	const guardRaw = obj.testScopeGuard;
+	if (guardRaw !== undefined) {
+		let adapter: unknown;
+		if (!isPlainObject(guardRaw)) {
+			warnings.push({ reasonCode: "invalid-test-scope-guard", target: "testScopeGuard" });
+			adapter = undefined;
+		} else {
+			for (const k of Object.keys(guardRaw)) if (k !== "adapter") unknown.push(`testScopeGuard.${k}`);
+			adapter = guardRaw.adapter;
+		}
+		if (adapter === "go-test" || adapter === "off") profile.testScopeGuardAdapter = adapter;
+		else if (adapter !== undefined) {
+			warnings.push({ reasonCode: "invalid-test-scope-guard", target: "testScopeGuard.adapter" });
+		}
+	}
+
 	if (unknown.length > 0) {
 		warnings.push({ reasonCode: "unknown-key", target: unknown.join(",") });
 	}
@@ -296,13 +827,44 @@ function statProfileFile(file: string): { mtimeMs: number; size: number } | null
 	}
 }
 
-/** 返回值与缓存隔离：调用方改 ignorePaths 不会污染后续会话 */
+/** 返回值与缓存隔离：调用方改 ignorePaths / 命令集不会污染后续会话 */
 function cloneProfile(p: ProjectProfile): ProjectProfile {
 	return {
 		backendRoot: p.backendRoot,
 		frontendRoot: p.frontendRoot,
 		ignorePaths: [...p.ignorePaths],
 		source: p.source,
+		qualityGate: p.qualityGate ? cloneGateCommandSet(p.qualityGate) : null,
+		testScopeGuardAdapter: p.testScopeGuardAdapter,
+	};
+}
+
+function cloneGateCommand(c: GateCommandSpec): GateCommandSpec {
+	const base = { side: c.side, id: c.id, kind: c.kind, label: c.label, cwd: c.cwd, timeoutMs: c.timeoutMs };
+	return c.selector
+		? { ...base, argv: null, selector: { ...c.selector, args: [...c.selector.args] } }
+		: { ...base, argv: [...(c as GateArgvCommand).argv], selector: null };
+}
+
+function cloneGateCommandSet(g: GateCommandSet): GateCommandSet {
+	const side = (s: GateSideSpec): GateSideSpec => ({
+		side: s.side,
+		root: s.root,
+		commands: s.commands.map(cloneGateCommand),
+		trigger: s.trigger
+			? {
+				includeSuffixes: [...s.trigger.includeSuffixes],
+				includeNames: [...s.trigger.includeNames],
+				excludeSuffixes: [...s.trigger.excludeSuffixes],
+				}
+			: null,
+		requires: [...s.requires],
+		env: { ...s.env },
+		parser: s.parser,
+	});
+	return {
+		sides: { backend: side(g.sides.backend), frontend: side(g.sides.frontend) },
+		labelSide: new Map(g.labelSide),
 	};
 }
 
@@ -377,6 +939,7 @@ export function resetProjectProfileCache(repoRoot?: string): void {
 		cache.clear();
 		repoRootCache.clear();
 		warned.clear();
+		gateWarned.clear();
 		return;
 	}
 	cache.delete(resolve(repoRoot));

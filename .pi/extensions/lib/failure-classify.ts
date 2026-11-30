@@ -25,6 +25,7 @@ import {
 	getProjectProfile,
 	resolveRepoRoot,
 	warnProjectProfileOnce,
+	type GateParserKind,
 } from "./project-profile.ts";
 
 export type FailureStage = "dispatch" | "run" | "result";
@@ -206,13 +207,17 @@ export function isInteropFailure(output: string): boolean {
 
 /** native 模式工具链缺失特征（harden-gate-native-toolchain design D4）：
  *  bash 经 PATH 查找失败的标准文案 `bash: line 1: <exe>: command not found`
- *  （events.db 2026-09-17 事故实测形态，单次事故 945 条假失败）。
+ *  （events.db 2026-09-17 事故实测形态，单次事故 945 条假失败），以及它的 spawn 等价形态
+ *  `spawn <exe> ENOENT`（配置化门禁以 pi.exec 直接 spawn argv[0]，文件缺失时 pi 的 exec 通道把
+ *  ENOENT 转成 code 1 + 该 stderr；externalize-toolchain-commands spec「执行结果含 spawn … ENOENT
+ *  形态 MUST 归因为环境故障」。legacy 只 spawn bash / cmd.exe / git，工具经 bash -c 查 PATH，
+ *  门禁输出不会出现该形态）。
  *  仅 native 模式参与判定（quality-gate 侧门控）：windows 模式用 Windows 绝对路径执行，
  *  不经 bash PATH 查找，同名字符串不得触发跨语义环境归因——与 isInteropFailure 
  *  仅 windows 判定对称。两特征集正交（interop 特征不含 command not found，反之亦然），
  *  错发恢复建议（如 native 场景建议重启 WSL）由调用侧文案分流防。
- *  样本：`bash: line 1: go: command not found` */
-const TOOL_NOT_FOUND_RE = /command not found/i;
+ *  样本：`bash: line 1: go: command not found` / `spawn definitely-missing-exe ENOENT` */
+const TOOL_NOT_FOUND_RE = /command not found|spawn \S+ ENOENT/i;
 
 /** 判定门禁命令输出是否为 native 工具链缺失（非代码问题）。
  *  供 quality-gate gateLog 分流：命中 → 不进粘性、归因环境（工具链缺失）；
@@ -248,6 +253,43 @@ function goPkgToDirPrefix(
 	const boundary = `${moduleName}/`;
 	if (!pkg.startsWith(boundary) || pkg.length === boundary.length) return null;
 	return `${backendRoot}/${pkg.slice(boundary.length)}/`;
+}
+
+/* ---------- generic-path 解析器（externalize-toolchain-commands design D6）----------
+ * 只保留通用文件定位（path.ext:LINE[:COL]）+ 整行裸路径，另认 `file:[LINE]` / `file:[LINE,COL]`
+ * 方括号形式（javac / Maven compiler / checkstyle）。不走 Go 包锚点、不读 go.mod、不发 go-mod-missing。
+ * 与 legacy 的差别：token 不强制含路径分隔符（javac 以 cwd 为基准打裸文件名）；日志级别前缀与
+ * `FAIL ` 前缀先剥再匹配。 */
+
+/** 日志级别前缀（Maven compiler / surefire / checkstyle 的 `[ERROR] …` / `[WARNING] …`） */
+const GENERIC_LOG_PREFIX_RE = /^\[(?:ERROR|WARN|WARNING|INFO|DEBUG|FATAL|SEVERE)\]\s*/i;
+/** 方括号行号：`path/file.ext:[12,5]` / `file.ext:[12]`；token 不含空白 / 冒号 / 括号 / 引号，须以扩展名收尾 */
+const GENERIC_BRACKET_PATH_RE = /([^\s:()\[\]{}<>"'`]+?\.[A-Za-z][A-Za-z0-9]{0,11}):\[(\d+)(?:,\d+)?\]/g;
+/** 冒号行号：`path/file.ext:12[:3]`（golangci / vet / tsc / gcc / javac 默认形态）；行号后不得紧跟 \w 或 `.`（排除 `12.5` 这类版本 / 时刻） */
+const GENERIC_COLON_PATH_RE = /([^\s:()\[\]{}<>"'`]+?\.[A-Za-z][A-Za-z0-9]{0,11}):(\d+)(?::\d+)?(?![\w.])/g;
+/** 行首 `FAIL ` 前缀（Maven surefire / 多数测试框架的失败清单行）：剥掉后再试整行裸路径规则 */
+const GENERIC_FAIL_PREFIX_RE = /^FAIL\s+/;
+/** 无路径分隔符的 token（javac 以 cwd 为基准打裸文件名）只认常见源码 / 配置扩展名：
+ *  `Class.method:12`（surefire）这类 `.method` 伪扩展名不得被当成文件 */
+const GENERIC_BARE_EXT_RE =
+	/\.(?:java|kt|kts|groovy|scala|go|py|rb|js|mjs|cjs|ts|tsx|jsx|vue|svelte|c|h|cc|cpp|cxx|hpp|cs|rs|swift|php|sql|sh|bash|ps1|ya?ml|json|xml|properties|gradle|toml|css|scss|less|html?|jsp|proto)$/i;
+
+function extractGenericPathLine(rawLine: string, push: (raw: string) => void): void {
+	let line = rawLine.trim();
+	if (!line) return;
+	line = line.replace(GENERIC_LOG_PREFIX_RE, "");
+	let matched = false;
+	for (const re of [GENERIC_BRACKET_PATH_RE, GENERIC_COLON_PATH_RE]) {
+		for (const h of line.matchAll(re)) {
+			if (h[1].startsWith("//")) continue; // 协议相对 URL 形态不算路径
+			if (!h[1].includes("/") && !GENERIC_BARE_EXT_RE.test(h[1])) continue;
+			push(h[1].replace(/^\.\//, ""));
+			matched = true;
+		}
+		if (matched) return;
+	}
+	const bare = line.replace(GENERIC_FAIL_PREFIX_RE, "");
+	if (FAILURE_PATH_LINE_RE.test(bare)) push(bare);
 }
 
 /* ---------- Go module 名（可推导事实，externalize-project-profile D4）：读 <backendRoot>/go.mod ---------- */
@@ -312,17 +354,20 @@ export function resolveGoModule(repoRoot: string, sessionId?: string): string | 
 	}
 }
 
-/** extractFailurePaths 的可选上下文：省略 repoRoot 则从 process.cwd() 惰性解析 */
+/** extractFailurePaths 的可选上下文：省略 repoRoot 则从 process.cwd() 惰性解析；
+ *  parser 省略 / legacy-gate = 现有全部规则（逐字节不变）；generic-path = 通用文件定位（design D6） */
 export interface ExtractFailurePathsContext {
 	repoRoot?: string;
 	sessionId?: string;
+	parser?: GateParserKind;
 }
 
 /** 从门禁失败输出提取路径/包锚点集合（去重，保首次出现序；解析不出 → []）。
  *  双锚点：文件形态（path:LINE[:COL]、eslint bare path 行）+ 包锚点（# / FAIL
  *  <module>/<pkg> → 目录前缀）；反斜杠归一为 /（Windows 实测形态）；剥包裹括号引号。
  *  包锚点的 module→目录映射来自 go.mod（resolveGoModule）：go.mod 缺失时包锚点行不并入（保守，
- *  与未登记 module 同语义），文件锚点不受影响。 */
+ *  与未登记 module 同语义），文件锚点不受影响。
+ *  parser 为 generic-path 时走 extractGenericPathLine：不走 Go 包锚点、不读 go.mod、不发 go-mod-missing。 */
 export function extractFailurePaths(
 	output: string,
 	ctx?: ExtractFailurePathsContext,
@@ -338,8 +383,13 @@ export function extractFailurePaths(
 		seen.add(p);
 		out.push(p);
 	};
-	// 惰性：首个包锚点行才读 go.mod（无包锚点的输出不触发读取与提示）
 	const context = ctx && typeof ctx === "object" ? ctx : {};
+	const text = typeof output === "string" ? output : "";
+	if (context.parser === "generic-path") {
+		for (const rawLine of text.split(/\r?\n/)) extractGenericPathLine(rawLine, push);
+		return out;
+	}
+	// 惰性：首个包锚点行才读 go.mod（无包锚点的输出不触发读取与提示）
 	let goFacts: { module: string | null; backendRoot: string } | undefined;
 	const resolveGoFacts = (): { module: string | null; backendRoot: string } => {
 		if (goFacts) return goFacts;
@@ -353,7 +403,6 @@ export function extractFailurePaths(
 		};
 		return goFacts;
 	};
-	const text = typeof output === "string" ? output : "";
 	for (const rawLine of text.split(/\r?\n/)) {
 		const line = rawLine.trim();
 		if (!line) continue;

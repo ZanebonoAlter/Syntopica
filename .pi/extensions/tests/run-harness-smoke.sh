@@ -7,6 +7,8 @@
 # B-12 真实进程版）+ project-profile（externalize-project-profile 新语义：缺省回落 / 非法取值 /
 # 前端为空 / go.mod 与 config.yaml 推导 / gitignore 判定与退化 / 新旧忽略对账 / 2.7-2.9 接线）。
 # constraint-injection 的记账回归在 run-smoke.sh（constraint-injection.smoke.cjs）。
+# quality-gate.configured（externalize-toolchain-commands 第一波地基：命令集求值 / trigger 匹配 / requires 探测 /
+# 直接参数 spawn / WSL interop / win32 批处理垫片 / 选择器 JSON 协议 / generic-path 解析器 / 守卫适配器开关）。
 # 用法：bash .pi/extensions/tests/run-harness-smoke.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -51,6 +53,9 @@ npx -y esbuild ../lib/dev-process-scan.ts --bundle --platform=node --format=cjs 
 # 单独出包（edit-map / failure-classify / ui-design-gate / test-scope-guard / spec-gate / quality-gate 复用上面的产物）
 npx -y esbuild ../lib/project-profile.ts --bundle --platform=node --format=cjs \
   --outfile=./.pprof.cjs >/dev/null
+# configured smoke 消费的命令集运行时纯函数 bundle（externalize-toolchain-commands 3.2）
+npx -y esbuild ../lib/gate-commands.ts --bundle --platform=node --format=cjs \
+  --outfile=./.gcmd.cjs >/dev/null
 npx -y esbuild ../lib/stage.ts --bundle --platform=node --format=cjs \
   --outfile=./.stage.cjs >/dev/null
 npx -y esbuild ../dev-process-guard.ts --bundle --platform=node --format=cjs \
@@ -64,6 +69,8 @@ node failure-classify.smoke.cjs || rc=$?
 node --experimental-strip-types failure-fingerprint.smoke.ts || rc=$?
 # project-profile 新语义（externalize-project-profile D7：10 Scenario + 3.3 对账 + 2.7/2.8/2.9 接线）
 node project-profile.smoke.cjs || rc=$?
+# 配置化门禁命令集地基（externalize-toolchain-commands 第一波：project-profile 求值 + gate-commands 纯函数 + generic-path）
+node quality-gate.configured.smoke.cjs || rc=$?
 node spill.smoke.cjs || rc=$?
 node spec-gate.smoke.cjs || rc=$?
 node quality-gate.smoke.cjs || rc=$?
@@ -77,5 +84,5 @@ node session-rollup.smoke.cjs || rc=$?
 node telemetry-archive.smoke.cjs || rc=$?
 node telemetry-dispatch.smoke.cjs || rc=$?
 node dev-process-guard.smoke.cjs || rc=$?
-rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.qgate.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.stage.cjs
+rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.qgate.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.gcmd.cjs ./.stage.cjs
 exit $rc
