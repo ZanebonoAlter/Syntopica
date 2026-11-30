@@ -27,8 +27,8 @@
 ## 5. 归档
 
 - [x] 5.1 九项门禁全绿
-- [ ] 5.2 执行归档命令
-- [ ] 5.3 `openspec validate --specs` 全过
+- [x] 5.2 执行归档命令
+- [x] 5.3 `openspec validate --specs` 全过
 
 ## 6. 测试
 
