@@ -201,6 +201,13 @@
 - **修复**：加 GitHub Actions 工作流 `desktop-shell-windows`：Windows 机器上 `cargo build --locked`（壳）+ `go build`（服务端，`CGO_ENABLED=0`）+ `pnpm generate`（前端静态产物），改到壳 / 服务端 Go 代码 / 配置或手动触发；产物 `syntopica-desktop-s0-windows-x64`（解压即用的一个包）供冒烟（`desktop/README.md`「在 Windows 上试本地模式」）。工作流只用已跟踪源码、不引用密钥。
 - **复核**：首次 run 46438432192 壳、服务端两步编过后在「装 pnpm」失败（`packageManager` 不在仓库根）→ 改 `package_json_file: front/package.json` 后 [run 46439751591](https://github.com/ZanebonoAlter/Syntopica/actions/runs/46439751591) 全绿：壳、服务端、前端三步编译通过——D10 的「Windows 可编译」第一次得到机器验证。Job Object 待办不变（仍归打包片）。
 
+### R-16 2026-11-30【Low】Windows 冒烟包要手敲五行环境变量，做不到「一键」
+- **状态**：已修复
+- **位置**：`desktop/launcher/windows/start.cmd`、`start-local.ps1`；`.github/workflows/desktop-shell-windows.yml`「启动脚本自检」步
+- **问题**：用户反馈「需要一个启动脚本，方便一键启动」。手工方式要设四个环境变量（其中 DSN 一长串），敲错一个就是另一种报错。树莓派上没有 PowerShell，脚本写出来无法本地验证。
+- **修复**：`start.cmd`（双击入口，ASCII，绕过执行策略调 `start-local.ps1`）+ `start-local.ps1`（UTF-8 带 BOM，兼容 Windows PowerShell 5.1）：检查包完整 → 数据库地址按「参数 > 环境变量 > `local.settings.json` > 首次询问」解析并记住 → 探测端口 3 秒 → 设环境变量 → `Start-Process -NoNewWindow -Wait` 起壳 → 清理被强杀留下的服务端。退出码：2 缺地址 / 3 包不完整 / 4 数据库连不上。脚本里不含任何本机地址。
+- **复核**：CI 在 Windows runner 上实跑三条路径（`start.cmd -Check -SkipDbProbe` 应 0；端口 1 应 4；缺地址应 2），结果见 tasks §7。真正拉起壳的那一段（`Start-Process`）CI 没覆盖，留给实机冒烟。
+
 ## 4. Scenario 覆盖矩阵
 
 ### 4.1 `sidecar-process-contract`（delta，全 ADDED）

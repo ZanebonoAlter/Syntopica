@@ -11,6 +11,7 @@ on:
     branches: [develop, master]
     paths:
       - "desktop/shell/**"
+      - "desktop/launcher/**"
       - ".github/workflows/desktop-shell-windows.yml"
       - "backend-go/**/*.go"
       - "backend-go/go.mod"
@@ -64,6 +65,7 @@ jobs:
           cp desktop/shell/target/debug/syntopica-shell.exe dist/
           cp backend-go/syntopica-server.exe dist/
           cp backend-go/configs/config.yaml dist/configs/
+          cp desktop/launcher/windows/start.cmd desktop/launcher/windows/start-local.ps1 dist/
 
       - name: 装 pnpm（版本取 front/package.json 的 packageManager）
         uses: pnpm/action-setup@v4
@@ -88,7 +90,21 @@ jobs:
           mkdir -p ../dist/frontend
           cp -r .output/public/. ../dist/frontend/
 
-      # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面（desktop/README.md「在 Windows 上试本地模式」）。
+      # 启动脚本的三条路径在真 Windows 上实跑（与双击时同一个 Windows PowerShell 5.1）：
+      # 包完整应通过；数据库连不上应明确失败（退出码 4）；没给地址应提示（退出码 2）。
+      - name: 启动脚本自检
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & ./dist/start.cmd -Check -SkipDbProbe -DbHost 127.0.0.1
+          if ($LASTEXITCODE -ne 0) { throw "start.cmd -Check 应通过，实际退出码 $LASTEXITCODE" }
+          & ./dist/start-local.ps1 -Check -DbHost 127.0.0.1 -DbPort 1
+          if ($LASTEXITCODE -ne 4) { throw "数据库连不上时应返回 4，实际 $LASTEXITCODE" }
+          & ./dist/start-local.ps1 -Check
+          if ($LASTEXITCODE -ne 2) { throw "缺地址时应返回 2，实际 $LASTEXITCODE" }
+          Write-Host '启动脚本自检通过'
+
+      # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面 + 一键启动脚本（desktop/README.md「在 Windows 上试本地模式」）。
       - name: 上传 syntopica-desktop-s0-windows-x64
         uses: actions/upload-artifact@v4
         with:

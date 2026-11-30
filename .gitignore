@@ -47,6 +47,8 @@ demo/seed/.rsshub-rewrite
 backups/
 /.*
 # CI 工作流入库（.github/ 本被上面的 /.* 忽略；只放行工作流定义，2026-11-29 desktop-shell-windows）
+# 换行规则（Windows 启动脚本按 CRLF 检出）
+!.gitattributes
 !.github/
 !.github/workflows/
 !.github/workflows/**

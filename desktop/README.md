@@ -5,6 +5,7 @@ Syntopica 桌面装法（Tauri 壳）的工程家。
 - **一份代码两种装法**：产品代码共享 `backend-go/` 与 `front/`，本目录只放桌面壳特有的东西。
 - **两种运行模式**：**远程模式**（change `add-desktop-shell-remote`）窗口装载服务端已托管的 SPA、同源 `/api`，不起本地进程；**本地模式**（`--local`，change `add-desktop-sidecar-bootstrap`）壳自己 spawn Go 服务端（sidecar），等它就绪再导航到本机随机端口。本地模式目前只用于开发验证，不出安装包。
 - `shell/`：Tauri 2 应用（Rust）。
+- `launcher/`：Windows 冒烟包的一键启动脚本（`start.cmd` + `start-local.ps1`），由 CI 打进包里。
 - `lab/`：迭代 0 的验证区——sidecar 进程协议（0-3）的模拟壳与时序实测脚本、embedded PG 真实负载验证实验台（0-7，结论见 `docs/srs/syntopica-client/iter0-findings.md`），均可复跑。
 - 运行时数据目录不在仓库：Linux/macOS `~/.syntopica/`、Windows `%LOCALAPPDATA%\Syntopica\`（见 `docs/srs/syntopica-client/iter0-findings.md`）。
 
@@ -123,12 +124,15 @@ S0 对 Windows 只承诺「Rust / Go 可编译 + 正常关窗走 HTTP 关停」�
 
 **不用在 Windows 上装编译工具**。仓库的 GitHub Actions 工作流 `desktop-shell-windows` 在 Windows 机器上编好壳、服务端和前端静态产物，打成一个包：打开仓库的 Actions 页面 → 最新一次 `desktop-shell-windows` → 页面底部 Artifacts 下载 `syntopica-desktop-s0-windows-x64`（约 70MB）。公开仓库的产物任何登录 GitHub 的人都能下载，所以包里只有公开源码的构建结果和仓库默认配置。
 
-解压后是一个目录：`syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置）、`frontend\`（`NUXT_PUBLIC_API_BASE=/api` 的静态产物，与 `deploy-frontend.sh` 同参数）。
+解压后是一个目录：`syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置）、`frontend\`（`NUXT_PUBLIC_API_BASE=/api` 的静态产物，与 `deploy-frontend.sh` 同参数）、`start.cmd` + `start-local.ps1`（一键启动）。
 
-工作流在改到 `desktop/shell/**`、`backend-go/**/*.go`、`backend-go/configs/**` 或手动 Run workflow 时运行；只改了前端想刷新包，手动跑一次。
+工作流在改到 `desktop/shell/**`、`desktop/launcher/**`、`backend-go/**/*.go`、`backend-go/configs/**` 或手动 Run workflow 时运行；只改了前端想刷新包，手动跑一次。
 
-1. 把包解压到一个**纯英文、无空格**的目录（下文以 `C:\syntopica-lab\` 为例）。
-2. 跑（PowerShell；库沿用服务器上那个——`docker-compose.pg.yml` 的 5432 监听全部网卡，每条查询都走网络，启动到 ready 要几十秒属正常）：
+**一键启动**：把包解压到一个纯英文、无空格的目录（下文以 `C:\syntopica-lab\` 为例）→ 双击 `start.cmd` → 第一次问一次「数据库所在机器的 IP」，输入后记在同目录的 `local.settings.json`，以后双击直接出窗口。脚本先检查包是否完整、数据库端口通不通，不通就直接说原因；启动后这个窗口显示壳和服务端的日志，关掉窗口脚本随之结束（服务端被强杀留下的进程，脚本顺手清掉）。换地址就删掉 `local.settings.json` 重新双击，或 `start.cmd -DbHost <IP>`。
+
+从浏览器下载的压缩包带「来自互联网」标记：**解压前**右键压缩包 → 属性 → 勾「解除锁定」→ 确定，再解压，能免掉后面两个弹窗。没解除的话，首次运行壳会弹 SmartScreen（「更多信息 → 仍要运行」），双击 `start.cmd` 会弹安全警告（点「运行」）。
+
+手动方式（启动脚本出问题时用；和它做的事等价。PowerShell）：
 
 ```powershell
 cd C:\syntopica-lab
@@ -141,7 +145,7 @@ $env:DATABASE_DSN = "host=<服务器局域网 IP> user=postgres password=postgre
 
 没有 GitHub 可用时的本机编法：Rust（rustup 默认 MSVC 目标）+ VS Build Tools「使用 C++ 的桌面开发」→ `cd desktop\shell && cargo build`；服务端可在 Linux 上 `GOOS=windows GOARCH=amd64 go build -o syntopica-server.exe ./cmd/server` 交叉编译。
 
-人工验收（`lab/shell_sim.py` 只支持 Linux/macOS，Windows 上只能人点；壳的日志在控制台里）：
+人工验收（`lab/shell_sim.py` 只支持 Linux/macOS，Windows 上只能人点；壳的日志在双击 `start.cmd` 打开的窗口里）：
 
 | # | 操作 | 应该看到 |
 | --- | --- | --- |
