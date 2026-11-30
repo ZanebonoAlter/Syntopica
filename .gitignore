@@ -10,6 +10,8 @@ data/
 # Virtual environments
 .venv
 testsworkflow/.venv/
+# 本地环境变量：模板是 .env.example；.env 本身不入库（公开仓库不留本地配置）
+.env
 backend-go/main.exe
 backend-go/*.exe
 backend-go/syntopica
