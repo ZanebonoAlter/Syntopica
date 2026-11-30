@@ -35,20 +35,6 @@ quality-gate 在执行任一门禁命令（lint / vet / build / 域测试 / esli
 - **WHEN** 门禁命令执行中抛异常或超时
 - **THEN** 锁文件仍被释放（finally 语义），不因异常残留锁
 
-### Requirement: 单会话门禁资源上限
-
-quality-gate 触发的 go 工具链命令 MUST 限制并行度上限为 2：go 编译类命令（vet / build / test）经运行环境变量等效 `GOMAXPROCS=2` 执行，golangci-lint 经自身并发参数等效 `--concurrency=2` 执行。后端 vet 与 build MUST 串行执行，MUST NOT 在单会话内并行发起。前端 eslint（单进程）行为不变。
-
-#### Scenario: go 命令以限核参数执行
-
-- **WHEN** 门禁执行 go vet / go build / 域测试
-- **THEN** 命令以等效 GOMAXPROCS=2 的并行度运行，单会话门禁 CPU 峰值不超过约 2 核
-
-#### Scenario: vet 与 build 串行
-
-- **WHEN** 后端门禁 lint 通过后继续执行 vet 与 build
-- **THEN** 两者先后执行，命令超时预算各自独立不变
-
 ### Requirement: 混合归属失败降级
 
 门禁命令失败且失败路径集合同时含本会话归属文件与其他会话归属文件（混合归属：P∩mine≠∅ ∧ P∩foreign≠∅）时，MUST 按混合归属降级处理：该失败 MUST NOT 标 [回归] 分级，MUST 以 [并发] 前缀提示，提示中 MUST 分别列出他人会话与本会话的文件路径（各截断至合理条数），并 MUST 说明「可能非本会话所致，归档前仍需全绿」。该失败 MUST 照常计入失败粘性集合（本会话部分仍需修复，回合末复检不断），MUST 记混合归因记账（reasonCode=concurrent-mixed）。**记账 MUST 按失败指纹边沿触发：同会话同失败指纹至多记一条 concurrent-mixed；指纹变化或该失败段转绿后，新的失败段可再记。**

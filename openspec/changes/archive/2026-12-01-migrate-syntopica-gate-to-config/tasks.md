@@ -29,8 +29,8 @@
 ## 5. 归档
 
 - [x] 5.1 九项门禁全绿（含 `bash scripts/harness/test-assets.sh` 对 gate-* capability 的 Scenario → 测试映射走查）
-- [ ] 5.2 执行归档命令（单独一行，让 spec-gate 看得见）
-- [ ] 5.3 `openspec validate --specs` 全过
+- [x] 5.2 执行归档命令（单独一行，让 spec-gate 看得见）
+- [x] 5.3 `openspec validate --specs` 全过
 
 ## 6. 测试
 
@@ -60,7 +60,7 @@
 - [x] 8.2 `node -e 'const p=require("./.pi/project.json");const q=p.qualityGate.sides;const b=q.backend.commands.map(c=>c.label||c.id);if(JSON.stringify(b)!==JSON.stringify(["golangci-lint","go vet","go build","domain-test"]))process.exit(1);if(q.frontend.commands[0].label!=="pnpm lint")process.exit(1);if(!q.backend.trigger||!q.backend.trigger.includeSuffixes.includes(".go"))process.exit(1)'` → exit 0
 - [x] 8.3 `grep -c "logPolicyDecision(" .pi/extensions/quality-gate.ts` → 8
 - [x] 8.4 `bash scripts/harness/check-tasks-tail.sh openspec/changes/migrate-syntopica-gate-to-config` → `✓`
-- [ ] 8.5 归档前 `bash scripts/harness/doc-impact.sh verify openspec/changes/migrate-syntopica-gate-to-config` 与 `bash scripts/harness/check-standards.sh` → 通过
+- [x] 8.5 归档前 `bash scripts/harness/doc-impact.sh verify openspec/changes/migrate-syntopica-gate-to-config` 与 `bash scripts/harness/check-standards.sh` → 通过
 
 ## 9. 验收
 

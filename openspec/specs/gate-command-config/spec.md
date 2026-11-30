@@ -8,69 +8,13 @@ TBD - created by archiving change externalize-toolchain-commands. Update Purpose
 
 ## Requirements
 
-### Requirement: 门禁命令集由配置声明
-
-`.pi/project.json` 的可选节 `qualityGate` SHALL 声明两侧各自的自动门禁命令集：`sides.<side>` 含 `commands[]`（顺序即执行顺序）、可选 `trigger`（`includeSuffixes` / `includeNames` / `excludeSuffixes`）、`requires`（可执行文件名数组）、`env`、`parser`。每条命令 SHALL 有侧内唯一的 `id`、`kind`（lint / vet / build / test / typecheck）、`argv` 或 `selector` 之一；`label` 可省（缺省 `<side>.<id>`，MUST 在两侧全部命令中唯一，重复者丢弃并提示），`cwd` 可省（缺省该侧根，取值 MUST 为仓库内相对路径），`timeoutMs` 可省（缺省 120000，MUST NOT 超过 180000）。该节缺失时引擎 SHALL 走既有（legacy）命令集，行为与外置前逐字节一致。
-
-#### Scenario: 节缺失时走既有命令集
-- **WHEN** `.pi/project.json` 无 `qualityGate` 节
-- **THEN** quality-gate 的命令、探测、执行方式、账本 `$.cmd` 与外置前完全一致，现有 smoke 全部通过
-
-#### Scenario: Java + Vue 3 项目声明命令集
-- **WHEN** `sides.backend.commands` 为 `[{id:"compile",kind:"build",argv:["mvn","-B","-DskipTests","compile"]}]`、`requires` 为 `["mvn","java"]`；`sides.frontend.commands` 为 `[{id:"lint",kind:"lint",argv:["pnpm","exec","eslint","."]}]`
-- **THEN** 后端命中时在 `<backend.root>` 执行 `mvn -B -DskipTests compile`，账本 `$.cmd` 为 `backend.compile`；前端命中时执行 eslint，`$.cmd` 为 `frontend.lint`
-
-#### Scenario: 自定义 label 落账
-- **WHEN** 某命令声明 `label: "mvn compile"`
-- **THEN** 账本 `gate.check.payload.cmd` 与转绿 / 外部失败提示都用 `mvn compile`，下游按 `$.cmd` 分组的脚本无需改动
-
-#### Scenario: 触发范围由配置决定
-- **WHEN** `sides.backend.trigger` 为 `{includeSuffixes:[".java"], includeNames:["pom.xml"]}`
-- **THEN** 本回合新增或变化的 `.java` 或侧根直属 `pom.xml` 命中后端触发，改 `.md` 不命中；未声明 `trigger` 时该侧根下所有路径（含子目录）都命中
-
-#### Scenario: 命令非法被丢弃
-- **WHEN** 某命令缺 `id`、或既有 `argv` 又有 `selector`、或 `cwd` 为 `../x`、或 `timeoutMs` 为 300000
-- **THEN** 该命令被丢弃并提示一次，同侧其余合法命令照常执行
-
-#### Scenario: 整节非法回落 legacy
-- **WHEN** `qualityGate` 不是对象，或 `sides` 不是对象
-- **THEN** 视同无 `qualityGate`，走既有命令集并提示一次
-
-#### Scenario: 命令集为空的侧不跑门禁
-- **WHEN** `sides.frontend.commands` 为 `[]` 且本回合改了前端文件
-- **THEN** 前端侧不执行任何命令、不探测 `requires`、不抢前端锁；后端不受影响
-
-### Requirement: 命令身份与侧归属分离
-
-配置化路径下，命令的内部身份 SHALL 为 `(side, id)`，账本与提示 SHALL 用 `label`；粘性失败、失败报告、采样状态 SHALL 仍以 `label` 字符串为键，`label` 在两侧全部命令中重复时后声明的命令 SHALL 被丢弃并提示。会话内该侧生效配置（label 集、`requires`、`env`、`parser`、命令内容）任一变化 SHALL 使该侧的探测缓存与粘性 / 报告 / 采样状态失效并提示一次。粘性失败唤醒哪一侧 SHALL 查「label → 侧」登记表判定，MUST NOT 以「不是某个 label」推断侧；未知 label SHALL 被丢弃（不唤醒任何侧）并提示一次。legacy 路径的登记表 SHALL 等价于原规则（`pnpm lint` 为前端，其余后端）。
-
-#### Scenario: 前端失败不唤醒后端
-- **WHEN** 上一回合 `frontend.lint` 失败被粘住，本回合纯对话
-- **THEN** 只重跑前端命令，不执行任何后端命令，不探测后端工具链
-
-#### Scenario: 未知 label 不唤醒
-- **WHEN** 粘性集合中存在登记表没有的 label（如会话中途配置变更）
-- **THEN** 该 label 被丢弃并提示一次，不唤醒任何侧
-
-#### Scenario: 只改 requires 也使缓存失效
-- **WHEN** 会话中途把 `sides.backend.requires` 从 `[]` 改为 `["mvn"]` 且 `mvn` 不可达
-- **THEN** 下一回合后端整体 `toolchain-down` 短路，不沿用改动前的探测缓存
-
-#### Scenario: legacy 侧路由逐字节等价
-- **WHEN** 无 `qualityGate`，粘性集合含 `golangci-lint` 与 `pnpm lint`
-- **THEN** 后端因 `golangci-lint` 入选、前端因 `pnpm lint` 入选，与外置前一致
-
-#### Scenario: 禁用前端清掉该侧全部粘性
-- **WHEN** `stack.frontend.root` 为 `null` 且粘性集合含前端 label
-- **THEN** 前端侧的粘性 / 报告全部清除，后端粘性保留
-
 ### Requirement: 配置化路径的执行
 
-配置化路径 SHALL 先在 PATH 上解析 `argv[0]`（win32 按 PATHEXT；非 win32 先找同名文件，找不到且 `cmd.exe` 可达时再按 PATHEXT），工具链探测与执行 MUST 共用同一解析结果。执行方式 SHALL 由解析到的文件类型与运行平台决定：普通可执行文件以直接参数方式执行（`argv[0]`、其余参数、`cwd` = `<repoRoot>/<cwd>`、超时 `timeoutMs`）；win32 原生下的 `.exe` / `.com` 在侧 `env` 为空时以绝对路径直接执行（`env` 非空时同 `.cmd` 经 cmd.exe `set`）；`.cmd` / `.bat`，以及 WSL（非 win32 且 `cmd.exe` 可达）下的 `.exe` / `.com` / `.cmd` / `.bat`，SHALL 经 `cmd.exe /d /c` 执行，命令 MUST 以独立参数传入（`cd /d <cwd>`、`&&`、`set K=V`、可执行文件、各参数各为一项，任何一项 MUST NOT 含引号），`cwd` 经 `cd /d` 设置。环境变量 MUST 以不依赖执行通道 env 支持的方式施加：直接参数形态用 `env K=V … <argv>` 前缀，cmd.exe 形态用 `set K=V &&`。拼入 cmd.exe 的每一项 MUST 做保守校验：含 `"` `^` `&` `|` `<` `>` `%` `!` `(` `)` 或换行的项 MUST 导致该命令被拒绝，MUST NOT 执行。被拒绝的命令 MUST 不落 `gate.check`、不计粘性，其提示 MUST 在会话内可见且记入事实账本（按 label 每会话一次）。执行前 MUST 先解析 `argv[0]`，解析失败时 MUST 按环境故障处理（不执行、不落账、不计粘性）并提示一次；执行结果含 `spawn … ENOENT` 形态 MUST 归因为环境故障。`selector` 产生的 target 例外：始终以 `bash -c` 执行。工具链探测 SHALL 对该侧 `requires` 逐个做文件可达性检查，任一不可达则该侧整体跳过（fail-open）并按既有 `toolchain-down` 口径记账提示；`requires` 为空或省略时不探测。调度、锁、采样、归属、账本 payload 字段集 SHALL 与 legacy 路径相同；配置化路径 MUST NOT 执行 legacy 的 `cmd.exe /C echo ok` 每回合预探。
+配置化路径 SHALL 先在 PATH 上解析 `argv[0]`（win32 按 PATHEXT；非 win32 先找同名文件，找不到且 `cmd.exe` 可达时再按 PATHEXT），工具链探测与执行 MUST 共用同一解析结果。执行方式 SHALL 由解析到的文件类型与运行平台决定：普通可执行文件以直接参数方式执行（`argv[0]`、其余参数、`cwd` = `<repoRoot>/<cwd>`、超时 `timeoutMs`）；win32 原生下的 `.exe` / `.com` 在侧 `env` 为空时以绝对路径直接执行（`env` 非空时同 `.cmd` 经 cmd.exe `set`）；`.cmd` / `.bat`，以及 WSL（非 win32 且 `cmd.exe` 可达）下的 `.exe` / `.com` / `.cmd` / `.bat`，SHALL 经 `cmd.exe /d /c` 执行，命令 MUST 以独立参数传入（`cd /d <cwd>`、`&&`、`set K=V`、可执行文件、各参数各为一项，任何一项 MUST NOT 含引号），`cwd` 经 `cd /d` 设置。环境变量 MUST 以不依赖执行通道 env 支持的方式施加：直接参数形态用 `env K=V … <argv>` 前缀，cmd.exe 形态用 `set K=V &&`。拼入 cmd.exe 的每一项 MUST 做保守校验：含 `"` `^` `&` `|` `<` `>` `%` `!` `(` `)` 或换行的项 MUST 导致该命令被拒绝，MUST NOT 执行。被拒绝的命令 MUST 不落 `gate.check`、不计粘性，其提示 MUST 在会话内可见且记入事实账本（按 label 每会话一次）。执行前 MUST 先解析 `argv[0]`，解析失败时 MUST 按环境故障处理（不执行、不落账、不计粘性）并提示一次；执行结果含 `spawn … ENOENT` 形态 MUST 归因为环境故障。`selector` 产生的 target 例外：始终以 `bash -c` 执行。工具链探测 SHALL 对该侧 `requires` 逐个做文件可达性检查，任一不可达则该侧整体跳过（fail-open）并按既有 `toolchain-down` 口径记账提示；`requires` 为空或省略时不探测。调度、锁、采样、归属及账本 payload 字段集 SHALL 遵循各自的门禁契约（见 `gate-concurrency-control` 与 `harness-fact-log`）。门禁 MUST NOT 做每回合链路预探；WSL interop 故障 SHALL 由执行输出中的环境特征识别（见 `gate-interop-health`）。
 
 #### Scenario: 直接参数执行
 - **WHEN** 后端命中且命令 `argv` 为 `["go","vet","./..."]`、侧 `env` 为 `{"GOMAXPROCS":"2"}`
-- **THEN** 以可执行文件 `env`、参数 `["GOMAXPROCS=2","go","vet","./..."]`、`cwd` = `<repoRoot>/<backend.root>` 执行一次；侧 `env` 为空时直接以 `go` 为可执行文件；账本 `gate.check` payload 字段集与 legacy 相同
+- **THEN** 以可执行文件 `env`、参数 `["GOMAXPROCS=2","go","vet","./..."]`、`cwd` = `<repoRoot>/<backend.root>` 执行一次；侧 `env` 为空时直接以 `go` 为可执行文件
 
 #### Scenario: 工具链缺失整侧短路
 - **WHEN** `requires` 为 `["mvn","java"]` 且 `mvn` 不在 PATH
@@ -126,7 +70,7 @@ TBD - created by archiving change externalize-toolchain-commands. Update Purpose
 
 ### Requirement: 解析器与守卫按配置选择
 
-`parser` 取 `legacy-gate`（缺省，现有全部规则）或 `generic-path`（只保留通用 `path.ext:LINE[:COL]` 与整行裸路径规则，另认 `file:[LINE]` / `file:[LINE,COL]` 方括号形式；MUST NOT 走 Go 包锚点，MUST NOT 因非 Go 输出发出 go.mod 相关提示）。`extractFailurePaths` SHALL 接受可选 `parser` 参数，省略时行为不变。`.pi/project.json` 的可选节 `testScopeGuard.adapter` 取 `go-test`（缺省，现有分类器）或 `off`（入口放行、不记账、不提示）；其它取值视同 `go-test` 并提示一次。
+`parser` 取 `go-toolchain`（缺省）或 `generic-path`（只保留通用 `path.ext:LINE[:COL]` 与整行裸路径规则，另认 `file:[LINE]` / `file:[LINE,COL]` 方括号形式；MUST NOT 走 Go 包锚点，MUST NOT 因非 Go 输出发出 go.mod 相关提示）。`go-toolchain`（原 `legacy-gate`）的规则包括 Go 包锚点、golangci/vet 文件定位、eslint stylish 与通用路径。`extractFailurePaths` SHALL 接受可选 `parser` 参数，省略时行为不变。`.pi/project.json` 的可选节 `testScopeGuard.adapter` 取 `go-test`（缺省，现有分类器）或 `off`（入口放行、不记账、不提示）；其它取值视同 `go-test` 并提示一次。
 
 #### Scenario: 方括号行号被归因
 - **WHEN** `parser` 为 `generic-path`，输出含 `[ERROR] src/main/java/Foo.java:[12,5] cannot find symbol`
@@ -143,3 +87,83 @@ TBD - created by archiving change externalize-toolchain-commands. Update Purpose
 #### Scenario: 守卫缺省不变
 - **WHEN** 无 `testScopeGuard` 节
 - **THEN** test-scope-guard 的分类、豁免、`soft` / `hard` / `off` 配置与外置前完全一致
+
+### Requirement: 同侧命令短路
+
+声明了 `shortCircuit` 的命令非零退出，且输出（stdout+stderr）含 `onOutputIncludes` 中任一子串时，quality-gate SHALL 跳过同侧其后的命令以及该侧 selector 的后续 target：本回合不执行、不落 `gate.check`、不提示，另一侧不受影响。短路只在本回合生效，下回合该侧入选时 SHALL 照常从第一条命令开始。命令成功退出，或非零退出但输出未命中任何子串时，MUST NOT 短路。selector 的 target MUST NOT 继承声明它的命令的 `shortCircuit`。
+
+#### Scenario: lint 编译错误短路同侧
+- **WHEN** 后端 lint 声明 `shortCircuit.onOutputIncludes: ["typechecking error"]`、`scope: "rest-of-side"`，非零退出且输出含 `typechecking error`，其后配置了 vet、build 与 selector
+- **THEN** 本回合 vet、build 与 selector 均不执行，未展开任何后续 target，不落它们的 `gate.check`，也不提示跳过；下回合该侧入选时重新从 lint 开始
+
+#### Scenario: Maven 编译失败也可短路
+- **WHEN** Maven compile 命令声明 `shortCircuit.onOutputIncludes: ["COMPILATION ERROR"]`、`scope: "rest-of-side"`，非零退出且输出含 `COMPILATION ERROR`
+- **THEN** 同侧后续命令与 selector target 不执行、不落 `gate.check`、不提示，短路不依赖 Go 工具链
+
+#### Scenario: 普通 lint 失败不短路
+- **WHEN** 声明了 `shortCircuit` 的 lint 命令非零退出，但输出仅含普通 lint 问题，未命中任何子串
+- **THEN** 同侧其余命令及 selector target 照常执行
+
+#### Scenario: selector 的 target 失败不短路后续目标
+- **WHEN** selector 命令声明了 `shortCircuit`，其中一个 target 非零退出且输出含该命令声明的子串
+- **THEN** target 不继承 `shortCircuit`，同侧其余 target 与后续命令照常执行
+
+### Requirement: 门禁命令集的声明与缺失语义
+
+`.pi/project.json` 的可选节 `qualityGate` SHALL 声明两侧各自的自动门禁命令集：`sides.<side>` 含 `commands[]`（顺序即执行顺序）、可选 `trigger`（`includeSuffixes` / `includeNames` / `excludeSuffixes`）、`requires`（可执行文件名数组）、`env`、`parser`。每条命令 SHALL 有侧内唯一的 `id`、`kind`（lint / vet / build / test / typecheck）、`argv` 或 `selector` 之一；`label` 可省（缺省 `<side>.<id>`，MUST 在两侧全部命令中唯一，重复者丢弃并提示），`cwd` 可省（缺省该侧根，取值 MUST 为仓库内相对路径），`timeoutMs` 可省（缺省 120000，MUST NOT 超过 180000）；`shortCircuit` 可省，声明时 MUST 为对象 `{onOutputIncludes, scope}`：`onOutputIncludes` 为非空字符串数组（每项均为非空字符串），`scope` 仅允许 `rest-of-side`。`shortCircuit` 非法时 SHALL 丢弃该命令并提示。该节缺失或整节非法时，该仓 SHALL 无自动门禁（两侧零命令、零探测、零记账、零锁），并在会话内按原因提示一次（落账位不存在的例外见「配置文件缺失」场景）；原因码 SHALL 按情形分开：配置文件或 `qualityGate` 节不存在 → `missing-quality-gate`（文件本身不存在时另有 `missing-file`），JSON 读失败 / 语法非法 → `invalid-json` 且 MUST NOT 附带 `missing-quality-gate`，节存在但整节值非法 → `invalid-quality-gate`。提示去重 MUST NOT 先占位再放弃落账（否则该仓既无账也无提示）；仓库无 `.pi` 目录时记账位不存在（不替他人仓库建 `.pi/harness`），该情形 MUST NOT 占去重位，`.pi` 就绪后仍须落账一次。
+
+#### Scenario: 节缺失时无自动门禁
+- **WHEN** `.pi/project.json` 合法且已读到，但没有 `qualityGate` 键
+- **THEN** 两侧零命令、零探测、零记账、零锁；会话内收到一次「本仓未配置自动门禁」提示（`missing-quality-gate`）
+
+#### Scenario: 配置文件缺失
+- **WHEN** `.pi/project.json` 不存在（`.pi` 目录可能同时不存在）
+- **THEN** 布局按内置缺省生效，两侧零命令、零探测、零记账、零锁；会话内按原因给出 `missing-file` 与 `missing-quality-gate` 两条提示，两条互不替代。仓库有 `.pi` 目录时两条 MUST 都写进事实账本（MUST NOT 因去重占位而漏写）；仓库连 `.pi` 目录都没有时不落账（记账需 `mkdir -p .pi/harness`，不替他人仓库造目录）——本契约下 loader 只经 `policy.decision` 提示，不另开 steer / notice 通道，因此该情形 MUST NOT 占去重位（`.pi` 就绪后仍须补落一次），且 MUST NOT 把「未落账」当作「已提示过」而永久静默
+
+#### Scenario: 配置文件无法解析
+- **WHEN** `.pi/project.json` 存在但读失败 / 不是合法 JSON / 顶层不是对象
+- **THEN** 布局按内置缺省生效，两侧零命令、零探测、零记账、零锁；会话内收到一次 `invalid-json` 提示，MUST NOT 同时报 `missing-quality-gate`（「无法判定节是否存在」≠「没有这个节」）
+
+#### Scenario: Java + Vue 3 项目声明命令集
+- **WHEN** `sides.backend.commands` 为 `[{id:"compile",kind:"build",argv:["mvn","-B","-DskipTests","compile"]}]`、`requires` 为 `["mvn","java"]`；`sides.frontend.commands` 为 `[{id:"lint",kind:"lint",argv:["pnpm","exec","eslint","."]}]`
+- **THEN** 后端命中时在 `<backend.root>` 执行 `mvn -B -DskipTests compile`，账本 `$.cmd` 为 `backend.compile`；前端命中时执行 eslint，`$.cmd` 为 `frontend.lint`
+
+#### Scenario: 自定义 label 落账
+- **WHEN** 某命令声明 `label: "mvn compile"`
+- **THEN** 账本 `gate.check.payload.cmd` 与转绿 / 外部失败提示都用 `mvn compile`，下游按 `$.cmd` 分组的脚本无需改动
+
+#### Scenario: 触发范围由配置决定
+- **WHEN** `sides.backend.trigger` 为 `{includeSuffixes:[".java"], includeNames:["pom.xml"]}`
+- **THEN** 本回合新增或变化的 `.java` 或侧根直属 `pom.xml` 命中后端触发，改 `.md` 不命中；未声明 `trigger` 时该侧根下所有路径（含子目录）都命中
+
+#### Scenario: 命令非法被丢弃
+- **WHEN** 某命令缺 `id`、或既有 `argv` 又有 `selector`、或 `cwd` 为 `../x`、或 `timeoutMs` 为 300000、或 `shortCircuit.scope` 为 `all`
+- **THEN** 该命令被丢弃并提示一次，同侧其余合法命令照常执行
+
+#### Scenario: 整节非法视同缺失
+- **WHEN** 配置文件本身合法、`qualityGate` 键能读到，但其值不是对象，或其中 `sides` 不是对象
+- **THEN** 视同无 `qualityGate`，两侧零命令、零探测、零记账、零锁；会话内仅提示一次 `invalid-quality-gate`，MUST NOT 同时报 `missing-quality-gate` 或 `invalid-json`
+
+#### Scenario: 命令集为空的侧不跑门禁
+- **WHEN** `sides.frontend.commands` 为 `[]` 且本回合改了前端文件
+- **THEN** 前端侧不执行任何命令、不探测 `requires`、不抢前端锁；后端不受影响
+
+### Requirement: 命令身份四分离与侧归属
+
+配置化路径下，命令的内部身份 SHALL 为 `(side, id)`，账本与提示 SHALL 用 `label`；粘性失败、失败报告、采样状态 SHALL 仍以 `label` 字符串为键，`label` 在两侧全部命令中重复时后声明的命令 SHALL 被丢弃并提示。会话内该侧生效配置（label 集、`requires`、`env`、`parser`、命令内容）任一变化 SHALL 使该侧的探测缓存与粘性 / 报告 / 采样状态失效并提示一次。粘性失败唤醒哪一侧 SHALL 查「label → 侧」登记表判定，MUST NOT 以「不是某个 label」推断侧；未知 label SHALL 被丢弃（不唤醒任何侧）并提示一次。
+
+#### Scenario: 前端失败不唤醒后端
+- **WHEN** 上一回合 `frontend.lint` 失败被粘住，本回合纯对话
+- **THEN** 只重跑前端命令，不执行任何后端命令，不探测后端工具链
+
+#### Scenario: 未知 label 不唤醒
+- **WHEN** 粘性集合中存在登记表没有的 label（如会话中途配置变更）
+- **THEN** 该 label 被丢弃并提示一次，不唤醒任何侧
+
+#### Scenario: 只改 requires 也使缓存失效
+- **WHEN** 会话中途把 `sides.backend.requires` 从 `[]` 改为 `["mvn"]` 且 `mvn` 不可达
+- **THEN** 下一回合后端整体 `toolchain-down` 短路，不沿用改动前的探测缓存
+
+#### Scenario: 禁用前端清掉该侧全部粘性
+- **WHEN** `stack.frontend.root` 为 `null` 且粘性集合含前端 label
+- **THEN** 前端侧的粘性 / 报告全部清除，后端粘性保留
