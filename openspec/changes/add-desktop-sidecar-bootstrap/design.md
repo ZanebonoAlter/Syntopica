@@ -88,6 +88,7 @@
 
 - **结论**：S0 交付的 Rust/Go 代码在 Windows 上可编译，正常关窗走 HTTP 关停可用；「壳被杀后 sidecar 自尽」在 Windows 需 Job Object（KILL_ON_JOB_CLOSE），本 change 不写未经验证的 `cfg(windows)` FFI，登记到 `PLAN.md` 的打包片。
 - **落点**：无代码落点：`docs/srs/syntopica-client/PLAN.md` 重排表登记为打包片待办，因为本机无 Windows 构建环境（D16：Linux 验证、Windows 出包），盲写不安全代码只影响异常路径，风险大于收益。
+- **验证手段（2026-11-29 补）**：「可编译」原本没有任何检查手段，现由 `.github/workflows/desktop-shell-windows.yml` 兜住——GitHub 的 Windows 机器上 `cargo build --locked`（壳）、`go build`（服务端，`CGO_ENABLED=0`）、`pnpm generate`（前端静态产物）；改到壳 / 服务端 Go 代码 / 配置或手动触发时运行，产物供 Windows 本地模式冒烟（`desktop/README.md`）。工作流只用已跟踪源码、不引用密钥；Job Object 待办不变。
 - **取舍**：现在就写 Job Object 代码——无法编译验证，否。
 
 ### D11. 测试分三层：Go 单测、Go 进程级测试、lab 实机脚本

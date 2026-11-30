@@ -194,6 +194,13 @@
 - **复核**：主线程 2026-11-28 23:05 完成——去掉修复①测试红（`非 JSON 应 415: status=200 body="<!doctype html>…"`），去掉②测试红（`/admin/ping` 被劫持），全部恢复后 `go test ./internal/app` 全过、lint 0 issues；5100 已重启到含①的构建并复验（415 / 403、服务存活、`/health` 200 ready），②随下次常规部署生效（无用户可见行为差异）。壳侧另加一道防线：关停响应必须校验 `accepted:true`，否则打日志并仍按 20s 超时兜底（见 fixup 提交）。教训入 design「Risks」。
 
 
+### R-15 2026-11-29【Low】design D10「Windows 可编译」没有任何验证手段
+- **状态**：已修复
+- **位置**：`design.md` D10；`.github/workflows/desktop-shell-windows.yml`
+- **问题**：D10 把「S0 交付的 Rust/Go 代码在 Windows 上可编译」写成了结论，但本机没有 Windows 环境、仓库也没有 CI——这是一句没人检查过的话。Windows 本地模式冒烟同样门槛过高：得用户自己装 Rust + VS Build Tools 编壳。
+- **修复**：加 GitHub Actions 工作流 `desktop-shell-windows`：Windows 机器上 `cargo build --locked`（壳）+ `go build`（服务端，`CGO_ENABLED=0`）+ `pnpm generate`（前端静态产物），改到壳 / 服务端 Go 代码 / 配置或手动触发；产物 `desktop-s0-windows-x64` 与 `desktop-s0-frontend` 供冒烟（`desktop/README.md`「在 Windows 上试本地模式」）。工作流只用已跟踪源码、不引用密钥。
+- **复核**：首次运行结果记在 tasks §7「Windows 云端构建」。Job Object 待办不变（仍归打包片）。
+
 ## 4. Scenario 覆盖矩阵
 
 ### 4.1 `sidecar-process-contract`（delta，全 ADDED）

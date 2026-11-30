@@ -1,0 +1,101 @@
+# Windows 桌面构建（change add-desktop-sidecar-bootstrap 的 design D10：
+# 「Rust / Go 代码在 Windows 上可编译」的持续校验）。
+#
+# 只用仓库里已跟踪的源码，不引用任何密钥；产物是公开源码的构建结果 + 仓库默认配置，
+# 供 Windows 本地模式冒烟（desktop/README.md「在 Windows 上试本地模式」）。
+# 公开仓库的产物任何登录 GitHub 的人都能下载，所以这里永远不要往产物里放本地数据。
+name: desktop-shell-windows
+
+on:
+  push:
+    branches: [develop, master]
+    paths:
+      - "desktop/shell/**"
+      - ".github/workflows/desktop-shell-windows.yml"
+      - "backend-go/**/*.go"
+      - "backend-go/go.mod"
+      - "backend-go/go.sum"
+      - "backend-go/configs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust 工具链
+        run: rustc -Vv; cargo -V
+
+      - name: 缓存 cargo 产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/shell -> target
+
+      # debug 版带控制台：冒烟时看得到壳的日志（关停是否被受理、有没有走到强杀）。
+      - name: 编壳
+        working-directory: desktop/shell
+        run: cargo build --locked
+
+      - name: 装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend-go/go.mod
+
+      # CGO_ENABLED=0 与 Linux 上的交叉编译同配置。
+      - name: 编服务端
+        working-directory: backend-go
+        run: go build -o syntopica-server.exe ./cmd/server
+        env:
+          CGO_ENABLED: "0"
+
+      - name: 收集壳 + 服务端 + 默认配置
+        shell: bash
+        run: |
+          mkdir -p dist/configs
+          cp desktop/shell/target/debug/syntopica-shell.exe dist/
+          cp backend-go/syntopica-server.exe dist/
+          cp backend-go/configs/config.yaml dist/configs/
+
+      - name: 上传 desktop-s0-windows-x64
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-s0-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+      - name: 装 pnpm（版本取 front/package.json 的 packageManager）
+        uses: pnpm/action-setup@v4
+
+      - name: 装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 装前端依赖
+        working-directory: front
+        run: pnpm install --frozen-lockfile
+
+      # 与 scripts/dev/deploy-frontend.sh 同参数：NUXT_PUBLIC_API_BASE=/api 走同源相对路径。
+      - name: 构建前端静态产物
+        working-directory: front
+        shell: bash
+        run: |
+          NUXT_PUBLIC_API_BASE=/api pnpm generate
+          mkdir -p ../dist-web/frontend
+          cp -r .output/public/. ../dist-web/frontend/
+
+      - name: 上传 desktop-s0-frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-s0-frontend
+          path: dist-web/
+          if-no-files-found: error

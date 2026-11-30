@@ -121,33 +121,41 @@ cargo run -j 2 -- --local
 
 S0 对 Windows 只承诺「Rust / Go 可编译 + 正常关窗走 HTTP 关停」（change `add-desktop-sidecar-bootstrap` design D10）；壳被强杀后的孤儿防护（Job Object）归打包片，本节不是安装包，是第一次 Windows 实测的步骤。
 
-前置（头一回约 20~30 分钟）：Rust（rustup 默认 MSVC 目标）+ VS Build Tools「使用 C++ 的桌面开发」；WebView2 Win10/11 自带。壳的 `ui/` 是纯静态目录，不需要 node。
+**不用在 Windows 上装编译工具**。仓库的 GitHub Actions 工作流 `desktop-shell-windows` 在 Windows 机器上编好壳、服务端和前端静态产物：打开仓库的 Actions 页面 → 最新一次 `desktop-shell-windows` → 页面底部 Artifacts 下两个压缩包。公开仓库的产物任何登录 GitHub 的人都能下载，所以产物里只有公开源码的构建结果和仓库默认配置。
 
-1. **取代码并编壳**：`git pull` 后 `cd desktop\shell && cargo build`，产物 `target\debug\syntopica-shell.exe`（树莓派上没法替 Windows 做 Tauri 构建检查，编不编得过到这一步才知道）。
-2. **取 sidecar 三件套**：树莓派上打好的 `~/.syntopica/bench/win-lab-s0.tar.gz`——`server-win64-s0.exe`（`GOOS=windows GOARCH=amd64 go build ./cmd/server` 交叉编译）+ `frontend\` + `configs\`。拷到 Windows 后解压到一个**纯英文、无空格**的目录当 sidecar 工作目录（下文以 `C:\syntopica-lab\` 为例；Win10+ 自带 `tar -xzf`）。
-3. **跑**（PowerShell；库沿用树莓派上那个——`docker-compose.pg.yml` 的 5432 监听全部网卡，每条查询都走 Wi-Fi，启动到 ready 要几十秒属正常）：
+| 产物 | 内容 |
+| --- | --- |
+| `desktop-s0-windows-x64` | `syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置） |
+| `desktop-s0-frontend` | `frontend\`（`NUXT_PUBLIC_API_BASE=/api` 的静态产物，与 `deploy-frontend.sh` 同参数） |
+
+工作流在改到 `desktop/shell/**`、`backend-go/**/*.go`、`backend-go/configs/**` 或手动 Run workflow 时运行；只改了前端想刷新产物，手动跑一次。
+
+1. 两个压缩包解压到同一个**纯英文、无空格**的目录当 sidecar 工作目录（下文以 `C:\syntopica-lab\` 为例）。
+2. 跑（PowerShell；库沿用服务器上那个——`docker-compose.pg.yml` 的 5432 监听全部网卡，每条查询都走网络，启动到 ready 要几十秒属正常）：
 
 ```powershell
-$env:SYNTOPICA_SIDECAR_BIN = "C:\syntopica-lab\server-win64-s0.exe"
+cd C:\syntopica-lab
+$env:SYNTOPICA_SIDECAR_BIN = "C:\syntopica-lab\syntopica-server.exe"
 $env:SYNTOPICA_SIDECAR_CWD = "C:\syntopica-lab"
 $env:DEMO_READ_ONLY = "1"      # 不起调度器 + 界面只读：与服务器实例共用同一个库时必须
-$env:DATABASE_DSN = "host=<树莓派局域网 IP> user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable"
-<repo>\desktop\shell\target\debug\syntopica-shell.exe --local
+$env:DATABASE_DSN = "host=<服务器局域网 IP> user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable"
+.\syntopica-shell.exe --local
 ```
 
-人工验收（`lab/shell_sim.py` 只支持 Linux/macOS，Windows 上只能人点；debug 版壳带控制台，壳的日志都在那儿）：
+没有 GitHub 可用时的本机编法：Rust（rustup 默认 MSVC 目标）+ VS Build Tools「使用 C++ 的桌面开发」→ `cd desktop\shell && cargo build`；服务端可在 Linux 上 `GOOS=windows GOARCH=amd64 go build -o syntopica-server.exe ./cmd/server` 交叉编译。
+
+人工验收（`lab/shell_sim.py` 只支持 Linux/macOS，Windows 上只能人点；壳的日志在控制台里）：
 
 | # | 操作 | 应该看到 |
 | --- | --- | --- |
 | 1 | 启动 | 窗口出现的第一帧就是应用页面，不闪「无法连接服务端」；控制台没有「兜底揭窗」 |
-| 2 | 另开窗口 `taskkill /F /IM server-win64-s0.exe` | 转失败页「本地服务已退出」；点「重试」回到应用 |
-| 3 | 失败页上快速连点两次「重试」 | 进入应用后 `(Get-Process server-win64-s0 -ErrorAction SilentlyContinue).Count` 为 `1` |
+| 2 | 另开窗口 `taskkill /F /IM syntopica-server.exe` | 转失败页「本地服务已退出」；点「重试」回到应用 |
+| 3 | 失败页上快速连点两次「重试」 | 进入应用后 `(Get-Process syntopica-server -ErrorAction SilentlyContinue).Count` 为 `1` |
 | 4 | 关窗 | 几秒内上一条命令为 `0`；控制台有「sidecar 已接受关停请求」，没有强杀日志 |
 | 5 | `$env:SYNTOPICA_SIDECAR_BIN` 改指向一个不存在的路径再启动 | 失败页提示找不到 sidecar 可执行文件 |
-| 6 | 任务管理器结束 `syntopica-shell.exe` | **已知缺口**：sidecar 残留，要 `taskkill /F /IM server-win64-s0.exe` 手动清 |
+| 6 | 任务管理器结束 `syntopica-shell.exe` | **已知缺口**：sidecar 残留，要 `taskkill /F /IM syntopica-server.exe` 手动清 |
 
 Windows 上强杀只结束 sidecar 本身（不杀它的子进程；S0 的 sidecar 没有子进程，暂无影响），壳的进程类单测在 Windows 上全部跳过。
-
 
 协议层细节（事件字段、两态 `/health`、`/admin/shutdown` 的两道闸）见 [`docs/reference/api/system.md`](../docs/reference/api/system.md) 与 [`docs/reference/architecture/runtime.md`](../docs/reference/architecture/runtime.md)；实测脚本见下一节。
 
