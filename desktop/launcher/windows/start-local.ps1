@@ -106,8 +106,8 @@ if (-not $SkipDbProbe) {
             Stop-With "3 秒内没有响应。确认那台机器开着、PostgreSQL 在跑，且 $DbPort 端口没被防火墙拦。" 4
         }
     } catch {
-        $reason = $_.Exception
-        if ($reason.InnerException) { $reason = $reason.InnerException }
+        # 取最里层的原因（套话「One or more errors occurred」是外层包装，不是原因）。
+        $reason = $_.Exception.GetBaseException()
         Stop-With ("连不上（" + $reason.Message + "）。确认那台机器开着、PostgreSQL 在跑，且 $DbPort 端口没被防火墙拦。") 4
     } finally {
         $client.Close()
