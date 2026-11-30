@@ -97,12 +97,17 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           & ./dist/start.cmd -Check -SkipDbProbe -DbHost 127.0.0.1
-          if ($LASTEXITCODE -ne 0) { throw "start.cmd -Check 应通过，实际退出码 $LASTEXITCODE" }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "start.cmd -Check 应通过，实际退出码 $code" }
           & ./dist/start-local.ps1 -Check -DbHost 127.0.0.1 -DbPort 1
-          if ($LASTEXITCODE -ne 4) { throw "数据库连不上时应返回 4，实际 $LASTEXITCODE" }
+          $code = $LASTEXITCODE
+          if ($code -ne 4) { throw "数据库连不上时应返回 4，实际 $code" }
           & ./dist/start-local.ps1 -Check
-          if ($LASTEXITCODE -ne 2) { throw "缺地址时应返回 2，实际 $LASTEXITCODE" }
+          $code = $LASTEXITCODE
+          if ($code -ne 2) { throw "缺地址时应返回 2，实际 $code" }
           Write-Host '启动脚本自检通过'
+          # 后两条是故意失败的检查：步骤结果不能跟着它们的退出码走，这里明确成功收尾。
+          exit 0
 
       # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面 + 一键启动脚本（desktop/README.md「在 Windows 上试本地模式」）。
       - name: 上传 syntopica-desktop-s0-windows-x64
