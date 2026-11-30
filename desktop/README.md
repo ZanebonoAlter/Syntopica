@@ -121,16 +121,13 @@ cargo run -j 2 -- --local
 
 S0 对 Windows 只承诺「Rust / Go 可编译 + 正常关窗走 HTTP 关停」（change `add-desktop-sidecar-bootstrap` design D10）；壳被强杀后的孤儿防护（Job Object）归打包片，本节不是安装包，是第一次 Windows 实测的步骤。
 
-**不用在 Windows 上装编译工具**。仓库的 GitHub Actions 工作流 `desktop-shell-windows` 在 Windows 机器上编好壳、服务端和前端静态产物：打开仓库的 Actions 页面 → 最新一次 `desktop-shell-windows` → 页面底部 Artifacts 下两个压缩包。公开仓库的产物任何登录 GitHub 的人都能下载，所以产物里只有公开源码的构建结果和仓库默认配置。
+**不用在 Windows 上装编译工具**。仓库的 GitHub Actions 工作流 `desktop-shell-windows` 在 Windows 机器上编好壳、服务端和前端静态产物，打成一个包：打开仓库的 Actions 页面 → 最新一次 `desktop-shell-windows` → 页面底部 Artifacts 下载 `syntopica-desktop-s0-windows-x64`（约 70MB）。公开仓库的产物任何登录 GitHub 的人都能下载，所以包里只有公开源码的构建结果和仓库默认配置。
 
-| 产物 | 内容 |
-| --- | --- |
-| `desktop-s0-windows-x64` | `syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置） |
-| `desktop-s0-frontend` | `frontend\`（`NUXT_PUBLIC_API_BASE=/api` 的静态产物，与 `deploy-frontend.sh` 同参数） |
+解压后是一个目录：`syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置）、`frontend\`（`NUXT_PUBLIC_API_BASE=/api` 的静态产物，与 `deploy-frontend.sh` 同参数）。
 
-工作流在改到 `desktop/shell/**`、`backend-go/**/*.go`、`backend-go/configs/**` 或手动 Run workflow 时运行；只改了前端想刷新产物，手动跑一次。
+工作流在改到 `desktop/shell/**`、`backend-go/**/*.go`、`backend-go/configs/**` 或手动 Run workflow 时运行；只改了前端想刷新包，手动跑一次。
 
-1. 两个压缩包解压到同一个**纯英文、无空格**的目录当 sidecar 工作目录（下文以 `C:\syntopica-lab\` 为例）。
+1. 把包解压到一个**纯英文、无空格**的目录（下文以 `C:\syntopica-lab\` 为例）。
 2. 跑（PowerShell；库沿用服务器上那个——`docker-compose.pg.yml` 的 5432 监听全部网卡，每条查询都走网络，启动到 ready 要几十秒属正常）：
 
 ```powershell

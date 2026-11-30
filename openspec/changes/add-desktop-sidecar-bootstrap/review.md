@@ -198,7 +198,7 @@
 - **状态**：已修复
 - **位置**：`design.md` D10；`.github/workflows/desktop-shell-windows.yml`
 - **问题**：D10 把「S0 交付的 Rust/Go 代码在 Windows 上可编译」写成了结论，但本机没有 Windows 环境、仓库也没有 CI——这是一句没人检查过的话。Windows 本地模式冒烟同样门槛过高：得用户自己装 Rust + VS Build Tools 编壳。
-- **修复**：加 GitHub Actions 工作流 `desktop-shell-windows`：Windows 机器上 `cargo build --locked`（壳）+ `go build`（服务端，`CGO_ENABLED=0`）+ `pnpm generate`（前端静态产物），改到壳 / 服务端 Go 代码 / 配置或手动触发；产物 `desktop-s0-windows-x64` 与 `desktop-s0-frontend` 供冒烟（`desktop/README.md`「在 Windows 上试本地模式」）。工作流只用已跟踪源码、不引用密钥。
+- **修复**：加 GitHub Actions 工作流 `desktop-shell-windows`：Windows 机器上 `cargo build --locked`（壳）+ `go build`（服务端，`CGO_ENABLED=0`）+ `pnpm generate`（前端静态产物），改到壳 / 服务端 Go 代码 / 配置或手动触发；产物 `syntopica-desktop-s0-windows-x64`（解压即用的一个包）供冒烟（`desktop/README.md`「在 Windows 上试本地模式」）。工作流只用已跟踪源码、不引用密钥。
 - **复核**：首次 run 46438432192 壳、服务端两步编过后在「装 pnpm」失败（`packageManager` 不在仓库根）→ 改 `package_json_file: front/package.json` 后 [run 46439751591](https://github.com/ZanebonoAlter/Syntopica/actions/runs/46439751591) 全绿：壳、服务端、前端三步编译通过——D10 的「Windows 可编译」第一次得到机器验证。Job Object 待办不变（仍归打包片）。
 
 ## 4. Scenario 覆盖矩阵
