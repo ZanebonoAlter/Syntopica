@@ -23,12 +23,12 @@
 
 ## 4. review
 
-- [ ] 4.1 派 `change-review`（重点：D8 两步的第一步有无语义漂移——逐 scenario 对照改前改后的断言；删除面有没有误伤 interop 模式仍需的代码；Syntopica 配置与 D7 对照表逐项一致；spec REMOVED 都带 Reason / Migration）
-- [ ] 4.2 处置 review 发现（`review.md`）
+- [x] 4.1 派 `change-review`（重点：D8 两步的第一步有无语义漂移——逐 scenario 对照改前改后的断言；删除面有没有误伤 interop 模式仍需的代码；Syntopica 配置与 D7 对照表逐项一致；spec REMOVED 都带 Reason / Migration）
+- [x] 4.2 处置 review 发现（`review.md`）
 
 ## 5. 归档
 
-- [ ] 5.1 九项门禁全绿（含 `bash scripts/harness/test-assets.sh` 对 gate-* capability 的 Scenario → 测试映射走查）
+- [x] 5.1 九项门禁全绿（含 `bash scripts/harness/test-assets.sh` 对 gate-* capability 的 Scenario → 测试映射走查）
 - [ ] 5.2 执行归档命令（单独一行，让 spec-gate 看得见）
 - [ ] 5.3 `openspec validate --specs` 全过
 
@@ -56,10 +56,10 @@
 
 ## 8. 验证
 
-- [ ] 8.1 `bash .pi/extensions/tests/run-smoke.sh` → exit 0
-- [ ] 8.2 `node -e 'const p=require("./.pi/project.json");const q=p.qualityGate.sides;const b=q.backend.commands.map(c=>c.label||c.id);if(JSON.stringify(b)!==JSON.stringify(["golangci-lint","go vet","go build","domain-test"]))process.exit(1);if(q.frontend.commands[0].label!=="pnpm lint")process.exit(1);if(!q.backend.trigger||!q.backend.trigger.includeSuffixes.includes(".go"))process.exit(1)'` → exit 0
-- [ ] 8.3 `grep -c "logPolicyDecision(" .pi/extensions/quality-gate.ts` → 8
-- [ ] 8.4 `bash scripts/harness/check-tasks-tail.sh openspec/changes/migrate-syntopica-gate-to-config` → `✓`
+- [x] 8.1 `bash .pi/extensions/tests/run-smoke.sh` → exit 0
+- [x] 8.2 `node -e 'const p=require("./.pi/project.json");const q=p.qualityGate.sides;const b=q.backend.commands.map(c=>c.label||c.id);if(JSON.stringify(b)!==JSON.stringify(["golangci-lint","go vet","go build","domain-test"]))process.exit(1);if(q.frontend.commands[0].label!=="pnpm lint")process.exit(1);if(!q.backend.trigger||!q.backend.trigger.includeSuffixes.includes(".go"))process.exit(1)'` → exit 0
+- [x] 8.3 `grep -c "logPolicyDecision(" .pi/extensions/quality-gate.ts` → 8
+- [x] 8.4 `bash scripts/harness/check-tasks-tail.sh openspec/changes/migrate-syntopica-gate-to-config` → `✓`
 - [ ] 8.5 归档前 `bash scripts/harness/doc-impact.sh verify openspec/changes/migrate-syntopica-gate-to-config` 与 `bash scripts/harness/check-standards.sh` → 通过
 
 ## 9. 验收

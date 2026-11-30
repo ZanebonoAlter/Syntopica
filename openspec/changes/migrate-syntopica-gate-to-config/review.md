@@ -172,3 +172,23 @@ Q:195–236 序列化的是 loader 求值后的 `GateCommandSet`；对象键递�
 ## 结论
 
 **需修后归档。** 最终 smoke 与 OpenSpec 校验虽绿，仍有实测的迁移等价性和契约偏差。若只修三条，先修 **R-1**（工具链异常不会被当代码故障反复记账）、**R-2**（关门禁不能丢文件归属）、**R-3**（保留的 interop 能力需要按真实链路提示和验收）。target 超时的 R-4 紧随其后；不应把它或静默缺提示当成已验证通过。未改实现、制品或 `.pi/settings.json`。
+
+## 处置（2026-12-01，commit 682855c7）
+
+11 条全部处置：Medium 5 条全修（不推迟）、Low 6 条全修。决策见 `design.md` D10–D15。
+
+| 编号 | 处置 | 落点 / 说明 |
+| --- | --- | --- |
+| R-1 | 已修（D10） | `failure-classify.ts` 补 coreutils `env` 文案并去平台门控；`quality-gate.ts` 任何路由命中都归环境故障（记 `gate.check`、无 `ownership`、不粘性） |
+| R-2 | 已修（D11） | `syncEditMap` 提前到空门禁早退之前；空门禁仍零 `gate.check`、零锁 |
+| R-3 | 已修（D10） | `SpawnSpec` 带每命令 `route{kind,host}`；`（wsl环境）` 仅 `cmd+interop`，其余 `（本机）`；win32 cmd.exe 失败按真实失败处理 |
+| R-4 | 已修（D12） | 只认 `killed`：中止静默、超时 warn 补跑不记账不粘性；未杀的 143 按真实失败 |
+| R-5 | 已修（D13） | 四类原因码分离；先判可落账再占去重位。**无 `.pi` 目录时实测无任何可见通道**（提示只经账本），契约写成例外，补偿放 3d init 自检 |
+| R-6 | 已修（D14） | 预算耗尽列齐所有未执行 target |
+| R-7 | 已修（D14） | 双流皆空不短路；信号终止前有真实匹配输出仍短路 |
+| R-8 | 已修（D15） | `tasks.md` 进度如实记录（第一波 20 块换 router；A–D / I 等 16 块第二步才切配置化） |
+| R-9 | 已修（D15） | `change-scope-gate` 映射表对齐真脚本（`go test -short ./pkg/...`、platform 只出 `go vet ./...`）；`cwd` 区分「脚本必带」与「通用契约可选」 |
+| R-10 | 已修（D15） | 删「删掉 `project.json` 等同外置前」；布局照旧、门禁进空命令集 |
+| R-11 | 已修（D15） | `harness-fact-log` 分清执行事实 / 环境故障无 `ownership` / 显著裁决各自记 policy；明确不恢复 `interop-down` |
+
+验证：全量 `run-smoke.sh` → exit 0 / **1484 ✅** / 13 SMOKE OK（较修复前 +19 条新断言）；`logPolicyDecision(` 恰 8；真实账本 `policy='gate-command-config'` 仍 **0**。
