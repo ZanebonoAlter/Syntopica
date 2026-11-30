@@ -41,7 +41,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 **能推导的不声明**：Go module 名读 `<backend.root>/go.mod`；仓库根前缀用运行时 repoRoot；openspec schema 名读 `openspec/config.yaml`。写进配置会被忽略并提示一次。
 
-**缺省与回落**：文件缺失 / JSON 非法 / 字段类型不符 / 绝对路径 / 含 `..` → 该字段按缺省处理；每会话每类原因只提示一次（`policy=project-profile` 记账，不 steer 不 block）。删掉 `.pi/project.json` 引擎照常运行，等同于外置前。
+**缺省与回落**：文件缺失 / JSON 非法 / 字段类型不符 / 绝对路径 / 含 `..` → 该字段按缺省处理；每会话每类原因只提示一次（`policy=project-profile` 记账，不 steer 不 block；仓库连 `.pi` 目录都没有时没有落账位，按契约例外不落账，也不占去重位）。原因码分开报：文件/节不存在 → `missing-file`（文件）+ `missing-quality-gate`（节），JSON 读坏 / 语法坏 → `invalid-json`（不附 `missing-quality-gate`），节存在但值非法 → `invalid-quality-gate`——「无法判定」不报成「没有」。删掉 `.pi/project.json` 引擎照常运行：**布局回落、门禁进空命令集（无自动门禁）**，不再等同于外置前的命令集。
 
 **忽略路径以 git 忽略语义为主**：edit-map 每次调用用一次 `git check-ignore --stdin -z` 批量判定（index-aware：已跟踪文件不受忽略规则影响，仅未跟踪路径按 .gitignore 模式判定），`ignorePaths` 只是补充；个别路径无法评估（如符号链接之下）导致整批 fatal 时逐条重试；git 不可用退化为仅按 `ignorePaths` 并提示一次。
 
@@ -145,7 +145,7 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 | `label` | 命令字段，缺省 `<side>.<id>` | 账本 `gate.check.payload.cmd`、所有提示里的名字；粘性失败 / 失败报告 / 采样状态三个内存表的键；侧路由查「label → 侧」登记表 | **改 label = 断历史**：`harness-retro` 与 `gate-status.sh` 都按 `$.cmd` 分组，改名等于把同一条命令算成新命令，红绿态与「红→绿耗时」会断成两段 |
 | `argv` | 命令字段 | 真正执行什么 | 只影响执行，不动账本历史 |
 
-**选择器 JSON 协议**（命令不写 `argv`、写 `selector` 时）：`{adapter:"json-script", script:"scripts/harness/change-scope.sh", args:["--json"], tier:"domain", timeoutMs, budgetMs}`。引擎跑 `bash <仓库根>/<script> <args…>`（15s，上限 30s），读 stdout 的 JSON：`{"targets":[{"cmd":"go test -short ./internal/a/...","tier":"domain","cwd":"backend-go"}]}`；按 `tier` 过滤（不写 `tier` = 不过滤，全跑）后按序串行，每个 target 以 `bash -c <cmd>` 执行，`label` = `cmd` 原文，所属侧 = 声明它的那条命令的侧，并继承该侧 `env`。每条开始前比一次预算 `budgetMs`（缺省 5 分钟），超了跳过 + 提示、不落账；脚本非零退出 / JSON 非法 / 被超时中止 → 跳过这条命令，**不回落任何静态命令**（不猜也不补）。`cwd` **必带**（仓库相对路径），target 在它的目录下执行，不再依赖「声明 selector 的侧根恰好等于目标 cwd」；`notices[]` 引擎不读（只给人类模式看）。Syntopica 的 `scripts/harness/change-scope.sh --json` 就按这个协议输出 `{"base","paths":[…],"targets":[{cmd,tier,cwd}],"notices":[…]}`。
+**选择器 JSON 协议**（命令不写 `argv`、写 `selector` 时）：`{adapter:"json-script", script:"scripts/harness/change-scope.sh", args:["--json"], tier:"domain", timeoutMs, budgetMs}`。引擎跑 `bash <仓库根>/<script> <args…>`（15s，上限 30s），读 stdout 的 JSON：`{"targets":[{"cmd":"go test -short ./internal/a/...","tier":"domain","cwd":"backend-go"}]}`；按 `tier` 过滤（不写 `tier` = 不过滤，全跑）后按序串行，每个 target 以 `bash -c <cmd>` 执行，`label` = `cmd` 原文，所属侧 = 声明它的那条命令的侧，并继承该侧 `env`。每条开始前比一次预算 `budgetMs`（缺省 5 分钟），超了跳过 + 提示、不落账；脚本非零退出 / JSON 非法 / 被超时中止 → 跳过这条命令，**不回落任何静态命令**（不猜也不补）。`cwd` 在**通用协议里可选**（缺省 = 声明这条 selector 的命令所在侧根；仓库相对路径，绝对路径 / 含 `..` 拒绝），target 在 `cwd ?? 侧根` 下执行；`scripts/harness/change-scope.sh` 的输出**必带** `cwd`，那是项目脚本自己的输出纪律，不是引擎硬要求；`notices[]` 引擎不读（只给人类模式看）。Syntopica 的 `scripts/harness/change-scope.sh --json` 就按这个协议输出 `{"base","paths":[…],"targets":[{cmd,tier,cwd}],"notices":[…]}`。
 
 **解析器与守卫开关**：`parser` 管「失败输出怎么抽文件路径」（抽出来的路径用于判定失败归本会话、外部还是并发）。两个值：`go-toolchain`（缺省，Go 包锚点 + golangci / vet 文件定位 + eslint stylish + 通用路径；原来叫 `legacy-gate`，legacy 门禁删除后改名，规则逐字节不变）/ `generic-path`（通用 `file.ext:行[:列]`、整行裸路径、`file:[行]` / `file:[行,列]` 方括号形式；不走 Go 包锚点、不读 go.mod、不发 `go-mod-missing` 提示）。另有一节 `testScopeGuard.adapter` 管「全量 `go test` 软提醒」这个扩展：`go-test`（缺省 = 现有分类器）/ `off`（入口直接放行、不记账、不提示）；写别的值视同 `go-test` + 提示一次。
 

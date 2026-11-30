@@ -29,6 +29,11 @@ const policyRows = (cwd) => {
 	db.close();
 	return rows.map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
 };
+/** 只取某个扩展自己的 policy 行。fixture 仓没有 `.pi/project.json`：
+ *  R-5 改后 loader 无法落账时不占去重位，待 `.pi/harness` 被本扩展的 warn 创建后，
+ *  下一次调用才补记 missing-file / missing-quality-gate（migrate-syntopica-gate-to-config D13）。
+ *  这些行与「本扩展记了几条」无关，混计会把断言读成假失败。 */
+const policyRowsOf = (cwd, policy) => policyRows(cwd).filter((r) => r.payload.policy === policy);
 /** 重载 bundle（quota-gate 有模块级 cache/inflight，每场景需干净实例） */
 const loadFresh = (p) => {
 	delete require.cache[require.resolve(p)];
@@ -377,7 +382,7 @@ function makePi() {
 		{
 			const root = makeFixture();
 			await tsgRun({ root, input: { command: FULL_CMD } });
-			const rows = policyRows(root);
+			const rows = policyRowsOf(root, 'test-scope-guard');
 			const p = (rows[0] && rows[0].payload) || {};
 			check('TC-B8-01 记账 payload 有界：仅 policy/action/reasonCode，无命令正文', rows.length === 1 && p.policy === 'test-scope-guard' && p.action === 'warn' && p.reasonCode === 'full-go-test' && !JSON.stringify(p).includes('go test'));
 		}
@@ -385,7 +390,7 @@ function makePi() {
 			const root = makeFixture();
 			await tsgRun({ root, input: { command: FULL_CMD } });
 			await tsgRun({ root, input: { command: FULL_CMD } });
-			check('TC-B8-02 同会话两次真全量：2 条 warn（不做去重）', policyRows(root).length === 2);
+			check('TC-B8-02 同会话两次真全量：2 条 warn（不做去重）', policyRowsOf(root, 'test-scope-guard').length === 2);
 		}
 		{
 			const root = makeFixture();
@@ -395,7 +400,7 @@ function makePi() {
 				{ toolName: 'bash', input: { command: FULL_CMD }, toolCallId: 'tc1' },
 				{ ui: { notify: () => { throw new Error('ui down'); } }, sessionManager: { getSessionId: () => 'ts1', getEntries: () => [], buildContextEntries: () => [] }, cwd: root },
 			);
-			check('TC-B8-03 UI 不可用且 soft：静默降级放行仍记 warn', result === undefined && policyRows(root).length === 1);
+			check('TC-B8-03 UI 不可用且 soft：静默降级放行仍记 warn', result === undefined && policyRowsOf(root, 'test-scope-guard').length === 1);
 		}
 		{
 			const root = makeFixture();
@@ -405,7 +410,7 @@ function makePi() {
 				{ toolName: 'bash', input: { command: FULL_CMD }, toolCallId: 'tc1' },
 				{ ui: { notify: () => {} }, sessionManager: { getEntries: () => [], buildContextEntries: () => [] } },
 			);
-			check('TC-B8-04 无 cwd/sessionId：不记账不抛错（旁路语义）', result === undefined && policyRows(root).length === 0);
+			check('TC-B8-04 无 cwd/sessionId：不记账不抛错（旁路语义）', result === undefined && policyRowsOf(root, 'test-scope-guard').length === 0);
 		}
 		{
 			const root = makeFixture();
@@ -415,7 +420,7 @@ function makePi() {
 		{
 			const root = makeFixture();
 			const { result } = await tsgRun({ root, mode: 'hard', toolName: 'ctx_execute', input: { language: 'shell', code: FULL_CMD } });
-			const rows = policyRows(root);
+			const rows = policyRowsOf(root, 'test-scope-guard');
 			check('TC-B8-06 ctx_execute(shell) hard 阻断：记账仅 1 条（block），不双写 warn', result.blocked === true && rows.length === 1 && rows[0].payload.action === 'block');
 		}
 		{

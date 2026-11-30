@@ -58,6 +58,53 @@
 - **取舍**：不把 `change-scope-gate` 的项目命令清单整条 REMOVED——改为引用 `qualityGate`，脚本本身的映射表仍是 Syntopica 项目物，留在项目文档。
 - **OpenSpec 2.1.1 约束**：MODIFIED 块不允许丢场景或改场景标题（「a MODIFIED requirement replaces the whole block, so archive refuses to drop them」）。需要删 / 改名场景的四条需求（`gate-command-config` 两条、`gate-toolchain-health` 一条、`harness-fact-log` 一条）以 **REMOVED 旧标题 + ADDED 新标题** 表达，REMOVED 块带 Reason / Migration。
 
+## D10. 环境故障识别按「实际执行器 + 失败形态」，不按会话平台标签（review R-1 / R-3）
+
+- **结论**：`buildSpawn` 的输出带上**每命令实际路由** `route: {kind: "direct" | "cmd", host: "native" | "interop"}`（`host` 仅在 `kind==="cmd"` 时有意义：`process.platform==="win32"` → native，否则 interop）。三处判定改用它：
+  - **interop 环境故障**：仅 `kind==="cmd" && host==="interop"`（非 win32 宿主经 cmd.exe）——win32 本机 cmd.exe 失败是真实失败，不发 WSL 恢复建议；interop 会话里 Linux 工具直接 spawn 失败也不会被误判成 interop 故障。
+  - **工具链缺失**：`isToolNotFound` 去掉 `execPlatform === "native"` 门控，**任何路由**都判；正则补 `env` 前缀形态 `env: ‘tool’: No such file or directory`（coreutils 实际文案），并保留 `spawn X ENOENT` / `command not found`。禁止匹配普通输出里的裸 `No such file`（会误判代码问题）。
+  - **链路标注**：`(wsl环境)` 仅 `kind==="cmd" && host==="interop"`，其余一律 `(本机)`。
+- **落点**：`lib/gate-commands.ts`（`SpawnSpec` 增 `route`）、`quality-gate.ts`（`linkTag` 与两条环境分支）、`lib/failure-classify.ts`（正则）
+- **取舍**：**不**保留「平台标签 = 执行方式」的近似。会话内可能同时有 Linux 直接参数与 cmd.exe 两种 spawn，近似会张冠李戴（review 实测：Linux 上放个假 `cmd.exe` 就让本机直跑失败标成 `(wsl环境)`）。这条对公司项目更要紧——那边同时在 WSL 与 Windows 原生跑。
+
+## D11. 归属聚合（edit.map）独立于自动门禁（review R-2）
+
+- **结论**：`syncEditMap` 移到 `gateIsEmpty` 早退**之前**；无自动门禁的仓照样记 `edit.map`（并发归属与文档影响范围要用）。空命令集 → 零命令零探测零记账（`gate.check`）零锁，但归属事件照记。测试同时钉「`edit.map` 有记录」与「`gate.check` 为零」。
+- **取舍**：D1 说「零记账」指门禁执行账；归属是另一件事，混在一起做等于关掉门禁就瞎了。
+
+## D12. selector target 超时 = warn 非失败（review R-4）
+
+- **结论**：target 执行返回 `killed === true` 时——`ctx.signal.aborted` 为真 → 静默跳过（用户中止）；否则按超时处理：向 failures 推一条 warn（`[<cmd>] 超时未完成（约 120s），请手动补跑`），**不记 `gate.check`、不做归属、不进粘性**、下回合不因此重跑。非 `killed` 的非零退出（含自身 `kill -15` 得到 code 143）照常走 `gateLog`。selector 脚本自身的超时分支同步收紧为只认 `killed`（原 `|| code === 143` 会误判）。
+- **落点**：`quality-gate.ts` target 执行块与 selector 调用
+- **取舍**：与 delta `change-scope-gate` 的「超时输出 warn 不计失败」对齐；legacy 只取 `code` 是旧缺陷，不在迁移里继承。
+
+## D13. 原因码划分：缺文件 / 语法坏 / 缺节 / 节非法（review R-5）
+
+| 情形 | reasonCode | 门禁 | 备注 |
+| --- | --- | --- | --- |
+| `.pi` 目录或 `project.json` 不存在 | `missing-file`（布局，既有）+ `missing-quality-gate` | 空命令集 | 两条都真的写出来；不得因去重占位而漏写 |
+| 文件在但 JSON 语法坏 / 读失败 | `invalid-json` | 空命令集 | **不再**附 `missing-quality-gate`（「无法判定」≠「没有」） |
+| JSON 合法、无 `qualityGate` 键 | `missing-quality-gate` | 空命令集 | |
+| `qualityGate` 在但整节值非法 | `invalid-quality-gate` | 空命令集 | |
+
+- **去重键**：现为模块内 `sessionId + reasonCode`，保留（不跨 reload）；但**先判是否可落账再占位**，避免「Set 已占位、账本没写、提示消失」。
+- **无法落账的仓**（无 `.pi` 目录）：**实测结论——没有任何可见通道**。`project-profile.ts` 的提示只经 `policy.decision` 账本，而账本就在 `.pi/harness/` 下；steer / notice 都从账本同边沿发，依赖落账成功。故此类仓为**静默无门禁**：不占去重位（`.pi` 一旦出现则补落一次），但不发提示。
+  - 契约据此写成例外条款，不假装有提示。补偿手段放到 3d：**init 自检必须检查「配置存在且被 loader 接受」**，把「装了 package 却没写 `.pi/project.json`」在初始化阶段就拦下，而不是靠运行时提示。
+  - 取舍：否决「新增一条非落盘的 UI 提示通道」——那是新的 harness 面，属于另一个 change 的范围；也否决「把账本写到用户级目录」——账本按仓归属是既有不变量（多仓混账会毁掉归因）。
+
+## D14. `shortCircuit` 与预算提示的边界（review R-6 / R-7）
+
+- 双流（stdout + stderr）**皆为空**时不命中短路（拼接的分隔符不得单独构成命中）；有真实匹配输出的 signal/abort 终止仍按命中处理（编译失败时被杀也要短路）。
+- 预算耗尽时**列齐所有未跑目标**（回复 legacy 的逐条点名，或一条通知里全部列出），文案带实际预算（5min）。
+
+## D15. 审查发现的制品纠错（review R-8 / R-9 / R-10 / R-11）
+
+- `tasks.md` 进度注记纠正：第一波 A–D / I 等场景**仍在 legacy**跑，第二步才切配置化；「129 条在配置化下跑通」的说法只对第一波实际迁移的场景成立。
+- `change-scope-gate` delta：映射表文字对齐真脚本（domain `go test -short ./<pkg>/...`、platform 出 `go vet ./...`）、前端 notice 不再承诺按平台标注；通用协议 `cwd?`（可选）与 change-scope 输出必带 `cwd` 分开写。
+- `harness-project-profile` delta + `pi-extensions.md`：删「删掉 `.pi/project.json` 等同于外置前」——文件缺失时布局照旧、门禁进空命令集。
+- `harness-fact-log` delta：区分执行事实（`gate.check`）、归属（环境失败无 `ownership`）、显著裁决（`toolchain-down` / `gate-lock-held` / `child-session` 仍各自记 policy；不恢复 `interop-down`）。
+- `gate-command-config` delta 的 `:141` 括注「字段集不变」补上本次新增的 `shortCircuit`。
+
 ## 核心逻辑（伪代码）
 
 ```text

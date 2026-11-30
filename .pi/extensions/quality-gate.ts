@@ -353,18 +353,17 @@ interface ConfiguredGateDeps {
 	gate: GateCommandSet;
 	/** 门禁锁的持有者标识（touchGateLockCmd 用） */
 	lockSessionId: string;
-	linkTag: string;
 	/** 入选且工具链可达的侧，先 backend 后 frontend */
 	sides: readonly GateSide[];
-	gateLog: (cmd: string, code: number, ms: number, output: string, parser?: GateParserKind) => void;
+	gateLog: (cmd: string, code: number, ms: number, output: string, route: SpawnSpec["route"], parser: GateParserKind) => void;
 	failures: string[];
 }
 
 /**
  * 配置化门禁执行（tasks 2.1 / 2.3；design D4 / D5）：逐侧逐命令 buildSpawn → pi.exec → gateLog。
  * selector 命令：先跑协议脚本（bash <repoRoot>/<script>），按 tier 过滤后 target 逐条 `bash -c`（继承侧 env），
- * 每条开始前比较 budgetMs；脚本非零 / JSON 非法 → selector-failed 提示一次、跳过、不回落；被超时 / 中止 → 静默跳过；
- * target 的 cmd 撞静态 label / 另一侧 label → 拒绝该 target、提示一次、落账 gate-label-collision。
+ * 每条开始前比较 budgetMs；脚本非零 / JSON 非法 → selector-failed 提示一次、跳过；脚本超时 / 中止 → 静默跳过。
+ * target 超时仅提示补跑，用户中止静默跳过；两者都不走 gateLog。target 的 cmd 撞静态或另一侧的 label 时拒绝执行。
  * buildSpawn 的 rejected：not-found（argv[0] 执行前解析不到）= 环境故障，exe-unresolved 落账；其余（元字符 /
  * interop 路径）= 配置拒绝，spawn-rejected 落账。两者都：提示一次、跳过该命令、不计粘性，同侧其余照常。
  * shortCircuit（migrate-syntopica-gate-to-config design D2）：声明了 shortCircuit 的 argv 命令非零退出且输出命中 →
@@ -376,13 +375,16 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 	const platform = process.platform;
 	const interop = execPlatform === "windows";
 	const exec = (s: SpawnSpec) => d.pi.exec(s.file, s.args, { cwd: s.cwd, signal: d.signal, timeout: s.timeoutMs });
-	const run = async (label: string, s: SpawnSpec, parser: GateParserKind): Promise<GateCommandResult> => {
+	const run = async (label: string, s: SpawnSpec, parser: GateParserKind, isTarget = false): Promise<GateCommandResult> => {
 		touchGateLockCmd(d.repoRoot, d.lockSessionId, label.slice(0, 60));
 		const t0 = Date.now();
 		const r = await exec(s);
-		const output = `${r.stdout}\n${r.stderr}`;
-		d.gateLog(label, r.code, Date.now() - t0, output, parser);
-		return { code: r.code, output };
+		if (isTarget && r.killed === true) {
+			if (!d.signal?.aborted) d.failures.push(`[${label}] 超时未完成（约 ${s.timeoutMs / 1000}s），请手动补跑`);
+		} else {
+			d.gateLog(label, r.code, Date.now() - t0, `${r.stdout}\n${r.stderr}`, s.route, parser);
+		}
+		return r;
 	};
 	for (const side of d.sides) {
 		const spec = d.gate.sides[side];
@@ -401,8 +403,8 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 				let aborted = false;
 				try {
 					const r = await exec(buildSelectorSpawn(cmd.selector, spawnOpts));
-					// 超时 / 中止（abort）：pi.exec 以 killed=true（code 143）返回，静默跳过，不记 selector-failed
-					if (r.killed || r.code === 143) aborted = true;
+					// 超时 / 中止由 killed 标识；命令自行退出 143 仍是脚本失败。
+					if (r.killed === true) aborted = true;
 					else targets = r.code === 0 ? (parseSelectorTargets(r.stdout, cmd.selector.tier)?.targets ?? null) : null;
 				} catch {
 					targets = null; // 异常同按脚本失败处理
@@ -412,10 +414,14 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 					warnProjectProfileOnce(d.repoRoot, d.sessionId, "selector-failed", cmd.label);
 					continue;
 				}
-				const deadline = Date.now() + cmd.selector.budgetMs;
-				for (const t of targets) {
+				const { budgetMs } = cmd.selector;
+				const deadline = Date.now() + budgetMs;
+				for (const [index, t] of targets.entries()) {
 					if (!withinBudget(deadline, Date.now())) {
-						d.failures.push(`[${t.cmd}] 跳过：selector 预算已耗尽，请手动补跑`);
+						const budget = budgetMs % 60_000 === 0 ? `${budgetMs / 60_000}min` : `${budgetMs}ms`;
+						for (const skipped of targets.slice(index)) {
+							d.failures.push(`[${skipped.cmd}] 跳过：selector 预算已耗尽（${budget}），请手动补跑`);
+						}
 						break;
 					}
 					// 撞名（review R-9）：sticky / reports / gateOkStates 以 label 为键，target 与任一侧静态 label 同名会互相消解状态 → 拒绝
@@ -439,7 +445,7 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 						);
 						continue;
 					}
-					await run(t.cmd, buildTargetSpawn(t, cmd.timeoutMs, spawnOpts), spec.parser);
+					await run(t.cmd, buildTargetSpawn(t, cmd.timeoutMs, spawnOpts), spec.parser, true);
 				}
 				continue;
 			}
@@ -450,7 +456,7 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 					noticeGateConfigOnce(
 						d,
 						`exe-unresolved:${cmd.label}`,
-						`⚠️ 门禁命令 [${cmd.label}${d.linkTag}] 本轮未执行：argv[0] 解析不到（PATH 上无可执行文件，或相对路径的文件不存在 / 不可执行）——环境问题，非代码问题，不计粘性；同侧其余命令照常。建议：安装或修正 pi 启动环境 PATH，或在 .pi/project.json 的 qualityGate 里为该侧声明 requires（缺工具时整侧提前短路）`,
+						`⚠️ 门禁命令 [${cmd.label}] 本轮未执行：argv[0] 解析不到（PATH 上无可执行文件，或相对路径的文件不存在 / 不可执行）——环境问题，非代码问题，不计粘性；同侧其余命令照常。建议：安装或修正 pi 启动环境 PATH，或在 .pi/project.json 的 qualityGate 里为该侧声明 requires（缺工具时整侧提前短路）`,
 						"exe-unresolved",
 						cmd.label,
 					);
@@ -458,7 +464,7 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 					noticeGateConfigOnce(
 						d,
 						`rejected:${cmd.label}`,
-						`⚠️ 门禁命令 [${cmd.label}${d.linkTag}] 本轮被拒绝执行（配置 / 环境问题，非代码问题，不计粘性；同侧其余命令照常）：${describeRejection(s)}。建议：修改 .pi/project.json 的 qualityGate 声明后继续`,
+						`⚠️ 门禁命令 [${cmd.label}] 本轮被拒绝执行（配置 / 环境问题，非代码问题，不计粘性；同侧其余命令照常）：${describeRejection(s)}。建议：修改 .pi/project.json 的 qualityGate 声明后继续`,
 						"spawn-rejected",
 						cmd.label,
 					);
@@ -882,10 +888,6 @@ export default function (pi: ExtensionAPI) {
 		if (snapshot === null) snapshot = curr; // lazy 兜底：session_start 未初始化时以当前状态为基线
 		const trigger = computeTriggerSet(snapshot, curr);
 		snapshot = curr; // 判定后更新快照（无论本回合是否跑门禁）
-		// 无自动门禁（migrate-syntopica-gate-to-config design D1）：两侧 commands 皆空（节缺失 / 整节非法 / 配置为空）
-		// → 零命令零探测零记账零锁；提示（missing-quality-gate / invalid-quality-gate）由 loader 在上方
-		// getProjectProfile 内按会话发过一次，此处不再记账。
-		if (gateIsEmpty(gateSet)) return;
 		if (!touchedCode && stickyFailures.size === 0) return;
 
 		// 2.5 edit.map 归属聚合（coordinate-concurrent-changes；门控收紧见
@@ -898,9 +900,10 @@ export default function (pi: ExtensionAPI) {
 			trigger.size > 0 &&
 			(event.toolResults ?? []).some((r) => EDIT_TOOLS.has(r.toolName))
 		) {
-			const sidEm = ctx.sessionManager?.getSessionId?.();
-			if (sidEm) syncEditMap(repoRoot, sidEm, trigger);
+			if (sessionId) syncEditMap(repoRoot, sessionId, trigger);
 		}
+		// 空命令集只关闭自动门禁：不探测、不抢锁、不写 gate.check，edit.map 照记。
+		if (gateIsEmpty(gateSet)) return;
 
 		// 3. 增量路由两侧：触发集命中，或该侧存在粘性失败命令（重跑催修）。触发按各侧 trigger 配置匹配
 		// 侧相对路径（design D3）；commands 为空的侧恒不触发；前端为空 → 前端侧恒不触发，旧粘性失败已清除。
@@ -926,7 +929,7 @@ export default function (pi: ExtensionAPI) {
 
 		// 3.5 执行链路判定（harden-gate-interop-health / linux-native-dev-environment 的三态收敛为两态，
 		//     migrate-syntopica-gate-to-config D4）：native —— cmd.exe 不可达 → 本机工具链直接参数执行；
-		//     windows —— win32 或 cmd.exe 可达 → WSL interop 链路。平台判定只在 execPlatform 为 null 时做一次
+		//     windows —— win32 或 cmd.exe 可达 → 允许解析 Windows 工具，不代表每条命令都会经 cmd.exe。平台判定只做一次
 		//     （会话内稳定）。不做每回合 cmd.exe 链路预探（spec：MUST NOT）：interop 故障靠执行输出的
 		//     环境特征识别（gateLog isInteropFailure 分支，不进粘性）。edit.map（step 2.5）已在判定前记账。
 		if (execPlatform === null) {
@@ -1068,14 +1071,12 @@ export default function (pi: ExtensionAPI) {
 
 		// 4. 跑快门禁（单条命令量级秒级；命令集与执行平台正交，仅链路不同）
 		const failures: string[] = [];
+		let hasCodeFailure = false;
 		// 转绿收尾行 / 外部失败行（attribute-concurrent-gate-noise D4/D7）：各自独立成段，
 		// 不与 [回归]/[中间态] 失败块混排（外部行无催修义务，转绿行是失败段闭环信号）。
 		const greenLines: string[] = [];
 		const foreignLines: string[] = [];
-		// 环境故障提示段（harden-gate-interop-health：diag 特征命中的失败单独归因，
-		// 不混入门禁失败列表——避免 agent 误当代码问题去修）。harden-gate-native-toolchain
-		// D4：kind 分流恢复建议——interop（仅 windows）建议 wsl --shutdown；toolchain
-		//（仅 native）建议修 pi 启动环境 PATH，不得错发（spec 链路标注约束）。
+		// 环境故障不混入代码失败；只有跨 WSL 的 cmd.exe 路由才可发 WSL 恢复建议。
 		const envFailures: { kind: "interop" | "toolchain"; text: string }[] = [];
 		// gate.check 记账（harness-quick-wins D3/D4）：ok=false 全量记 + 分级前缀；
 		// ok=true 采样记（锚点 flip / 每 N 连续成功 sampled，状态机 lib/gate-sample.ts）。
@@ -1083,17 +1084,16 @@ export default function (pi: ExtensionAPI) {
 		// 无 sessionId 时跳过记账，sticky/采样状态照走（与既有语义一致；
 		// sessionId 已在 step 3.5 探测前取得）。
 		let boundChange: string | null | undefined;
-		// 链路标注（linux-native-dev-environment spec：标注 MUST 与实际执行方式一致）：
-		// windows 模式标跨系统链路（wsl环境），native 模式标本机原生——不得张冠李戴。
-		const linkTag = execPlatform === "windows" ? " (wsl环境)" : " (本机)";
-		// parser（externalize-toolchain-commands D6）：按侧配置传入（go-toolchain / generic-path）→ extractFailurePaths。
 		const gateLog = (
 			cmd: string,
 			code: number,
 			ms: number,
 			output: string,
-			parser?: GateParserKind,
+			route: SpawnSpec["route"],
+			parser: GateParserKind,
 		) => {
+			const usesInterop = route.kind === "cmd" && route.host === "interop";
+			const linkTag = usesInterop ? "（wsl环境）" : "（本机）";
 			const ok = code === 0;
 			const d = stepGateOk(gateOkStates.get(cmd) ?? initGateOkState(), ok);
 			gateOkStates.set(cmd, d.next);
@@ -1101,9 +1101,6 @@ export default function (pi: ExtensionAPI) {
 			// ok=true 无归属语义、环境故障（interop/toolchain）无归属判定——均不带该键
 			//（消费侧对无键事件判空回退，与存量无键事件同语义）。
 			let ownership: GateOwnership | undefined;
-			// 当前 gateLog 覆盖的命令按模式经 cmd.exe interop（windows）或本机 PATH（native）
-			// 执行，失败行按实际链路标注（windows 标（wsl环境）；native 标本机）。
-			// spec：不弱化真实失败的修复义务——真实失败仍走粘性+分级。
 			if (ok) {
 				stickyFailures.delete(cmd);
 				// 转绿收尾（D4）：仅当该命令处于失败段（指纹条目存在）才发一行 ✓，随后清条目
@@ -1113,22 +1110,17 @@ export default function (pi: ExtensionAPI) {
 					failureReports.delete(cmd);
 					greenLines.push(`✓ [${cmd}${linkTag}] 已转绿`);
 				}
-			} else if (execPlatform === "windows" && isInteropFailure(output)) {
-				// 环境故障（spec：不进粘性、不按 [回归]/[中间态] 分级）：探测通过但命令
-				// 执行中途 interop 挂的兜底；gate.check 照记全量失败（diag 含特征可考古）。
-				// 仅 windows 模式参与判定：native 无跨系统链路，同名字符串不得触发环境归因。
+			} else if (usesInterop && isInteropFailure(output)) {
+				// interop 故障照记 gate.check，但不归属、不分级、不进粘性。
 				envFailures.push({
 					kind: "interop",
 					text: `[${cmd}${linkTag}] exit ${code}：输出含 WSL interop 故障特征（UtilAcceptVsock），判定为环境故障而非代码问题；不计入粘性重跑，恢复后自动续跑`,
 				});
-			} else if (execPlatform === "native" && isToolNotFound(output)) {
-				// 工具链缺失归因（harden-gate-native-toolchain D4）：探测缓存后 PATH 内文件
-				// 被删的窗口期兑底；不进粘性、不分级，gate.check 照记全量失败（diag 含特征
-				// 可考古）。仅 native 模式参与判定：windows（WSL interop）模式经 cmd.exe 链路执行，
-				// 由上方 isInteropFailure 分支归因，同名字符串不得触发跨语义归因（两分支门控对称）。
+			} else if (isToolNotFound(output)) {
+				// 工具可能在探测后消失；任何路由的启动失败都不做代码归属。
 				envFailures.push({
 					kind: "toolchain",
-					text: `[${cmd}${linkTag}] exit ${code}：输出含工具缺失特征（command not found），判定为本机工具链环境问题而非代码问题；不计入粘性重跑，修复 pi 启动环境 PATH 后重启会话恢复`,
+					text: `[${cmd}${linkTag}] exit ${code}：输出含工具缺失特征，判定为本机工具链环境问题而非代码问题；不计入粘性重跑，修复 pi 启动环境 PATH 后重启会话恢复`,
 				});
 			} else {
 				// 失败指纹与归属判定（D3/D4/D7 + tune-quality-gate-concurrency D3 三态 +
@@ -1262,6 +1254,7 @@ export default function (pi: ExtensionAPI) {
 						});
 						failureReports.set(cmd, { fp, rounds: 1, foreign: false, mixed: true });
 						stickyFailures.add(cmd);
+						hasCodeFailure = true;
 						failures.push(
 							formatMixedFailure(`${cmd}${linkTag}`, split.mine, split.foreign, diag),
 						);
@@ -1277,6 +1270,7 @@ export default function (pi: ExtensionAPI) {
 					// 首次/指纹变化/判性翻转（外部→本会话、mixed→本会话）：完整块视同首次（分级前缀 + tail 30）
 					failureReports.set(cmd, { fp, rounds: 1, foreign: false });
 					stickyFailures.add(cmd);
+					hasCodeFailure = true;
 					failures.push(
 						`${d.failPrefix}[${cmd}${linkTag}] exit ${code}\n${tail(output, 30)}`,
 					);
@@ -1314,7 +1308,6 @@ export default function (pi: ExtensionAPI) {
 				sessionId,
 				gate: gateSet,
 				lockSessionId,
-				linkTag,
 				sides: GATE_SIDES_ORDER.filter((s) => (s === "backend" ? isBackend : isFrontend)),
 				gateLog,
 			failures,
@@ -1326,10 +1319,13 @@ export default function (pi: ExtensionAPI) {
 		//    同消息（混合回合），仅转绿时独立小消息。
 		if (failures.length > 0) {
 			const green = greenLines.length > 0 ? `\n\n${greenLines.join("\n")}` : "";
+			const title = hasCodeFailure
+				? "增量门禁未通过（[回归]=上回合尚绿必须修复；[中间态]=新代码中间态，若正在推进可继续，回合末复检；归档前全绿硬要求不变）"
+				: "增量门禁未完成（请手动补跑）";
 			pi.sendMessage(
 				{
 					customType: "quality-gate-failure",
-					content: `⚠️ 增量门禁未通过（[回归]=上回合尚绿必须修复；[中间态]=新代码中间态，若正在推进可继续，回合末复检；归档前全绿硬要求不变）：\n\n${failures.join("\n\n")}${green}`,
+					content: `⚠️ ${title}：\n\n${failures.join("\n\n")}${green}`,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
 			);
@@ -1353,8 +1349,7 @@ export default function (pi: ExtensionAPI) {
 			);
 		}
 		// 5.5 环境故障 → 按特征分流软提示（不与门禁失败混排；agent 不应据此修代码）。
-		// interop 条目仅 windows 可产生、toolchain 条目仅 native 可产生（gateLog 门控）；
-		// 恢复建议按 kind 分流，不得错发（native 场景禁「重启 WSL」类跨系统建议）。
+		// 恢复建议按故障类型分流；直接执行和 win32 原生不发 WSL 恢复建议。
 		if (envFailures.length > 0) {
 			const interopItems = envFailures.filter((e) => e.kind === "interop");
 			const toolchainItems = envFailures.filter((e) => e.kind === "toolchain");

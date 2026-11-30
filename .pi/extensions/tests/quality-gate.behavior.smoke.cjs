@@ -3,7 +3,7 @@
 //   native（无 cmd.exe）/ interop（cmd.exe 可达 → windows 模式，Linux 工具解析为 native 直接参数）/
 //   native-pnpm-only / 空 PATH（全缺）。
 // 场景 A interop 模式正常态（无预探）/ C interop 故障识别（isInteropFailure 分支：记 gate.check 不计粘性）/
-// D 真实失败粘性（steer 标 (wsl环境)）/ E native 模式正常态 / F native 失败归因与链路标注（(本机)）/
+// D interop 会话中的直跑失败 / E native 模式正常态 / F native 失败归因与链路标注 /
 // G 工具链缺失侧级短路 / H 工具缺失兜底归因 / J 子线程 turn_end 降载 bypass（零命令，首回合一条
 // 记账、后续零新增，slim-harness-ledger D1）/ J2 reload 后判重走账本 /
 // K 主会话不受降载影响（harden-subagent-constraint-channel 新增）/
@@ -226,40 +226,65 @@ const setup = (router) => {
 	}
 
 	// ============ 场景 C：interop 故障识别（环境归因 + 粘性豁免；D4 保留的 isInteropFailure 分支） ============
-	// cmd.exe 可达 → windows 模式；命令执行中途输出含 vsock 故障特征 → gate.check 全量落库、不进粘性、环境 steer 标 (wsl环境)。
-	{
-		setPlatform('interop');
+	const VSOCK = '<3>WSL (1751 - ) ERROR: UtilAcceptVsock:251: accept4 failed 110';
+	for (const host of ['interop', 'win32']) {
 		const repo = mkrepo();
-		writeGateConfig(repo);
-		let fileAdded = false;
-		let turn = 1;
-		let gateCallsTurn2 = 0;
-		const VSOCK = '<3>WSL (1751 - ) ERROR: UtilAcceptVsock:251: accept4 failed 110';
-		const router = async (cmd, args) => {
-			if (cmd === 'git') return gitRouter(repo, fileAdded ? 'backend-go/a.go' : '')(cmd, args);
-			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
-			if (cmd === 'env') {
-				if (turn === 2) gateCallsTurn2++;
-				return { code: 1, stdout: '', stderr: VSOCK }; // 执行中途 vsock 挂
+		const win = host === 'win32';
+		const bin = win ? fakeWinDir : '/mnt/c/gate-smoke-tools';
+		const batch = (win ? path.win32 : path.posix).join(bin, 'mvn.cmd');
+		const resolvePosix = path.posix.resolve;
+		const access = fs.accessSync;
+		const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+		try {
+			process.env.PATH = win ? bin : `${fakeWinDir}${path.delimiter}${bin}`;
+			fs.mkdirSync(path.join(repo, '.pi'));
+			fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify({ qualityGate: { sides: {
+				backend: { requires: ['mvn'], commands: [{ id: 'compile', kind: 'build', argv: ['mvn', '-B', 'compile'] }] },
+			} } }));
+			// 只模拟 Windows 工具和 WSL cwd 映射；快照、归属和账本仍使用真实临时仓。
+			fs.accessSync = (file, mode) => file === batch ? undefined : access(file, mode);
+			if (win) Object.defineProperty(process, 'platform', { value: 'win32' });
+			else path.posix.resolve = (...parts) => parts[0] === repo && parts[1] === 'backend-go'
+				? '/mnt/c/gate-smoke/backend-go' : resolvePosix(...parts);
+			let files = '';
+			const ctx = mkctx(`smoke-c-${host}`);
+			const { handlers, messages, execOpts } = setup(async (cmd, args) => {
+				if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
+				if (cmd === 'cmd.exe') return { code: 1, stdout: '', stderr: VSOCK };
+				throw new Error(`unexpected: ${cmd}`);
+			});
+			await handlers.session_start({ reason: 'new' }, ctx);
+			files = 'backend-go/a.go';
+			await handlers.turn_end(EDIT_TURN, ctx);
+			const calls = execOpts.filter((e) => e.cmd !== 'git');
+			const expected = ['/d', '/c', 'cd', '/d', win ? path.win32.resolve(repo, 'backend-go') : 'C:/gate-smoke/backend-go',
+				'&&', win ? batch : 'C:/gate-smoke-tools/mvn.cmd', '-B', 'compile'];
+			const rows = q(repo, "SELECT payload FROM events WHERE kind='gate.check'").map(({ payload }) => JSON.parse(payload));
+			check(`C0 ${host} 只调用一次 cmd.exe，参数为实际 /d /c 形态，无预探`, calls.length === 1 && calls[0].cmd === 'cmd.exe'
+				&& JSON.stringify(calls[0].args) === JSON.stringify(expected));
+			if (win) {
+				check('C7 win32 的 cmd.exe 同样输出 WSL 特征，仍是本机代码失败', rows.length === 1 && rows[0].ok === false && rows[0].ownership !== undefined
+					&& messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('（本机）') && m.content.includes('[中间态]')));
+				check('C8 win32 无 WSL 环境 steer 或恢复建议', !messages.some(({ m }) => m.customType === 'quality-gate-env-failure' || m.content.includes('wsl --shutdown') || m.content.includes('（wsl环境）')));
+			} else {
+				check('C1 interop 故障照记 gate.check，且无 ownership', rows.length === 1 && rows[0].ok === false && !Object.hasOwn(rows[0], 'ownership'));
+				check('C2 interop 故障识别本身零 policy.decision', q(repo, "SELECT COUNT(*) n FROM events WHERE kind='policy.decision'")[0].n === 0);
+				check('C3 环境 steer 含 interop 特征与 WSL 恢复建议', messages.some(({ m }) => m.customType === 'quality-gate-env-failure' && m.content.includes('UtilAcceptVsock') && m.content.includes('wsl --shutdown')));
+				check('C4 不混入门禁失败 steer', !messages.some(({ m }) => m.customType === 'quality-gate-failure'));
+				check('C6 cmd.exe interop 环境 steer 标（wsl环境）', messages.some(({ m }) => m.customType === 'quality-gate-env-failure' && m.content.includes('（wsl环境）') && !m.content.includes('（本机）')));
+				const before = execOpts.length;
+				await handlers.turn_end(CHAT_TURN, ctx);
+				check('C5 粘性豁免：下 turn 纯对话零门禁命令调用', execOpts.slice(before).every((e) => e.cmd === 'git'));
 			}
-			throw new Error(`unexpected: ${cmd}`); // 无预探：整回合零 cmd.exe 调用
-		};
-		const { handlers, messages, execCalls } = setup(router);
-		await handlers['session_start']({ reason: 'new' }, mkctx('smoke-c'));
-		fileAdded = true;
-		await handlers['turn_end'](EDIT_TURN, mkctx('smoke-c'));
-		check('C0 配置化回合无链路预探（interop 模式整回合零 cmd.exe 调用）', !execCalls.some((c) => c.startsWith('cmd.exe ')));
-		check('C1 兜底失败 gate.check 全量落库（ok=false ≥3）', q(repo, "SELECT COUNT(*) n FROM events WHERE kind='gate.check' AND json_extract(payload,'$.ok')=0")[0].n >= 3);
-		check('C2 interop 故障识别本身零 policy.decision', q(repo, "SELECT COUNT(*) n FROM events WHERE kind='policy.decision'")[0].n === 0);
-		check('C3 环境归因 steer（interop-failure 含 UtilAcceptVsock）', messages.some(({ m }) => m.customType === 'quality-gate-env-failure' && m.content.includes('UtilAcceptVsock')));
-		check('C4 不混入门禁失败 steer（无 [回归]/[中间态]）', !messages.some(({ m }) => m.customType === 'quality-gate-failure'));
-		check('C6 环境 steer 标 (wsl环境) 链路（标注与执行方式一致）', messages.some(({ m }) => m.customType === 'quality-gate-env-failure' && m.content.includes('(wsl环境)') && !m.content.includes('(本机)')));
-		turn = 2;
-		await handlers['turn_end'](CHAT_TURN, mkctx('smoke-c')); // 纯对话：粘性豁免
-		check('C5 粘性豁免：下 turn 纯对话零门禁命令调用', gateCallsTurn2 === 0);
+		} finally {
+			fs.accessSync = access;
+			path.posix.resolve = resolvePosix;
+			Object.defineProperty(process, 'platform', platform);
+			fs.rmSync(repo, { force: true, recursive: true });
+		}
 	}
 
-	// ============ 场景 D：真实失败粘性（既有语义回归；interop 模式 → 失败 steer 标 (wsl环境)） ============
+	// ============ 场景 D：interop 会话的直接 spawn 不因同名诊断变成 WSL 故障 ============
 	{
 		setPlatform('interop');
 		const repo = mkrepo();
@@ -276,7 +301,7 @@ const setup = (router) => {
 					if (turn === 2) lintReran++;
 					return turn === 2
 						? { code: 0, stdout: '0 issues.', stderr: '' }
-						: { code: 1, stdout: 'internal\\x\\a.go:1:1: expected declaration, found package', stderr: '' };
+						: { code: 1, stdout: 'internal\\x\\a.go:1:1: expected declaration, found package', stderr: VSOCK };
 				}
 				return { code: 0, stdout: '', stderr: '' };
 			}
@@ -287,7 +312,8 @@ const setup = (router) => {
 		fileAdded = true;
 		await handlers['turn_end'](EDIT_TURN, mkctx('smoke-d'));
 		check('D1 真实失败 steer 含 [中间态] 分级（既有语义）', messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[中间态]')));
-		check('D2 真实失败 steer 含 (wsl环境) 标注', messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('(wsl环境)')));
+		check('D2 interop 会话的直跑失败标（本机），相同特征也不触发 WSL 环境 steer', messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('（本机）'))
+			&& !messages.some(({ m }) => m.customType === 'quality-gate-env-failure' || m.content.includes('（wsl环境）')));
 		turn = 2;
 		await handlers['turn_end'](CHAT_TURN, mkctx('smoke-d')); // 纯对话：粘性重跑
 		check('D3 粘性重跑：纯对话 turn 仍重跑失败命令（既有语义）', lintReran === 1);
@@ -353,7 +379,7 @@ const setup = (router) => {
 		await handlers['turn_end'](EDIT_TURN, mkctx('smoke-f'));
 		check('F1 native 下 interop 特征串不触发环境归因', !messages.some(({ m }) => m.customType === 'quality-gate-env-failure'));
 		check('F2 native 失败仍走分级 steer（[中间态]）', messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[中间态]')));
-		check('F3 native 失败 steer 标本机链路、不含 wsl环境', messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('(本机)') && !m.content.includes('wsl环境')));
+		check('F3 native 失败 steer 标本机链路、不含 wsl环境', messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('（本机）') && !m.content.includes('wsl环境')));
 		turn = 2;
 		await handlers['turn_end'](CHAT_TURN, mkctx('smoke-f'));
 		check('F4 native 失败进粘性：纯对话 turn 重跑（既有语义）', lintReran === 1);
@@ -418,8 +444,8 @@ const setup = (router) => {
 		files = 'backend-go/a.go';
 		await handlers['turn_end'](EDIT_TURN, mkctx('smoke-h'));
 		check('H1 兑底失败 gate.check 全量落库（ok=false ≥3，diag 含特征可考古）', q(repo, "SELECT COUNT(*) n FROM events WHERE kind='gate.check' AND json_extract(payload,'$.ok')=0")[0].n >= 3);
-		check('H2 环境归因 steer 归因工具链而非代码（含 command not found）', messages.some(({ m }) => m.customType === 'quality-gate-env-failure'
-			&& m.content.includes('command not found') && m.content.includes('非代码问题')));
+		check('H2 command not found 归因工具链而非代码', messages.some(({ m }) => m.customType === 'quality-gate-env-failure'
+			&& m.content.includes('工具缺失特征') && m.content.includes('非代码问题')));
 		check('H3 工具链归因文案给 PATH 建议、不给 wsl --shutdown', messages.some(({ m }) => m.customType === 'quality-gate-env-failure'
 			&& m.content.includes('PATH') && !m.content.includes('wsl --shutdown')));
 		check('H4 不混入门禁失败 steer（无 [回归]/[中间态] 分级）', !messages.some(({ m }) => m.customType === 'quality-gate-failure'));

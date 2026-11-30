@@ -22,11 +22,19 @@
 
 ### Requirement: 门禁命令集的声明与缺失语义
 
-`.pi/project.json` 的可选节 `qualityGate` SHALL 声明两侧各自的自动门禁命令集：`sides.<side>` 含 `commands[]`（顺序即执行顺序）、可选 `trigger`（`includeSuffixes` / `includeNames` / `excludeSuffixes`）、`requires`（可执行文件名数组）、`env`、`parser`。每条命令 SHALL 有侧内唯一的 `id`、`kind`（lint / vet / build / test / typecheck）、`argv` 或 `selector` 之一；`label` 可省（缺省 `<side>.<id>`，MUST 在两侧全部命令中唯一，重复者丢弃并提示），`cwd` 可省（缺省该侧根，取值 MUST 为仓库内相对路径），`timeoutMs` 可省（缺省 120000，MUST NOT 超过 180000）；`shortCircuit` 可省，声明时 MUST 为对象 `{onOutputIncludes, scope}`：`onOutputIncludes` 为非空字符串数组（每项均为非空字符串），`scope` 仅允许 `rest-of-side`。`shortCircuit` 非法时 SHALL 丢弃该命令并提示。该节缺失或整节非法时，该仓 SHALL 无自动门禁（两侧零命令、零探测、零记账、零锁），并在会话内按原因提示一次。
+`.pi/project.json` 的可选节 `qualityGate` SHALL 声明两侧各自的自动门禁命令集：`sides.<side>` 含 `commands[]`（顺序即执行顺序）、可选 `trigger`（`includeSuffixes` / `includeNames` / `excludeSuffixes`）、`requires`（可执行文件名数组）、`env`、`parser`。每条命令 SHALL 有侧内唯一的 `id`、`kind`（lint / vet / build / test / typecheck）、`argv` 或 `selector` 之一；`label` 可省（缺省 `<side>.<id>`，MUST 在两侧全部命令中唯一，重复者丢弃并提示），`cwd` 可省（缺省该侧根，取值 MUST 为仓库内相对路径），`timeoutMs` 可省（缺省 120000，MUST NOT 超过 180000）；`shortCircuit` 可省，声明时 MUST 为对象 `{onOutputIncludes, scope}`：`onOutputIncludes` 为非空字符串数组（每项均为非空字符串），`scope` 仅允许 `rest-of-side`。`shortCircuit` 非法时 SHALL 丢弃该命令并提示。该节缺失或整节非法时，该仓 SHALL 无自动门禁（两侧零命令、零探测、零记账、零锁），并在会话内按原因提示一次（落账位不存在的例外见「配置文件缺失」场景）；原因码 SHALL 按情形分开：配置文件或 `qualityGate` 节不存在 → `missing-quality-gate`（文件本身不存在时另有 `missing-file`），JSON 读失败 / 语法非法 → `invalid-json` 且 MUST NOT 附带 `missing-quality-gate`，节存在但整节值非法 → `invalid-quality-gate`。提示去重 MUST NOT 先占位再放弃落账（否则该仓既无账也无提示）；仓库无 `.pi` 目录时记账位不存在（不替他人仓库建 `.pi/harness`），该情形 MUST NOT 占去重位，`.pi` 就绪后仍须落账一次。
 
 #### Scenario: 节缺失时无自动门禁
-- **WHEN** `.pi/project.json` 无 `qualityGate` 节（包括配置文件缺失）
+- **WHEN** `.pi/project.json` 合法且已读到，但没有 `qualityGate` 键
 - **THEN** 两侧零命令、零探测、零记账、零锁；会话内收到一次「本仓未配置自动门禁」提示（`missing-quality-gate`）
+
+#### Scenario: 配置文件缺失
+- **WHEN** `.pi/project.json` 不存在（`.pi` 目录可能同时不存在）
+- **THEN** 布局按内置缺省生效，两侧零命令、零探测、零记账、零锁；会话内按原因给出 `missing-file` 与 `missing-quality-gate` 两条提示，两条互不替代。仓库有 `.pi` 目录时两条 MUST 都写进事实账本（MUST NOT 因去重占位而漏写）；仓库连 `.pi` 目录都没有时不落账（记账需 `mkdir -p .pi/harness`，不替他人仓库造目录）——本契约下 loader 只经 `policy.decision` 提示，不另开 steer / notice 通道，因此该情形 MUST NOT 占去重位（`.pi` 就绪后仍须补落一次），且 MUST NOT 把「未落账」当作「已提示过」而永久静默
+
+#### Scenario: 配置文件无法解析
+- **WHEN** `.pi/project.json` 存在但读失败 / 不是合法 JSON / 顶层不是对象
+- **THEN** 布局按内置缺省生效，两侧零命令、零探测、零记账、零锁；会话内收到一次 `invalid-json` 提示，MUST NOT 同时报 `missing-quality-gate`（「无法判定节是否存在」≠「没有这个节」）
 
 #### Scenario: Java + Vue 3 项目声明命令集
 - **WHEN** `sides.backend.commands` 为 `[{id:"compile",kind:"build",argv:["mvn","-B","-DskipTests","compile"]}]`、`requires` 为 `["mvn","java"]`；`sides.frontend.commands` 为 `[{id:"lint",kind:"lint",argv:["pnpm","exec","eslint","."]}]`
@@ -45,8 +53,8 @@
 - **THEN** 该命令被丢弃并提示一次，同侧其余合法命令照常执行
 
 #### Scenario: 整节非法视同缺失
-- **WHEN** `qualityGate` 不是对象，或 `sides` 不是对象
-- **THEN** 视同无 `qualityGate`，两侧零命令、零探测、零记账、零锁；会话内仅提示一次 `invalid-quality-gate`
+- **WHEN** 配置文件本身合法、`qualityGate` 键能读到，但其值不是对象，或其中 `sides` 不是对象
+- **THEN** 视同无 `qualityGate`，两侧零命令、零探测、零记账、零锁；会话内仅提示一次 `invalid-quality-gate`，MUST NOT 同时报 `missing-quality-gate` 或 `invalid-json`
 
 #### Scenario: 命令集为空的侧不跑门禁
 - **WHEN** `sides.frontend.commands` 为 `[]` 且本回合改了前端文件
@@ -138,7 +146,7 @@
 
 ### Requirement: 门禁命令集由配置声明
 **Reason**: 节缺失与整节非法的语义由「走既有（legacy）命令集、行为与外置前逐字节一致」改为「无自动门禁 + 提示一次」；legacy 命令集随 change migrate-syntopica-gate-to-config 删除，原场景「节缺失时走既有命令集」「整节非法回落 legacy」不再成立。
-**Migration**: 见本 delta 的 ADDED「门禁命令集的声明与缺失语义」（字段集与校验规则不变，仅缺失语义与两个场景更新）。
+**Migration**: 见本 delta 的 ADDED「门禁命令集的声明与缺失语义」（字段集除本 change 新增的可选 `shortCircuit` 外不变，校验规则不变；缺失语义改为无自动门禁，两个场景拆成「节缺失 / 配置文件缺失 / 配置文件无法解析 / 整节非法」四条）。
 
 ### Requirement: 命令身份与侧归属分离
 **Reason**: legacy 路径已删除，「legacy 侧路由逐字节等价」场景不再有对照对象。

@@ -96,11 +96,15 @@ const check = (name, ok) => checks.push([name, ok]);
 	check('I8 null/undefined 输入安全返回 false', isInteropFailure(null) === false && isInteropFailure(undefined) === false);
 }
 
-/* ---------- 段一·II：isToolNotFound（harden-gate-native-toolchain，native 工具链缺失特征） ---------- */
+/* ---------- 段一·II：isToolNotFound（进程启动失败特征） ---------- */
 {
 	// 真实样本（events.db 2026-09-17 事故实测形态）必中：bash: line 1: <exe>: command not found
 	check('T1 go 缺失样本命中', isToolNotFound('bash: line 1: go: command not found') === true);
 	check('T1b golangci-lint 缺失样本命中', isToolNotFound('bash: line 1: golangci-lint: command not found') === true);
+	check('T1c coreutils env 诊断接受弯引号、直引号及无引号', ['‘audit-tool’', "'audit-tool'", '"audit-tool"', 'audit-tool']
+		.every((tool) => isToolNotFound(`checking tools\nenv: ${tool}: No such file or directory\n`)));
+	check('T1d 代码缺文件的诊断没有 env 行首，不算工具缺失', ['No such file or directory', 'compile.go:1: error: x.go: No such file or directory', 'compiler: env: x.go: No such file or directory']
+		.every((diag) => !isToolNotFound(diag)));
 	// 多行输出：特征行出现在中间（命令 stderr 前有正常 stdout）仍命中
 	check('T2 多行输出中间命中', isToolNotFound('running gate...\nbash: line 1: go: command not found\ndone') === true);
 	// 反例：真实代码失败不命中（保持既有粘性/分级语义）

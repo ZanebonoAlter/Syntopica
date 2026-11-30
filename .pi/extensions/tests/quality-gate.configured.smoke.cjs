@@ -16,7 +16,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile, spawnSync } = require('child_process');
 
 const priorWarn = process.listeners('warning');
 process.removeAllListeners('warning');
@@ -395,11 +395,11 @@ try {
 		const dir = mktmp('qgc-native-');
 		write(dir, 'go', '#!/bin/sh\n', 0o755);
 		const base = { repoRoot: repo, sideRoot: 'server', platform: 'linux', interop: false, path: dir };
-		const KEYS = ['args', 'cwd', 'file', 'timeoutMs'];
+		const KEYS = ['args', 'cwd', 'file', 'route', 'timeoutMs'];
 		const s = gc.buildSpawn({ argv: ['go', 'vet', './...'], cwd: 'server' }, { ...base, env: { GOMAXPROCS: '2' } });
-		check('spec「直接参数执行」：侧 env {GOMAXPROCS:2} → file env、args [GOMAXPROCS=2, go, vet, ./...]、cwd = <repoRoot>/server、timeoutMs 120000；只有 file/args/cwd/timeoutMs 四键（无 env / windowsVerbatimArguments）',
+		check('spec「直接参数执行」：侧 env {GOMAXPROCS:2} → file env、args [GOMAXPROCS=2, go, vet, ./...]、cwd = <repoRoot>/server、timeoutMs 120000；route = direct/native（无 env / windowsVerbatimArguments）',
 			s.file === 'env' && J(s.args) === J(['GOMAXPROCS=2', 'go', 'vet', './...']) && s.cwd === path.join(repo, 'server') && s.timeoutMs === 120000
-			&& J(Object.keys(s).sort()) === J(KEYS), J(s));
+			&& J(s.route) === J({ kind: 'direct', host: 'native' }) && J(Object.keys(s).sort()) === J(KEYS), J(s));
 		const noEnv = gc.buildSpawn({ argv: ['go', 'vet', './...'], cwd: 'server' }, base);
 		check('侧 env 为空时直接以 argv[0] go 为可执行文件（不经 env 前缀，无 bash -c 包装）', noEnv.file === 'go' && J(noEnv.args) === J(['vet', './...']) && noEnv.cwd === path.join(repo, 'server'), J(noEnv));
 		const multi = gc.buildSpawn({ argv: ['go', 'vet'], cwd: null }, { ...base, env: { A: '1', GOMAXPROCS: '2' } });
@@ -444,7 +444,7 @@ try {
 		const tgtEnvEmpty = gc.buildTargetSpawn({ cmd: 'pnpm lint' }, null, { repoRoot: repo, sideRoot: 'front', platform: 'linux', interop: false, env: {} });
 		check('spec「选择器 JSON 协议」target 继承侧 env：侧 env {GOMAXPROCS:2} → file env、args [GOMAXPROCS=2, bash, -c, <cmd>]，cwd / timeoutMs 不变；env 为空仍是 bash -c',
 			tgtEnv.file === 'env' && J(tgtEnv.args) === J(['GOMAXPROCS=2', 'bash', '-c', 'go test -short ./internal/a/...']) && tgtEnv.cwd === path.join(repo, 'server/pkg') && tgtEnv.timeoutMs === 90000
-			&& tgtEnvEmpty.file === 'bash' && J(tgtEnvEmpty.args) === J(['-c', 'pnpm lint']), J([tgtEnv, tgtEnvEmpty]));
+			&& J(tgtEnv.route) === J({ kind: 'direct', host: 'native' }) && tgtEnvEmpty.file === 'bash' && J(tgtEnvEmpty.args) === J(['-c', 'pnpm lint']), J([tgtEnv, tgtEnvEmpty]));
 	}
 
 	section('gate-command-config · Windows 原生（win32：.exe 直接参数 / .cmd 经 cmd.exe /d /c 独立参数 / env 经 set）');
@@ -456,7 +456,8 @@ try {
 		const c = gc.buildSpawn({ argv: ['mvn', '-B', '-DskipTests', 'compile'], cwd: 'server' }, w);
 		check('spec「Windows 下 .cmd 垫片经 cmd.exe」：mvn 解析为 mvn.cmd → file cmd.exe、args [/d,/c,cd,/d,<cwd>,&&,<mvn.cmd 绝对路径>,-B,-DskipTests,compile] 各项独立且不含引号、cwd 选项 = <repoRoot>/server（win32 形状）',
 			c.file === 'cmd.exe' && J(c.args) === J(['/d', '/c', 'cd', '/d', wj(repo, 'server'), '&&', wj(dir, 'mvn.cmd'), '-B', '-DskipTests', 'compile'])
-			&& c.cwd === wj(repo, 'server') && c.args.every((a) => !/"/.test(a)) && c.timeoutMs === 120000 && J(Object.keys(c).sort()) === J(['args', 'cwd', 'file', 'timeoutMs']), J(c));
+			&& c.cwd === wj(repo, 'server') && c.args.every((a) => !/"/.test(a)) && c.timeoutMs === 120000
+			&& J(c.route) === J({ kind: 'cmd', host: 'native' }) && J(Object.keys(c).sort()) === J(['args', 'cwd', 'file', 'route', 'timeoutMs']), J(c));
 		const e = gc.buildSpawn({ argv: ['java', '-version'], cwd: null }, w);
 		check('java 解析为 java.exe（.exe + env 为空）：file = 绝对路径直接执行、args 原样、不经 cmd.exe',
 			e.file === wj(dir, 'java.exe') && J(e.args) === J(['-version']) && e.cwd === wj(repo, 'server'), J(e));
@@ -505,7 +506,7 @@ try {
 		const s = gc.buildSpawn({ argv: ['mvn', '-B', '-DskipTests', 'compile'], cwd: 'server' }, base);
 		check('spec「WSL 下经 cmd.exe 并以 cd /d 设 cwd」：file cmd.exe、args [/d,/c,cd,/d,C:/work/proj/server,&&,C:/tools/mvn.cmd,-B,-DskipTests,compile] 各项独立不含引号、cwd 选项 = 仓库根（WSL 路径）',
 			s.file === 'cmd.exe' && J(s.args) === J(['/d', '/c', 'cd', '/d', 'C:/work/proj/server', '&&', 'C:/tools/mvn.cmd', '-B', '-DskipTests', 'compile'])
-			&& s.cwd === '/mnt/c/work/proj' && s.args.every((a) => !/"/.test(a)), J(s));
+			&& s.cwd === '/mnt/c/work/proj' && s.args.every((a) => !/"/.test(a)) && J(s.route) === J({ kind: 'cmd', host: 'interop' }), J(s));
 		const env = gc.buildSpawn({ argv: ['mvn', '-B'], cwd: '' }, { ...base, env: { MAVEN_OPTS: '-Xmx2G', JAVA_TOOL_OPTIONS: '-Dfile.encoding=UTF-8' } });
 		check('侧 env 以 set K=V && 注入（Linux 环境变量不跨 interop 边界）；cd /d 目标为盘符根',
 			J(env.args) === J(['/d', '/c', 'cd', '/d', 'C:/work/proj', '&&', 'set', 'MAVEN_OPTS=-Xmx2G', '&&', 'set', 'JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8', '&&', 'C:/tools/mvn.cmd', '-B']), J(env.args));
@@ -519,7 +520,7 @@ try {
 		check('interop + .exe：同样走 cmd.exe + cd /d（不经 binfmt 直调 .exe）；含空格的 fileArg 独立传入不加引号',
 			J(exe.args) === J(['/d', '/c', 'cd', '/d', 'C:/work/proj/server', '&&', 'C:/Program Files/Java/bin/java.exe', '-version']) && exe.args.every((a) => !/"/.test(a)), J(exe.args));
 		const nat = gc.buildSpawn({ argv: ['go', 'vet', './...'], cwd: 'server' }, { ...base, resolved: { go: { file: '/usr/local/go/bin/go', kind: 'native' } } });
-		check('interop + native：直接参数（file = argv[0]，不经 cmd.exe）', nat.file === 'go' && J(nat.args) === J(['vet', './...']) && J(Object.keys(nat).sort()) === J(['args', 'cwd', 'file', 'timeoutMs']), J(nat));
+		check('interop + native：直接参数（file = argv[0]，不经 cmd.exe）', nat.file === 'go' && J(nat.args) === J(['vet', './...']) && J(nat.route) === J({ kind: 'direct', host: 'native' }) && J(Object.keys(nat).sort()) === J(['args', 'cwd', 'file', 'route', 'timeoutMs']), J(nat));
 		const space = gc.buildSpawn({ argv: ['mvn', '-B'], cwd: 'my server' }, base);
 		check('interop 下含空格的 cwd：cd /d 目标作为独立项（含空格，不加引号）', space.args[4] === 'C:/work/proj/my server' && space.args.every((a) => !/"/.test(a)), J(space.args));
 		const meta = gc.buildSpawn({ argv: ['mvn', 'a&b'], cwd: 'server' }, base);
@@ -744,16 +745,22 @@ try {
 		const p2 = pp.getProjectProfile(root, 'qgc-sc-clone');
 		check('getProjectProfile 返回值深拷贝 shortCircuit（改返回值不污染缓存）', J(p2.qualityGate.sides.backend.commands[0].shortCircuit) === J({ onOutputIncludes: ['typechecking error'], scope: 'rest-of-side' }), J(p2.qualityGate.sides.backend.commands[0]));
 		const spec = { onOutputIncludes: ['typechecking error', '[build failed]'], scope: 'rest-of-side' };
+		const result = (code, stdout, stderr = '') => ({ code, stdout, stderr });
 		check('shouldShortCircuit：非零退出 + stdout 命中 / 仅 stderr 命中 / 第二个模式命中 → true；成功退出即使命中 → false',
-			gc.shouldShortCircuit({ code: 1, output: 'internal/x/a.go:1:1: expected declaration: typechecking error\n' }, spec) === true
-			&& gc.shouldShortCircuit({ code: 2, output: '\n# pkg [build failed]' }, spec) === true
-			&& gc.shouldShortCircuit({ code: 1, output: '# syntopica-backend/internal/x [build failed]\n' }, spec) === true
-			&& gc.shouldShortCircuit({ code: 0, output: '0 issues. typechecking error' }, spec) === false);
+			gc.shouldShortCircuit(result(1, 'internal/x/a.go:1:1: expected declaration: typechecking error\n'), spec) === true
+			&& gc.shouldShortCircuit(result(2, '', '# pkg [build failed]'), spec) === true
+			&& gc.shouldShortCircuit(result(1, '# syntopica-backend/internal/x [build failed]\n'), spec) === true
+			&& gc.shouldShortCircuit(result(0, '0 issues. typechecking error'), spec) === false);
 		check('shouldShortCircuit：非零退出但未命中 / 未声明(null|undefined) / 空模式兜底 → false（MUST NOT 短路）',
-			gc.shouldShortCircuit({ code: 1, output: 'internal/x/a.go:1:1: unused-var' }, spec) === false
-			&& gc.shouldShortCircuit({ code: 1, output: 'typechecking error' }, null) === false
-			&& gc.shouldShortCircuit({ code: 1, output: 'typechecking error' }, undefined) === false
-			&& gc.shouldShortCircuit({ code: 1, output: 'anything' }, { onOutputIncludes: [''], scope: 'rest-of-side' }) === false);
+			gc.shouldShortCircuit(result(1, 'internal/x/a.go:1:1: unused-var'), spec) === false
+			&& gc.shouldShortCircuit(result(1, 'typechecking error'), null) === false
+			&& gc.shouldShortCircuit(result(1, 'typechecking error'), undefined) === false
+			&& gc.shouldShortCircuit(result(1, 'anything'), { onOutputIncludes: [''], scope: 'rest-of-side' }) === false);
+		const newline = { onOutputIncludes: ['\n'], scope: 'rest-of-side' };
+		check('shouldShortCircuit：双流皆空或只有展示分隔符不命中，真实换行即使在信号终止前写出仍命中',
+			!gc.shouldShortCircuit({ ...result(143, ''), killed: true }, newline)
+			&& !gc.shouldShortCircuit(result(1, 'out', 'err'), newline)
+			&& gc.shouldShortCircuit({ ...result(143, '', '\n'), killed: true }, newline));
 	}
 
 	/* ============================================================
@@ -875,7 +882,7 @@ try {
 			check('I1 gate.check payload 字段集 = 契约（cmd/phase/ok/ms/diag/[ownership]/[flip]/[sampled,n]，无 label/code/out/cwd/side/kind）',
 				rows.every((r) => Object.keys(r).every((k) => PAYLOAD_KEYS.includes(k))) && typeof rows[0].ms === 'number' && typeof rows[1].diag === 'string' && rows[1].diag.includes('boom'), J(rows));
 			check('I1 失败归属：web/app/x.ts 在本回合触发集 → ownership mine；失败 steer 带自定义 label 与（本机）链路标注',
-				rows[1].ownership === 'mine' && messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[eslint (本机)] exit 1')), J([rows[1], messages.map(({ m }) => m.content)]));
+				rows[1].ownership === 'mine' && messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[eslint（本机）] exit 1')), J([rows[1], messages.map(({ m }) => m.content)]));
 			check('I1 零 policy.decision（工具链可达、无配置告警）、锁已释放', polRows(repo).length === 0 && !lockHeld(repo), J(polRows(repo)));
 			// I2：前端失败后纯对话只跑前端
 			const before = execs.length;
@@ -899,7 +906,7 @@ try {
 			await handlers.turn_end(CHAT, ctx);
 			check('I2 环境故障不动粘性：PATH 恢复后纯对话回合重跑 pnpm（eslint 粘性仍在），exe-unresolved 账本与 steer 仍各一条',
 				execs.slice(n3).filter((e) => e.cmd === 'pnpm').length === 1 && gccRows(repo, 'exe-unresolved').length === 1
-				&& messages.filter(({ m }) => m.customType === 'quality-gate-config-notice' && m.content.includes('[eslint (本机)]')).length === 1, J([polRows(repo), execs.slice(n3).map((e) => e.cmd)]));
+				&& messages.filter(({ m }) => m.customType === 'quality-gate-config-notice' && m.content.includes('[eslint] 本轮未执行') && !m.content.includes('（本机）') && !m.content.includes('（wsl环境）')).length === 1, J([polRows(repo), execs.slice(n3).map((e) => e.cmd)]));
 		});
 
 		/* ---- I4 禁用前端清该侧全部，后端粘性保留（身份变化按侧清） ---- */
@@ -983,7 +990,7 @@ try {
 			check('I6 spec「探测与执行解析一致」(b)：cmd.exe 可达 → mvn.cmd 判可达（零 toolchain-down）；配置化回合不做 cmd.exe /C echo ok 预探（零 cmd.exe 调用、零 interop-down）',
 				!polRows(repo).some((r) => r.reasonCode === 'toolchain-down' || r.reasonCode === 'interop-down') && !execs.some((e) => e.cmd === 'cmd.exe'), J([polRows(repo), execs.map((e) => e.cmd)]));
 			check('I6 (b) 续：临时仓库不在 /mnt/<盘符>/ 下 → buildSpawn 拒绝 interop-path（path = 仓库 cwd）→ 提示一次（配置 / 环境问题，不计粘性）、不执行、不落 gate.check',
-				gateCalls.length === 0 && gateRows(repo).length === 0 && messages.some(({ m }) => m.customType === 'quality-gate-config-notice' && m.content.includes('[backend.compile (wsl环境)]') && m.content.includes(path.join(repo, 'server')) && m.content.includes('/mnt/<盘符>/')), J([messages.map(({ m }) => m.content), gateRows(repo)]));
+				gateCalls.length === 0 && gateRows(repo).length === 0 && messages.some(({ m }) => m.customType === 'quality-gate-config-notice' && m.content.includes('[backend.compile] 本轮被拒绝执行') && !m.content.includes('（wsl环境）') && m.content.includes(path.join(repo, 'server')) && m.content.includes('/mnt/<盘符>/')), J([messages.map(({ m }) => m.content), gateRows(repo)]));
 			check('I6 (b) 续 / spec「参数含 CMD 元字符被拒绝」的落账口径（review R3）：被拒绝的 spawn 与 steer 同一边沿记一条 gate-command-config / warn / spawn-rejected（target = label），不混入 project-profile / quality-gate 账',
 				gccRows(repo).length === 1 && gccRows(repo)[0].action === 'warn' && gccRows(repo)[0].reasonCode === 'spawn-rejected' && gccRows(repo)[0].target === 'backend.compile'
 				&& polRows(repo).every((r) => r.policy === 'gate-command-config'), J(polRows(repo)));
@@ -1077,17 +1084,18 @@ try {
 			await b.handlers.turn_end(EDIT, ctxB);
 			check('I8 输出不是合法 JSON → 同样 selector-failed（会话内只提示一次，两回合仍一条）、零 target 执行',
 				sb.n === 2 && polRows(repoB).filter((r) => r.reasonCode === 'selector-failed').length === 1 && !b.execs.some((e) => e.cmd === 'bash' && e.args[0] === '-c'), J(polRows(repoB)));
-			const repoC = mkJavaRepo('qgc-i8c-', mkSel(1000));
+			const repoC = mkJavaRepo('qgc-i8c-', mkSel(300_000));
+			const budgetTargets = [JSON.parse(scriptOut).targets[0], ...['echo second', 'echo third'].map((cmd) => ({ cmd, tier: 'domain' }))];
 			const filesC = { v: '' };
-			// review R8：预算判断不吃真实时钟——Date.now 换成只在 target 执行时前进的假钟（首条 target 耗 1001ms > budgetMs 1000），
+			// Date.now 只在首条 target 执行时推进到 5min 之后，排除调度停顿影响。
 			// 结果与调度停顿无关；假钟起点取真实 now，锁 TTL / 账本 ts 等不受影响
 			const clockC = { now: 0 };
 			const realNow = Date.now;
 			const c = setupQg(async (cmd, args) => {
 				if (cmd === 'git') return gitRouterQ(repoC, filesC.v)(cmd, args);
 				if (cmd === 'go') return { code: 0, stdout: '', stderr: '' };
-				if (cmd === 'bash' && args[0] === scriptPath(repoC)) return { code: 0, stdout: scriptOut, stderr: '' };
-				if (cmd === 'bash' && args[0] === '-c') { clockC.now += 1001; return { code: 0, stdout: '', stderr: '' }; }
+				if (cmd === 'bash' && args[0] === scriptPath(repoC)) return { code: 0, stdout: J({ targets: budgetTargets }), stderr: '' };
+				if (cmd === 'bash' && args[0] === '-c') { clockC.now += 300_001; return { code: 0, stdout: '', stderr: '' }; }
 				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
 			});
 			const ctxC = mkctxQ('qgc-i8c');
@@ -1100,10 +1108,12 @@ try {
 			} finally {
 				Date.now = realNow;
 			}
-			check('I8 预算（假钟）：每条开始前比较 budgetMs——首条 target 执行 1001ms > budgetMs 1000 → 第二条超预算跳过 + 提示（failures steer 含「预算已耗尽」），不落 gate.check；首条 gate.check ms 恰 1001',
-				c.execs.filter((e) => e.cmd === 'bash' && e.args[0] === '-c').length === 1 && !gateRows(repoC).some((r) => r.cmd === 'echo second')
-				&& gateRows(repoC).some((r) => r.cmd === 'go test -short ./internal/a/...' && r.ms === 1001)
-				&& c.messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[echo second] 跳过：selector 预算已耗尽')) && Date.now === realNow, J([gateRows(repoC), c.messages.map(({ m }) => m.content)]));
+			const [first, ...skipped] = budgetTargets.map((t) => t.cmd);
+			check('I8 首个 target 跨 5min 预算后，后两个未执行、不落账，warn 列全且带预算',
+				J(c.execs.filter((e) => e.cmd === 'bash' && e.args[0] === '-c').map((e) => e.args[1])) === J([first])
+				&& !gateRows(repoC).some((r) => skipped.includes(r.cmd)) && gateRows(repoC).some((r) => r.cmd === first && r.ms === 300_001)
+				&& c.messages.some(({ m }) => skipped.every((cmd) => m.content.includes(`[${cmd}] 跳过：selector 预算已耗尽（5min）`))) && Date.now === realNow,
+				J([gateRows(repoC), c.messages.map(({ m }) => m.content)]));
 		});
 
 		/* ---- I9 parser generic-path 归因 + 不发 go.mod 提示（对照 go-toolchain） ---- */
@@ -1201,9 +1211,31 @@ try {
 				if (cmd === 'git') return gitRouterQ(repo, files.v)(cmd, args);
 				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
 			});
-			const ctx = mkctxQ('qgc-i12');
+			const sid = 'qgc-i12';
+			const ctx = mkctxQ(sid);
+			need('./.hlog.cjs').logEvent(repo, { kind: 'stage.set', sessionId: sid, change: 'qgc-edit-owner',
+				payload: { stage: 'implement', stageFamily: 'implementation', boundChange: 'qgc-edit-owner', source: 'skill' } });
 			await handlers.session_start({ reason: 'new' }, ctx);
-			files.v = 'server/A.java\nserver/a.go\nweb/x.ts\nweb/app/x.ts'; // 改两侧与旧 .go 触发路径：都不得触发任何命令
+			const lockPath = path.join(repo, '.pi', 'harness', 'gate.lock');
+			const open = fs.openSync;
+			let lockAttempts = 0;
+			fs.openSync = (file, ...args) => {
+				if (file === lockPath) lockAttempts++;
+				return open(file, ...args);
+			};
+			try {
+				for (const rel of ['server/a.go', 'server/b.go']) {
+					write(repo, rel, 'package smoke\n');
+					files.v += `${rel}\n`;
+					await handlers.turn_end({ toolResults: [{ toolName: 'write' }] }, ctx);
+				}
+			} finally {
+				fs.openSync = open;
+			}
+			const edits = q(repo, `SELECT payload FROM events WHERE kind='edit.map' AND session_id='${sid}' ORDER BY id`).map(({ payload }) => JSON.parse(payload).paths);
+			check('I12 无门禁的两次 Go 写入各记一个 edit.map 快照，始终不碰门禁锁',
+				J(edits) === J([['server/a.go'], ['server/a.go', 'server/b.go']]) && lockAttempts === 0, J({ edits, lockAttempts }));
+			files.v += 'server/A.java\nweb/x.ts\nweb/app/x.ts';
 			await handlers.turn_end(EDIT, ctx);
 			check('I12 spec「节缺失时无自动门禁」：无 qualityGate 节 → 改两侧文件后零命令（非 git 执行 0 次）、零 gate.check、零 toolchain-down、零 steer、无 gate.lock（工具链虽全在 PATH 也零探测）',
 				execs.every((e) => e.cmd === 'git') && gateRows(repo).length === 0 && !polRows(repo).some((r) => r.reasonCode === 'toolchain-down')
@@ -1333,8 +1365,8 @@ try {
 			check('R1 spec「可执行文件解析失败按环境故障」：argv:["definitely-missing-bin","x"] 且无 requires → 不执行（零该名字调用）、账本无 backend.missing 的 gate.check、不计粘性（无 quality-gate-failure steer）；同侧其余 go vet 照常执行',
 				!execs.some((e) => e.cmd === 'definitely-missing-bin') && !gateRows(repo).some((r) => r.cmd === 'backend.missing') && gateRows(repo).some((r) => r.cmd === 'backend.vet' && r.ok === true)
 				&& !messages.some(({ m }) => m.customType === 'quality-gate-failure'), J([execs.map((e) => e.cmd), gateRows(repo), messages.map(({ m }) => m.content)]));
-			check('R1 提示一次为环境问题（quality-gate-config-notice 含 [backend.missing (本机)] + 「环境问题」+ 修 PATH 建议），与 steer 同边沿落账一条 gate-command-config / warn / exe-unresolved / target backend.missing',
-				notices.length === 1 && notices[0].m.content.includes('[backend.missing (本机)]') && notices[0].m.content.includes('环境问题') && notices[0].m.content.includes('PATH')
+			check('R1 提示一次为环境问题（quality-gate-config-notice 含 [backend.missing] 本轮未执行 + 「环境问题」+ 修 PATH 建议），与 steer 同边沿落账一条 gate-command-config / warn / exe-unresolved / target backend.missing',
+				notices.length === 1 && notices[0].m.content.includes('[backend.missing] 本轮未执行') && !notices[0].m.content.includes('（本机）') && notices[0].m.content.includes('环境问题') && notices[0].m.content.includes('PATH')
 				&& gccRows(repo).length === 1 && gccRows(repo)[0].action === 'warn' && gccRows(repo)[0].reasonCode === 'exe-unresolved' && gccRows(repo)[0].target === 'backend.missing', J([notices.map(({ m }) => m.content), polRows(repo)]));
 			const b = execs.length;
 			const mb = messages.length;
@@ -1384,6 +1416,106 @@ try {
 			await handlers.turn_end(CHAT, ctx);
 			check('R1 兑底：spawn ENOENT 不进粘性（下一回合纯对话零命令执行）', execs.slice(b).every((e) => e.cmd === 'git'), J(execs.slice(b).map((e) => e.cmd)));
 		});
+
+		const linkTools = (dir, names) => {
+			for (const name of names) {
+				const source = REAL_PATH.split(path.delimiter).map((p) => path.join(p, name)).find((p) => fs.existsSync(p));
+				if (!source) throw new Error(`missing smoke executable: ${name}`);
+				fs.symlinkSync(path.resolve(source), path.join(dir, name));
+			}
+		};
+		const realExec = (cmd, args, cwd, timeout) => new Promise((resolve) => {
+			execFile(cmd, args, { cwd, timeout, env: { PATH: process.env.PATH, LC_ALL: 'C.UTF-8' } }, (error, stdout, stderr) => {
+				const code = error?.signal ? 128 + os.constants.signals[error.signal] : (typeof error?.code === 'number' ? error.code : error ? 1 : 0);
+				resolve({ code, stdout, stderr: error?.code === 'ENOENT' ? error.message : stderr, killed: error?.killed === true });
+			});
+		});
+		for (const interop of [false, true]) {
+			const route = interop ? 'interop-direct' : 'native-env';
+			const bin = mktmp('qgc-missing-path-');
+			if (interop) write(bin, 'cmd.exe', '#!/bin/sh\nexit 0\n', 0o755);
+			else fs.symlinkSync('/usr/bin/env', path.join(bin, 'env')); // 真 coreutils，避开 PATH 中的同名 wrapper
+			const tool = 'audit-tool';
+			write(bin, tool, '#!/bin/sh\nexit 0\n', 0o755);
+			const repo = mkJavaRepo('qgc-tool-race-', { qualityGate: { sides: { backend: {
+				...(interop ? {} : { env: { GOMAXPROCS: '2' } }), requires: [tool],
+				commands: [{ id: 'audit', kind: 'lint', argv: [tool] }],
+			} } } });
+			await withPath(bin, async () => {
+				let files = '';
+				const expected = interop ? tool : 'env';
+				const s = setupQg(async (cmd, args, opts) => {
+					if (cmd === 'git') return gitRouterQ(repo, files)(cmd, args);
+					if (cmd !== expected) throw new Error(`unexpected ${cmd}`);
+					// 删除只能发生在门禁完成 requires 和 argv[0] 解析之后。
+					fs.rmSync(path.join(bin, tool), { force: true });
+					return realExec(cmd, args, opts.cwd, opts.timeout);
+				});
+				const ctx = mkctxQ(`qgc-tool-${route}`);
+				await s.handlers.session_start({ reason: 'new' }, ctx);
+				files = 'server/A.java';
+				await s.handlers.turn_end(EDIT, ctx);
+				const [row, ...extra] = gateRows(repo);
+				const diag = interop ? /^spawn audit-tool ENOENT$/m : /^env: .*audit-tool.*: No such file or directory$/m;
+				check(`R1 ${route} 真进程工具缺失：gate.check 诊断保留、无 ownership`, row?.ok === false && extra.length === 0
+					&& !Object.hasOwn(row, 'ownership') && diag.test(row.diag), J(gateRows(repo)));
+				check(`R1 ${route} 只走本机环境 steer，不分级`, s.messages.length === 1 && s.messages[0].m.customType === 'quality-gate-env-failure'
+					&& s.messages[0].m.content.includes('[backend.audit（本机）]') && !s.messages[0].m.content.includes('[中间态]'), J(s.messages));
+				const before = s.execs.length;
+				await s.handlers.turn_end(CHAT, ctx);
+				check(`R1 ${route} 下一纯对话回合零重跑`, s.execs.slice(before).every((e) => e.cmd === 'git') && gateRows(repo).length === 1);
+			});
+		}
+
+		/* ---- R4 目标超时、用户中止、进程自行退出 143 ---- */
+		{
+			const bin = mktmp('qgc-timeout-path-');
+			linkTools(bin, ['bash', 'sleep']);
+			for (const mode of ['timeout', 'abort', 'target-exit', 'selector-exit']) {
+				const repo = mkJavaRepo('qgc-target-stop-', { qualityGate: { sides: { backend: { commands: [
+					{ id: 'scope', kind: 'test', selector: { adapter: 'json-script', script: 'scripts/scope.sh', tier: 'domain' } },
+				] } } } });
+				await withPath(bin, async () => {
+					let files = '';
+					let result;
+					const controller = new AbortController();
+					const target = mode === 'target-exit' ? 'exit 143' : 'exec sleep 1';
+					const s = setupQg(async (cmd, args, opts) => {
+						if (cmd === 'git') return gitRouterQ(repo, files)(cmd, args);
+						if (cmd !== 'bash') throw new Error(`unexpected ${cmd}`);
+						if (args[0] !== '-c') return mode === 'selector-exit' ? { code: 143, killed: false, stdout: '', stderr: '' }
+							: { code: 0, stdout: J({ targets: [{ cmd: target, tier: 'domain' }] }), stderr: '' };
+						if (mode === 'abort') {
+							controller.abort();
+							return { code: 143, killed: true, stdout: '', stderr: '' };
+						}
+						result = await realExec(cmd, args, opts.cwd, mode === 'timeout' ? 35 : opts.timeout);
+						return result;
+					});
+					const ctx = { ...mkctxQ(`qgc-target-${mode}`), signal: controller.signal };
+					await s.handlers.session_start({ reason: 'new' }, ctx);
+					files = 'server/A.java';
+					await s.handlers.turn_end(EDIT, ctx);
+					const rows = gateRows(repo);
+					if (mode === 'timeout') {
+						check('R4 真 sleep 被 35ms timeout 终止：只给补跑 warn、零 gate.check、零归属裁决', result?.killed && result.code === 143
+							&& rows.length === 0 && polRows(repo).length === 0 && s.messages.length === 1
+							&& s.messages[0].m.content.includes('[exec sleep 1] 超时未完成（约 120s），请手动补跑') && !s.messages[0].m.content.includes('[中间态]'), J({ result, rows, messages: s.messages }));
+						const before = s.execs.length;
+						await s.handlers.turn_end(CHAT, ctx);
+						check('R4 target 超时后下一纯对话回合零重跑', s.execs.slice(before).every((e) => e.cmd === 'git') && gateRows(repo).length === 0);
+					} else if (mode === 'abort') {
+						check('R4 target abort 静默，不落账', controller.signal.aborted && !rows.length && !polRows(repo).length && !s.messages.length);
+					} else if (mode === 'target-exit') {
+						check('R4 target 自行退出 143 仍走代码失败', result?.code === 143 && result.killed === false && rows.length === 1
+							&& rows[0].ok === false && Object.hasOwn(rows[0], 'ownership') && s.messages.some(({ m }) => m.content.includes('[中间态]')));
+					} else {
+						check('R4 selector 自行退出 143 仍记 selector-failed，零 target 执行', polRows(repo).filter((r) => r.reasonCode === 'selector-failed').length === 1
+							&& !rows.length && !s.execs.some((e) => e.cmd === 'bash' && e.args[0] === '-c'));
+					}
+				});
+			}
+		}
 
 		/* ---- R9 spec「target 撞名被拒绝」/ R7 spec「选择器被中止不记失败」/ target 继承侧 env ---- */
 		await withPath(P_GO_PNPM, async () => {
@@ -1506,7 +1638,7 @@ try {
 				&& !polRows(r1.repo).some((r) => r.reasonCode === 'selector-failed') && r1.messages.filter(({ m }) => m.customType === 'quality-gate-config-notice').length === 0,
 				J([r1.execs.map((e) => `${e.cmd} ${e.args.join(' ')}`), gateRows(r1.repo), polRows(r1.repo)]));
 			check('SC1 短路不提示跳过：failure steer 只含 lint 失败块（全文无「跳过」字样）；锁已释放',
-				r1.messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[golangci-lint (本机)] exit 1'))
+				r1.messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[golangci-lint（本机）] exit 1'))
 				&& !r1.messages.some(({ m }) => m.content.includes('跳过')) && !lockHeld(r1.repo), J(r1.messages.map(({ m }) => m.content)));
 			await r1.handlers.turn_end(CHAT, r1.ctx);
 			check('SC1 spec「短路只在本回合生效」：下回合（纯对话，lint 粘性）重新从 lint 开始 → lint 重跑 1 次并再次短路（vet / build / selector 零执行），账本 golangci-lint 累计 2 条',
@@ -1526,6 +1658,11 @@ try {
 				J(nonGit(r4)) === J(['golangci-lint', 'go', 'go', 'bash', 'bash', 'bash'])
 				&& J(gateRows(r4.repo).filter((r) => r.cmd.startsWith('go test')).map((r) => [r.cmd, r.ok])) === J([['go test -short ./internal/a/...', false], ['go test -short ./internal/b/...', true]])
 				&& !polRows(r4.repo).some((r) => r.reasonCode === 'selector-failed'), J([nonGit(r4), gateRows(r4.repo), polRows(r4.repo)]));
+			const newline = { onOutputIncludes: ['\n'], scope: 'rest-of-side' };
+			const empty = await drive(mkJavaRepo('qgc-sc-empty-', scCfg(newline)), 'qgc-sc-empty', { code: 143, killed: true, stdout: '', stderr: '' });
+			const printed = await drive(mkJavaRepo('qgc-sc-printed-', scCfg(newline)), 'qgc-sc-printed', { code: 143, killed: true, stdout: '', stderr: '\n' });
+			check('R7 同为信号终止：双流皆空不短路，真实 stderr 换行则短路', nonGit(empty).length === 6
+				&& J(nonGit(printed)) === J(['golangci-lint']) && J(gateCmdsOf(printed.repo)) === J(['golangci-lint']));
 			// 「另一侧不受影响」：后端 lint 短路时前端 lint 照常
 			const repo5 = mkJavaRepo('qgc-sc5-', { qualityGate: { sides: { backend: scCfg(SC).qualityGate.sides.backend, frontend: GATE_CFG.frontend } } });
 			const r5 = await (async () => {
@@ -1594,8 +1731,8 @@ try {
 			const ts = gc.buildTargetSpawn(sel.targets[0], null, { repoRoot: '/repo', sideRoot: 'backend-go', platform: 'linux' });
 			const tf = gc.buildTargetSpawn(gc.parseSelectorTargets(run.stdout, 'frontend').targets[0], null, { repoRoot: '/repo', sideRoot: 'backend-go', platform: 'linux' });
 			check('target cwd 被采用：buildTargetSpawn 的 cwd = <repoRoot>/<target.cwd>（优先于声明 selector 的侧根）——frontend 档 target 即使声明在 backend 侧也在 <repoRoot>/front 执行',
-				J(ts) === J({ file: 'bash', args: ['-c', 'go test -short ./internal/topicgraph/...'], cwd: '/repo/backend-go', timeoutMs: 120000 })
-				&& J(tf) === J({ file: 'bash', args: ['-c', 'pnpm lint'], cwd: '/repo/front', timeoutMs: 120000 }), J([ts, tf]));
+				J(ts) === J({ file: 'bash', args: ['-c', 'go test -short ./internal/topicgraph/...'], cwd: '/repo/backend-go', timeoutMs: 120000, route: { kind: 'direct', host: 'native' } })
+				&& J(tf) === J({ file: 'bash', args: ['-c', 'pnpm lint'], cwd: '/repo/front', timeoutMs: 120000, route: { kind: 'direct', host: 'native' } }), J([ts, tf]));
 			// 接线：mock exec 对 selector 脚本真跑（脚本内用真 git 读临时仓）→ 引擎在 <repoRoot>/<cwd> 执行 target
 			const repo = mkrepo('qgc-scope2-');
 			mkpi(repo);

@@ -286,7 +286,7 @@ export interface SpawnOptions extends ResolveOptions {
 	resolved?: Readonly<Record<string, ResolvedExe | null>> | null;
 }
 
-/** pi.exec 可直接消费的执行形态：只有 file / args / cwd / timeoutMs（执行通道无 env、无 verbatim 开关） */
+/** 执行参数及实际路由；host 仅在经 cmd.exe 执行时有意义。 */
 export interface SpawnSpec {
 	/** argv[0]（native）/ 解析到的绝对路径（win32 .exe / .com）/ `env` / `cmd.exe` / `bash` */
 	file: string;
@@ -295,6 +295,7 @@ export interface SpawnSpec {
 	/** 绝对工作目录 = <repoRoot>/<cwd ?? sideRoot>（按目标平台拼接）；interop 的 cmd.exe 形态为仓库根（WSL 路径），目标 cwd 经 cd /d 设置 */
 	cwd: string;
 	timeoutMs: number;
+	route: { kind: "direct" | "cmd"; host: "native" | "interop" };
 }
 
 export type SpawnRejection =
@@ -321,17 +322,21 @@ export function buildSpawn(input: SpawnInput, opts: SpawnOptions): SpawnSpec | S
 	if (!argv0) return { rejected: "not-found" };
 	const envEntries = Object.entries(opts.env ?? {});
 	// 环境变量不依赖执行通道 env 选项（D4）：直接参数形态以 coreutils env 前缀施加
-	const direct = (file: string): SpawnSpec =>
-		envEntries.length === 0
-			? { file, args: rest, cwd, timeoutMs }
-			: { file: "env", args: [...envEntries.map(([k, v]) => `${k}=${v}`), file, ...rest], cwd, timeoutMs };
+	const direct = (file: string): SpawnSpec => ({
+		...(envEntries.length === 0
+			? { file, args: rest }
+			: { file: "env", args: [...envEntries.map(([k, v]) => `${k}=${v}`), file, ...rest] }),
+		cwd,
+		timeoutMs,
+		route: { kind: "direct", host: "native" },
+	});
 	// 执行前解析 argv[0]（任何平台；非 win32 无 interop 时解析到的只能是本平台可执行文件）
 	const exe = resolveArgv0(argv0, cwd, opts);
 	// 直接参数形态：解析到本平台可执行文件（任意平台，含 interop 下的 Linux 工具）
 	if (exe?.kind === "native") return direct(argv0);
 	if (exe === null) return { rejected: "not-found" };
 	if (platform === "win32" && (exe.kind === "exe" || exe.kind === "com") && envEntries.length === 0) {
-		return { file: exe.file, args: rest, cwd, timeoutMs };
+		return direct(exe.file);
 	}
 	// cmd.exe 形态：win32 的批处理垫片 / 带 env 的任意类型；或 WSL interop 的任意 Windows 类型。
 	// 各项独立传入（/d /c cd /d <cwd> && set K=V && <file> <arg…>），任何一项不得含引号——
@@ -360,7 +365,13 @@ export function buildSpawn(input: SpawnInput, opts: SpawnOptions): SpawnSpec | S
 	}
 	if (!push(fileArg)) return { rejected: "cmd-metachar", arg: fileArg };
 	for (const a of rest) if (!push(a)) return { rejected: "cmd-metachar", arg: a };
-	return { file: "cmd.exe", args, cwd: wsl ? targetResolve(platform, opts.repoRoot) : cwd, timeoutMs };
+	return {
+		file: "cmd.exe",
+		args,
+		cwd: wsl ? targetResolve(platform, opts.repoRoot) : cwd,
+		timeoutMs,
+		route: { kind: "cmd", host: wsl ? "interop" : "native" },
+	};
 }
 
 /** selector 脚本的 spawn：`bash <repoRoot>/<script> <args…>`，cwd = 仓库根，超时取 selector.timeoutMs（design D5）。始终 bash，不经 PATH 解析 */
@@ -372,6 +383,7 @@ export function buildSelectorSpawn(selector: GateSelectorSpec, opts: SpawnOption
 		args: [pathlibOf(platform).join(root, selector.script), ...selector.args],
 		cwd: root,
 		timeoutMs: selector.timeoutMs,
+		route: { kind: "direct", host: "native" },
 	};
 }
 
@@ -390,6 +402,7 @@ export function buildTargetSpawn(
 		args: ["-c", target.cmd],
 		cwd: targetResolve(platform, opts.repoRoot, target.cwd ?? opts.sideRoot),
 		timeoutMs: timeoutMs ?? GATE_COMMAND_TIMEOUT_DEFAULT_MS,
+		route: { kind: "direct", host: "native" },
 	};
 	const envEntries = Object.entries(opts.env ?? {});
 	if (envEntries.length > 0) {
@@ -484,24 +497,22 @@ export function withinBudget(deadlineMs: number, nowMs: number): boolean {
 
 /* ---------- 同侧命令短路（migrate-syntopica-gate-to-config design D2） ---------- */
 
-/** 一条门禁命令的执行结果（与 gateLog 收到的 code / output 同源） */
 export interface GateCommandResult {
-	/** 退出码 */
 	code: number;
-	/** stdout + stderr 合并文本 */
-	output: string;
+	stdout: string;
+	stderr: string;
 }
 
 /**
  * 短路判定（纯函数，spec gate-command-config「同侧命令短路」）：命令声明了 shortCircuit、非零退出、
  * 且输出含 onOutputIncludes 任一子串 → true（调用方跳过同侧其后命令与 selector 后续 target：不执行、
  * 不落 gate.check、不提示，只在本回合生效）。成功退出 / 未声明 / 未命中 → MUST NOT 短路。
- * 纯字符串包含（与 legacy isCompileFailure 同口径），同输出字节同判定；空串模式不参与匹配（loader 已拒绝，此处兜底）。
+ * 仅匹配实际输出，不匹配为展示插入的分隔符；终止信号不改变判定。
  */
 export function shouldShortCircuit(
 	result: GateCommandResult,
 	spec: GateShortCircuitSpec | null | undefined,
 ): boolean {
 	if (!spec || result.code === 0) return false;
-	return spec.onOutputIncludes.some((p) => p.length > 0 && result.output.includes(p));
+	return spec.onOutputIncludes.some((p) => p.length > 0 && (result.stdout.includes(p) || result.stderr.includes(p)));
 }

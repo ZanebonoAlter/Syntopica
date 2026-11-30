@@ -205,22 +205,12 @@ export function isInteropFailure(output: string): boolean {
 	return INTEROP_FAILURE_RE.test(output ?? "");
 }
 
-/** native 模式工具链缺失特征（harden-gate-native-toolchain design D4）：
- *  bash 经 PATH 查找失败的标准文案 `bash: line 1: <exe>: command not found`
- *  （events.db 2026-09-17 事故实测形态，单次事故 945 条假失败），以及它的 spawn 等价形态
- *  `spawn <exe> ENOENT`（配置化门禁以 pi.exec 直接 spawn argv[0]，文件缺失时 pi 的 exec 通道把
- *  ENOENT 转成 code 1 + 该 stderr；externalize-toolchain-commands spec「执行结果含 spawn … ENOENT
- *  形态 MUST 归因为环境故障」。门禁只直接 spawn argv[0] / bash -c target，工具缺失时不会出现 bash 的
- *  `command not found` 文案）。
- *  仅 native 模式参与判定（quality-gate 侧门控）：WSL interop 模式经 cmd.exe 执行，同名字符串不得触发
- *  跨语义环境归因——与 isInteropFailure 仅 windows 判定对称。两特征集正交（interop 特征不含 command not found，
- *  反之亦然），错发恢复建议（如 native 场景建议重启 WSL）由调用侧文案分流防。
- *  样本：`bash: line 1: go: command not found` / `spawn definitely-missing-exe ENOENT` */
-const TOOL_NOT_FOUND_RE = /command not found|spawn \S+ ENOENT/i;
+/** 所有执行路由都识别工具启动失败：shell 的 `command not found`、pi.exec 的 `spawn … ENOENT`，
+ *  以及 coreutils `env: ‘tool’: No such file or directory`（也可用直引号或无引号）。
+ *  裸 `No such file or directory` 可能是工具已启动后报的代码错误，不能据此归因。 */
+const TOOL_NOT_FOUND_RE = /command not found|spawn \S+ ENOENT|^env: [^\r\n]+: No such file or directory\r?$/im;
 
-/** 判定门禁命令输出是否为 native 工具链缺失（非代码问题）。
- *  供 quality-gate gateLog 分流：命中 → 不进粘性、归因环境（工具链缺失）；
- *  未命中 → 既有语义（真实代码失败照进粘性/分级）。 */
+/** 工具缺失不进粘性；仅 WSL interop 特征的识别受实际路由限制。 */
 export function isToolNotFound(output: string): boolean {
 	return TOOL_NOT_FOUND_RE.test(output ?? "");
 }

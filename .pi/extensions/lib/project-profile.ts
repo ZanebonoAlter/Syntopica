@@ -12,6 +12,8 @@
  *     是 esbuild bundle 后在 tests/ 目录下跑的，模块自身路径没有意义。
  *   - 任何输入都返回一份合法 profile。配置是可选增强，读坏写坏不得挡住工具调用（D2）。
  *   - 每会话每类原因只提示一次，走 policy.decision 记账——不走 steer、不阻断、不刷屏。
+ *     落账前置：真实 sessionId 且仓库有 `.pi` 目录（见 emitWarnings）；不满足时不占去重位、也不落账
+ *     （migrate-syntopica-gate-to-config D13 的契约例外，本模块不新增非落盘提示通道）。
  *   - 可推导事实（Go module 名 / 仓库根 / openspec schema）不在此声明，出现即忽略（D4）。
  *   - 门禁命令集（externalize-toolchain-commands / migrate-syntopica-gate-to-config D1）：可选节 `qualityGate` / `testScopeGuard` 在此校验求值
  *     （resolveGateCommands）；qualityGate 节缺失或整节非法 → 空命令集（两侧零命令 = 无自动门禁）+ 会话内提示一次
@@ -187,7 +189,7 @@ export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze(
  */
 export const PROJECT_PROFILE_REASON_TEXT = {
 	"missing-file": "仓库无 .pi/project.json，使用内置缺省项目布局",
-	"invalid-json": ".pi/project.json 不是合法 JSON 或顶层不是对象，整份配置视同缺失",
+	"invalid-json": ".pi/project.json 读失败 / 不是合法 JSON / 顶层不是对象，整份配置视同缺失：qualityGate 存在性无法判定，按无自动门禁处理，不另报 missing-quality-gate",
 	"invalid-stack": "stack 不是对象，stack 节视同缺失",
 	"invalid-backend-root": "stack.backend.root 非法（非字符串 / 绝对 / 含 .. / 含空白或 shell 元字符），回落缺省",
 	"invalid-frontend-root": "stack.frontend.root 非法（类型不符 / 绝对 / 含 .. / 含空白或 shell 元字符），回落缺省",
@@ -197,7 +199,7 @@ export const PROJECT_PROFILE_REASON_TEXT = {
 	"openspec-schema-missing": "读不到 openspec/config.yaml 的 schema，UI 规划制品检查按 legacy 处理",
 	"git-unavailable": "git 不可用，产物忽略判定退化为内置规则",
 	"invalid-quality-gate": "qualityGate 含非法内容：整节非法视同缺失（无自动门禁）；命令级非法被丢弃（target 为定位路径）",
-	"missing-quality-gate": "仓库未配置 qualityGate（或 .pi/project.json 缺失 / 非法）：本仓无自动门禁（两侧零命令、零探测、零记账、零锁）",
+	"missing-quality-gate": "仓库未配置 qualityGate（`.pi/project.json` 缺失或该键缺失）：本仓无自动门禁（两侧零命令、零探测、零记账、零锁）",
 	"invalid-test-scope-guard": "testScopeGuard 节或 adapter 取值非法，视同 go-test",
 	"quality-gate-reloaded": "会话内某侧生效配置（label 集 / requires / env / parser / 命令内容）变化，该侧粘性 / 报告 / 采样 / 工具链缓存已清空",
 	"selector-failed": "selector 脚本非零退出或输出不是合法 JSON，该命令本轮跳过（不回落静态命令）",
@@ -217,10 +219,17 @@ const warned = new Set<string>();
 
 /**
  * 去重键只含 sessionId + reasonCode：同进程内多会话（子线程）各自该收到一次。
- * 无 sessionId 时（烟测 stub / 非真实会话）只入去重集合、不落库——session_id 是
- * policy.decision 的归因主键，塞空串会污染账本。
- * 仓库没有 `.pi` 时同样只去重不落账：记账要 `mkdir -p .pi/harness`，读配置不该替
- * 别人仓库凭空造出目录、留下副作用（配置只读，副作用只在账本已存在处发生）。
+ *
+ * **先判能否落账，再占去重位**（migrate-syntopica-gate-to-config D13 / review R-5）：
+ *   - 无 sessionId（烟测 stub / 非真实会话）：不落库也不占位——session_id 是 policy.decision 的
+ *     归因主键，塞空串会污染账本；占位则会让同进程里随后的真实会话收不到这条提示。
+ *   - 仓库没有 `.pi`：记账要 `mkdir -p .pi/harness`，读配置不该替别人仓库凭空造出目录、留下
+ *     副作用（配置只读，副作用只在账本已存在处发生）→ 不落账、也不占位。这是
+ *     `gate-command-config` 契约明列的例外：本模块唯一的提示通道就是 policy.decision，这类仓
+ *     没有落账位，因此该情形下不产出任何记录（MUST NOT 自行新增 steer / notice 通道）；
+ *     一旦 `.pi` 出现且去重位仍空，提示照常落账一次。
+ *   - 落账本身失败（账本不可写 / 记账异常）：撤销占位，下回合重试而非静默丢账
+ *     （与子线程 child-session 记账同纪律）。
  */
 function emitWarnings(
 	repoRoot: string,
@@ -228,28 +237,32 @@ function emitWarnings(
 	warnings: readonly ProfileWarning[],
 ): void {
 	for (const w of warnings) {
-		const key = `${sessionId ?? "global"}:${w.reasonCode}`;
-		if (warned.has(key)) continue;
-		warned.add(key);
 		if (!sessionId) continue;
 		if (!existsSync(join(repoRoot, ".pi"))) continue;
+		const key = `${sessionId}:${w.reasonCode}`;
+		if (warned.has(key)) continue;
+		warned.add(key);
 		try {
-			loadPolicyDecision()?.logPolicyDecision(repoRoot, {
+			const logged = loadPolicyDecision()?.logPolicyDecision(repoRoot, {
 				sessionId,
 				policy: "project-profile",
 				action: "warn",
 				reasonCode: w.reasonCode,
 				target: w.target,
 			});
+			// undefined = 无记账模块（ESM 直跑形态）：没有可重试的落账位，保持占位
+			if (logged === false) warned.delete(key);
 		} catch {
-			/* 旁路记账：账本故障不得反过来影响配置读取 */
+			warned.delete(key);
+			/* 旁路记账：账本故障不得反过来影响配置读取，也不静默吞掉这条提示 */
 		}
 	}
 }
 
 /**
  * 其他 lib（failure-classify / edit-map）的一次性提示入口：与 loader 自身共用去重集合与
- * 落账条件（无 sessionId 只去重不落库；仓库无 `.pi` 不落库）。reasonCode 必须 kebab-case。
+ * 落账条件（无 sessionId 或仓库无 `.pi` 时既不落库也不占去重位，见 emitWarnings）。
+ * reasonCode 必须 kebab-case。
  */
 export function warnProjectProfileOnce(
 	repoRoot: string,
@@ -814,8 +827,10 @@ function buildProfile(obj: Record<string, unknown>): {
 		}
 	}
 
-	// 门禁命令集（migrate-syntopica-gate-to-config D1）：节缺失 → 空命令集 + missing-quality-gate（与 missing-file 同层提示一次）；
-	// 整节非法 → 空命令集 + invalid-quality-gate；命令级非法 → 丢弃 + 提示。布局先解析完再求值（命令 cwd 缺省 = 侧根）。
+	// 门禁命令集（migrate-syntopica-gate-to-config D1/D13）：节缺失 → 空命令集 + missing-quality-gate；
+	// 整节非法 → 空命令集 + invalid-quality-gate（不再附 missing）；命令级非法 → 丢弃 + 提示。
+	// 文件本身缺失走 missing-file、JSON 读坏/语法坏走 invalid-json（见 getProjectProfile / readProfile），
+	// 两者都不把「无法判定存在性」报成「没有这个节」。布局先解析完再求值（命令 cwd 缺省 = 侧根）。
 	if (obj.qualityGate === undefined) warnings.push({ reasonCode: "missing-quality-gate" });
 	const gate = resolveGateCommands(obj.qualityGate, {
 		backendRoot: profile.backendRoot,
@@ -857,11 +872,13 @@ function readProfile(repoRoot: string): {
 	try {
 		raw = JSON.parse(readFileSync(join(repoRoot, PROFILE_REL), "utf8"));
 	} catch {
-		// 读失败 / JSON 非法：整份配置视同缺失（逐字段抢救只会得到半套真相）——含 qualityGate 缺失
-		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }, { reasonCode: "missing-quality-gate" }] };
+		// 读失败 / JSON 非法：整份配置视同缺失（逐字段抢救只会得到半套真相）。
+		// 只报 invalid-json：qualityGate 是否存在无法判定，「无法判定」≠「没有节」
+		// （migrate-syntopica-gate-to-config D13），因此不再附 missing-quality-gate。
+		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }] };
 	}
 	if (!isPlainObject(raw)) {
-		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }, { reasonCode: "missing-quality-gate" }] };
+		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }] };
 	}
 	return buildProfile(raw);
 }
