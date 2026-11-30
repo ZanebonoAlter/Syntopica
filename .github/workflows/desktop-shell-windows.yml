@@ -74,6 +74,8 @@ jobs:
 
       - name: 装 pnpm（版本取 front/package.json 的 packageManager）
         uses: pnpm/action-setup@v4
+        with:
+          package_json_file: front/package.json
 
       - name: 装 Node
         uses: actions/setup-node@v4
