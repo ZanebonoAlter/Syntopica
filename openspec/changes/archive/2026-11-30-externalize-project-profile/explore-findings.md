@@ -76,3 +76,37 @@ quality-gate.smoke.cjs 的 F3d/F3e/F3g/F5b 是 edit-map 忽略判定的硬基线
 **引用**：.pi/extensions/constraint-injection.ts:loadConfig、.pi/extensions/constraint-injection.ts:finalizeConfig、.pi/extensions/constraint-injection.ts:listFlowDomains、.pi/extensions/constraint-injection.ts:buildRedlineItem、.pi/extensions/lib/stage.ts:buildStageRouting、.pi/extensions/lib/stage.ts:isConstraintDocPath、.pi/constraint-injection.json:stackSignals
 
 <!-- pinned 2026-11-29T14:59:57Z -->
+
+## package+init 第二步的耦合盘点：命令集与文档骨架仍写死在扩展里（init 设计依据）
+
+2026-11-30 盘点（externalize-project-profile 归档后、package+init change 之前）。结论：第一步只外置了「路径」，**工具链命令集**与**文档骨架路径**仍写死，这两类才是跨栈项目的真正障碍，也是 init 必须由 agent 引导填写而非固定脚本的原因。
+
+## 1. 命令集写死（跨栈最大障碍）
+- `.pi/extensions/quality-gate.ts`
+  - :697-700 `exeReachable("go") && exeReachable("golangci-lint")` / `exeReachable("pnpm")` —— 工具链探测写死 Go/pnpm
+  - :1076 `golangci-lint`；:1118-1119 `["go vet", goExe vet ./...]`、`["go build", ...]`；:1177 `pnpm exec eslint .`；:1190 label `"pnpm lint"`
+  - :578-579 / :625-627 **粘性失败的侧归属靠 label 字面量判**：`c !== "pnpm lint"` 即后端侧——换命令集后这套判断会整体失效（init 不能只替换命令串，侧归属得改成结构化字段）
+- `.pi/extensions/test-scope-guard.ts` :90-91 粗筛 `c.includes("go test") && c.includes("...")` —— 全量测试拦截只认 Go
+- `.pi/extensions/lib/failure-classify.ts` 整个是 Go test 输出 + eslint 输出的解析器（module 名读 go.mod）
+- `scripts/harness/change-scope.sh` :13-21 / :113-158 路径→命令映射全写死（`backend-go/internal/<domain>` → `go test -short ./internal/$d/...`、`front/*` → `pnpm lint`、go.mod 变更 → 全量提示）
+
+## 2. 文档骨架写死（项目文档结构各异）
+- `.pi/extensions/lib/stage.ts`：`docs/reference/flow` 1 处（FLOW_DOC_RE 已随 domainDir 派生，此处为路由清单模板）；`.pi/extensions/spec-gate.ts`：`docs/reference/flow/` 1 处
+- `AGENTS.md` 字面量：quota-gate.ts ×2、router-discipline.ts ×2、constraint-injection.ts ×5、quality-gate.ts ×1（提示文案里引用）
+- `openspec/config.yaml`（schema/context）、`openspec/changes`、`openspec/specs`、`.pi/harness/events.db`、`.pi/settings.json`、`.pi/model-chains.json`、`.pi/agents/*.md` 等路径分散在各扩展
+- `docs/reference/开发执行规范.md` 710 行是 Syntopica 的流程正文，`constraints-index.md` 是其路由表——别项目结构不同不能照搬
+
+## 3. pi package 机制事实（决定 init 必须由 agent 铺 agents/配置）
+- `package-manager.js:86` `RESOURCE_TYPES = ["extensions", "skills", "prompts", "themes"]`——**package 不携带 `agents`**，7 个档位文件只能 init 时写入项目 `.pi/agents/`
+- `.pi/settings.json`（subagents / provider 路由）、`.pi/model-chains.json`（降级链）是项目级文件，package 不带
+- 规模：扩展 28 文件 12846 行（最大 constraint-injection.ts 2720 / quality-gate.ts 1269）；`scripts/harness/` 约 16586 行（含 smoke），其中项目专属需模板化：`change-scope.sh`、`doc-impact.sh`、`test-patrol.sh`、`check-standards.sh`、`constraint-digest.sh`（域→flow 映射）、`concurrency-status.sh`（归属地图）
+
+## 4. 对 init 设计的直接推论
+1. **命令集必须进配置且带结构**（不是一串字符串）：每条命令要标 `side`（backend/frontend）、`kind`（lint/vet/build/test/typecheck）、`cwd`、平台前置；quality-gate 的侧归属判断改读 `side` 字段而非 label 字面量
+2. **failure-classify 的解析器要按工具链选择**：Go test / pytest / vitest / jest 输出格式各不同，得由配置声明 `testRunner` 选解析器，没有的降级为「只归因不分类」
+3. **文档骨架路径全部进配置**：flow 目录、规范文档路径、AGENTS.md 路径、openspec 位置——agent 探项目后填
+4. **agents/settings/model-chains 只能 init 写**：package 装完后由 init skill 引导 agent 按项目可用 provider 生成
+5. **项目专属脚本模板化**：package 带 `.sh.tmpl` + 占位符，init 渲染；或脚本本身改读 `.pi/project.json`（后者更稳，脚本进 package 后不需要模板）
+6. 行为零变化护栏仍是全量 smoke（当前 1251 ✅）——package 拆分后 Syntopica 作为第一消费者，smoke 在 Syntopica 里继续跑
+
+<!-- pinned 2026-11-30T02:48:10Z -->

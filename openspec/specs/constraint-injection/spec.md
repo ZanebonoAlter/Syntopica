@@ -21,9 +21,9 @@ TBD - created by archiving change port-constraint-injection. Update Purpose afte
 
 **关键词命中通道退役**：关键词命中源（最近用户输入滚动窗）SHALL NOT 再触发任何约束正文注入。改造前的实测证据：聊 harness 机制含 "discovery" 词即误拉 ~8KB discovery.md 全节；关键词本质重叠，隐式推断必致误注入。
 
-业务域声明 SHALL 解析 proposal.md 头部的 `<!-- constraint-domains: <域>, ... -->` HTML 注释标记（可多行合并），域名合法值 SHALL 为 `docs/reference/flow/*.md` 的 basename；未知域名 SHALL 宽容忽略并在状态提示；无声明 SHALL 不注入任何 flow 约束节并在状态栏提示（不阻断）。
+业务域声明 SHALL 解析 proposal.md 头部的 `<!-- constraint-domains: <域>, ... -->` HTML 注释标记（可多行合并），域名合法值 SHALL 为 `domainDir`（`.pi/constraint-injection.json` 键，缺省 `docs/reference/flow`）目录下 `*.md` 的 basename；未知域名 SHALL 宽容忽略并在状态提示；无声明 SHALL 不注入任何 flow 约束节并在状态栏提示（不阻断）。
 
-**声明域注入 SHALL 提取目标域「业务约束与不变量」节的红线层**：节内每条约束的首行加粗红线句逐行注入，尾部 SHALL 附细节层取回指引（指向该 flow 文档全文路径与 `constraint-digest.sh` 取数命令）。红线层为空（0 条提取）、拼接后低于节级最小字节下限（`minSectionBytes`，缺省 512）或约束节缺失 SHALL 回退为**取数指引行**（零正文；review R-3：不再回退整节正文，注入体量断言（声明域/路由条目 ≤4000B）对全部域恒成立）。声明域 `constraint.inject` 记账 payload SHALL 附层级标记（`redline` / `pointer`）。红线层 SHALL 仅在**阶段首推**时注入；同阶段内后续回合 MUST NOT 重复注入相同红线层内容（零冗余）。
+**声明域注入 SHALL 提取目标域 `redlineSection` 节（`.pi/constraint-injection.json` 键，缺省「业务约束与不变量」）的红线层**：节内每条约束的首行加粗红线句逐行注入，尾部 SHALL 附细节层取回指引（指向该 flow 文档全文路径与 `constraint-digest.sh` 取数命令）。红线层为空（0 条提取）、拼接后低于节级最小字节下限（`minSectionBytes`，缺省 512）或约束节缺失 SHALL 回退为**取数指引行**（零正文；review R-3：不再回退整节正文，注入体量断言（声明域/路由条目 ≤4000B）对全部域恒成立）。声明域 `constraint.inject` 记账 payload SHALL 附层级标记（`redline` / `pointer`）。红线层 SHALL 仅在**阶段首推**时注入；同阶段内后续回合 MUST NOT 重复注入相同红线层内容（零冗余）。
 
 JIT pathSignals SHALL 复用文档既有 `doc-impact-applies` frontmatter 标签生成，`.pi/constraint-injection.json` MUST NOT 手写 pathSignals。**编辑路径命中 SHALL NOT 触发正文注入**——命中的文档 SHALL 出现在本阶段路由清单中（引导模型自行 read）。
 
@@ -185,6 +185,10 @@ JIT pathSignals SHALL 复用文档既有 `doc-impact-applies` frontmatter 标签
 
 - **WHEN** 动态层发送一条含 8KB 约束节的 steer 消息
 - **THEN** TUI 展示为精简/折叠形态（类型 + 标题 + 摘要），不整块刷屏
+
+#### Scenario: 域目录与红线节名由配置决定
+- **WHEN** `.pi/constraint-injection.json` 设置 `domainDir` 为 `docs/rules`、`redlineSection` 为 `红线`，且 `docs/rules/` 下存在 `billing.md`（含「红线」节）
+- **THEN** `billing` 成为合法业务域（只存在于 `docs/rules/`），而仅存在于 `docs/reference/flow/` 的域名不再合法；声明域注入提取的是 `docs/rules/billing.md`「红线」节；两个键缺省时行为与本 spec 其余场景一致
 
 ### Requirement: pin_finding 落点解析
 
@@ -454,7 +458,7 @@ extension SHALL 按当前 stage 组装注入内容，取代改造前「按关键
 
 **注入内容 SHALL 分两部分**：
 
-1. **红线层**：当前 change 声明的业务域（`<!-- constraint-domains: -->`）对应的 flow 文档「业务约束与不变量」节的顶层列表项首个加粗句逐行序列。提取 SHALL 复用 `lib/constraint-redlines.ts` 的既有实现（禁止重写第二份正则）。红线层提取为空、低于最小字节或约束节缺失时 SHALL 回退为**取数指引行**（文档路径 + 节名 + `constraint-digest.sh --brief --domains <域>` 命令，零正文——整节正文回退已退役，「正文永不主动推」对全部域恒成立）。
+1. **红线层**：当前 change 声明的业务域（`<!-- constraint-domains: -->`）对应的域文档 `redlineSection` 节（`.pi/constraint-injection.json` 键，缺省「业务约束与不变量」）的顶层列表项首个加粗句逐行序列。提取 SHALL 复用 `lib/constraint-redlines.ts` 的既有实现（禁止重写第二份正则）。红线层提取为空、低于最小字节或约束节缺失时 SHALL 回退为**取数指引行**（文档路径 + 节名 + `constraint-digest.sh --brief --domains <域>` 命令，零正文——整节正文回退已退役，「正文永不主动推」对全部域恒成立）。
 2. **路由清单**：本阶段相关文档的清单，每行含文档路径、节名与取数方式。清单内容 SHALL 按 stage 派生：
 
 | stage | 清单构成 |
