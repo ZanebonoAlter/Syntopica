@@ -3,5 +3,39 @@
     "backend": { "root": "backend-go" },
     "frontend": { "root": "front" }
   },
-  "ignorePaths": ["backend-go/.frontend-before-", "front/dist"]
+  "ignorePaths": ["backend-go/.frontend-before-", "front/dist"],
+  "qualityGate": {
+    "sides": {
+      "backend": {
+        "trigger": { "includeSuffixes": [".go"] },
+        "requires": ["go", "golangci-lint"],
+        "env": { "GOMAXPROCS": "2" },
+        "parser": "go-toolchain",
+        "commands": [
+          {
+            "id": "lint", "kind": "lint", "label": "golangci-lint",
+            "argv": ["golangci-lint", "run", "--allow-parallel-runners", "--concurrency=2", "./..."],
+            "shortCircuit": { "onOutputIncludes": ["typechecking error", "[build failed]"], "scope": "rest-of-side" }
+          },
+          { "id": "vet", "kind": "vet", "label": "go vet", "argv": ["go", "vet", "./..."] },
+          { "id": "build", "kind": "build", "label": "go build", "argv": ["go", "build", "./..."] },
+          {
+            "id": "domain-test", "kind": "test",
+            "selector": { "adapter": "json-script", "script": "scripts/harness/change-scope.sh", "args": ["--json"], "tier": "domain" }
+          }
+        ]
+      },
+      "frontend": {
+        "trigger": { "excludeSuffixes": [".md"] },
+        "requires": ["pnpm"],
+        "parser": "go-toolchain",
+        "commands": [
+          {
+            "id": "lint", "kind": "lint", "label": "pnpm lint",
+            "argv": ["pnpm", "exec", "eslint", ".", "--cache", "--cache-location", "node_modules/.cache/eslint/.eslintcache"]
+          }
+        ]
+      }
+    }
+  }
 }

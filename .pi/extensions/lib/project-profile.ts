@@ -13,9 +13,9 @@
  *   - 任何输入都返回一份合法 profile。配置是可选增强，读坏写坏不得挡住工具调用（D2）。
  *   - 每会话每类原因只提示一次，走 policy.decision 记账——不走 steer、不阻断、不刷屏。
  *   - 可推导事实（Go module 名 / 仓库根 / openspec schema）不在此声明，出现即忽略（D4）。
- *   - 门禁命令集（externalize-toolchain-commands）：可选节 `qualityGate` / `testScopeGuard` 在此校验求值
- *     （resolveGateCommands）；节缺失 = legacy 命令集（qualityGate 为 null），不提示。执行侧纯函数在
- *     lib/gate-commands；本模块只做「配置 → 合法命令集」，不碰进程。
+ *   - 门禁命令集（externalize-toolchain-commands / migrate-syntopica-gate-to-config D1）：可选节 `qualityGate` / `testScopeGuard` 在此校验求值
+ *     （resolveGateCommands）；qualityGate 节缺失或整节非法 → 空命令集（两侧零命令 = 无自动门禁）+ 会话内提示一次
+ *     （缺失 missing-quality-gate / 非法 invalid-quality-gate）。执行侧纯函数在 lib/gate-commands；本模块只做「配置 → 合法命令集」，不碰进程。
  *   - 导入约束：failure-fingerprint.smoke.ts 用 `node --experimental-strip-types` 直跑
  *     failure-classify.ts → 本模块，ESM 直跑不解析无扩展名相对导入，故本模块的静态导入
  *     只允许 `node:*`；记账 helper 走守卫 require（见 loadPolicyDecision）。
@@ -44,8 +44,8 @@ function loadPolicyDecision(): typeof import("./policy-decision") | null {
 
 export type GateSide = "backend" | "frontend";
 export type GateCommandKind = "lint" | "vet" | "build" | "test" | "typecheck";
-/** 门禁失败输出的路径解析器（design D6）：legacy-gate = 现有全部规则；generic-path = 通用文件定位，不走 Go 包锚点 */
-export type GateParserKind = "legacy-gate" | "generic-path";
+/** 门禁失败输出的路径解析器（design D6）：go-toolchain = Go 包锚点 + golangci/vet 文件定位 + eslint stylish + 通用路径；generic-path = 通用文件定位，不走 Go 包锚点 */
+export type GateParserKind = "go-toolchain" | "generic-path";
 /** 全量测试守卫适配器（design D7）：go-test = 现分类器（缺省）；off = 入口放行、不记账、不提示 */
 export type TestScopeGuardAdapter = "go-test" | "off";
 
@@ -147,8 +147,8 @@ export interface ProjectProfile {
 	ignorePaths: string[];
 	/** file = `.pi/project.json` 已读到；default = 整份派生自内置缺省 */
 	source: "file" | "default";
-	/** 门禁命令集求值结果；null = 节缺失或整节非法 → legacy 命令集（design D1） */
-	qualityGate: GateCommandSet | null;
+	/** 门禁命令集求值结果；两侧 commands 皆空 = 节缺失 / 整节非法 / 配置为空 → 无自动门禁（migrate-syntopica-gate-to-config D1，不再是 null） */
+	qualityGate: GateCommandSet;
 	/** 全量测试守卫适配器；非法取值已归一为 go-test */
 	testScopeGuardAdapter: TestScopeGuardAdapter;
 }
@@ -162,12 +162,20 @@ const DEFAULT_FRONTEND_ROOT = "front";
 /* 冻结缺省数组：对外只给全新数组，调用方改返回值不会反过来污染缺省 */
 const EMPTY_IGNORE_PATHS: string[] = Object.freeze([]) as unknown as string[];
 
+/** 空命令集（两侧零命令）：节缺失 / 整节非法 / 内置缺省的共同形态，sides 按布局给 root */
+export function emptyGateCommandSet(backendRoot: string, frontendRoot: string | null): GateCommandSet {
+	return {
+		sides: { backend: emptyGateSide("backend", backendRoot), frontend: emptyGateSide("frontend", frontendRoot) },
+		labelSide: new Map(),
+	};
+}
+
 export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze({
 	backendRoot: DEFAULT_BACKEND_ROOT,
 	frontendRoot: DEFAULT_FRONTEND_ROOT,
 	ignorePaths: EMPTY_IGNORE_PATHS,
 	source: "default",
-	qualityGate: null,
+	qualityGate: emptyGateCommandSet(DEFAULT_BACKEND_ROOT, DEFAULT_FRONTEND_ROOT),
 	testScopeGuardAdapter: "go-test",
 });
 
@@ -188,9 +196,10 @@ export const PROJECT_PROFILE_REASON_TEXT = {
 	"go-mod-missing": "推导 Go module 名时读不到 <backendRoot>/go.mod，包锚点归一规则跳过（不猜）",
 	"openspec-schema-missing": "读不到 openspec/config.yaml 的 schema，UI 规划制品检查按 legacy 处理",
 	"git-unavailable": "git 不可用，产物忽略判定退化为内置规则",
-	"invalid-quality-gate": "qualityGate 含非法内容：整节非法回落 legacy；命令级非法被丢弃（target 为定位路径）",
+	"invalid-quality-gate": "qualityGate 含非法内容：整节非法视同缺失（无自动门禁）；命令级非法被丢弃（target 为定位路径）",
+	"missing-quality-gate": "仓库未配置 qualityGate（或 .pi/project.json 缺失 / 非法）：本仓无自动门禁（两侧零命令、零探测、零记账、零锁）",
 	"invalid-test-scope-guard": "testScopeGuard 节或 adapter 取值非法，视同 go-test",
-	"quality-gate-reloaded": "会话内 profile 模式或命令集身份变化，粘性 / 报告 / 采样 / 工具链缓存已清空",
+	"quality-gate-reloaded": "会话内某侧生效配置（label 集 / requires / env / parser / 命令内容）变化，该侧粘性 / 报告 / 采样 / 工具链缓存已清空",
 	"selector-failed": "selector 脚本非零退出或输出不是合法 JSON，该命令本轮跳过（不回落静态命令）",
 } as const;
 export type ProjectProfileReasonCode = keyof typeof PROJECT_PROFILE_REASON_TEXT;
@@ -407,8 +416,8 @@ export interface ResolveGateCommandsOptions {
 }
 
 export interface ResolvedGateCommands {
-	/** null = 节缺失（不提示）或整节非法（提示）→ legacy 命令集 */
-	gate: GateCommandSet | null;
+	/** 恒非 null：节缺失 / 整节非法 → 两侧 commands 皆空（无自动门禁），缺失 / 非法提示由 loader 按 warnings 落账 */
+	gate: GateCommandSet;
 	/** invalid-quality-gate 的定位路径：`qualityGate` / `qualityGate.sides` / `<side>` / `<side>.<field>` / `<side>.<id>.<field>` / `<side>.commands[<i>]` */
 	invalid: string[];
 	/** unknown-key 的定位路径（配置内未知键） */
@@ -418,7 +427,7 @@ export interface ResolvedGateCommands {
 }
 
 function emptyGateSide(side: GateSide, root: string | null): GateSideSpec {
-	return { side, root, commands: [], trigger: null, requires: [], env: {}, parser: "legacy-gate" };
+	return { side, root, commands: [], trigger: null, requires: [], env: {}, parser: "go-toolchain" };
 }
 
 function resolveGateTrigger(
@@ -680,7 +689,7 @@ function resolveGateSide(
 		}
 	}
 	if (sideRaw.parser !== undefined) {
-		if (sideRaw.parser === "legacy-gate" || sideRaw.parser === "generic-path") {
+		if (sideRaw.parser === "go-toolchain" || sideRaw.parser === "generic-path") {
 			spec.parser = sideRaw.parser;
 		} else invalid.push(`${side}.parser`);
 	}
@@ -689,10 +698,10 @@ function resolveGateSide(
 
 /**
  * `.pi/project.json` 的 `qualityGate` 原值 → 合法命令集（纯函数，不碰进程 / 文件系统）。
- *   - 节缺失（undefined）→ gate null、零提示 = legacy 命令集（design D1）
- *   - 整节非法（非对象 / sides 非对象）→ gate null + invalid-quality-gate
+ *   - 节缺失（undefined）→ 两侧 commands 皆空、零提示（缺失提示 missing-quality-gate 由 loader 在文件层发出，与 missing-file 同层）
+ *   - 整节非法（非对象 / sides 非对象）→ 两侧 commands 皆空 + invalid-quality-gate（提示一次，不另发 missing）
  *   - 侧级 / 命令级非法 → 丢弃该侧该命令 + 定位路径（design D8：一条写错不让整侧门禁消失）
- *   - 侧级缺省：commands [] / trigger 全纳 / requires [] / env {} / parser legacy-gate
+ *   - 侧级缺省：commands [] / trigger 全纳 / requires [] / env {} / parser go-toolchain
  */
 export function resolveGateCommands(
 	raw: unknown,
@@ -700,22 +709,22 @@ export function resolveGateCommands(
 ): ResolvedGateCommands {
 	const invalid: string[] = [];
 	const unknown: string[] = [];
-	const finish = (gate: GateCommandSet | null): ResolvedGateCommands => {
+	const finish = (gate: GateCommandSet): ResolvedGateCommands => {
 		const warnings: ProfileWarning[] = [];
 		if (invalid.length > 0) warnings.push({ reasonCode: "invalid-quality-gate", target: invalid.join(",") });
 		if (unknown.length > 0) warnings.push({ reasonCode: "unknown-key", target: unknown.join(",") });
 		return { gate, invalid, unknown, warnings };
 	};
-	if (raw === undefined) return finish(null);
+	if (raw === undefined) return finish(emptyGateCommandSet(opts.backendRoot, opts.frontendRoot));
 	if (!isPlainObject(raw)) {
 		invalid.push("qualityGate");
-		return finish(null);
+		return finish(emptyGateCommandSet(opts.backendRoot, opts.frontendRoot));
 	}
 	for (const k of Object.keys(raw)) if (k !== "sides") unknown.push(`qualityGate.${k}`);
 	const sidesRaw = raw.sides;
 	if (!isPlainObject(sidesRaw)) {
 		invalid.push("qualityGate.sides");
-		return finish(null);
+		return finish(emptyGateCommandSet(opts.backendRoot, opts.frontendRoot));
 	}
 	for (const k of Object.keys(sidesRaw)) {
 		if (!(GATE_SIDES as readonly string[]).includes(k)) unknown.push(`qualityGate.sides.${k}`);
@@ -742,7 +751,7 @@ function defaultProfile(): ProjectProfile {
 		frontendRoot: PROJECT_PROFILE_DEFAULTS.frontendRoot,
 		ignorePaths: [],
 		source: "default",
-		qualityGate: null,
+		qualityGate: cloneGateCommandSet(PROJECT_PROFILE_DEFAULTS.qualityGate),
 		testScopeGuardAdapter: PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter,
 	};
 }
@@ -757,7 +766,7 @@ function buildProfile(obj: Record<string, unknown>): {
 		frontendRoot: DEFAULT_FRONTEND_ROOT,
 		ignorePaths: [],
 		source: "file",
-		qualityGate: null,
+		qualityGate: cloneGateCommandSet(PROJECT_PROFILE_DEFAULTS.qualityGate),
 		testScopeGuardAdapter: PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter,
 	};
 
@@ -805,8 +814,9 @@ function buildProfile(obj: Record<string, unknown>): {
 		}
 	}
 
-	// 门禁命令集（externalize-toolchain-commands D1 / D8）：节缺失 → null（legacy，不提示）；整节非法 → null + 提示；
-	// 命令级非法 → 丢弃 + 提示。布局先解析完再求值（命令 cwd 缺省 = 侧根）。
+	// 门禁命令集（migrate-syntopica-gate-to-config D1）：节缺失 → 空命令集 + missing-quality-gate（与 missing-file 同层提示一次）；
+	// 整节非法 → 空命令集 + invalid-quality-gate；命令级非法 → 丢弃 + 提示。布局先解析完再求值（命令 cwd 缺省 = 侧根）。
+	if (obj.qualityGate === undefined) warnings.push({ reasonCode: "missing-quality-gate" });
 	const gate = resolveGateCommands(obj.qualityGate, {
 		backendRoot: profile.backendRoot,
 		frontendRoot: profile.frontendRoot,
@@ -847,11 +857,11 @@ function readProfile(repoRoot: string): {
 	try {
 		raw = JSON.parse(readFileSync(join(repoRoot, PROFILE_REL), "utf8"));
 	} catch {
-		// 读失败 / JSON 非法：整份配置视同缺失（逐字段抢救只会得到半套真相）
-		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }] };
+		// 读失败 / JSON 非法：整份配置视同缺失（逐字段抢救只会得到半套真相）——含 qualityGate 缺失
+		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }, { reasonCode: "missing-quality-gate" }] };
 	}
 	if (!isPlainObject(raw)) {
-		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }] };
+		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }, { reasonCode: "missing-quality-gate" }] };
 	}
 	return buildProfile(raw);
 }
@@ -885,7 +895,7 @@ function cloneProfile(p: ProjectProfile): ProjectProfile {
 		frontendRoot: p.frontendRoot,
 		ignorePaths: [...p.ignorePaths],
 		source: p.source,
-		qualityGate: p.qualityGate ? cloneGateCommandSet(p.qualityGate) : null,
+		qualityGate: cloneGateCommandSet(p.qualityGate),
 		testScopeGuardAdapter: p.testScopeGuardAdapter,
 	};
 }
@@ -974,7 +984,7 @@ export function getProjectProfile(
 		}
 		let read: { profile: ProjectProfile; warnings: ProfileWarning[] };
 		if (stat) read = readProfile(root);
-		else read = { profile: defaultProfile(), warnings: [{ reasonCode: "missing-file" }] };
+		else read = { profile: defaultProfile(), warnings: [{ reasonCode: "missing-file" }, { reasonCode: "missing-quality-gate" }] };
 		cache.set(root, {
 			mtimeMs: stat?.mtimeMs ?? null,
 			size: stat?.size ?? 0,

@@ -6,7 +6,8 @@
 // quality-gate.ts 的接线（分流 / 侧登记表 / 锁 / 账本 / 热更新 / 选择器 / parser / 守卫 off）是第二波，见文末「quality-gate 接线」段。
 // review 修复（2026-11-30）：R-1 argv[0] 执行前预解析（纯函数段 not-found / 接线段 R1 三场景 + isToolNotFound 兑底）、R-2 侧身份 = 生效配置序列化（R2 三回合）、
 // R-3 运行期告警落账 warnGateOnce（R3 段 + I2 / I6 / R1 / R9 的账本断言）、R-4 target 继承侧 env、R-7 selector 中止静默、R-9 target 撞名拒绝、R-8 预算用例改假钟。
-// 现有 smoke 的断言一字不改：legacy 零行为变化由它们保证；本文件只在 legacy 对照处给出「省略 parser 逐字节不变」证据。
+// migrate-syntopica-gate-to-config 第二步（design D1 / D6 / D8）：节缺失 / 整节非法 = 无自动门禁（空命令集 + 提示一次），
+// parser 取值 legacy-gate → go-toolchain（规则逐字节不变，省略 parser 的对照即 go-toolchain），I13 消费 Syntopica 真实 .pi/project.json。
 // 消费的 bundle（run-harness-smoke.sh 先产出）：.pprof.cjs(lib/project-profile) .gcmd.cjs(lib/gate-commands)
 // .fcls.cjs(lib/failure-classify) .qgateb.cjs(quality-gate) .tsg.cjs(test-scope-guard)。
 // 纪律：所有会话账本落临时目录；纯函数段的 PATH 探测一律经 opts.path 传 mock 目录；只有驱动 quality-gate /
@@ -128,19 +129,28 @@ try {
 		mkpi(root);
 		write(root, '.pi/project.json', J({ stack: { backend: { root: 'server' } }, ignorePaths: ['gen/'] }));
 		const p = pp.getProjectProfile(root, 'qgc-nogate');
-		check('只含 stack 与 ignorePaths：qualityGate === null（= legacy 命令集）', p.qualityGate === null, J(p.qualityGate));
+		check('只含 stack 与 ignorePaths：qualityGate 为空命令集（两侧 commands []、labelSide 空）= 无自动门禁',
+			p.qualityGate !== null && p.qualityGate.sides.backend.commands.length === 0 && p.qualityGate.sides.frontend.commands.length === 0
+			&& p.qualityGate.labelSide.size === 0, J(p.qualityGate));
 		check('只含 stack 与 ignorePaths：testScopeGuardAdapter 缺省 go-test', p.testScopeGuardAdapter === 'go-test');
 		check('布局照常生效（server / front / gen）', p.backendRoot === 'server' && p.frontendRoot === 'front' && J(p.ignorePaths) === J(['gen']));
-		check('不出现「命令集缺失」类提示，也不把两个可选节当作未知键（整份账本零行）', policyRows(root).length === 0, J(policyRows(root)));
+		check('spec「节缺失时无自动门禁」：missing-quality-gate 提示恰一次（会话 qgc-nogate），不把两个可选节当作未知键（无 unknown-key）',
+			ppRows(root, 'missing-quality-gate').length === 1 && ppRows(root, 'missing-quality-gate')[0].sessionId === 'qgc-nogate'
+			&& ppRows(root, 'unknown-key').length === 0 && policyRows(root).length === 1, J(policyRows(root)));
 		const dflt = mkrepo('qgc-default-');
 		mkpi(dflt); // 有 .pi 目录提示才落账（loader 既有纪律：仓库无 .pi 只去重不落账）
 		const p2 = pp.getProjectProfile(dflt, 'qgc-default');
-		check('无配置文件：qualityGate === null，只有 missing-file 一条提示', p2.qualityGate === null && ppRows(dflt, 'missing-file').length === 1
-			&& policyRows(dflt).length === 1, J(policyRows(dflt)));
-		check('内置缺省常量含 qualityGate null / testScopeGuardAdapter go-test', pp.PROJECT_PROFILE_DEFAULTS.qualityGate === null
+		check('无配置文件（spec「包括配置文件缺失」）：qualityGate 为空命令集，missing-file 与 missing-quality-gate 各一条',
+			p2.qualityGate.labelSide.size === 0 && p2.qualityGate.sides.backend.commands.length === 0 && p2.qualityGate.sides.frontend.commands.length === 0
+			&& ppRows(dflt, 'missing-file').length === 1 && ppRows(dflt, 'missing-quality-gate').length === 1
+			&& policyRows(dflt).length === 2, J(policyRows(dflt)));
+		check('内置缺省常量含 qualityGate 空命令集 / testScopeGuardAdapter go-test', pp.PROJECT_PROFILE_DEFAULTS.qualityGate.labelSide.size === 0
+			&& pp.PROJECT_PROFILE_DEFAULTS.qualityGate.sides.frontend.commands.length === 0
 			&& pp.PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter === 'go-test');
 		const r0 = pp.resolveGateCommands(undefined, ROOTS);
-		check('resolveGateCommands(undefined)：gate null、零提示（纯函数层）', r0.gate === null && r0.warnings.length === 0 && r0.invalid.length === 0 && r0.unknown.length === 0, J(r0));
+		check('resolveGateCommands(undefined)：空命令集、零提示（纯函数层；缺失提示在 loader 文件层，与 missing-file 同层）',
+			r0.gate !== null && r0.gate.labelSide.size === 0 && r0.gate.sides.frontend.commands.length === 0 && r0.gate.sides.frontend.root === 'web'
+			&& r0.warnings.length === 0 && r0.invalid.length === 0 && r0.unknown.length === 0, J(r0));
 	}
 
 	/* ============================================================
@@ -157,8 +167,8 @@ try {
 			b.commands.length === 1 && c.id === 'compile' && c.kind === 'build' && c.label === 'backend.compile'
 			&& J(c.argv) === J(['mvn', '-B', '-DskipTests', 'compile']) && c.selector === null && c.side === 'backend', J(c));
 		check('后端命令：cwd 缺省 = 侧根 server，timeoutMs 缺省 120000', c.cwd === 'server' && c.timeoutMs === 120000, J(c));
-		check('后端侧级：requires 原样、trigger 全纳(null)、env {}、parser legacy-gate、root server',
-			J(b.requires) === J(['mvn', 'java']) && b.trigger === null && J(b.env) === J({}) && b.parser === 'legacy-gate' && b.root === 'server', J(b));
+		check('后端侧级：requires 原样、trigger 全纳(null)、env {}、parser go-toolchain、root server',
+			J(b.requires) === J(['mvn', 'java']) && b.trigger === null && J(b.env) === J({}) && b.parser === 'go-toolchain' && b.root === 'server', J(b));
 		const f = g.sides.frontend;
 		check('前端命令：label frontend.lint、cwd = 侧根 web、无 requires（不探测）',
 			f.commands.length === 1 && f.commands[0].label === 'frontend.lint' && f.commands[0].cwd === 'web'
@@ -239,9 +249,9 @@ try {
 	}
 
 	/* ============================================================
-	 * gate-command-config：整节非法回落 legacy
+	 * gate-command-config：整节非法视同缺失（无自动门禁）
 	 * ============================================================ */
-	section('gate-command-config · 整节非法回落 legacy');
+	section('gate-command-config · 整节非法视同缺失（无自动门禁）');
 	{
 		const cases = [
 			['qualityGate 是字符串', '"str"', 'qualityGate'],
@@ -253,16 +263,17 @@ try {
 		];
 		for (const [i, [label, json, target]] of cases.entries()) {
 			const r = pp.resolveGateCommands(JSON.parse(json), ROOTS);
-			check(`${label}：gate null + 恰一条 invalid-quality-gate（target ${target}）`,
-				r.gate === null && r.warnings.length === 1 && r.warnings[0].reasonCode === 'invalid-quality-gate' && r.warnings[0].target === target, J(r));
+			check(`${label}：空命令集（两侧 commands []、labelSide 空）+ 恰一条 invalid-quality-gate（target ${target}）`,
+				r.gate.labelSide.size === 0 && r.gate.sides.backend.commands.length === 0 && r.gate.sides.frontend.commands.length === 0 && r.warnings.length === 1 && r.warnings[0].reasonCode === 'invalid-quality-gate' && r.warnings[0].target === target, J(r));
 		}
 		const root = mkrepo('qgc-badgate-');
 		mkpi(root);
 		write(root, '.pi/project.json', '{"stack":{"backend":{"root":"server"}},"qualityGate":"str"}');
 		const p = pp.getProjectProfile(root, 'qgc-bad');
-		check('loader：整节非法 → profile.qualityGate null（= 走既有命令集），布局仍生效，提示一次',
-			p.qualityGate === null && p.backendRoot === 'server' && ppRows(root, 'invalid-quality-gate').length === 1
-			&& ppRows(root, 'invalid-quality-gate')[0].payload.target === 'qualityGate', J(policyRows(root)));
+		check('loader：整节非法 → profile.qualityGate 空命令集（无自动门禁），布局仍生效，提示一次 invalid-quality-gate（target qualityGate）且不发 missing-quality-gate',
+			p.qualityGate.labelSide.size === 0 && p.qualityGate.sides.backend.commands.length === 0 && p.backendRoot === 'server'
+			&& ppRows(root, 'invalid-quality-gate').length === 1 && ppRows(root, 'invalid-quality-gate')[0].payload.target === 'qualityGate'
+			&& ppRows(root, 'missing-quality-gate').length === 0, J(policyRows(root)));
 		// 侧级：side 非对象 → 该侧无命令 + 提示，另一侧不受影响
 		const r2 = pp.resolveGateCommands({ sides: { backend: 'x', frontend: { commands: [{ id: 'lint', kind: 'lint', argv: ['pnpm', 'lint'] }] }, extra: 1 }, foo: 1 }, ROOTS);
 		check('side 非对象：该侧 commands [] + invalid backend；另一侧照常；未知侧 / 未知节键进 unknown-key',
@@ -275,7 +286,7 @@ try {
 		const b3 = r3.gate.sides.backend;
 		check('侧级字段非法（commands / trigger / requires / env / parser）：定位到字段，取值回落侧级缺省',
 			J(r3.invalid) === J(['backend.commands', 'backend.trigger', 'backend.requires', 'backend.env', 'backend.parser'])
-			&& b3.commands.length === 0 && b3.trigger === null && J(b3.requires) === J([]) && J(b3.env) === J({}) && b3.parser === 'legacy-gate', J(r3));
+			&& b3.commands.length === 0 && b3.trigger === null && J(b3.requires) === J([]) && J(b3.env) === J({}) && b3.parser === 'go-toolchain', J(r3));
 		const r4 = pp.resolveGateCommands({ sides: { backend: {
 			commands: [{ id: 'c', kind: 'build', argv: ['mvn'], windowsArgv: ['mvn.cmd'] }],
 			trigger: { includeSuffixes: ['.java', 3], includeNames: 'pom.xml', excludeSuffixes: ['.md'] },
@@ -313,8 +324,8 @@ try {
 		check('sides.frontend.commands 为 []：该侧 commands 空、requires 原样保留（空 commands 侧不探测是第二波接线处的分支）',
 			r.gate.sides.frontend.commands.length === 0 && J(r.gate.sides.frontend.requires) === J(['pnpm']) && r.gate.sides.backend.commands.length === 1 && r.warnings.length === 0, J(r));
 		const r2 = pp.resolveGateCommands({ sides: { backend: { commands: [{ id: 'c', kind: 'build', argv: ['mvn', 'compile'] }] } } }, ROOTS);
-		check('未声明的侧：commands [] / trigger 全纳(null) / requires [] / env {} / parser legacy-gate / root = 侧根',
-			J(r2.gate.sides.frontend) === J({ side: 'frontend', root: 'web', commands: [], trigger: null, requires: [], env: {}, parser: 'legacy-gate' }), J(r2.gate.sides.frontend));
+		check('未声明的侧：commands [] / trigger 全纳(null) / requires [] / env {} / parser go-toolchain / root = 侧根',
+			J(r2.gate.sides.frontend) === J({ side: 'frontend', root: 'web', commands: [], trigger: null, requires: [], env: {}, parser: 'go-toolchain' }), J(r2.gate.sides.frontend));
 	}
 
 	/* ============================================================
@@ -505,7 +516,7 @@ try {
 		const fileHome = gc.buildSpawn({ argv: ['mvn', '-B'], cwd: 'server' }, { ...base, resolved: { mvn: { file: '/opt/mvn.cmd', kind: 'cmd' } } });
 		check('interop 下解析到的文件不在 /mnt/<盘符>/ 下 → rejected interop-path（path = 文件）', J(fileHome) === J({ rejected: 'interop-path', path: '/opt/mvn.cmd' }), J(fileHome));
 		const exe = gc.buildSpawn({ argv: ['java', '-version'], cwd: 'server' }, { ...base, resolved: { java: { file: '/mnt/c/Program Files/Java/bin/java.exe', kind: 'exe' } } });
-		check('interop + .exe：同样走 cmd.exe + cd /d（沿用 legacy 对 go.exe 的做法，不 binfmt 直调）；含空格的 fileArg 独立传入不加引号',
+		check('interop + .exe：同样走 cmd.exe + cd /d（不经 binfmt 直调 .exe）；含空格的 fileArg 独立传入不加引号',
 			J(exe.args) === J(['/d', '/c', 'cd', '/d', 'C:/work/proj/server', '&&', 'C:/Program Files/Java/bin/java.exe', '-version']) && exe.args.every((a) => !/"/.test(a)), J(exe.args));
 		const nat = gc.buildSpawn({ argv: ['go', 'vet', './...'], cwd: 'server' }, { ...base, resolved: { go: { file: '/usr/local/go/bin/go', kind: 'native' } } });
 		check('interop + native：直接参数（file = argv[0]，不经 cmd.exe）', nat.file === 'go' && J(nat.args) === J(['vet', './...']) && J(Object.keys(nat).sort()) === J(['args', 'cwd', 'file', 'timeoutMs']), J(nat));
@@ -602,13 +613,13 @@ try {
 			J(fcls.extractFailurePaths('[ERROR] FooTest.testBar:12 expected: <x> but was: <y>', gp)) === J([])
 			&& J(fcls.extractFailurePaths('https://example.com/a.js:12 x', gp)) === J([])
 			&& J(fcls.extractFailurePaths('0 issues.\nbash: line 1: go: command not found', gp)) === J([]));
-		// legacy 对照：省略 parser 逐字节不变（基线 = 改前实测：FAIL 行被 Go 包锚点分支吞掉、无 module → []，并因读不到 go.mod 发 go-mod-missing）
+		// go-toolchain 对照：省略 parser = go-toolchain，逐字节不变（基线 = 改前实测：FAIL 行被 Go 包锚点分支吞掉、无 module → []，并因读不到 go.mod 发 go-mod-missing）
 		const legacySid = { repoRoot: root, sessionId: 'qgc-legacy' };
-		check('legacy 对照：同一 FAIL 行省略 parser → []（现行为），且显式 "legacy-gate" 结果相同',
-			J(fcls.extractFailurePaths(failLine, legacySid)) === J([]) && J(fcls.extractFailurePaths(failLine, { ...legacySid, parser: 'legacy-gate' })) === J([]));
-		check('legacy 对照：同一 FAIL 行触发 go.mod 读取并发一次 go-mod-missing（generic-path 的差异点）', ppRows(root, 'go-mod-missing').length === 1, J(policyRows(root)));
-		check('legacy 对照：方括号行在 legacy 下不出路径（现行为）', J(fcls.extractFailurePaths('[ERROR] src/main/java/Foo.java:[12,5] cannot find symbol', legacySid)) === J([]));
-		// legacy 字节级不变样本（改前基线；有 go.mod 的临时仓库）
+		check('go-toolchain 对照：同一 FAIL 行省略 parser → []（现行为），且显式 "go-toolchain" 结果相同',
+			J(fcls.extractFailurePaths(failLine, legacySid)) === J([]) && J(fcls.extractFailurePaths(failLine, { ...legacySid, parser: 'go-toolchain' })) === J([]));
+		check('go-toolchain 对照：同一 FAIL 行触发 go.mod 读取并发一次 go-mod-missing（generic-path 的差异点）', ppRows(root, 'go-mod-missing').length === 1, J(policyRows(root)));
+		check('go-toolchain 对照：方括号行在 go-toolchain 下不出路径（现行为）', J(fcls.extractFailurePaths('[ERROR] src/main/java/Foo.java:[12,5] cannot find symbol', legacySid)) === J([]));
+		// go-toolchain 字节级不变样本（改前基线；有 go.mod 的临时仓库）
 		const repo2 = mkrepo('qgc-legacy2-');
 		write(repo2, 'backend-go/go.mod', 'module example-api\n\ngo 1.22\n');
 		const c2 = { repoRoot: repo2 };
@@ -623,8 +634,8 @@ try {
 			['0 issues.', []],
 			['bash: line 1: go: command not found', []],
 		];
-		check('legacy 既有规则样本（Go 包锚点 / 文件锚点 / eslint 行 / 噪声）省略 parser 结果 = 改前基线，且与显式 legacy-gate 逐字节相同',
-			samples.every(([s, exp]) => J(fcls.extractFailurePaths(s, c2)) === J(exp) && J(fcls.extractFailurePaths(s, { ...c2, parser: 'legacy-gate' })) === J(exp)),
+		check('go-toolchain 既有规则样本（Go 包锚点 / 文件锚点 / eslint 行 / 噪声）省略 parser 结果 = 改前基线，且与显式 go-toolchain 逐字节相同',
+			samples.every(([s, exp]) => J(fcls.extractFailurePaths(s, c2)) === J(exp) && J(fcls.extractFailurePaths(s, { ...c2, parser: 'go-toolchain' })) === J(exp)),
 			J(samples.map(([s, exp]) => [s.split('\n')[0], fcls.extractFailurePaths(s, c2), exp])));
 		check('非字符串输入安全返回 []（两种 parser）', fcls.extractFailurePaths(null).length === 0 && fcls.extractFailurePaths(undefined).length === 0
 			&& fcls.extractFailurePaths(null, gp).length === 0);
@@ -769,7 +780,7 @@ try {
 		const P_MVN = mkPathDir('qgc-pmvn-', ['mvn']);
 		const P_WSL = mkPathDir('qgc-pwsl-', ['cmd.exe', 'mvn.cmd', 'pnpm']);
 		const P_MVN_CMD = mkPathDir('qgc-pcmd-', ['mvn.cmd']);
-		const P_LEGACY = mkPathDir('qgc-plegacy-', ['go', 'golangci-lint', 'pnpm']);
+		const P_GO_LINT_PNPM = mkPathDir('qgc-pglp-', ['go', 'golangci-lint', 'pnpm']);
 		const mkctxQ = (sid) => ({ signal: undefined, sessionManager: { getSessionId: () => sid } });
 		const EDIT = { toolResults: [{ toolName: 'edit' }] };
 		const CHAT = { toolResults: [{ toolName: 'read' }] };
@@ -812,7 +823,7 @@ try {
 			write(root, 'server/A.java', 'class A {}\n');
 			write(root, 'server/B.java', 'class B {}\n');
 			write(root, 'server/src/main/java/Foo.java', 'class Foo {}\n');
-			write(root, 'server/a.go', 'package a\n'); // legacy 触发只认 .go（I11 / I12 用）
+			write(root, 'server/a.go', 'package a\n'); // 旧内置触发路径（I11 / I12：新语义下与其它路径一样不得触发任何命令）
 			write(root, 'web/x.ts', 'export {}\n');
 			write(root, 'web/app/x.ts', 'export {}\n'); // eslint 报侧相对 app/x.ts（含分隔符才会被归因规则命中）
 			return root;
@@ -832,7 +843,8 @@ try {
 		};
 		const VET_FAIL = { code: 1, stdout: '', stderr: 'vet: A.java:1:1 expected\n' };
 		const LINT_FAIL = { code: 1, stdout: '', stderr: 'app/x.ts\n  1:1  error  boom\n' };
-		const LEGACY_KEYS = ['cmd', 'phase', 'ok', 'ms', 'diag', 'ownership', 'flip', 'sampled', 'n'];
+		/** gate.check payload 字段集（spec harness-fact-log「门禁记账」）：cmd / phase / ok / ms / diag / [ownership] / [flip] / [sampled,n] */
+		const PAYLOAD_KEYS = ['cmd', 'phase', 'ok', 'ms', 'diag', 'ownership', 'flip', 'sampled', 'n'];
 
 		/* ---- I1 直接 argv / env 前缀 / cwd / timeout 精确形状；$.cmd = label；payload 字段集；I2 前端失败不唤醒后端 ---- */
 		await withPath(P_GO_PNPM, async () => {
@@ -860,8 +872,8 @@ try {
 			check('I1 账本 $.cmd = label（backend.vet / 自定义 label eslint），phase turn_end，ok 与返回码一致',
 				rows.length === 2 && rows[0].cmd === 'backend.vet' && rows[0].phase === 'turn_end' && rows[0].ok === true
 				&& rows[1].cmd === 'eslint' && rows[1].ok === false, J(rows));
-			check('I1 gate.check payload 字段集与 legacy 相同（cmd/phase/ok/ms/diag/[ownership]/[flip]/[sampled,n]，无 label/code/out/cwd/side/kind）',
-				rows.every((r) => Object.keys(r).every((k) => LEGACY_KEYS.includes(k))) && typeof rows[0].ms === 'number' && typeof rows[1].diag === 'string' && rows[1].diag.includes('boom'), J(rows));
+			check('I1 gate.check payload 字段集 = 契约（cmd/phase/ok/ms/diag/[ownership]/[flip]/[sampled,n]，无 label/code/out/cwd/side/kind）',
+				rows.every((r) => Object.keys(r).every((k) => PAYLOAD_KEYS.includes(k))) && typeof rows[0].ms === 'number' && typeof rows[1].diag === 'string' && rows[1].diag.includes('boom'), J(rows));
 			check('I1 失败归属：web/app/x.ts 在本回合触发集 → ownership mine；失败 steer 带自定义 label 与（本机）链路标注',
 				rows[1].ownership === 'mine' && messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[eslint (本机)] exit 1')), J([rows[1], messages.map(({ m }) => m.content)]));
 			check('I1 零 policy.decision（工具链可达、无配置告警）、锁已释放', polRows(repo).length === 0 && !lockHeld(repo), J(polRows(repo)));
@@ -1094,7 +1106,7 @@ try {
 				&& c.messages.some(({ m }) => m.customType === 'quality-gate-failure' && m.content.includes('[echo second] 跳过：selector 预算已耗尽')) && Date.now === realNow, J([gateRows(repoC), c.messages.map(({ m }) => m.content)]));
 		});
 
-		/* ---- I9 parser generic-path 归因 + 不发 go.mod 提示（对照 legacy-gate） ---- */
+		/* ---- I9 parser generic-path 归因 + 不发 go.mod 提示（对照 go-toolchain） ---- */
 		await withPath(P_MVN, async () => {
 			const run = async (prefix, sid, parser) => {
 				const repo = mkJavaRepo(prefix, { qualityGate: { sides: { backend: { commands: [{ id: 'test', kind: 'test', argv: ['mvn', '-B', 'test'] }], requires: ['mvn'], parser } } } });
@@ -1115,8 +1127,8 @@ try {
 				gateRows(g.repo).length === 1 && gateRows(g.repo)[0].cmd === 'backend.test' && gateRows(g.repo)[0].ownership === 'mine', J(gateRows(g.repo)));
 			check('I9 spec「非 Go 输出不触发 go.mod 提示」：generic-path 下 FAIL src/test/java/FooTest.java 不读 go.mod、无 go-mod-missing（临时仓库本就无 go.mod）',
 				!polRows(g.repo).some((r) => r.reasonCode === 'go-mod-missing'), J(polRows(g.repo)));
-			const l = await run('qgc-i9l-', 'qgc-i9l', 'legacy-gate');
-			check('I9 对照：同输出在显式 legacy-gate 下走 Go 包锚点读 go.mod → 发一次 go-mod-missing，且路径解析不出（P=∅）→ 一条 attribution-degraded（差异点只在按侧传入的 parser）',
+			const l = await run('qgc-i9l-', 'qgc-i9l', 'go-toolchain');
+			check('I9 对照：同输出在显式 go-toolchain 下走 Go 包锚点读 go.mod → 发一次 go-mod-missing，且路径解析不出（P=∅）→ 一条 attribution-degraded（差异点只在按侧传入的 parser）',
 				polRows(l.repo).filter((r) => r.reasonCode === 'go-mod-missing').length === 1 && polRows(l.repo).filter((r) => r.reasonCode === 'attribution-degraded').length === 1
 				&& !polRows(g.repo).some((r) => r.reasonCode === 'attribution-degraded'), J([polRows(l.repo), gateRows(l.repo)]));
 		});
@@ -1148,17 +1160,14 @@ try {
 			check('I10 无 testScopeGuard 节：adapter 缺省 go-test，行为与显式 go-test 相同（再一条 full-go-test）', none.res === undefined && none.notes.length === 1 && polRows(repo).filter((r) => r.reasonCode === 'full-go-test').length === 2);
 		}
 
-		/* ---- I11 整节非法回落 legacy（先配置化再切到非法 → 模式切换 quality-gate-reloaded，旧粘性清空） ---- */
-		await withPath(P_LEGACY, async () => {
-			const repo = mkJavaRepo('qgc-i11-', { qualityGate: { sides: { backend: { commands: [{ id: 'vet', kind: 'vet', argv: ['go', 'vet', './...'] }] } } } });
+		/* ---- I11 整节非法视同缺失：先配置化再切到非法 → 该侧身份变化 quality-gate-reloaded，旧粘性清空；之后零命令 ---- */
+		await withPath(P_GO, async () => {
+			const vetOnly = { stack: { backend: { root: 'server' }, frontend: { root: 'web' } }, qualityGate: { sides: { backend: { commands: [{ id: 'vet', kind: 'vet', argv: ['go', 'vet', './...'] }] } } } };
+			const repo = mkJavaRepo('qgc-i11-', vetOnly);
 			const files = { v: '' };
-			const { handlers, execs } = setupQg(async (cmd, args) => {
+			const { handlers, messages, execs } = setupQg(async (cmd, args) => {
 				if (cmd === 'git') return gitRouterQ(repo, files.v)(cmd, args);
 				if (cmd === 'go') return VET_FAIL;
-				if (cmd === 'bash') {
-					if (args.join(' ').includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-					return { code: 0, stdout: '0 issues.', stderr: '' };
-				}
 				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
 			});
 			const ctx = mkctxQ('qgc-i11');
@@ -1166,45 +1175,118 @@ try {
 			files.v = 'server/A.java';
 			await handlers.turn_end(EDIT, ctx);
 			check('I11 前置：配置化回合（直接参数 go vet）失败入账 backend.vet', gateRows(repo).some((r) => r.cmd === 'backend.vet' && r.ok === false) && execs.some((e) => e.cmd === 'go'), J(gateRows(repo)));
-			write(repo, '.pi/project.json', J({ stack: { backend: { root: 'server' }, frontend: { root: 'web' } }, qualityGate: 'str' }));
+			write(repo, '.pi/project.json', J({ ...vetOnly, qualityGate: 'str' }));
 			const b = execs.length;
-			files.v = 'server/a.go\nweb/x.ts'; // legacy 触发只认 .go
+			const gb = gateRows(repo).length;
+			const mb = messages.length;
+			files.v = 'server/A.java\nserver/B.java\nweb/x.ts\nserver/a.go'; // 改两侧与旧 .go 触发路径：都不得触发任何命令
 			await handlers.turn_end(EDIT, ctx);
-			const calls = execs.slice(b).filter((e) => e.cmd !== 'git' && e.args[0] === '-c');
-			check('I11 spec「整节非法回落 legacy」：qualityGate 为字符串 → 走既有命令集（bash -c GOMAXPROCS=2 golangci-lint … / go vet / go build 串行 + eslint，cwd <repo>/server|web）+ invalid-quality-gate 提示一次（target qualityGate）',
-				calls.length === 4 && calls[0].cmd === 'bash' && calls[0].args[0] === '-c' && calls[0].args[1].startsWith('GOMAXPROCS=2 golangci-lint run') && calls[0].opts.cwd === path.join(repo, 'server')
-				&& calls[1].args[1] === 'GOMAXPROCS=2 go vet ./...' && calls[2].args[1] === 'GOMAXPROCS=2 go build ./...' && calls[3].args[1].startsWith('pnpm exec eslint') && calls[3].opts.cwd === path.join(repo, 'web')
-				&& polRows(repo).filter((r) => r.reasonCode === 'invalid-quality-gate' && r.target === 'qualityGate').length === 1, J([calls.map((e) => `${e.cmd} ${e.args.join(' ')}`), polRows(repo)]));
-			const tailRows = gateRows(repo).slice(-4).map((r) => r.cmd);
-			check('I11 模式切换 configured→legacy：提示一次 quality-gate-reloaded（target configured->legacy）；旧粘性 backend.vet 被清空（legacy 回合不再重跑 go）；legacy 账本 $.cmd 为 golangci-lint / go vet / go build / pnpm lint',
-				polRows(repo).some((r) => r.reasonCode === 'quality-gate-reloaded' && r.target === 'configured->legacy') && J(tailRows) === J(['golangci-lint', 'go vet', 'go build', 'pnpm lint']), J([polRows(repo), gateRows(repo)]));
+			check('I11 spec「整节非法视同缺失」：qualityGate 为字符串 → 两侧零命令（非 git 执行 0 次）、零 gate.check 新增、零 steer、无 gate.lock；invalid-quality-gate 提示一次（target qualityGate）且不发 missing-quality-gate',
+				execs.slice(b).every((e) => e.cmd === 'git') && gateRows(repo).length === gb && messages.length === mb && !lockHeld(repo)
+				&& polRows(repo).filter((r) => r.reasonCode === 'invalid-quality-gate' && r.target === 'qualityGate').length === 1
+				&& !polRows(repo).some((r) => r.reasonCode === 'missing-quality-gate'), J([execs.slice(b).map((e) => e.cmd), polRows(repo)]));
+			check('I11 身份变化：backend 侧生效配置清空 → 提示一次 quality-gate-reloaded（target backend）',
+				polRows(repo).some((r) => r.reasonCode === 'quality-gate-reloaded' && r.target === 'backend'), J(polRows(repo)));
+			write(repo, '.pi/project.json', J(vetOnly)); // 配置恢复
+			const b2 = execs.length;
+			await handlers.turn_end(CHAT, ctx);
+			check('I11 配置恢复后旧粘性不复活：纯对话回合零命令（粘性已随身份变化清空）', execs.slice(b2).every((e) => e.cmd === 'git'), J(execs.slice(b2).map((e) => e.cmd)));
 		});
 
-		/* ---- I12 无 qualityGate 不触发配置化分支 ---- */
-		await withPath(P_LEGACY, async () => {
+		/* ---- I12 节缺失 = 无自动门禁：零命令零探测零记账零锁 + missing-quality-gate 提示一次 ---- */
+		await withPath(P_GO_PNPM, async () => {
 			const repo = mkJavaRepo('qgc-i12-', {});
 			const files = { v: '' };
-			const { handlers, execs } = setupQg(async (cmd, args) => {
+			const { handlers, messages, execs } = setupQg(async (cmd, args) => {
 				if (cmd === 'git') return gitRouterQ(repo, files.v)(cmd, args);
-				if (cmd === 'bash') {
-					if (args.join(' ').includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-					return { code: 0, stdout: '0 issues.', stderr: '' };
-				}
 				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
 			});
 			const ctx = mkctxQ('qgc-i12');
 			await handlers.session_start({ reason: 'new' }, ctx);
-			files.v = 'server/a.go\nweb/x.ts';
+			files.v = 'server/A.java\nserver/a.go\nweb/x.ts\nweb/app/x.ts'; // 改两侧与旧 .go 触发路径：都不得触发任何命令
 			await handlers.turn_end(EDIT, ctx);
-			const calls = execs.filter((e) => e.cmd !== 'git');
-			check('I12 无 qualityGate：走既有命令集（Go 类 ≥3 条 bash -c GOMAXPROCS=2 … + eslint 恰一条），零 project-profile 配置类提示（invalid-quality-gate / quality-gate-reloaded / selector-failed 皆无）',
-				calls.filter((e) => e.cmd === 'bash' && e.args[0] === '-c' && e.args[1].startsWith('GOMAXPROCS=2 ')).length >= 3
-				&& calls.filter((e) => e.cmd === 'bash' && e.args[1].includes('eslint')).length === 1
-				&& !polRows(repo).some((r) => ['invalid-quality-gate', 'quality-gate-reloaded', 'selector-failed'].includes(r.reasonCode)), J([calls.map((e) => `${e.cmd} ${e.args.join(' ')}`), polRows(repo)]));
-			check('I12 既有命令集账本 $.cmd 不变（golangci-lint / go vet / go build / pnpm lint）', J(gateRows(repo).map((r) => r.cmd)) === J(['golangci-lint', 'go vet', 'go build', 'pnpm lint']), J(gateRows(repo)));
+			check('I12 spec「节缺失时无自动门禁」：无 qualityGate 节 → 改两侧文件后零命令（非 git 执行 0 次）、零 gate.check、零 toolchain-down、零 steer、无 gate.lock（工具链虽全在 PATH 也零探测）',
+				execs.every((e) => e.cmd === 'git') && gateRows(repo).length === 0 && !polRows(repo).some((r) => r.reasonCode === 'toolchain-down')
+				&& messages.length === 0 && !lockHeld(repo), J([execs.map((e) => e.cmd), gateRows(repo), polRows(repo)]));
+			const miss = ppRows(repo, 'missing-quality-gate');
+			check('I12 missing-quality-gate 提示恰好一次（policy project-profile / warn），且无 quality-gate-reloaded / invalid-quality-gate',
+				miss.length === 1 && miss[0].sessionId === 'qgc-i12' && miss[0].payload.action === 'warn'
+				&& !polRows(repo).some((r) => ['quality-gate-reloaded', 'invalid-quality-gate'].includes(r.reasonCode)), J(polRows(repo)));
+			files.v = 'server/B.java\nweb/y.ts';
+			await handlers.turn_end(EDIT, ctx);
+			check('I12 第二回合仍零命令零记账，提示不重复（会话内一次）', execs.every((e) => e.cmd === 'git') && gateRows(repo).length === 0 && ppRows(repo, 'missing-quality-gate').length === 1, J(polRows(repo)));
 		});
 
-		/* ---- R2 spec「只改 requires 也使缓存失效」：侧身份 = 生效配置的稳定序列化，不只比 label 集 ---- */
+		/* ---- I13 Syntopica 真实配置（.pi/project.json 原文）：触发范围（go.mod / .golangci.yml 不触发后端；.go 触发；front/*.md 不触发前端）与五个 label 落账形状 ---- */
+		await withPath(P_GO_LINT_PNPM, async () => {
+			const REAL_CFG = JSON.parse(fs.readFileSync(path.join(REAL_REPO, '.pi', 'project.json'), 'utf8'));
+			check('I13 前置：真实 .pi/project.json 含 qualityGate（后端 golangci-lint / go vet / go build / domain-test，前端 pnpm lint；parser go-toolchain；GOMAXPROCS=2）',
+				REAL_CFG.qualityGate?.sides?.backend?.commands?.map((c) => c.label ?? c.id).join() === 'golangci-lint,go vet,go build,domain-test'
+				&& REAL_CFG.qualityGate.sides.frontend.commands[0].label === 'pnpm lint'
+				&& REAL_CFG.qualityGate.sides.backend.parser === 'go-toolchain' && REAL_CFG.qualityGate.sides.frontend.parser === 'go-toolchain'
+				&& REAL_CFG.qualityGate.sides.backend.env?.GOMAXPROCS === '2', J(REAL_CFG.qualityGate));
+			const mkSyntRepo = (prefix) => {
+				const root = mkrepo(prefix);
+				mkpi(root);
+				write(root, '.pi/project.json', JSON.stringify(REAL_CFG));
+				write(root, 'backend-go/go.mod', 'module syntopica-backend\n');
+				write(root, 'backend-go/.golangci.yml', 'version: "2"\n');
+				write(root, 'backend-go/a.go', 'package a\n');
+				write(root, 'front/x.md', '# x\n');
+				write(root, 'front/app/x.ts', 'export {}\n');
+				return root;
+			};
+			const selectorOut = J({ targets: [{ cmd: 'go test -short ./internal/topicgraph/...', tier: 'domain', cwd: 'backend-go' }] });
+			const scopeScript = (repo) => path.join(repo, 'scripts/harness/change-scope.sh');
+			const mkRouter = (repo, files) => async (cmd, args) => {
+				if (cmd === 'git') return gitRouterQ(repo, files.v)(cmd, args);
+				if (cmd === 'bash' && args[0] === scopeScript(repo)) return { code: 0, stdout: selectorOut, stderr: '' };
+				if (cmd === 'bash' && args[0] === '-c') return { code: 0, stdout: '', stderr: '' };
+				if (cmd === 'env' || cmd === 'pnpm') return { code: 0, stdout: '0 issues.', stderr: '' };
+				throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+			};
+			const desc = (e) => (e.cmd === 'env' ? `env ${e.args.join(' ')}` : `${e.cmd} ${e.args.join(' ')}`);
+			{
+				const repo = mkSyntRepo('qgc-i13a-');
+				const files = { v: '' };
+				const { handlers, execs, messages } = setupQg(mkRouter(repo, files));
+				const ctx = mkctxQ('qgc-i13a');
+				await handlers.session_start({ reason: 'new' }, ctx);
+				files.v = 'backend-go/go.mod\nbackend-go/.golangci.yml\nfront/x.md';
+				await handlers.turn_end(EDIT, ctx);
+				check('I13 spec「触发范围由配置决定」（Syntopica 真实配置）：改 backend-go/go.mod / .golangci.yml 与 front/x.md → 后端不触发（includeSuffixes .go）、前端不触发（excludeSuffixes .md）：零命令、零 gate.check',
+					execs.every((e) => e.cmd === 'git') && gateRows(repo).length === 0, J([execs.map(desc), gateRows(repo)]));
+				files.v = 'backend-go/go.mod\nbackend-go/.golangci.yml\nfront/x.md\nbackend-go/a.go';
+				await handlers.turn_end(EDIT, ctx);
+				const gateExecs = execs.filter((e) => e.cmd !== 'git');
+				check('I13 改 .go 触发后端：lint → vet → build → selector 四条按序执行（env GOMAXPROCS=2 直接参数，cwd <repo>/backend-go；selector 脚本 bash <repo>/scripts/harness/change-scope.sh --json → target env GOMAXPROCS=2 bash -c），前端未触发（零 pnpm），全绿零 steer',
+					J(gateExecs.map(desc)) === J([
+						'env GOMAXPROCS=2 golangci-lint run --allow-parallel-runners --concurrency=2 ./...',
+						'env GOMAXPROCS=2 go vet ./...',
+						'env GOMAXPROCS=2 go build ./...',
+						`bash ${scopeScript(repo)} --json`,
+						'env GOMAXPROCS=2 bash -c go test -short ./internal/topicgraph/...',
+					]) && gateExecs.filter((e) => e.cmd === 'env').every((e) => e.opts.cwd === path.join(repo, 'backend-go'))
+					&& gateExecs.find((e) => e.cmd === 'bash').opts.cwd === repo && messages.length === 0, J([gateExecs.map(desc), gateExecs.map((e) => e.opts?.cwd)]));
+			}
+			{
+				const repo = mkSyntRepo('qgc-i13b-');
+				const files = { v: '' };
+				const { handlers } = setupQg(mkRouter(repo, files));
+				const ctx = mkctxQ('qgc-i13b');
+				await handlers.session_start({ reason: 'new' }, ctx);
+				files.v = 'backend-go/a.go\nfront/app/x.ts';
+				await handlers.turn_end(EDIT, ctx);
+				const rows = gateRows(repo);
+				check('I13 迁移等价（账本层）：Syntopica 真实配置一回合 $.cmd 依次为 golangci-lint / go vet / go build / domain cmd 原文 / pnpm lint（五个旧 label 保名，gate-status.sh 按 $.cmd 分区不断档）',
+					J(rows.map((r) => r.cmd)) === J(['golangci-lint', 'go vet', 'go build', 'go test -short ./internal/topicgraph/...', 'pnpm lint']), J(rows));
+				check('I13 payload 字段集不变：cmd / phase / ok / ms / diag（ok=true 时 null）/ flip（首绿锚点），无 label / code / out / cwd / side / kind；账本零 policy.decision',
+					rows.length === 5 && rows.every((r) => Object.keys(r).every((k) => PAYLOAD_KEYS.includes(k)) && r.phase === 'turn_end' && r.ok === true && r.diag === null && r.flip === true && typeof r.ms === 'number')
+					&& polRows(repo).length === 0, J([rows, polRows(repo)]));
+			}
+		});
+
+		/* ---- R2 spec「只改 requires 也使缓存失效」		/* ---- R2 spec「只改 requires 也使缓存失效」：侧身份 = 生效配置的稳定序列化，不只比 label 集 ---- */
 		await withPath(P_GO, async () => {
 			const repo = mkJavaRepo('qgc-r2-', {});
 			const writeCfg = (requires) => write(repo, '.pi/project.json', J({ stack: { backend: { root: 'server' }, frontend: { root: 'web' } },
@@ -1371,24 +1453,21 @@ try {
 				]) && s4.execs.some((e) => e.cmd === 'bash' && e.args[0] === scriptPathR(repo4)) && gateRows(repo4).map((r) => r.cmd).join() === 'backend.vet,go test -short ./internal/a/...', J([envCalls, gateRows(repo4)]));
 		});
 
-		/* ---- I3 侧路由登记表（纯函数 routeStickySides）：legacy 逐字节等价 + 未知 label ---- */
+		/* ---- I3 侧路由登记表（纯函数 routeStickySides）：按 label → 侧登记表路由 + 未知 label 不唤醒 ---- */
 		{
-			const legacy = qgate.routeStickySides(['golangci-lint', 'go vet', 'go build', 'go test -short ./internal/x/...', 'pnpm lint'], null);
-			check('I3 spec「legacy 侧路由逐字节等价」：旧键集下 backend=true（含 domain cmd）、frontend=true（恰 pnpm lint）、无 unknown',
-				legacy.backend && legacy.frontend && J(legacy.unknown) === J([]), J(legacy));
-			const onlyPnpm = qgate.routeStickySides(['pnpm lint'], null);
-			const onlyGo = qgate.routeStickySides(['go vet', 'golangci-lint'], null);
-			check('I3 legacy：只有 pnpm lint → 仅前端；只有 Go 类 → 仅后端（与 c !== "pnpm lint" / has("pnpm lint") 逐字节等价）',
-				!onlyPnpm.backend && onlyPnpm.frontend && onlyGo.backend && !onlyGo.frontend, J([onlyPnpm, onlyGo]));
 			const registry = new Map([['backend.compile', 'backend'], ['frontend.lint', 'frontend']]);
+			const syntReg = new Map([['golangci-lint', 'backend'], ['go vet', 'backend'], ['go build', 'backend'], ['go test -short ./internal/x/...', 'backend'], ['pnpm lint', 'frontend']]);
+			const synt = qgate.routeStickySides(['golangci-lint', 'go vet', 'go build', 'go test -short ./internal/x/...', 'pnpm lint'], syntReg);
+			check('I3 Syntopica 五个旧 label：按登记表路由 backend=true（含 domain cmd）、frontend=true（pnpm lint）、无 unknown',
+				synt.backend && synt.frontend && J(synt.unknown) === J([]), J(synt));
 			const cfg = qgate.routeStickySides(['frontend.lint', 'bogus', 'backend.compile'], registry);
 			check('I3 spec「未知 label 不唤醒」：配置化按登记表路由，登记表没有的 bogus 归 unknown（调用方丢弃 + 提示一次），不唤醒任何侧',
 				cfg.backend && cfg.frontend && J(cfg.unknown) === J(['bogus']), J(cfg));
-			check('I3 配置化：前端 label 失败不映射到后端（旧规则「非 pnpm lint 即后端」不再适用）',
+			check('I3 配置化：前端 label 失败不映射到后端（按登记表，不按「不是某个 label」推断侧）',
 				J(qgate.routeStickySides(['frontend.lint'], registry)) === J({ backend: false, frontend: true, unknown: [] }));
 		}
 		/* ---- shortCircuit 接线（spec gate-command-config「同侧命令短路」四 Scenario；migrate design D2）---- */
-		await withPath(P_LEGACY, async () => {
+		await withPath(P_GO_LINT_PNPM, async () => {
 			const scriptOut2 = J({ targets: [
 				{ cmd: 'go test -short ./internal/a/...', tier: 'domain', cwd: 'server' },
 				{ cmd: 'go test -short ./internal/b/...', tier: 'domain', cwd: 'server' },
@@ -1501,14 +1580,14 @@ try {
 			write(root, 'README.md', '# x\n');
 			const run = spawnSync('bash', [path.join(root, scriptRel), '--json'], { cwd: root, encoding: 'utf8' });
 			const parsed = JSON.parse(run.stdout);
-			check('change-scope.sh --json：真实脚本在临时仓输出合法 JSON，键 base / paths / targets / testTargets / notices；targets 每项带 cwd（domain/platform/skeleton → backend-go，frontend → front）；testTargets 为同一数组的 legacy 别名；.md / scripts / .pi 不产生目标',
+			check('change-scope.sh --json：真实脚本在临时仓输出合法 JSON，键恰为 base / paths / targets / notices（无 testTargets 别名）；targets 每项带 cwd（domain/platform/skeleton → backend-go，frontend → front）；.md / scripts / .pi 不产生目标',
 				run.status === 0 && parsed.base === 'HEAD' && parsed.paths.length === 5
 				&& J(parsed.targets.map((t) => [t.cmd, t.tier, t.cwd])) === J([
 					['go test -short ./internal/topicgraph/...', 'domain', 'backend-go'],
 					['go vet ./...', 'platform', 'backend-go'],
 					['pnpm lint', 'frontend', 'front'],
 				])
-				&& J(parsed.testTargets) === J(parsed.targets) && Array.isArray(parsed.notices) && parsed.notices.length >= 1, J([run.status, run.stdout, run.stderr]));
+				&& J(Object.keys(parsed).sort()) === J(['base', 'notices', 'paths', 'targets']) && Array.isArray(parsed.notices) && parsed.notices.length >= 1, J([run.status, run.stdout, run.stderr]));
 			const sel = gc.parseSelectorTargets(run.stdout, 'domain');
 			check('spec change-scope-gate「quality-gate 消费」：parseSelectorTargets(out, "domain") 可解析，targets 含 {"cmd":"go test -short ./internal/topicgraph/...","tier":"domain","cwd":"backend-go"}（platform / frontend 档被 tier 过滤）',
 				sel !== null && J(sel.targets) === J([{ cmd: 'go test -short ./internal/topicgraph/...', cwd: 'backend-go' }]), J(sel));

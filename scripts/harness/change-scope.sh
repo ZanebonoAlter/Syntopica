@@ -8,7 +8,7 @@
 #   bash scripts/harness/change-scope.sh [--base <ref>] [--json]
 #     --base   base ref，默认 HEAD（工作区视角，匹配 turn_end「本轮编辑未提交」场景）
 #     --json   机器可读输出 {base, paths[], targets[{cmd,tier,cwd}], notices[]}（配置化 quality-gate 消费；
-#              testTargets 为同一数组的 legacy 别名键，legacy 门禁删除后去掉）
+#              targets 每项带显式 cwd，引擎不再依赖「声明 selector 的侧根恰等于目标 cwd」）
 #
 # 映射档位（design.md §决策3；domain 目录运行时发现，零白名单维护）：
 #   domain    backend-go/internal/<domain>/**（internal/ 下除 app/models/platform 的目录）
@@ -19,7 +19,7 @@
 #   skeleton  backend-go/internal/{app,models}/** 或 backend-go/cmd/**
 #             → go build ./... + go vet ./...（不自动 test）
 #   依赖       backend-go/go.mod|go.sum → 提示全量 go test ./...（不自动执行）
-#   frontend  front/**（非 .md）→ pnpm lint（POSIX bash 可跑）；typecheck/test:unit/build 按平台标注执行前置
+#   frontend  front/**（非 .md）→ pnpm lint；typecheck/test:unit/build 不自动执行
 #   非代码    docs/ *.md scripts/ .pi/ openspec/ → 无测试命令
 #   未命中    其他路径 → 「无法判定，请手动选择」，绝不猜测（codegraph affected 误报教训）
 #
@@ -167,7 +167,7 @@ done
 }
 [ "$SEEN_FRONTEND" = 1 ] && add_target "pnpm lint" "frontend"
 [ "$SEEN_DEPMOD" = 1 ] && add_notice "依赖变更（go.mod/go.sum）：建议全量 go test ./...（不自动执行）"
-[ "$SEEN_FRONTEND" = 1 ] && add_notice "前端 typecheck/test:unit/build 的执行前置按平台而异：Windows 经 cmd.exe，Linux/macOS 本机直跑（均不属本条门禁范围，留给人工与归档门禁）"
+[ "$SEEN_FRONTEND" = 1 ] && add_notice "前端 typecheck/test:unit/build 不属本条门禁范围，留给人工与归档门禁"
 
 # ---------------------------------------------------------------------------
 # 输出
@@ -177,8 +177,7 @@ json_escape() { # 简单转义 \ 与 "
 }
 
 if [ "$JSON_MODE" = 1 ]; then
-	# targets 数组：同一数组以 targets（配置化引擎 parseSelectorTargets 只认此键）与 testTargets
-	# （legacy quality-gate 分支仍读此键；legacy 删除后下一波去掉）两个键各输出一份
+	# targets 数组：每个 target 带显式 cwd（配置化引擎 parseSelectorTargets 只认 targets 键）
 	TARGETS_JSON=""
 	for i in "${!TG_CMDS[@]}"; do
 		[ "$i" -gt 0 ] && TARGETS_JSON+=","
@@ -191,7 +190,7 @@ if [ "$JSON_MODE" = 1 ]; then
 			[ "$i" -gt 0 ] && printf ','
 			printf '"%s"' "$(json_escape "${PATHS[$i]}")"
 		done
-		printf '],"targets":[%s],"testTargets":[%s],"notices":[' "$TARGETS_JSON" "$TARGETS_JSON"
+		printf '],"targets":[%s],"notices":[' "$TARGETS_JSON"
 		for i in "${!NOTICES[@]}"; do
 			[ "$i" -gt 0 ] && printf ','
 			printf '"%s"' "$(json_escape "${NOTICES[$i]}")"

@@ -210,12 +210,11 @@ export function isInteropFailure(output: string): boolean {
  *  （events.db 2026-09-17 事故实测形态，单次事故 945 条假失败），以及它的 spawn 等价形态
  *  `spawn <exe> ENOENT`（配置化门禁以 pi.exec 直接 spawn argv[0]，文件缺失时 pi 的 exec 通道把
  *  ENOENT 转成 code 1 + 该 stderr；externalize-toolchain-commands spec「执行结果含 spawn … ENOENT
- *  形态 MUST 归因为环境故障」。legacy 只 spawn bash / cmd.exe / git，工具经 bash -c 查 PATH，
- *  门禁输出不会出现该形态）。
- *  仅 native 模式参与判定（quality-gate 侧门控）：windows 模式用 Windows 绝对路径执行，
- *  不经 bash PATH 查找，同名字符串不得触发跨语义环境归因——与 isInteropFailure 
- *  仅 windows 判定对称。两特征集正交（interop 特征不含 command not found，反之亦然），
- *  错发恢复建议（如 native 场景建议重启 WSL）由调用侧文案分流防。
+ *  形态 MUST 归因为环境故障」。门禁只直接 spawn argv[0] / bash -c target，工具缺失时不会出现 bash 的
+ *  `command not found` 文案）。
+ *  仅 native 模式参与判定（quality-gate 侧门控）：WSL interop 模式经 cmd.exe 执行，同名字符串不得触发
+ *  跨语义环境归因——与 isInteropFailure 仅 windows 判定对称。两特征集正交（interop 特征不含 command not found，
+ *  反之亦然），错发恢复建议（如 native 场景建议重启 WSL）由调用侧文案分流防。
  *  样本：`bash: line 1: go: command not found` / `spawn definitely-missing-exe ENOENT` */
 const TOOL_NOT_FOUND_RE = /command not found|spawn \S+ ENOENT/i;
 
@@ -258,7 +257,7 @@ function goPkgToDirPrefix(
 /* ---------- generic-path 解析器（externalize-toolchain-commands design D6）----------
  * 只保留通用文件定位（path.ext:LINE[:COL]）+ 整行裸路径，另认 `file:[LINE]` / `file:[LINE,COL]`
  * 方括号形式（javac / Maven compiler / checkstyle）。不走 Go 包锚点、不读 go.mod、不发 go-mod-missing。
- * 与 legacy 的差别：token 不强制含路径分隔符（javac 以 cwd 为基准打裸文件名）；日志级别前缀与
+ * 与 go-toolchain 的差别：token 不强制含路径分隔符（javac 以 cwd 为基准打裸文件名）；日志级别前缀与
  * `FAIL ` 前缀先剥再匹配。 */
 
 /** 日志级别前缀（Maven compiler / surefire / checkstyle 的 `[ERROR] …` / `[WARNING] …`） */
@@ -355,7 +354,7 @@ export function resolveGoModule(repoRoot: string, sessionId?: string): string | 
 }
 
 /** extractFailurePaths 的可选上下文：省略 repoRoot 则从 process.cwd() 惰性解析；
- *  parser 省略 / legacy-gate = 现有全部规则（逐字节不变）；generic-path = 通用文件定位（design D6） */
+ *  parser 省略 / go-toolchain = 现有全部规则（逐字节不变）；generic-path = 通用文件定位（design D6） */
 export interface ExtractFailurePathsContext {
 	repoRoot?: string;
 	sessionId?: string;

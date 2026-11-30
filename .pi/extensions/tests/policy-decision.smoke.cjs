@@ -445,9 +445,10 @@ function makePi() {
 
 		/* ---------- 5. 隔离复核（2.4，harden-gate-interop-health 修订；harden-gate-
 		     native-toolchain / harden-subagent-constraint-channel 扩展；attribute-
-		     concurrent-gate-noise 扩展；add-foreign-gate-steer-attribution 扩展）：
+		     concurrent-gate-noise 扩展；add-foreign-gate-steer-attribution 扩展；
+		     migrate-syntopica-gate-to-config 删预探后 interop-down 退场）：
 		     quality-gate 只写 gate.check；quality-gate 例外 = 环境短路
-		     fail-open（interop-down 1 处 + toolchain-down backend/frontend 2 处）+ 子线程
+		     fail-open（toolchain-down backend/frontend 2 处）+ 子线程
 		     降载 bypass（child-session 1 处）+ 外部失败归因 warn（foreign-breakage 1 处，
 		     spec gate-failure-reporting「外部失败不进粘性且记 warn 归因」）+ 锁跳过
 		     fail-open（gate-lock-held 1 处）+ 混合归属 warn（concurrent-mixed 1 处，
@@ -456,9 +457,8 @@ function makePi() {
 		     add-foreign-gate-steer-attribution D3，与 gate.check 失败事实不双写），且被
 		     短路/锁跳过的命令零 gate.check 双写 ---------- */
 		const qg = fs.readFileSync(path.resolve(__dirname, '../quality-gate.ts'), 'utf8');
-		check('quality-gate 源码 logPolicyDecision 恰九处（interop×1 + toolchain×2 + child-session×1 + foreign-breakage×1 + gate-lock-held×1 + concurrent-mixed×1 + attribution-degraded×2）',
-			(qg.match(/logPolicyDecision\(/g) ?? []).length === 9 &&
-			qg.includes('reasonCode: "interop-down"') &&
+		check('quality-gate 源码 logPolicyDecision 恰八处（toolchain×2 + child-session×1 + foreign-breakage×1 + gate-lock-held×1 + concurrent-mixed×1 + attribution-degraded×2）',
+			(qg.match(/logPolicyDecision\(/g) ?? []).length === 8 &&
 			qg.includes('reasonCode: "toolchain-down"') &&
 			qg.includes('reasonCode: "child-session"') &&
 			qg.includes('reasonCode: "gate-lock-held"') &&

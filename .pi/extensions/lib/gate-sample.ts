@@ -72,9 +72,10 @@ export function stepGateOk(st: GateOkState, ok: boolean): GateOkDecision {
 }
 
 /**
- * 同根因编译失败判定（D2 短路哨兵）：golangci-lint 输出含 `typechecking error`
- * （golangci 的 typechecking 错 = go 编译器前端错误）或 `[build failed]` 时，
- * go vet / go build / domain go test 必然同因失败——本轮跳过执行（未执行零记账）。
+ * 同根因编译失败判定（harness-quick-wins D2 短路哨兵；migrate-syntopica-gate-to-config 后引擎的短路改由配置
+ * `shortCircuit.onOutputIncludes` 驱动（lib/gate-commands shouldShortCircuit），本函数保留为 Syntopica 两个模式的
+ * 参考定义与直测入口）：golangci-lint 输出含 `typechecking error`（golangci 的 typechecking 错 = go 编译器前端错误）
+ * 或 `[build failed]` 时，go vet / go build / domain go test 必然同因失败——本轮跳过执行（未执行零记账）。
  * 刻意窄匹配：unused / gofmt 等 lint 规则错误不含这些特征，不误短路。
  * 确定性：同输出字节同判定（纯字符串包含）。
  */

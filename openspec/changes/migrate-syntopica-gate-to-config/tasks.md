@@ -1,25 +1,25 @@
-> 进度（2026-11-30）：**第一波 = D8 两步提交的第一步已提交**——既有 smoke 在配置化路径下跑通（1467 ✅ / 13 SMOKE OK，behavior smoke 零 `check(` 改动，quality-gate.ts 的 legacy 块零 diff，`logPolicyDecision(` 仍 9 处，Syntopica `.pi/project.json` 未动）。已勾 1.2 / 2.1 / 3.1；1.3 只做了 shortCircuit 校验（节缺失新语义 + parser 改名待第二波）；3.3 只做了 shortCircuit 与 change-scope 协议用例（节缺失 / go.mod 不触发 / 真实配置 label 用例待第二波）。
+> 进度（2026-11-30）：**两波都已提交（第二步待提交/已提交见 git log）**。第二波：legacy 净删 313 行（1705→1392）、`logPolicyDecision(` 9→8、Syntopica `.pi/project.json` 写入 qualityGate（五 label 保名）、节缺失=空命令集+一次性提示、parser 改名 go-toolchain、清 11 条 Windows/预探场景（另 16 条改 setup 保留断言）、新增 9 条；全量 1465 ✅。第一波 = D8 第一步——既有 smoke 在配置化路径下跑通（1467 ✅ / 13 SMOKE OK，behavior smoke 零 `check(` 改动，quality-gate.ts 的 legacy 块零 diff，`logPolicyDecision(` 仍 9 处，Syntopica `.pi/project.json` 未动）。已勾 1.2 / 2.1 / 3.1；1.3 只做了 shortCircuit 校验（节缺失新语义 + parser 改名待第二波）；3.3 只做了 shortCircuit 与 change-scope 协议用例（节缺失 / go.mod 不触发 / 真实配置 label 用例待第二波）。
 
 ## 1. 配置与协议（design D3 / D5 / D6 / D7）
 
-- [ ] 1.1 Syntopica `.pi/project.json` 新增 `qualityGate`（design D7 对照表逐项落：后端 lint 带 `shortCircuit` / vet / build / domain-test selector，前端 eslint 带 cache 参数；五个 label 保旧名；`trigger` / `requires` / `env.GOMAXPROCS` / `parser:"go-toolchain"` 显式）
+- [x] 1.1 Syntopica `.pi/project.json` 新增 `qualityGate`（design D7 对照表逐项落：后端 lint 带 `shortCircuit` / vet / build / domain-test selector，前端 eslint 带 cache 参数；五个 label 保旧名；`trigger` / `requires` / `env.GOMAXPROCS` / `parser:"go-toolchain"` 显式）
 - [x] 1.2 `scripts/harness/change-scope.sh --json`：输出键 `testTargets` → `targets`，每个 target 带显式 `cwd`；人类模式输出不变；`notices[]` 保留在 JSON（引擎不消费）
-- [ ] 1.3 `lib/project-profile.ts`：`qualityGate` 节缺失 / 整节非法 → 空命令集（非 null）+ 一次性提示（新增 reasonCode `missing-quality-gate`；非法沿用 `invalid-quality-gate`）；`parser` 取值 `legacy-gate` → `go-toolchain`；新增 `shortCircuit` 校验（非空字符串数组、`scope` 仅 `rest-of-side`）；去掉「= legacy」措辞
+- [x] 1.3 `lib/project-profile.ts`：`qualityGate` 节缺失 / 整节非法 → 空命令集（非 null）+ 一次性提示（新增 reasonCode `missing-quality-gate`；非法沿用 `invalid-quality-gate`）；`parser` 取值 `legacy-gate` → `go-toolchain`；新增 `shortCircuit` 校验（非空字符串数组、`scope` 仅 `rest-of-side`）；去掉「= legacy」措辞
 
 ## 2. 引擎（design D1 / D2 / D4）
 
 - [x] 2.1 `lib/gate-commands.ts`：`shouldShortCircuit(result, spec)` 纯函数；`runConfiguredGate` 接入「同侧其余命令本回合跳过、不执行不记账不提示」
-- [ ] 2.2 `quality-gate.ts` 删 legacy：两块命令执行（后端 / 前端）、`cmd.exe /C echo ok` 预探、`interop-down` 记账与 steer、Windows 绝对路径与 `cd /d … && set` legacy 拼法、eslint 会话级去缓存、Q 内 `exeReachable` / `cmdExeReachable` / `winPath` 副本、`gate-sample.isCompileFailure` 的 legacy 调用（哨兵逻辑并入 shortCircuit 配置）
-- [ ] 2.3 `quality-gate.ts` 去 `configured` 门：单路径；`syncGateIdentity` 只剩一种模式（按侧生效配置变化清状态）；节缺失 → 空命令集路径零命令零探测零锁
-- [ ] 2.4 `quality-gate.ts` 保留并核对：平台判定（win32 / interop / native）、`isInteropFailure` 分支、链路标注 `(wsl环境)` / `(本机)`、`isToolNotFound` 兜底；删 legacy 后 `logPolicyDecision(` 恰八处（`interop-down` 一处随预探删除）
-- [ ] 2.5 `lib/failure-classify.ts`：分支名 `legacy-gate` → `go-toolchain`，规则逐字节不变
+- [x] 2.2 `quality-gate.ts` 删 legacy：两块命令执行（后端 / 前端）、`cmd.exe /C echo ok` 预探、`interop-down` 记账与 steer、Windows 绝对路径与 `cd /d … && set` legacy 拼法、eslint 会话级去缓存、Q 内 `exeReachable` / `cmdExeReachable` / `winPath` 副本、`gate-sample.isCompileFailure` 的 legacy 调用（哨兵逻辑并入 shortCircuit 配置）
+- [x] 2.3 `quality-gate.ts` 去 `configured` 门：单路径；`syncGateIdentity` 只剩一种模式（按侧生效配置变化清状态）；节缺失 → 空命令集路径零命令零探测零锁
+- [x] 2.4 `quality-gate.ts` 保留并核对：平台判定（win32 / interop / native）、`isInteropFailure` 分支、链路标注 `(wsl环境)` / `(本机)`、`isToolNotFound` 兜底；删 legacy 后 `logPolicyDecision(` 恰八处（`interop-down` 一处随预探删除）
+- [x] 2.5 `lib/failure-classify.ts`：分支名 `legacy-gate` → `go-toolchain`，规则逐字节不变
 
 ## 3. smoke（design D8，两步提交）
 
 - [x] 3.1 第一步——只换形状：`quality-gate.smoke.cjs` B2 段 fixture 写 `qualityGate`、router 从 `bash -c` 改 `env` + 直接参数；`quality-gate.behavior.smoke.cjs` 全部 fixture 加 `qualityGate`、每个 scenario 的 setup router 换形状（`cmd.exe` / `bash -c` → `env` + 直接参数），既有语义断言不动；`project-profile.smoke.cjs` stub 键名改 `targets`；此步跑全量必须绿
-- [ ] 3.2 第二步——删 Windows / 预探专属场景：behavior A1–A5、B1–B5、C1–C5、D1–D3、I1–I3、两个 windows scenario、B1-8 的 interop-down 半边；`quality-gate.smoke.cjs` B2-2；`quality-gate.configured.smoke.cjs` 的 I11 / I12 / I3 / :131 按「节缺失 = 无自动门禁」改写；`policy-decision.smoke.cjs` :458-466 计数九 → 八、删 `interop-down` 子句
-- [ ] 3.3 新增用例：`shortCircuit`（lint 报 `typechecking error` → vet / build / selector 不执行、账本零 `gate.check`、下回合照常）、节缺失（无配置仓 → 零命令零探测零记账 + 提示一次）、`go.mod` / `.golangci.yml` 改动不触发后端门禁、`change-scope` 协议（`targets` + `cwd` 被正确消费）、Syntopica 真实配置的五个 label 落账形状
-- [ ] 3.4 `bash .pi/extensions/tests/run-smoke.sh` 全量 exit 0（只增不减相对重写后的基线）；真实账本 `policy='project-profile'` / `'gate-command-config'` 行数不变
+- [x] 3.2 第二步——删 Windows / 预探专属场景：behavior A1–A5、B1–B5、C1–C5、D1–D3、I1–I3、两个 windows scenario、B1-8 的 interop-down 半边；`quality-gate.smoke.cjs` B2-2；`quality-gate.configured.smoke.cjs` 的 I11 / I12 / I3 / :131 按「节缺失 = 无自动门禁」改写；`policy-decision.smoke.cjs` :458-466 计数九 → 八、删 `interop-down` 子句
+- [x] 3.3 新增用例：`shortCircuit`（lint 报 `typechecking error` → vet / build / selector 不执行、账本零 `gate.check`、下回合照常）、节缺失（无配置仓 → 零命令零探测零记账 + 提示一次）、`go.mod` / `.golangci.yml` 改动不触发后端门禁、`change-scope` 协议（`targets` + `cwd` 被正确消费）、Syntopica 真实配置的五个 label 落账形状
+- [x] 3.4 `bash .pi/extensions/tests/run-smoke.sh` 全量 exit 0（只增不减相对重写后的基线）；真实账本 `policy='project-profile'` / `'gate-command-config'` 行数不变
 
 ## 4. review
 

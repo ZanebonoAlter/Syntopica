@@ -223,7 +223,8 @@ try {
 			write(root, '.pi/project.json', `{"stack":{"frontend":{"root":${v}}}}`);
 			const p = pp.getProjectProfile(root, 'pp-s3');
 			check(`frontend.root=${label} → frontendRoot=null`, p.frontendRoot === null && p.source === 'file', JSON.stringify(p));
-			check(`frontend.root=${label}：不产生任何提示（空值是合法语义，不是缺失）`, policyRows(root).length === 0, JSON.stringify(policyRows(root)));
+			check(`frontend.root=${label}：不产生任何布局类提示（空值是合法语义，不是缺失；fixture 无 qualityGate 的 missing-quality-gate 与本断言无关）`,
+				policyRows(root).filter((r) => r.payload.reasonCode !== 'missing-quality-gate').length === 0, JSON.stringify(policyRows(root)));
 		}
 		check('ui-design-gate：无前端侧时前端路径前缀恒不命中（声明 none 的反向质询不触发）',
 			uig.scanImpactMismatch('none', '改 front/app/x.vue 与 web/app/y.vue', '', null, null) === null
@@ -237,6 +238,8 @@ try {
 			legacyTool('front').action === 'warn-legacy' && legacyTool(null).action === 'allow' && legacyTool(null).silent === true,
 			JSON.stringify([legacyTool('front').action, legacyTool(null).action]));
 		// quality-gate 前端触发判定（扩展闭包内，无纯函数出口）：mock pi 驱动 turn_end，A/B 对照
+		// （命令集来自配置：fixture 写只含前端 lint 的 qualityGate，eslint 以 pnpm 直接参数执行——migrate-syntopica-gate-to-config）
+		const GATE_FRONT = { qualityGate: { sides: { frontend: { commands: [{ id: 'lint', kind: 'lint', argv: ['pnpm', 'exec', 'eslint', '.'] }] } } } };
 		const fakePnpm = mktmp('pp-fakepnpm-');
 		fs.writeFileSync(path.join(fakePnpm, 'pnpm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 		const mkq = (root) => {
@@ -254,8 +257,7 @@ try {
 					if (args[0] === 'ls-files') return { code: 0, stdout: cur, stderr: '' };
 					if (args[0] === 'rev-parse') return { code: 0, stdout: root, stderr: '' };
 				}
-				if (cmd === 'bash' && args.join(' ').includes('change-scope')) return { code: 0, stdout: '{"targets":[],"testTargets":[]}', stderr: '' }; // 协议键 targets + legacy 别名（migrate design D5）
-				if (cmd === 'bash' && args.join(' ').includes('eslint')) return { code: 0, stdout: '', stderr: '' }; // 前端 lint 全绿
+				if (cmd === 'pnpm') return { code: 0, stdout: '', stderr: '' }; // 前端 lint 直接参数全绿
 				throw new Error(`unexpected: ${cmd} ${args.join(' ')}`);
 			};
 			qualityGate({
@@ -269,24 +271,25 @@ try {
 			await handlers.turn_end({ toolResults: [{ toolName: 'edit' }] }, ctx);
 			return execCalls;
 		};
-		process.env.PATH = fakePnpm; // 仅 pnpm 可达：后端侧工具链不可达被短路，前端照常（与 behavior smoke 场景 G 同形）
+		process.env.PATH = fakePnpm; // 仅 pnpm 可达：前端命令可解析即执行（本段只配前端命令，后端不探测）
 		try {
 			const withFront = mkrepo('pp-q-front-');
 			mkpi(withFront);
+			write(withFront, '.pi/project.json', JSON.stringify(GATE_FRONT));
 			mkq(withFront);
 			const a = await runQ(withFront, 'front/app/x.ts');
-			check('quality-gate 对照组（有前端侧、仅前端文件变更）→ 派发前端命令（bash -c pnpm exec eslint，cwd=<repo>/front）',
+			check('quality-gate 对照组（有前端侧、仅前端文件变更）→ 派发前端命令（pnpm exec eslint . 直接参数，cwd=<repo>/front）',
 				a.some((x) => x.cmd.includes('eslint') && x.opts && x.opts.cwd === path.join(withFront, 'front')), JSON.stringify(a));
 			const noFront = mkrepo('pp-q-nofront-');
 			mkpi(noFront);
-			write(noFront, '.pi/project.json', '{"stack":{"frontend":{"root":null}}}');
+			write(noFront, '.pi/project.json', JSON.stringify({ stack: { frontend: { root: null } }, ...GATE_FRONT }));
 			mkq(noFront);
 			const b = await runQ(noFront, 'front/app/x.ts');
 			check('quality-gate：frontend.root=null 且编辑了前端路径下文件 → 前端触发判定 false，零 pnpm/eslint 派发',
 				!b.some((x) => /pnpm|eslint/.test(x.cmd)), JSON.stringify(b.map((x) => x.cmd)));
 			const webRoot = mkrepo('pp-q-web-');
 			mkpi(webRoot);
-			write(webRoot, '.pi/project.json', '{"stack":{"frontend":{"root":"web"}}}');
+			write(webRoot, '.pi/project.json', JSON.stringify({ stack: { frontend: { root: 'web' } }, ...GATE_FRONT }));
 			write(webRoot, 'backend-go/go.mod', 'module syntopica-backend\n');
 			fs.mkdirSync(path.join(webRoot, 'backend-go'), { recursive: true });
 			write(webRoot, 'web/app/x.ts', 'export {}\n');
@@ -295,7 +298,7 @@ try {
 				c.some((x) => x.cmd.includes('eslint') && x.opts && x.opts.cwd === path.join(webRoot, 'web')), JSON.stringify(c));
 			section('相对目录写法被规范化');
 			const root = mktmp('pp-normalized-');
-			write(root, '.pi/project.json', JSON.stringify({ stack: { backend: { root: './server' }, frontend: { root: './apps//web/' } } }));
+			write(root, '.pi/project.json', JSON.stringify({ stack: { backend: { root: './server' }, frontend: { root: './apps//web/' } }, ...GATE_FRONT }));
 			write(root, 'server/go.mod', 'module example-api\n');
 			write(root, 'apps/web/app/x.ts', 'export {}\n');
 			const profile = pp.getProjectProfile(root, 'pp-normalized');
