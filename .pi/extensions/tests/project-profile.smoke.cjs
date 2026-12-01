@@ -713,6 +713,10 @@ try {
 		const runSg = async (withConfig, schema = 'syntopica-ui') => {
 			const t = mkrepo('pp-sgate-');
 			mkpi(t); // 账本根：推导源缺失的一次性提示要落这里
+			for (const hook of ['doc-impact', 'check-standards', 'check-tasks-tail', 'review-trace', 'ui-verification-trace',
+				'constraint-read-trace', 'diagrams-trace', 'ui-prototype-check', 'concurrency-status']) {
+				write(t, `scripts/harness/${hook}.sh`, '');
+			}
 			const sid = withConfig ? 'pp-sg-a' : 'pp-sg-b';
 			if (withConfig) write(t, 'openspec/config.yaml', `schema: ${schema}\n`);
 			const MAJOR = ['## User Journey', '## Information Architecture', '## Interaction Contract', '## State Matrix', '## Layout Contract', '## Component Reuse', '## Prototype', '## Acceptance'].join('\n内容\n\n');

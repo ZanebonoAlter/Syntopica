@@ -69,6 +69,7 @@ node failure-classify.smoke.cjs || rc=$?
 node --experimental-strip-types failure-fingerprint.smoke.ts || rc=$?
 # project-profile 新语义（externalize-project-profile D7：10 Scenario + 3.3 对账 + 2.7/2.8/2.9 接线）
 node project-profile.smoke.cjs || rc=$?
+node --experimental-strip-types hook-scripts.smoke.ts || rc=$?
 # 配置化门禁命令集地基（externalize-toolchain-commands 第一波：project-profile 求值 + gate-commands 纯函数 + generic-path）
 node quality-gate.configured.smoke.cjs || rc=$?
 node spill.smoke.cjs || rc=$?

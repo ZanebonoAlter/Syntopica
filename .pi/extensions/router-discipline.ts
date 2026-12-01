@@ -30,6 +30,8 @@ import {
 	logPolicyDecision,
 } from "./lib/policy-decision";
 import { isChildSession } from "./lib/child-session";
+import { renderCommand } from "./lib/hook-scripts";
+import { getProjectProfile, resolveRepoRoot } from "./lib/project-profile";
 
 const READ_LINE_LIMIT = 200; // 规范「约 200 行内定点核对」
 const EDIT_STREAK_LIMIT = 3; // 同一文件连续 edit 次数
@@ -203,12 +205,14 @@ export default function (pi: any) {
 				st.editStreak.set(path, next);
 				if (next >= EDIT_STREAK_LIMIT && !st.editWarned) {
 					st.editWarned = true;
+					const profile = getProjectProfile(resolveRepoRoot(ctx.cwd ?? process.cwd()));
+					const excuse = renderCommand(profile, "router-discipline", { reason: "<理由>" });
 					nudge(
 						pi,
 						[
 							`💡 [router-discipline] 你对同一文件连续第 ${next} 次 edit（${path}）——这通常是「改—跑—挂—改」调试循环。`,
-							"这类循环（实现 + 调试 + 反复验证）应派 impl-light / impl-heavy 子线程，主线程只留判断与验收（§主线程纪律的活分工表）。",
-							"确实不值得派时：bash scripts/harness/router-discipline.sh --excuse \"<理由>\"（理由进事实库可回检）。",
+							"这类循环（实现 + 调试 + 反复验证）应派 impl-light / impl-medium / impl-heavy 子线程，主线程只留判断与验收（§主线程纪律的活分工表）。",
+							`确实不值得派时：${excuse}（理由进事实库可回检）。`,
 							"本次会话此类提醒只出一次；继续由你判断。",
 						].join("\n"),
 					);

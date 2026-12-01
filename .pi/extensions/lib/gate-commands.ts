@@ -36,6 +36,7 @@
  */
 import { accessSync, constants } from "node:fs";
 import { delimiter, extname, join, posix, resolve, win32 } from "node:path";
+import { describeHookScriptError, packageRoot, precheckHookScript } from "./hook-scripts.ts";
 import {
 	GATE_COMMAND_TIMEOUT_DEFAULT_MS,
 	normalizeGateDir,
@@ -374,14 +375,18 @@ export function buildSpawn(input: SpawnInput, opts: SpawnOptions): SpawnSpec | S
 	};
 }
 
-/** selector 脚本的 spawn：`bash <repoRoot>/<script> <args…>`，cwd = 仓库根，超时取 selector.timeoutMs（design D5）。始终 bash，不经 PATH 解析 */
+/** 路径相对于 selector 所选的根；预检失败交给调用方既有 catch，按 selector-failed 跳过。 */
 export function buildSelectorSpawn(selector: GateSelectorSpec, opts: SpawnOptions): SpawnSpec {
-	const platform = opts.platform ?? process.platform;
-	const root = targetResolve(platform, opts.repoRoot);
+	const from = selector.from ?? "repo";
+	const script = precheckHookScript(
+		{ name: selector.script, script: selector.script, from, rootDir: null },
+		{ repoRoot: resolve(opts.repoRoot), packageRoot: from === "package" ? packageRoot() : null },
+	);
+	if (!script.ok) throw new Error(describeHookScriptError(script));
 	return {
 		file: "bash",
-		args: [pathlibOf(platform).join(root, selector.script), ...selector.args],
-		cwd: root,
+		args: [script.path, ...selector.args],
+		cwd: script.cwd,
 		timeoutMs: selector.timeoutMs,
 		route: { kind: "direct", host: "native" },
 	};

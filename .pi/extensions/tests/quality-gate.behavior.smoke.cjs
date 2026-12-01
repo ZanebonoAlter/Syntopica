@@ -51,6 +51,8 @@ function mkrepo() {
 	fs.mkdirSync(path.join(repo, 'front', 'app'), { recursive: true });
 	fs.writeFileSync(path.join(repo, 'backend-go', 'a.go'), 'package x\n');
 	fs.writeFileSync(path.join(repo, 'backend-go', 'b.go'), 'package x\n');
+	fs.mkdirSync(path.join(repo, 'scripts/harness'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'scripts/harness/change-scope.sh'), '');
 	// 包锚点（# <module>/<pkg> / FAIL <module>/<pkg>）的 module→目录映射来自 go.mod（可推导
 	// 事实，externalize-project-profile D4）；fixture 项目必须像真项目一样带上它。此前
 	// extractFailurePaths 未传 repoRoot，误读引擎进程所在仓库的 go.mod 才通过。

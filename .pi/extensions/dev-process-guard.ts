@@ -37,6 +37,8 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { logEvent } from "./lib/harness-log";
+import { renderCommand } from "./lib/hook-scripts";
+import { getProjectProfile, resolveRepoRoot } from "./lib/project-profile";
 import {
 	computeStarttimeSec,
 	decide,
@@ -281,6 +283,7 @@ function buildWarnMessage(
 	inWindow: number,
 	historicalOnly: number,
 	nowSec: number,
+	startCommand: string,
 ): string {
 	const lines = warnList.slice(0, EVENT_PROCS_MAX).map(
 		(p) =>
@@ -294,7 +297,7 @@ function buildWarnMessage(
 					`另有 ${historicalOnly} 个窗口外历史遗留进程不自动杀、不在本提醒内（跨会话残留由定时回收与人工处置承担）。`,
 				]
 			: []),
-		`建议：接管栈用 bash scripts/dev/start-dev.sh stop 清理；无主进程先 ps 确认再 kill -- -<pgid>；新起 dev 服务一律走 bash scripts/dev/start-dev.sh（自动接管，会话结束自动清理）。`,
+		`建议：接管栈用 ${startCommand} stop 清理；无主进程先 ps 确认再 kill -- -<pgid>；新起 dev 服务一律走 ${startCommand}（自动接管，会话结束自动清理）。`,
 	].join("\n");
 }
 
@@ -419,6 +422,8 @@ export function createDevProcessGuard(
 			const deduped = kills.length - warnList.length;
 			warnedSessions.add(sessionId);
 			for (const p of warnList) warnedPgids.add(warnKeyOf(p)); // 先标记再发：发失败也不重复报
+			const profile = getProjectProfile(resolveRepoRoot(repoRoot));
+			const startCommand = renderCommand(profile, "dev-process", { startCommand: profile.devProcess.startCommand });
 			pi.sendMessage(
 				{
 					customType: "dev-process-guard-reminder",
@@ -427,6 +432,7 @@ export function createDevProcessGuard(
 						kills.length,
 						historicalOnly,
 						nowSec,
+						startCommand,
 					),
 				},
 				{ deliverAs: "steer", triggerTurn: true },

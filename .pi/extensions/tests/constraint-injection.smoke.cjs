@@ -502,6 +502,23 @@ const present = (sp, marker, heading) =>
 				.every((p) => typeof p.bytes === 'number' && p.bytes <= 4000),
 		);
 		declDb.close();
+		const profileFile = path.join(tmp, '.pi/project.json');
+		fs.writeFileSync(profileFile, JSON.stringify({ qualityGate: { sides: {} }, harness: {
+			scripts: { root: 'tools/hooks' },
+			commands: { 'constraint-digest': 'bash {scripts}/constraint-digest.sh --domains {domain} --brief' },
+		} }));
+		try {
+			const customCtx = { ...tmpCtx, sessionManager: { getSessionId: () => 'ci-smoke-custom-digest' } };
+			await emit('input', { text: '/opsx-apply smoke-fixture-decl' }, customCtx);
+			const customSp = await systemPrompt(customCtx);
+			const example = 'bash tools/hooks/constraint-digest.sh --domains <域> --brief';
+			const digest = 'bash tools/hooks/constraint-digest.sh --domains redline-nobold --brief';
+			check('decl: 路由总提示、域路由项和红线指引共用自定义取数命令', customSp.includes('取红线摘要用 `' + example + '`')
+				&& customSp.includes(digest + '（红线摘要）') && customSp.includes('红线摘要：`' + digest + '`')
+				&& !customSp.includes('bash scripts/harness/constraint-digest.sh'));
+		} finally {
+			fs.rmSync(profileFile, { force: true });
+		}
 		await emit('input', { text: '/opsx-apply smoke-fixture-temp' }, tmpCtx);
 
 		// 14.6 域声明两处并集（主线程追加契约）：proposal.md（存量位置）+ stage.md（实现期

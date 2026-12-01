@@ -20,6 +20,8 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderCommand } from "./hook-scripts.ts";
+import { PROJECT_PROFILE_DEFAULTS, type ProjectProfile } from "./project-profile.ts";
 
 /* ---------- 阶段取值域与派生映射 ---------- */
 
@@ -183,6 +185,8 @@ export interface StageRoutingOptions {
 	domainDir?: string;
 	/** 域文档红线节名（配置 `redlineSection`，缺省 DEFAULT_REDLINE_SECTION） */
 	redlineSection?: string;
+	/** 声明域的取数命令用项目的 harness 模板和脚本目录。 */
+	profile?: ProjectProfile;
 }
 
 /** 配置里的阶段文档清单：路径集合（节名由 ROUTING_DOC_CATALOG 唯一维护） */
@@ -321,9 +325,9 @@ function readHow(path: string, section: string | null): string {
 		: `read \`${path}\`（整篇）`;
 }
 
-/** 域红线摘要取数命令（与 scripts/harness/constraint-digest.sh --brief 同形） */
-function digestHow(domain: string): string {
-	return `bash scripts/harness/constraint-digest.sh --brief --domains ${domain}`;
+/** 域红线摘要取数命令。 */
+function digestHow(domain: string, profile: ProjectProfile = PROJECT_PROFILE_DEFAULTS): string {
+	return renderCommand(profile, "constraint-digest", { domain });
 }
 
 /** 合法业务域名（防路径穿越：只允许字母数字点下划线连字符，且不含 `..`） */
@@ -371,7 +375,7 @@ export function buildStageRouting(
 		push(
 			p,
 			flowSection,
-			`${digestHow(domain)}（红线摘要）+ ${readHow(p, flowSection)}（细节层）`,
+			`${digestHow(domain, options?.profile)}（红线摘要）+ ${readHow(p, flowSection)}（细节层）`,
 		);
 	}
 

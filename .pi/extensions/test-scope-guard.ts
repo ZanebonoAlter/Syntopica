@@ -31,7 +31,8 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { logPolicyDecision, type PolicyDecisionInput } from "./lib/policy-decision";
-import { getProjectProfile } from "./lib/project-profile";
+import { getProjectProfile, type ProjectProfile } from "./lib/project-profile";
+import { renderCommand } from "./lib/hook-scripts";
 
 type GuardMode = "soft" | "hard" | "off";
 
@@ -59,10 +60,12 @@ const SOFT_NOTICE =
 	`${GUARD_PREFIX} 全量 go test 属两条合法场景之一：归档/pre-push 门禁，或 go.mod/go.sum 依赖变更后的全量验证；` +
 	"日常请只跑影响包（AGENTS.md 测试范围规则）。确属上述场景请在命令尾部加 `# archive-gate` 或 `# allow-full-test` 注释。";
 /** 放行语境命中时的记账指引（test-debt-patrol：撞见非本 change 红 → 登记台账；归档与依赖变更同分支） */
-const EXEMPT_DEBT_NOTICE =
-	`${GUARD_PREFIX} 全量验证撞见非本 change 引起的红测试（本 change 影响包之外）→ ` +
-	"用 `bash scripts/harness/test-patrol.sh --register <test_id> --context <change名>` 登记台账后继续（本 change 自身的红仍须修复）；" +
-	"台账汇总看 `bash scripts/harness/test-patrol.sh --report`。";
+function exemptDebtNotice(profile: ProjectProfile): string {
+	const register = renderCommand(profile, "test-patrol-register", { test_id: "<test_id>", change: "<change名>" });
+	const report = renderCommand(profile, "test-patrol-report");
+	return `${GUARD_PREFIX} 全量验证撞见非本 change 引起的红测试（本 change 影响包之外）→ ` +
+		`用 \`${register}\` 登记台账后继续（本 change 自身的红仍须修复）；台账汇总看 \`${report}\`。`;
+}
 
 /** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查，见 quota-gate GateCtx） */
 type GuardCtx = {
@@ -99,7 +102,8 @@ export default function (pi: ExtensionAPI) {
 		const sessionId = ctx.sessionManager?.getSessionId?.();
 		// 守卫适配器（externalize-toolchain-commands D7）：`off` 入口放行——不分类、不记账、不提示；
 		// 缺省 / go-test / 非法值（loader 已归一为 go-test 并提示）走现行为。非 git 目录以 cwd 读配置。
-		if (getProjectProfile(repoRoot ?? cwd, sessionId).testScopeGuardAdapter === "off") return;
+		const profile = getProjectProfile(repoRoot ?? cwd, sessionId);
+		if (profile.testScopeGuardAdapter === "off") return;
 		let hit: string | null = null;
 		for (const c of candidates) {
 			if (classifyTestRun(c, cwd, repoRoot ?? "", sessionId) === "full") {
@@ -118,7 +122,7 @@ export default function (pi: ExtensionAPI) {
 		) {
 			console.log(`${GUARD_PREFIX} 放行语境命中（归档/pre-push 或依赖变更全量），放行`);
 			try {
-				ctx.ui.notify(EXEMPT_DEBT_NOTICE, "info");
+				ctx.ui.notify(exemptDebtNotice(profile), "info");
 			} catch {
 				// UI 不可用时静默降级，不影响放行
 			}

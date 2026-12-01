@@ -964,7 +964,7 @@ export interface UiArchiveInput {
 /**
  * 归档证据检查——规划制品完整性项（block 级缺项清单；空数组 = 本函数通过）。
  * 验收实物对账（report.md 建账/截图/minor 指名道姓）已下放
- * `scripts/harness/ui-verification-trace.sh`（add-ui-verification-trace-gate：判定单一
+ * `<harness.scripts.root>/ui-verification-trace.sh`（add-ui-verification-trace-gate：判定单一
  * 事实源在脚本，spec-gate 检查⑥' 与 archive-readiness 只认其退出码，扩展内不保留
  * 平行字样匹配），本函数仅保留与验收实物无关的规划制品检查：
  * - legacy schema → 空数组（不硬阻断）

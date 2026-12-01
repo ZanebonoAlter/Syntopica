@@ -22,7 +22,7 @@
  *   change.archive     30 天（task-cost-metrics：归档成功锚点——「普通成功放行零记录」低噪声约束的唯一成功侧事实例外，
  *                      归档低频、高价值锚点，retro B' 每任务成本的分母）
  *   change.abandon     30 天（add-change-lifecycle-retro：change 放弃终态，与 change.archive 家族对称；
- *                      专用登记脚本 scripts/harness/change-abandon.sh 直写，append-only 不去重；
+ *                      专用登记脚本 `<harness.scripts.root>/change-abandon.sh` 直写，append-only 不去重；
  *                      消费侧同名 archive 并存时以 change.archive 为准并提示冲突）
  *   pin.write          永久
  *

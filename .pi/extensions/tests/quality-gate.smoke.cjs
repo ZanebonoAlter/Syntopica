@@ -340,6 +340,8 @@ const check = (name, ok) => checks.push([name, ok]);
 		fs.mkdirSync(path.join(repo, 'front', 'app'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'a.go'), 'package x\n');
 		fs.writeFileSync(path.join(repo, 'front', 'app', 'x.ts'), 'export {}\n');
+		fs.mkdirSync(path.join(repo, 'scripts/harness'), { recursive: true });
+		fs.writeFileSync(path.join(repo, 'scripts/harness/change-scope.sh'), '');
 		return repo;
 	};
 	const mkctx = (sid) => ({ signal: undefined, sessionManager: { getSessionId: () => sid } });

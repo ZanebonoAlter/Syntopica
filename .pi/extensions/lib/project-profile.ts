@@ -21,6 +21,10 @@
  *   - 导入约束：failure-fingerprint.smoke.ts 用 `node --experimental-strip-types` 直跑
  *     failure-classify.ts → 本模块，ESM 直跑不解析无扩展名相对导入，故本模块的静态导入
  *     只允许 `node:*`；记账 helper 走守卫 require（见 loadPolicyDecision）。
+ *   - 钩子脚本 / dev 进程两节（externalize-harness-hooks design D1 / D2 / D6）：可选节 `harness`（脚本根与来源、
+ *     单脚本覆盖、命令模板、三个文档路径）与 `devProcess`（cmdline 正则、pidfile、启动命令）在此校验求值
+ *     （resolveHarnessDevProcess）；缺省值 = 外置前各处写死的字面量，未声明两节时逐字节等价。
+ *     路径解析与预检在 lib/hook-scripts（纯函数，不碰进程）。
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -79,11 +83,13 @@ export interface GateShortCircuitSpec {
 	scope: "rest-of-side";
 }
 
-/** 选择器 `json-script`（design D5）：`bash <repoRoot>/<script> <args…>` 输出 `{targets:[{cmd,tier,cwd?}]}` */
+/** 选择器 `json-script`：`bash <解析出的脚本路径> <args…>` 输出 `{targets:[{cmd,tier,cwd?}]}` */
 export interface GateSelectorSpec {
 	adapter: "json-script";
-	/** 仓库相对路径（已规范化） */
+	/** 相对所选基准根的脚本路径（已规范化）；已含从基准根起的完整相对路径，不再拼接 harness.scripts.root */
 	script: string;
+	/** 基准根（externalize-harness-hooks 2.1）：repo = 仓库根，package = 扩展包根；缺省 repo，不继承 harness.scripts.from */
+	from: HookScriptFrom;
 	args: string[];
 	/** null = 不过滤 tier（全部 target） */
 	tier: string | null;
@@ -153,6 +159,10 @@ export interface ProjectProfile {
 	qualityGate: GateCommandSet;
 	/** 全量测试守卫适配器；非法取值已归一为 go-test */
 	testScopeGuardAdapter: TestScopeGuardAdapter;
+	/** 钩子脚本根 / 命令模板 / 文档路径（externalize-harness-hooks D1）；未声明 = 内置缺省 */
+	harness: HarnessSpec;
+	/** dev 进程治理配置（D6）；未声明 = 内置缺省 */
+	devProcess: DevProcessSpec;
 }
 
 const PROFILE_REL = ".pi/project.json";
@@ -172,6 +182,107 @@ export function emptyGateCommandSet(backendRoot: string, frontendRoot: string | 
 	};
 }
 
+/* ---------- 钩子脚本 / dev 进程两节（externalize-harness-hooks design D1 / D2 / D6） ---------- */
+
+/** 钩子脚本基准根：repo = 调用所在仓库根；package = 扩展包根（lib/hook-scripts 从模块自身位置推导，MUST NOT 从 cwd 推导） */
+export type HookScriptFrom = "repo" | "package";
+
+/** 单脚本覆盖：`script` 是相对其基准根的完整路径（可带子目录），`from` 决定基准根 */
+export interface HarnessScriptOverride {
+	script: string;
+	from: HookScriptFrom;
+}
+
+export interface HarnessScriptsSpec {
+	/** 缺省钩子的脚本目录（相对基准根，已规范化，`.` 表示基准根本身） */
+	root: string;
+	from: HookScriptFrom;
+	/** 钩子名（纯文件名，如 doc-impact.sh）→ 覆盖项 */
+	overrides: Record<string, HarnessScriptOverride>;
+}
+
+/** 内置命令模板键（可另加自定义键）；值必须是模板：`{scripts}` = 解析出的脚本目录，其余 `{name}` 由调用方按场景替换 */
+export type HarnessCommandKey =
+	| "archive-readiness"
+	| "concurrency-status"
+	| "constraint-digest"
+	| "test-patrol-register"
+	| "test-patrol-report"
+	| "router-discipline"
+	| "dev-process";
+
+export interface HarnessDocsSpec {
+	standardDir: string;
+	researchDir: string;
+	constitutionFile: string;
+}
+
+export interface HarnessSpec {
+	scripts: HarnessScriptsSpec;
+	/** 命令模板（内置键 + 自定义键）；缺省键集见 DEFAULT_HARNESS_COMMANDS */
+	commands: Record<string, string>;
+	docs: HarnessDocsSpec;
+}
+
+export interface DevProcessSpec {
+	/** dev 服务 cmdline 正则源字符串（顺序与锚定即判定语义，lib/dev-process-scan 消费） */
+	patterns: string[];
+	pidfiles: { dir: string; names: string[] };
+	/** 启动命令（软提醒恢复文案用；清理指引保留其 stop 用法） */
+	startCommand: string;
+}
+
+/* 缺省值 = 外置前各处写死的字面量（逐字节等价是 externalize-harness-hooks 的硬验收）：
+   - scripts：spec-gate 9 处裸仓库相对路径 scripts/harness/<x>.sh 的公共目录与来源
+   - commands：spec-gate / test-scope-guard / constraint-injection / lib/stage / router-discipline 文案里的命令原文，
+     仅把脚本目录换成 `{scripts}`、把按场景填的参数换成 `{change}` / `{domain}` / `{test_id}` 槽位——
+     缺省根下以尖括号字面量填充即与原文逐字节相同
+   - docs：constraint-injection.ts walkDocs 根 / RESEARCH_DIR / 宪法头文件名
+   - devProcess.patterns：lib/dev-process-scan.ts DEV_CMDLINE_PATTERNS 的 8 条正则源字符串（顺序与锚定不变）
+   - devProcess.pidfiles：lib/dev-process-scan.ts readPidfilesDefault 的 .pi/run/{backend,front}.pgid
+   - devProcess.startCommand：dev-process-guard.ts 软提醒里的 bash scripts/dev/start-dev.sh */
+/* 冻结缺省（对外只给副本，与 EMPTY_IGNORE_PATHS 同纪律；类型按可变接口标注，运行期冻结） */
+const EMPTY_OVERRIDES: Record<string, HarnessScriptOverride> = Object.freeze({}) as unknown as Record<string, HarnessScriptOverride>;
+export const DEFAULT_HARNESS_SCRIPTS: HarnessScriptsSpec = Object.freeze({
+	root: "scripts/harness",
+	from: "repo",
+	overrides: EMPTY_OVERRIDES,
+}) as unknown as HarnessScriptsSpec;
+export const DEFAULT_HARNESS_COMMANDS: Record<HarnessCommandKey, string> = Object.freeze({
+	"archive-readiness": "bash {scripts}/archive-readiness.sh {change}",
+	"concurrency-status": "bash {scripts}/concurrency-status.sh {change}",
+	"constraint-digest": "bash {scripts}/constraint-digest.sh --brief --domains {domain}",
+	"test-patrol-register": "bash {scripts}/test-patrol.sh --register {test_id} --context {change}",
+	"test-patrol-report": "bash {scripts}/test-patrol.sh --report",
+	"router-discipline": "bash {scripts}/router-discipline.sh --excuse \"{reason}\"",
+	"dev-process": "{startCommand}",
+}) as unknown as Record<HarnessCommandKey, string>;
+export const DEFAULT_HARNESS_DOCS: HarnessDocsSpec = Object.freeze({
+	standardDir: "docs/reference/standard",
+	researchDir: "docs/research",
+	constitutionFile: "AGENTS.md",
+}) as unknown as HarnessDocsSpec;
+export const DEFAULT_HARNESS: HarnessSpec = Object.freeze({
+	scripts: DEFAULT_HARNESS_SCRIPTS,
+	commands: DEFAULT_HARNESS_COMMANDS,
+	docs: DEFAULT_HARNESS_DOCS,
+}) as unknown as HarnessSpec;
+export const DEFAULT_DEV_PROCESS_PATTERNS: string[] = Object.freeze([
+	"go run .*cmd\\/server\\/main\\.go", // m1：go run 后端
+	"\\.cache\\/go-build\\/.*\\/main$", // m2：go run 编译产物子进程（$ 锚定 cmdline 尾）
+	"\\bsh -c nuxt dev\\b", // m3：nuxt dev 经 sh -c
+	"nuxt\\.mjs dev\\b", // m4：nuxt 入口
+	"@nuxt\\+cli.*dev\\/index\\.mjs", // m5：@nuxt+cli dev worker
+	"\\bpnpm dev\\b", // m6：pnpm dev
+	"\\bagent-browser\\b", // m7：agent-browser CLI（AI 浏览器自动化）
+	"--user-data-dir=\\/tmp\\/agent-browser-chrome-", // m8：agent-browser 无头 chromium 临时 profile 窄锚点
+]) as unknown as string[];
+export const DEFAULT_DEV_PROCESS: DevProcessSpec = Object.freeze({
+	patterns: DEFAULT_DEV_PROCESS_PATTERNS,
+	pidfiles: Object.freeze({ dir: ".pi/run", names: Object.freeze(["backend.pgid", "front.pgid"]) }),
+	startCommand: "bash scripts/dev/start-dev.sh",
+}) as unknown as DevProcessSpec;
+
 export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze({
 	backendRoot: DEFAULT_BACKEND_ROOT,
 	frontendRoot: DEFAULT_FRONTEND_ROOT,
@@ -179,6 +290,8 @@ export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze(
 	source: "default",
 	qualityGate: emptyGateCommandSet(DEFAULT_BACKEND_ROOT, DEFAULT_FRONTEND_ROOT),
 	testScopeGuardAdapter: "go-test",
+	harness: DEFAULT_HARNESS,
+	devProcess: DEFAULT_DEV_PROCESS,
 });
 
 /* ---------- 一次性提示（policy.decision 记账） ---------- */
@@ -202,7 +315,9 @@ export const PROJECT_PROFILE_REASON_TEXT = {
 	"missing-quality-gate": "仓库未配置 qualityGate（`.pi/project.json` 缺失或该键缺失）：本仓无自动门禁（两侧零命令、零探测、零记账、零锁）",
 	"invalid-test-scope-guard": "testScopeGuard 节或 adapter 取值非法，视同 go-test",
 	"quality-gate-reloaded": "会话内某侧生效配置（label 集 / requires / env / parser / 命令内容）变化，该侧粘性 / 报告 / 采样 / 工具链缓存已清空",
-	"selector-failed": "selector 脚本非零退出或输出不是合法 JSON，该命令本轮跳过（不回落静态命令）",
+	"selector-failed": "selector 脚本非零退出 / 路径解析或存在性预检失败 / 输出不是合法 JSON，该命令本轮跳过（不回落静态命令）",
+	"invalid-harness": "harness 含非法内容（脚本根 / 来源 / 覆盖项 / 命令模板 / 文档路径），非法项被丢弃并回落缺省，合法项保留",
+	"invalid-dev-process": "devProcess 含非法内容（正则 / pidfile 目录与名称 / 启动命令），非法项被丢弃并回落缺省，合法项保留",
 } as const;
 export type ProjectProfileReasonCode = keyof typeof PROJECT_PROFILE_REASON_TEXT;
 
@@ -348,12 +463,13 @@ function normalizeStackRoot(raw: unknown): string | null {
 }
 
 /**
- * 只允许 `stack.backend.root` / `stack.frontend.root` / `ignorePaths` / `qualityGate` / `testScopeGuard`。
+ * 只允许 `stack` / `ignorePaths` / `qualityGate` / `testScopeGuard` / `harness` / `devProcess`。
  * 多出来的键不采纳只提示：module / schema / repoRoot 这类事实由引擎各自推导，
  * 允许声明就等于允许两份真相源漂移（D4）。两个命令集节缺失时不得被当作未知键（spec
- * harness-project-profile「命令集节缺失时只有布局生效」）。
+ * harness-project-profile「命令集节缺失时只有布局生效」）；harness / devProcess 同理——可选节，
+ * 未声明不是未知键、也不是非法项（「未声明新节时使用兼容缺省」）。
  */
-const TOP_KEYS = ["stack", "ignorePaths", "qualityGate", "testScopeGuard"];
+const TOP_KEYS = ["stack", "ignorePaths", "qualityGate", "testScopeGuard", "harness", "devProcess"];
 const STACK_KEYS = ["backend", "frontend"];
 
 function collectUnknownKeys(obj: Record<string, unknown>): string[] {
@@ -419,7 +535,8 @@ const GATE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const GATE_SIDE_KEYS = ["commands", "trigger", "requires", "env", "parser"];
 const GATE_TRIGGER_KEYS = ["includeSuffixes", "includeNames", "excludeSuffixes"] as const;
 const GATE_COMMAND_KEYS = ["id", "kind", "argv", "selector", "label", "cwd", "timeoutMs", "shortCircuit"];
-const GATE_SELECTOR_KEYS = ["adapter", "script", "args", "tier", "timeoutMs", "budgetMs"];
+/** `from`（基准根）为 externalize-harness-hooks 2.1 新增：缺省 repo，不继承 harness.scripts.from */
+const GATE_SELECTOR_KEYS = ["adapter", "script", "from", "args", "tier", "timeoutMs", "budgetMs"];
 const GATE_SHORT_CIRCUIT_KEYS = ["onOutputIncludes", "scope"];
 
 export interface ResolveGateCommandsOptions {
@@ -491,6 +608,16 @@ function resolveGateSelector(
 		invalid.push(`${at}.script`);
 		return null;
 	}
+	// 基准根（externalize-harness-hooks 2.1 / spec gate-command-config「选择器 JSON 协议」）：缺省 repo；
+	// 非法枚举 → 整条命令丢弃（与其它字段同纪律）。路径解析与预检在 lib/hook-scripts（buildSelectorSpawn 复用）
+	let from: HookScriptFrom = "repo";
+	if (sRaw.from !== undefined) {
+		if (sRaw.from !== "repo" && sRaw.from !== "package") {
+			invalid.push(`${at}.from`);
+			return null;
+		}
+		from = sRaw.from;
+	}
 	let args: string[] = [];
 	if (sRaw.args !== undefined) {
 		if (!isStringArray(sRaw.args)) {
@@ -523,7 +650,7 @@ function resolveGateSelector(
 		}
 		budgetMs = sRaw.budgetMs;
 	}
-	return { adapter: "json-script", script, args, tier, timeoutMs, budgetMs };
+	return { adapter: "json-script", script, from, args, tier, timeoutMs, budgetMs };
 }
 
 /**
@@ -756,6 +883,249 @@ export function resolveGateCommands(
 	return finish({ sides, labelSide });
 }
 
+/* ---------- harness / devProcess 求值（externalize-harness-hooks design D1 / D2 / D6） ---------- */
+
+const HARNESS_KEYS = ["scripts", "commands", "docs"];
+const HARNESS_SCRIPT_KEYS = ["root", "from", "overrides"];
+const HARNESS_OVERRIDE_KEYS = ["script", "from"];
+const HARNESS_DOCS_KEYS = ["standardDir", "researchDir", "constitutionFile"];
+const DEV_PROCESS_KEYS = ["patterns", "pidfiles", "startCommand"];
+const DEV_PROCESS_PIDFILE_KEYS = ["dir", "names"];
+/** 钩子名 / pidfile 名 / 命令模板键 = 纯名字：字母数字开头，无路径分隔符、空白与 shell 元字符 */
+const PLAIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** 命令模板：非空、单行、无控制字符（只用于展示与复制执行，引擎不据此执行） */
+const COMMAND_TEMPLATE_RE = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$/;
+
+function isPlainName(v: unknown): v is string {
+	return typeof v === "string" && PLAIN_NAME_RE.test(v);
+}
+
+function isCommandTemplate(v: unknown): v is string {
+	return typeof v === "string" && v.trim().length > 0 && COMMAND_TEMPLATE_RE.test(v);
+}
+
+function isHookFrom(v: unknown): v is HookScriptFrom {
+	return v === "repo" || v === "package";
+}
+
+function regexCompiles(p: string): boolean {
+	try {
+		new RegExp(p);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function cloneHarness(h: HarnessSpec): HarnessSpec {
+	return {
+		scripts: {
+			root: h.scripts.root,
+			from: h.scripts.from,
+			overrides: Object.fromEntries(Object.entries(h.scripts.overrides).map(([k, v]) => [k, { script: v.script, from: v.from }])),
+		},
+		commands: { ...h.commands },
+		docs: { ...h.docs },
+	};
+}
+
+function cloneDevProcess(d: DevProcessSpec): DevProcessSpec {
+	return {
+		patterns: [...d.patterns],
+		pidfiles: { dir: d.pidfiles.dir, names: [...d.pidfiles.names] },
+		startCommand: d.startCommand,
+	};
+}
+
+/** 来源枚举：缺省 repo；非法 → repo + 定位路径（spec「非法 harness 项不影响合法项」） */
+function resolveHookFrom(raw: unknown, at: string, invalid: string[]): HookScriptFrom {
+	if (raw === undefined) return "repo";
+	if (isHookFrom(raw)) return raw;
+	invalid.push(at);
+	return "repo";
+}
+
+/** 脚本路径类字段（normalizeGateDir 口径：非绝对、无 ..、无空白 / shell 元字符）：缺失 → 缺省；非法 → 缺省 + 定位路径 */
+function resolveScriptRelOrDefault(raw: unknown, fallback: string, at: string, invalid: string[]): string {
+	if (raw === undefined) return fallback;
+	const v = normalizeGateDir(raw);
+	if (v === null) {
+		invalid.push(at);
+		return fallback;
+	}
+	return v || ".";
+}
+
+/** 文档 / 目录类字段（normalizeRepoRelativeDir 口径，与 domainDir 同纪律） */
+function resolveDocRelOrDefault(raw: unknown, fallback: string, at: string, invalid: string[]): string {
+	if (raw === undefined) return fallback;
+	const v = normalizeRepoRelativeDir(raw);
+	if (v === null) {
+		invalid.push(at);
+		return fallback;
+	}
+	return v;
+}
+
+function resolveHarnessScripts(raw: unknown, invalid: string[], unknown: string[]): HarnessScriptsSpec {
+	const spec: HarnessScriptsSpec = {
+		root: DEFAULT_HARNESS_SCRIPTS.root,
+		from: DEFAULT_HARNESS_SCRIPTS.from,
+		overrides: {},
+	};
+	if (raw === undefined) return spec;
+	if (!isPlainObject(raw)) {
+		invalid.push("harness.scripts");
+		return spec;
+	}
+	for (const k of Object.keys(raw)) if (!HARNESS_SCRIPT_KEYS.includes(k)) unknown.push(`harness.scripts.${k}`);
+	spec.from = resolveHookFrom(raw.from, "harness.scripts.from", invalid);
+	spec.root = resolveScriptRelOrDefault(raw.root, DEFAULT_HARNESS_SCRIPTS.root, "harness.scripts.root", invalid);
+	if (raw.overrides === undefined) return spec;
+	const ov = raw.overrides;
+	if (!isPlainObject(ov)) {
+		invalid.push("harness.scripts.overrides");
+		return spec;
+	}
+	for (const [name, ent] of Object.entries(ov)) {
+		const at = `harness.scripts.overrides.${name}`;
+		if (!isPlainName(name) || !isPlainObject(ent)) {
+			invalid.push(at);
+			continue;
+		}
+		for (const k of Object.keys(ent)) if (!HARNESS_OVERRIDE_KEYS.includes(k)) unknown.push(`${at}.${k}`);
+		// script 是相对其基准根的完整路径（可带子目录），不再追加默认 root
+		const script = normalizeGateDir(ent.script);
+		if (script === null || script === "") {
+			invalid.push(`${at}.script`);
+			continue;
+		}
+		if (!isHookFrom(ent.from)) {
+			invalid.push(`${at}.from`);
+			continue;
+		}
+		spec.overrides[name] = { script, from: ent.from };
+	}
+	return spec;
+}
+
+/** 命令模板：内置键全覆盖缺省；用户值合法则覆盖，非法 → 内置键保留缺省 / 自定义键丢弃 + 定位路径 */
+function resolveHarnessCommands(raw: unknown, invalid: string[]): Record<string, string> {
+	const out: Record<string, string> = { ...DEFAULT_HARNESS_COMMANDS };
+	if (raw === undefined) return out;
+	if (!isPlainObject(raw)) {
+		invalid.push("harness.commands");
+		return out;
+	}
+	for (const [k, v] of Object.entries(raw)) {
+		if (isPlainName(k) && isCommandTemplate(v)) out[k] = v;
+		else invalid.push(`harness.commands.${isPlainName(k) ? k : "<key>"}`);
+	}
+	return out;
+}
+
+function resolveHarnessDocs(raw: unknown, invalid: string[], unknown: string[]): HarnessDocsSpec {
+	const d = DEFAULT_HARNESS_DOCS;
+	if (raw === undefined) return { ...d };
+	if (!isPlainObject(raw)) {
+		invalid.push("harness.docs");
+		return { ...d };
+	}
+	for (const k of Object.keys(raw)) if (!HARNESS_DOCS_KEYS.includes(k)) unknown.push(`harness.docs.${k}`);
+	return {
+		standardDir: resolveDocRelOrDefault(raw.standardDir, d.standardDir, "harness.docs.standardDir", invalid),
+		researchDir: resolveDocRelOrDefault(raw.researchDir, d.researchDir, "harness.docs.researchDir", invalid),
+		constitutionFile: resolveDocRelOrDefault(raw.constitutionFile, d.constitutionFile, "harness.docs.constitutionFile", invalid),
+	};
+}
+
+/**
+ * devProcess 求值：patterns 逐项抢救（非字符串 / 空串 / 编译不过的正则丢弃），全部失效或空数组 → 回落缺省八条
+ * （空集 = 静默关掉 dev 进程治理，属「不能形成有效值」）；pidfile 名只接受纯文件名；启动命令按命令模板口径。
+ */
+function resolveDevProcess(raw: unknown, invalid: string[], unknown: string[]): DevProcessSpec {
+	const d = DEFAULT_DEV_PROCESS;
+	const spec = cloneDevProcess(d);
+	if (raw === undefined) return spec;
+	if (!isPlainObject(raw)) {
+		invalid.push("devProcess");
+		return spec;
+	}
+	for (const k of Object.keys(raw)) if (!DEV_PROCESS_KEYS.includes(k)) unknown.push(`devProcess.${k}`);
+	if (raw.patterns !== undefined) {
+		if (!Array.isArray(raw.patterns)) invalid.push("devProcess.patterns");
+		else {
+			const kept = raw.patterns.filter((p): p is string => typeof p === "string" && p.length > 0 && regexCompiles(p));
+			if (kept.length === 0) invalid.push("devProcess.patterns");
+			else {
+				if (kept.length !== raw.patterns.length) invalid.push("devProcess.patterns");
+				spec.patterns = kept;
+			}
+		}
+	}
+	if (raw.pidfiles !== undefined) {
+		if (!isPlainObject(raw.pidfiles)) invalid.push("devProcess.pidfiles");
+		else {
+			for (const k of Object.keys(raw.pidfiles)) {
+				if (!DEV_PROCESS_PIDFILE_KEYS.includes(k)) unknown.push(`devProcess.pidfiles.${k}`);
+			}
+			spec.pidfiles.dir = resolveDocRelOrDefault(raw.pidfiles.dir, d.pidfiles.dir, "devProcess.pidfiles.dir", invalid);
+			if (raw.pidfiles.names !== undefined) {
+				if (!Array.isArray(raw.pidfiles.names)) invalid.push("devProcess.pidfiles.names");
+				else {
+					const kept = raw.pidfiles.names.filter(isPlainName);
+					if (kept.length === 0) invalid.push("devProcess.pidfiles.names");
+					else {
+						if (kept.length !== raw.pidfiles.names.length) invalid.push("devProcess.pidfiles.names");
+						spec.pidfiles.names = kept;
+					}
+				}
+			}
+		}
+	}
+	if (raw.startCommand !== undefined) {
+		if (isCommandTemplate(raw.startCommand)) spec.startCommand = raw.startCommand;
+		else invalid.push("devProcess.startCommand");
+	}
+	return spec;
+}
+
+export interface ResolvedHarnessDevProcess {
+	harness: HarnessSpec;
+	devProcess: DevProcessSpec;
+	/** invalid-harness / invalid-dev-process 的定位路径 */
+	invalid: string[];
+	/** 两节内的未知键（并入 profile 的 unknown-key 提示） */
+	unknown: string[];
+	/** 每节至多一条提示，由 loader 去重落账 */
+	warnings: ProfileWarning[];
+}
+
+/** `.pi/project.json` 的 `harness` / `devProcess` 原值 → 合法配置（纯函数，不碰文件系统 / 进程） */
+export function resolveHarnessDevProcess(harnessRaw: unknown, devRaw: unknown): ResolvedHarnessDevProcess {
+	const invalid: string[] = [];
+	const devInvalid: string[] = [];
+	const unknown: string[] = [];
+	const warnings: ProfileWarning[] = [];
+	let harness: HarnessSpec;
+	if (harnessRaw === undefined) harness = cloneHarness(DEFAULT_HARNESS);
+	else if (!isPlainObject(harnessRaw)) {
+		invalid.push("harness");
+		harness = cloneHarness(DEFAULT_HARNESS);
+	} else {
+		for (const k of Object.keys(harnessRaw)) if (!HARNESS_KEYS.includes(k)) unknown.push(`harness.${k}`);
+		harness = {
+			scripts: resolveHarnessScripts(harnessRaw.scripts, invalid, unknown),
+			commands: resolveHarnessCommands(harnessRaw.commands, invalid),
+			docs: resolveHarnessDocs(harnessRaw.docs, invalid, unknown),
+		};
+	}
+	if (invalid.length > 0) warnings.push({ reasonCode: "invalid-harness", target: invalid.join(",") });
+	const devProcess = resolveDevProcess(devRaw, devInvalid, unknown);
+	if (devInvalid.length > 0) warnings.push({ reasonCode: "invalid-dev-process", target: devInvalid.join(",") });
+	return { harness, devProcess, invalid: [...invalid, ...devInvalid], unknown, warnings };
+}
+
 /* ---------- 解析 ---------- */
 
 function defaultProfile(): ProjectProfile {
@@ -766,6 +1136,8 @@ function defaultProfile(): ProjectProfile {
 		source: "default",
 		qualityGate: cloneGateCommandSet(PROJECT_PROFILE_DEFAULTS.qualityGate),
 		testScopeGuardAdapter: PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter,
+		harness: cloneHarness(DEFAULT_HARNESS),
+		devProcess: cloneDevProcess(DEFAULT_DEV_PROCESS),
 	};
 }
 
@@ -781,6 +1153,8 @@ function buildProfile(obj: Record<string, unknown>): {
 		source: "file",
 		qualityGate: cloneGateCommandSet(PROJECT_PROFILE_DEFAULTS.qualityGate),
 		testScopeGuardAdapter: PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter,
+		harness: cloneHarness(DEFAULT_HARNESS),
+		devProcess: cloneDevProcess(DEFAULT_DEV_PROCESS),
 	};
 
 	const stackRaw = obj.stack;
@@ -857,6 +1231,14 @@ function buildProfile(obj: Record<string, unknown>): {
 		}
 	}
 
+	// 钩子脚本 / dev 进程两节（externalize-harness-hooks D1 / D6）：可选；非法逐项丢弃 + 各提示一次；
+	// 未声明 = 内置缺省（逐字节等价外置前）；节内未知键并入 unknown-key
+	const harnessDev = resolveHarnessDevProcess(obj.harness, obj.devProcess);
+	profile.harness = harnessDev.harness;
+	profile.devProcess = harnessDev.devProcess;
+	warnings.push(...harnessDev.warnings);
+	unknown.push(...harnessDev.unknown);
+
 	if (unknown.length > 0) {
 		warnings.push({ reasonCode: "unknown-key", target: unknown.join(",") });
 	}
@@ -914,6 +1296,8 @@ function cloneProfile(p: ProjectProfile): ProjectProfile {
 		source: p.source,
 		qualityGate: cloneGateCommandSet(p.qualityGate),
 		testScopeGuardAdapter: p.testScopeGuardAdapter,
+		harness: cloneHarness(p.harness),
+		devProcess: cloneDevProcess(p.devProcess),
 	};
 }
 

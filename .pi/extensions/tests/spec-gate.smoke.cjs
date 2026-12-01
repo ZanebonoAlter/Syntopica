@@ -3,13 +3,16 @@
 // （harden-harness-policy-and-spill）：block / bypass / 检查⑤ warn / 正常放行零记录，
 // 且原 block/放行/custom_message 行为不变（mock pi.exec 驱动完整 tool_call）。
 // + 归档侧约束文档读取对账（stage-driven-constraint-injection D6）：对账报红 → block 且 reason
-// 含未读域清单与取数指引；脚本缺席（127）→ fail-open 不阻断。
+// 含未读域清单与取数指引；脚本经 lib/hook-scripts 预检（externalize-harness-hooks D3）：配置错 / 缺失 → fail-CLOSED
+//   （该项判失败 + 可读告警，不以 exit 127 出现）；预检通过后 bash 仍退出 127（防御分支）→ fail-open 不阻断。
+// + 钩子脚本解析（externalize-harness-hooks 1.3）：harness.scripts.root 指向不存在目录 → 归档被拦、reason 点名脚本与
+//   harness.scripts 配置、附加 steer 会话内同指纹只发一次；缺省布局下 9 条路径解析为 <repoRoot>/scripts/harness/<x>.sh。
 // + 复杂档 + 有 delta Scenario 但验证节无映射表 → 归档门禁放行（④ 场景映射对账已退役）。
 // 由 run-harness-smoke.sh 调用（先 esbuild 产出 .sgate.cjs）。断言失败 exit 1。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync, execSync } = require('child_process');
 const { scanAcceptanceWording } = require('./.sgate.cjs');
 
 const priorWarn = process.listeners('warning');
@@ -24,10 +27,16 @@ const { DatabaseSync } = require('node:sqlite');
 // fixture 前置（externalize-project-profile 2.7）：spec-gate 检查⑥' 现在从仓库根 openspec/config.yaml 推导
 // 项目工作流 schema 名（不再回落模块常量），故每个 fixture 都是「syntopica-ui 项目」；legacy 用例靠
 // change 自身 .openspec.yaml 的 schema 值区分（与真实仓库 openspec/config.yaml 同值，断言不改）
+/** 九条归档门禁钩子脚本（spec-gate 文件头 ①②③⑤⑤'⑥'⑦'⑧⑨）：fixture 必须真有文件——externalize-harness-hooks 后
+ *  runScript 先经 lib/hook-scripts 预检存在性（缺省 harness.scripts = scripts/harness），缺文件 = fail-CLOSED */
+const HOOK_SCRIPTS = ['doc-impact.sh', 'check-standards.sh', 'check-tasks-tail.sh', 'review-trace.sh', 'constraint-read-trace.sh',
+	'diagrams-trace.sh', 'ui-prototype-check.sh', 'concurrency-status.sh', 'ui-verification-trace.sh'];
 const mktmp = () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sgate-smoke-'));
 	fs.mkdirSync(path.join(dir, 'openspec'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'openspec', 'config.yaml'), 'schema: syntopica-ui\n');
+	fs.mkdirSync(path.join(dir, 'scripts/harness'), { recursive: true });
+	for (const s of HOOK_SCRIPTS) fs.writeFileSync(path.join(dir, 'scripts/harness', s), '');
 	return dir;
 };
 const policyRows = (cwd) => {
@@ -200,7 +209,7 @@ try {
 		const tEm = mktmp(); tmps.push(tEm);
 		const gEm = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') {
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) {
 				return { code: 2, stdout: '{"foreignFiles":["b.go"],"changes":{"b.go":"bar"}}', stderr: '' };
 			}
 			return r;
@@ -217,7 +226,7 @@ try {
 		const tEm3 = mktmp(); tmps.push(tEm3);
 		const gEm3 = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return { code: 3, stdout: '', stderr: '' };
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return { code: 3, stdout: '', stderr: '' };
 			return r;
 		});
 		require('./.sgate.cjs').default(gEm3.pi);
@@ -235,12 +244,12 @@ try {
 		require('./.sgate.cjs').default(gF.pi);
 		const rF = await runGate(gF, 'openspec archive scoped-change', tF);
 		check('非 bypass 归档 → check-standards 携带 --change scoped-change',
-			rF === undefined && scopeCalls.some((args) => args.join('\u0000') === 'scripts/harness/check-standards.sh\u0000--change\u0000scoped-change'));
+			rF === undefined && scopeCalls.some((args) => args.join('\u0000').endsWith('/scripts/harness/check-standards.sh\u0000--change\u0000scoped-change')));
 
 		// 7g. 目标范围 standards 自身失败仍须阻断归档。
 		const tG = mktmp(); tmps.push(tG);
 		const gG = makeGatePi(async (cmd, args) => {
-			if (cmd === 'bash' && args[0] === 'scripts/harness/check-standards.sh') return { code: 1, stdout: '', stderr: 'target standards failure' };
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/check-standards.sh')) return { code: 1, stdout: '', stderr: 'target standards failure' };
 			return passExec(cmd, args);
 		});
 		require('./.sgate.cjs').default(gG.pi);
@@ -260,7 +269,7 @@ try {
 	const REAL_UVT = path.resolve(__dirname, '../../../scripts/harness/ui-verification-trace.sh');
 	/** ui-verification-trace.sh 真跑（绝对路径透传，exit code 直通），其余走 passExec */
 	const uvtRealExec = (t) => async (cmd, args) => {
-		if (cmd === 'bash' && args[0] === 'scripts/harness/ui-verification-trace.sh') {
+		if (cmd === 'bash' && args[0].endsWith('/scripts/harness/ui-verification-trace.sh')) {
 			const r = spawnSyncUvt('bash', [REAL_UVT, path.resolve(t, args[1])], { encoding: 'utf8' });
 			return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
 		}
@@ -452,7 +461,7 @@ const majorEvidence = (dir) => {
 		'tasks.md': TASKS_NO_EVIDENCE,
 	});
 	const g8i = makeGatePi(async (cmd, args) => {
-		if (cmd === 'bash' && args[0] === 'scripts/harness/ui-verification-trace.sh') {
+		if (cmd === 'bash' && args[0].endsWith('/scripts/harness/ui-verification-trace.sh')) {
 			throw new Error('bash 不可用（模拟 spawn 失败）');
 		}
 		return passExec(cmd, args);
@@ -472,7 +481,7 @@ const majorEvidence = (dir) => {
 		};
 		/** review-trace.sh 真跑（绝对路径透传），其余走 passExec */
 		const rtRealExec = (t) => async (cmd, args) => {
-			if (cmd === 'bash' && args[0] === 'scripts/harness/review-trace.sh') {
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/review-trace.sh')) {
 				const r = spawnSync('bash', [REAL_RT, path.resolve(t, args[1])], { encoding: 'utf8' });
 				return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
 			}
@@ -513,7 +522,7 @@ const majorEvidence = (dir) => {
 		].join('\n');
 		const gK = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/constraint-read-trace.sh') {
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/constraint-read-trace.sh')) {
 				return { code: 1, stdout: crtRed, stderr: '' };
 			}
 			return r;
@@ -530,18 +539,19 @@ const majorEvidence = (dir) => {
 			rowsK.length === 1 && rowsK[0].payload.target === 'constraint-read'
 				&& rowsK[0].payload.reasonCode === 'archive-check-failed');
 
-		// 7k'. 对账脚本缺席/不可执行（127）→ fail-open 放行该项（不阻断归档，脚本不在不误伤）
+		// 7k'. 对账脚本预检通过后 bash 仍退出 127（不可执行等防御分支）→ fail-open 放行该项（不阻断归档）。
+		//     脚本缺席本身已由 lib/hook-scripts 预检拦下（fail-CLOSED，见 12 段），不再走到这里
 		const tK2 = mktmp(); tmps.push(tK2);
 		const gK2 = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/constraint-read-trace.sh') {
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/constraint-read-trace.sh')) {
 				return { code: 127, stdout: '', stderr: 'bash: scripts/harness/constraint-read-trace.sh: No such file or directory' };
 			}
 			return r;
 		});
 		require('./.sgate.cjs').default(gK2.pi);
 		const rK2 = await runGate(gK2, 'openspec archive crt-missing-chg', tK2);
-		check('7k\' 对账脚本缺席（exit 127）→ fail-open 放行该项（不 block + 零记账）',
+		check('7k\' 对账脚本 bash 退出 127（预检已过的防御分支）→ fail-open 放行该项（不 block + 零记账）',
 			rK2 === undefined && policyRows(tK2).length === 0);
 
 		// 7L. 复杂档 + 有 delta Scenario 但验证节无映射表 → 归档门禁放行
@@ -579,7 +589,7 @@ const majorEvidence = (dir) => {
 		const gL = makeGatePi(async (cmd, args) => {
 			if (cmd === 'bash') bashCallsL.push(args.join(' '));
 			// 场景映射对账若仍被调用则让脚本红——退役后不应触发
-			if (cmd === 'bash' && args[0] === 'scripts/harness/scenario-trace.sh') {
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/scenario-trace.sh')) {
 				return { code: 1, stdout: '✗ 未通过：验证节内未找到映射表', stderr: '' };
 			}
 			if (cmd === 'cat' && args.join(' ').includes('tasks.md')) return { code: 0, stdout: tasksL, stderr: '' };
@@ -601,7 +611,7 @@ const majorEvidence = (dir) => {
 		let concOut9a = { code: 2, stdout: 'backend-go/b.go', stderr: '' };
 		const g9a = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return concOut9a;
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return concOut9a;
 			return r;
 		});
 		require('./.sgate.cjs').default(g9a.pi);
@@ -619,7 +629,7 @@ const majorEvidence = (dir) => {
 		let concOut9a2 = { code: 2, stdout: 'backend-go/b.go', stderr: '' };
 		const g9a2 = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return concOut9a2;
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return concOut9a2;
 			return r;
 		});
 		require('./.sgate.cjs').default(g9a2.pi);
@@ -635,7 +645,7 @@ const majorEvidence = (dir) => {
 		let concOut9b = { code: 2, stdout: 'backend-go/b.go', stderr: '' };
 		const g9b = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return concOut9b;
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return concOut9b;
 			return r;
 		});
 		require('./.sgate.cjs').default(g9b.pi);
@@ -654,7 +664,7 @@ const majorEvidence = (dir) => {
 		const t9c = mktmp(); tmps.push(t9c);
 		const g9c = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return { code: 3, stdout: '', stderr: '' };
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return { code: 3, stdout: '', stderr: '' };
 			return r;
 		});
 		require('./.sgate.cjs').default(g9c.pi);
@@ -667,7 +677,7 @@ const majorEvidence = (dir) => {
 		const t9d = mktmp(); tmps.push(t9d);
 		const g9d = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
 			return r;
 		});
 		require('./.sgate.cjs').default(g9d.pi);
@@ -681,7 +691,7 @@ const majorEvidence = (dir) => {
 		const t9e = mktmp(); tmps.push(t9e);
 		const g9e = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
 			return r;
 		});
 		require('./.sgate.cjs').default(g9e.pi);
@@ -699,7 +709,7 @@ const majorEvidence = (dir) => {
 		const t9f = mktmp(); tmps.push(t9f);
 		const g9f = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
 			return r;
 		});
 		require('./.sgate.cjs').default(g9f.pi);
@@ -713,7 +723,7 @@ const majorEvidence = (dir) => {
 		const t9g = mktmp(); tmps.push(t9g);
 		const g9g = makeGatePi(async (cmd, args) => {
 			const r = await passExec(cmd, args);
-			if (cmd === 'bash' && args[0] === 'scripts/harness/concurrency-status.sh') return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
+			if (cmd === 'bash' && args[0].endsWith('/scripts/harness/concurrency-status.sh')) return { code: 2, stdout: 'backend-go/b.go', stderr: '' };
 			return r;
 		});
 		require('./.sgate.cjs').default(g9g.pi);
@@ -794,6 +804,78 @@ const majorEvidence = (dir) => {
 			hasFp && cfp('a.go') !== cfp('a.go\nc.go') && /^[0-9a-f]{32}$/.test(cfp(Array.from({ length: 1000 }, (_, i) => `f${i}.go`).join('\n'))));
 		check('11 ⑤ 文案列表 join 不排序：顺序不同 → 指纹不同（保留新增关键词排前语义，design D2）',
 			hasFp && sg.wordingFingerprint(['w1', 'w2']) !== sg.wordingFingerprint(['w2', 'w1']) && sg.wordingFingerprint(['w1']) !== sg.wordingFingerprint(['w1', 'w2']));
+
+		// ---- 12. 钩子脚本解析 fail-CLOSED（externalize-harness-hooks design D3 / spec「两条失败语义相反」）----
+		// 12a. harness.scripts.root 配成不存在的目录 → 9 项脚本检查全部判失败、归档被拦；reason 点名脚本、出错路径与
+		//      harness.scripts 配置（不以 exit 127 出现）；附加 steer 每脚本首见各一条；旁路账 hook-script-unresolved
+		const t12a = mktmp(); tmps.push(t12a);
+		fs.mkdirSync(path.join(t12a, '.pi'), { recursive: true });
+		fs.writeFileSync(path.join(t12a, '.pi', 'project.json'), JSON.stringify({ harness: { scripts: { root: 'scripts/nowhere' } } }));
+		const bashCalls12a = [];
+		const g12a = makeGatePi(async (cmd, args, opts) => {
+			if (cmd === 'bash') { bashCalls12a.push({ args, opts }); return { code: 127, stdout: '', stderr: 'No such file or directory' }; }
+			return passExec(cmd, args);
+		});
+		require('./.sgate.cjs').default(g12a.pi);
+		const r12a = await runGate(g12a, 'openspec archive cfg-bad-root', t12a, 'sgs-12a');
+		check('12a 脚本根配错 → block（fail-CLOSED），reason 含 doc-impact / check-standards / tasks / review / constraint-read / diagrams / ui-prototype-mechanics / concurrency-status / UI 验收证据 九项',
+			r12a && r12a.block === true && ['[doc-impact verify', '[check-standards]', '[tasks.md 尾三节]', '[review-trace]', '[constraint-read-trace]', '[diagrams-trace]', '[ui-prototype-mechanics]', '[concurrency-status]', '[UI 验收证据]'].every((k) => r12a.reason.includes(k)));
+		check('12a reason 点名出错脚本与路径并指向 harness.scripts 配置，不以 exit 127 出现',
+			r12a && /脚本解析失败：脚本缺失：.*scripts\/nowhere\/doc-impact\.sh/.test(r12a.reason)
+				&& r12a.reason.includes('检查 .pi/project.json 的 harness.scripts 配置，或脚本是否缺失')
+				&& !/exit 127/.test(r12a.reason) && r12a.reason.includes('scripts/nowhere/concurrency-status.sh'));
+		check('12a 预检缺失 → 零 bash 启动（不猜测、不以 127 蒙混）', bashCalls12a.length === 0);
+		const steers12a = g12a.messages.filter((m) => /归档门禁脚本解析失败/.test(m.content));
+		check('12a 附加 steer 九条（每脚本首见各一条），每条点名脚本 + harness.scripts 配置 + 路径',
+			steers12a.length === 9 && steers12a.every((m) => /harness\.scripts/.test(m.content) && /scripts\/nowhere\//.test(m.content) && m.content.includes('该项检查已判失败')));
+		const rows12a = policyRows(t12a);
+		check('12a 账本：9 条 hook-script-unresolved + 1 条 archive-check-failed；脚本缺失不误记为 UI 证据缺失',
+			rows12a.length === 10
+				&& rows12a.filter((r) => r.payload.policy === 'spec-gate' && r.payload.reasonCode === 'hook-script-unresolved').length === 9
+				&& rows12a.filter((r) => r.payload.policy === 'ui-design-gate' && r.payload.reasonCode === 'ui-verification-missing').length === 0
+				&& rows12a.filter((r) => r.payload.policy === 'spec-gate' && r.payload.reasonCode === 'archive-check-failed').length === 1
+				&& rows12a.filter((r) => r.payload.policy === 'project-profile').length === 0);
+		// 12b. 同会话再归档：检查仍判失败（fail-CLOSED 不因提示已发而放行），steer 同指纹静默（不重发、不再记账）
+		const r12b = await runGate(g12a, 'openspec archive cfg-bad-root', t12a, 'sgs-12a');
+		const steers12b = g12a.messages.filter((m) => /归档门禁脚本解析失败/.test(m.content));
+		check('12b 同会话再试：仍 block（九项），steer 同指纹静默（仍 9 条、账本 hook-script-unresolved 仍 9 条）',
+			r12b && r12b.block === true && steers12b.length === 9 && policyRows(t12a).filter((r) => r.payload.reasonCode === 'hook-script-unresolved').length === 9);
+		await g12a.handlers.session_compact({}, { sessionManager: { getSessionId: () => 'sgs-12a' } });
+		const afterCompact = await runGate(g12a, 'openspec archive cfg-bad-root', t12a, 'sgs-12a');
+		check('12b compact 后仍阻断，但不重复提示同一脚本错误', afterCompact?.block === true
+			&& g12a.messages.filter((m) => /归档门禁脚本解析失败/.test(m.content)).length === 9);
+		// 12c. 缺省布局（不写 harness 节）：解析为 <repoRoot>/scripts/harness/<x>.sh 且显式传 cwd = 仓库根（design D2 第 6 步）
+		const t12c = mktmp(); tmps.push(t12c);
+		const execCalls12c = [];
+		const g12c = makeGatePi(async (cmd, args, opts) => {
+			if (cmd === 'bash') { execCalls12c.push({ a0: args[0], opts }); return { code: 0, stdout: '', stderr: '' }; }
+			return passExec(cmd, args);
+		});
+		require('./.sgate.cjs').default(g12c.pi);
+		execFileSync('git', ['init', '-q'], { cwd: t12c });
+		const r12c = await runGate(g12c, 'openspec archive default-layout', path.join(t12c, 'scripts'), 'sgs-12c');
+		check('12c 缺省布局：9 条 bash 调用均为绝对路径 <repoRoot>/scripts/harness/<x>.sh，cwd 显式 = 仓库根，放行',
+			r12c === undefined && execCalls12c.length === 9
+				&& execCalls12c.every((c) => c.a0 === path.join(t12c, 'scripts/harness', path.basename(c.a0)) && c.opts && c.opts.cwd === t12c)
+				&& HOOK_SCRIPTS.every((s) => execCalls12c.some((c) => path.basename(c.a0) === s)));
+
+		const t12d = mktmp(); tmps.push(t12d);
+		fs.mkdirSync(path.join(t12d, '.pi'));
+		fs.writeFileSync(path.join(t12d, '.pi/project.json'), JSON.stringify({ harness: {
+			scripts: { root: 'tools/hooks' },
+			commands: { 'constraint-digest': 'bash {scripts}/constraint-digest.sh --brief --domains <域>' },
+		} }));
+		fs.mkdirSync(path.join(t12d, 'tools'));
+		fs.renameSync(path.join(t12d, 'scripts/harness'), path.join(t12d, 'tools/hooks'));
+		const custom = makeGatePi(async (cmd, args) => cmd === 'bash' && path.basename(args[0]) === 'constraint-read-trace.sh'
+			? { code: 1, stdout: '  - 域 reading：未读到 docs/reference/flow/reading.md\n    取数指引：bash scripts/harness/constraint-digest.sh --brief --domains reading\n  未读域清单：reading', stderr: '' }
+			: passExec(cmd, args));
+		require('./.sgate.cjs').default(custom.pi);
+		const customReason = await runGate(custom, 'openspec archive custom-command', t12d, 'sgs-12d');
+		check('12d 自定义取数模板：归档指引使用实际未读域，不混用脚本旧取数文案', customReason?.block === true
+			&& customReason.reason.includes('未读域清单：reading')
+			&& customReason.reason.includes('bash tools/hooks/constraint-digest.sh --brief --domains reading')
+			&& !customReason.reason.includes('scripts/harness/constraint-digest.sh'));
 	} finally {
 		for (const t of tmps) fs.rmSync(t, { recursive: true, force: true });
 	}

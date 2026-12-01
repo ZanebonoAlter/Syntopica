@@ -431,6 +431,7 @@ try {
 		check('resolveArgv0：裸名走 PATH（go native）、解析不到 null、带路径分隔符按 cwd 存在且可执行、requires 已解析过的名字复用那份结果；非 win32 无 interop 时 Windows 类型视同不可达（null）',
 			r0 !== null && r0.kind === 'native' && r0.file === path.join(dir, 'go') && r0miss === null && r0rel !== null && r0rel.kind === 'native'
 			&& r0reuse !== null && r0reuse.file === '/x/mvn.cmd' && r0cmdNoInterop === null, J([r0, r0miss, r0rel, r0reuse, r0cmdNoInterop]));
+		write(repo, 'scripts/harness/scope.sh', '');
 		const sel = gc.buildSelectorSpawn({ adapter: 'json-script', script: 'scripts/harness/scope.sh', args: ['--json'], tier: 'domain', timeoutMs: 15000, budgetMs: 300000 },
 			{ repoRoot: repo, sideRoot: 'server', platform: 'linux', interop: false });
 		check('selector 脚本：file bash、args [<repoRoot>/<script>, --json]，cwd = 仓库根，timeoutMs 15000（始终 bash，不经 PATH 解析）',
@@ -823,10 +824,17 @@ try {
 			return { handlers, messages, execs };
 		};
 		/** Java + Vue 布局的临时仓库：server/A.java、server/B.java、server/src/main/java/Foo.java、web/x.ts、web/y.ts 在盘上，由 files 决定何时「出现」 */
-		const mkJavaRepo = (prefix, cfg) => {
+		const mkJavaRepo = (prefix, cfg, { selectorFiles = true } = {}) => {
 			const root = mkrepo(prefix);
 			mkpi(root);
 			write(root, '.pi/project.json', J({ stack: { backend: { root: 'server' }, frontend: { root: 'web' } }, ...cfg }));
+			if (selectorFiles) {
+				for (const side of Object.values(cfg?.qualityGate?.sides ?? {})) {
+					for (const { selector } of side.commands ?? []) {
+						if (selector && selector.from !== 'package') write(root, selector.script, '');
+					}
+				}
+			}
 			write(root, 'server/A.java', 'class A {}\n');
 			write(root, 'server/B.java', 'class B {}\n');
 			write(root, 'server/src/main/java/Foo.java', 'class Foo {}\n');
@@ -1032,7 +1040,7 @@ try {
 				{ cmd: 'echo second', tier: 'domain', cwd: '.' },
 			] });
 			const scriptPath = (repo) => path.join(repo, 'scripts/harness/scope.sh');
-			const repo = mkJavaRepo('qgc-i8-', mkSel());
+			const repo = mkJavaRepo('qgc-i8-', { ...mkSel(), harness: { scripts: { from: 'package', root: 'hooks' } } });
 			const st = { fail: false };
 			const files = { v: '' };
 			const { handlers, messages, execs } = setupQg(async (cmd, args) => {
@@ -1084,6 +1092,52 @@ try {
 			await b.handlers.turn_end(EDIT, ctxB);
 			check('I8 输出不是合法 JSON → 同样 selector-failed（会话内只提示一次，两回合仍一条）、零 target 执行',
 				sb.n === 2 && polRows(repoB).filter((r) => r.reasonCode === 'selector-failed').length === 1 && !b.execs.some((e) => e.cmd === 'bash' && e.args[0] === '-c'), J(polRows(repoB)));
+			const missingRepo = mkJavaRepo('qgc-i8-missing-', mkSel(), { selectorFiles: false });
+			const missingFiles = { v: '' };
+			const missing = setupQg(async (cmd, args) => cmd === 'git' ? gitRouterQ(missingRepo, missingFiles.v)(cmd, args) : { code: 0, stdout: '', stderr: '' });
+			const missingCtx = mkctxQ('qgc-i8-missing');
+			await missing.handlers.session_start({ reason: 'new' }, missingCtx);
+			missingFiles.v = 'server/A.java';
+			await missing.handlers.turn_end(EDIT, missingCtx);
+			missingFiles.v = 'server/A.java\nserver/B.java';
+			await missing.handlers.turn_end(EDIT, missingCtx);
+			const missingRows = gateRows(missingRepo);
+			check('I8 selector 缺失：零 bash 和 selector gate.check，backend.vet 两回合仍运行',
+				missing.execs.every((e) => e.cmd !== 'bash') && missing.execs.filter((e) => e.cmd === 'go' && e.args[0] === 'vet').length === 2
+				&& missingRows.length >= 1 && missingRows.every((r) => r.cmd === 'backend.vet'), J([missing.execs, missingRows]));
+			const missingWarnings = polRows(missingRepo).filter((r) => r.reasonCode === 'selector-failed');
+			check('I8 selector 缺失：两回合只有一次 selector-failed 提示，零阻断消息',
+				missingWarnings.length === 1 && missingWarnings[0].target === 'backend.scope' && missing.messages.length === 0, J(missingWarnings));
+
+			const selectorOnly = mkSel();
+			selectorOnly.qualityGate.sides.backend.commands.shift();
+			const selectorOnlyRepo = mkJavaRepo('qgc-i8-only-', selectorOnly, { selectorFiles: false });
+			const onlyFiles = { v: '' };
+			const only = setupQg(async (cmd, args) => cmd === 'git' ? gitRouterQ(selectorOnlyRepo, onlyFiles.v)(cmd, args) : { code: 0, stdout: '', stderr: '' });
+			const onlyCtx = mkctxQ('qgc-i8-only');
+			await only.handlers.session_start({ reason: 'new' }, onlyCtx);
+			onlyFiles.v = 'server/A.java';
+			await only.handlers.turn_end(EDIT, onlyCtx);
+			check('I8 唯一命令是缺失 selector：零执行、零 gate.check，仍提示 selector-failed',
+				only.execs.every((e) => e.cmd === 'git') && gateRows(selectorOnlyRepo).length === 0
+				&& polRows(selectorOnlyRepo).filter((r) => r.reasonCode === 'selector-failed').length === 1);
+
+			const packageCfg = mkSel();
+			const packageSelector = packageCfg.qualityGate.sides.backend.commands[1].selector;
+			Object.assign(packageSelector, { from: 'package', script: 'tests/run-smoke.sh' });
+			const packageRepo = mkJavaRepo('qgc-i8-package-', packageCfg);
+			const packageFiles = { v: '' };
+			const packaged = setupQg(async (cmd, args) => cmd === 'git' ? gitRouterQ(packageRepo, packageFiles.v)(cmd, args)
+				: { code: 0, stdout: cmd === 'bash' && args[0] !== '-c' ? scriptOut : '', stderr: '' });
+			const packageCtx = mkctxQ('qgc-i8-package');
+			await packaged.handlers.session_start({ reason: 'new' }, packageCtx);
+			packageFiles.v = 'server/A.java';
+			await packaged.handlers.turn_end(EDIT, packageCtx);
+			check('I8 package selector：从包根解析，cwd 是消费仓库根，target cwd 仍依 JSON',
+				packaged.execs.some((e) => e.cmd === 'bash' && e.args[0] === path.join(__dirname, 'run-smoke.sh') && e.opts.cwd === packageRepo)
+				&& packaged.execs.some((e) => e.args[0] === '-c' && e.opts.cwd === path.join(packageRepo, 'server')),
+				J(packaged.execs));
+
 			const repoC = mkJavaRepo('qgc-i8c-', mkSel(300_000));
 			const budgetTargets = [JSON.parse(scriptOut).targets[0], ...['echo second', 'echo third'].map((cmd) => ({ cmd, tier: 'domain' }))];
 			const filesC = { v: '' };
@@ -1264,6 +1318,7 @@ try {
 				write(root, 'backend-go/go.mod', 'module syntopica-backend\n');
 				write(root, 'backend-go/.golangci.yml', 'version: "2"\n');
 				write(root, 'backend-go/a.go', 'package a\n');
+				write(root, 'scripts/harness/change-scope.sh', '');
 				write(root, 'front/x.md', '# x\n');
 				write(root, 'front/app/x.ts', 'export {}\n');
 				return root;

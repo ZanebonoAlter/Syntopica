@@ -130,7 +130,7 @@ async function main() {
 	await fireEdit(handlers.tool_call, ctx, 'openspec/changes/x/ui-prototype/index.html');
 	const editSteers = steers.filter((s) => /连续第/.test(s.msg.content));
 	check('原型第 3 次提醒（原型目录不在排除内）', editSteers.length === 1);
-	check('提醒文案点名 impl-light / impl-heavy', /impl-light \/ impl-heavy/.test(editSteers[0].msg.content));
+	check('提醒文案点名 impl-light / impl-medium / impl-heavy', /impl-light \/ impl-medium \/ impl-heavy/.test(editSteers[0].msg.content));
 	const rows = policyRows(TMP).filter((r) => r.reasonCode === 'router-edit-streak' && r.sessionId === S);
 	check('第 3 次记 1 条 router-edit-streak（本会话）', rows.length === 1);
 	check('记账 target 是原型路径', rows[0] && rows[0].target.endsWith('ui-prototype/index.html'));

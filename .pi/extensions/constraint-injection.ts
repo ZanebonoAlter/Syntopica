@@ -99,6 +99,7 @@ import {
 } from "./lib/harness-log";
 import { isChildSession, parentSessionId } from "./lib/child-session";
 import { extractRedlines } from "./lib/constraint-redlines";
+import { renderCommand } from "./lib/hook-scripts";
 import {
 	getProjectProfile,
 	normalizeRepoRelativeDir,
@@ -834,7 +835,7 @@ function extractSection(content: string, sectionName: string): string | null {
 
 /* ---------- 红线层提取（@constraint-declaration-redline design D1/D2/D4） ---------- */
 /* 实现已下沉到 lib/constraint-redlines.ts（单一真相源：extension 与取数脚本
-   scripts/harness/constraint-digest.sh 双引，规则一字不改 —— design D2 / R1）。
+   <harness.scripts.root>/constraint-digest.sh 双引，规则一字不改 —— design D2 / R1）。
    此处 re-export 保持对外导出面不变（smoke 由 bundle 调 ext.extractRedlines）。 */
 export { extractRedlines, type RedlineLayer } from "./lib/constraint-redlines";
 
@@ -1128,6 +1129,7 @@ function buildRoutingItems(
 	jitHits: DocEntry[],
 	keywordHits: DocEntry[],
 	config: ConstraintConfig,
+	profile: ProjectProfile,
 ): StageRoutingItem[] {
 	const seen = new Set<string>();
 	const items: StageRoutingItem[] = [];
@@ -1145,6 +1147,7 @@ function buildRoutingItems(
 		indexDoc: config.indexDoc,
 		domainDir: config.domainDir,
 		redlineSection: config.redlineSection,
+		profile,
 	})) {
 		push(it);
 	}
@@ -1171,9 +1174,10 @@ function buildRoutingItems(
 }
 
 /** 路由清单渲染（路径 + 节名 + 取数方式；**不含任何文档正文**；标题由装配条目的 heading 承担） */
-function renderRoutingList(items: StageRoutingItem[]): string {
+function renderRoutingList(items: StageRoutingItem[], profile: ProjectProfile): string {
+	const digestCmd = renderCommand(profile, "constraint-digest", { domain: "<域>" });
 	const lines = [
-		`> 正文不再主动注入——需要细节时按下列路径自行 read；取红线摘要用 \`bash scripts/harness/constraint-digest.sh --brief --domains <域>\`。`,
+		`> 正文不再主动注入——需要细节时按下列路径自行 read；取红线摘要用 \`${digestCmd}\`。`,
 		``,
 	];
 	for (const it of items) {
@@ -1196,12 +1200,13 @@ function buildRedlineItem(
 	domainDir: string,
 	redlineSection: string,
 	minSectionBytes: number,
+	profile: ProjectProfile,
 ): PlanItem | null {
 	const rel = `${domainDir}/${domain}.md`;
 	const content = readDoc(cwd, rel);
 	if (content == null) return null;
 	const display = basename(rel);
-	const digestCmd = `bash scripts/harness/constraint-digest.sh --brief --domains ${domain}`;
+	const digestCmd = renderCommand(profile, "constraint-digest", { domain });
 	const sec = extractSection(content, redlineSection);
 	let body: string;
 	let injectMode: InjectedDocEntry["mode"] = "section";
@@ -1316,6 +1321,7 @@ function planInjection(
 		});
 	}
 
+	const profile = getProjectProfile(resolveRepoRoot(cwd));
 	// ② 阶段路由清单（稳定层）：路径 + 节名 + 取数方式，**零正文**
 	if (stage) {
 		const routing = buildRoutingItems(
@@ -1325,11 +1331,12 @@ function planInjection(
 			[...state.jitDocHits.values()],
 			[...state.keywordDocHits.values()],
 			config,
+			profile,
 		);
 		items.push({
 			key: "stage-routing",
 			heading: `### 阶段路由清单（${stage}）`,
-			body: renderRoutingList(routing),
+			body: renderRoutingList(routing, profile),
 			preview: `${routing.length} 个文档（自主 read）`,
 			relPath: "stage-routing",
 			short: "路由清单",
@@ -1348,6 +1355,7 @@ function planInjection(
 			config.domainDir,
 			config.redlineSection,
 			minSectionBytes,
+			profile,
 		);
 		if (!item) continue;
 		docList.push(item.docLabel ?? item.short);
