@@ -383,9 +383,8 @@ try {
 		mkpi(root);
 		write(root, 'openspec/config.yaml', 'schema: example-ui\ncreated: 2026-01-01\n');
 		write(root, '.pi/project.json', '{"stack":{"frontend":{"root":"web"}}}');
-		check('resolveWorkflowSchema 读 openspec/config.yaml 顶层 schema（example-ui，非写死常量）',
-			uig.resolveWorkflowSchema(root, 'pp-s5') === 'example-ui' && uig.UI_SCHEMA !== 'example-ui');
 		const ws = uig.resolveWorkflowSchema(root, 'pp-s5');
+		check('resolveWorkflowSchema 读 openspec/config.yaml 顶层 schema（example-ui）', ws === 'example-ui');
 		const minorContract = (workflowSchema) => uig.evaluateUiContract({
 			schema: 'example-ui', workflowSchema, frontendRoot: 'web',
 			proposalText: '<!-- ui-impact: minor -->', tasksMd: '', uiDesignText: null, designMd: null, changeDirFiles: [],
@@ -397,7 +396,7 @@ try {
 		const arch = (workflowSchema) => uig.missingArchiveUiEvidence({
 			schema: 'example-ui', workflowSchema, proposalText: null, uiDesignText: null, changeDirFiles: [],
 		});
-		check('归档侧 missingArchiveUiEvidence：传 workflowSchema 则检查生效，不传（undefined）落模块常量 → 零检查',
+		check('归档侧 missingArchiveUiEvidence：传 workflowSchema 则检查生效，不传 → 零检查',
 			arch(ws).length > 0 && arch(undefined).length === 0, JSON.stringify([arch(ws), arch(undefined)]));
 		// mtime+size 缓存：改写 config.yaml 立即生效
 		write(root, 'openspec/config.yaml', 'schema: other-ui-name\ncreated: 2026-01-01\n');

@@ -28,7 +28,6 @@ process.on('warning', (w) => {
 const { DatabaseSync } = require('node:sqlite');
 
 const {
-	UI_SCHEMA,
 	UI_REASON_CODES,
 	UI_PASS_REASON_CODES,
 	UI_DISPATCH_ALLOWED_AGENTS,
@@ -49,6 +48,7 @@ const {
 	hasSkipMarker,
 } = require('./.uig.cjs');
 
+const SCHEMA_NAME = 'syntopica-ui';
 const checks = [];
 const check = (name, ok) => checks.push([name, ok]);
 // fixture 项目级 openspec 配置：schema 名已改为可推导事实（读 openspec/config.yaml，
@@ -57,7 +57,7 @@ const check = (name, ok) => checks.push([name, ok]);
 const mktmp = () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uig-smoke-'));
 	fs.mkdirSync(path.join(dir, 'openspec'), { recursive: true });
-	fs.writeFileSync(path.join(dir, 'openspec/config.yaml'), `schema: ${UI_SCHEMA}\n`);
+	fs.writeFileSync(path.join(dir, 'openspec/config.yaml'), `schema: ${SCHEMA_NAME}\n`);
 	return dir;
 };
 const loadFresh = (p) => {
@@ -126,7 +126,8 @@ const DESIGN_PSEUDO = [
 	'```',
 ].join('\n');
 const contract = (over = {}) => ({
-	schema: UI_SCHEMA,
+	schema: SCHEMA_NAME,
+	workflowSchema: SCHEMA_NAME,
 	proposalText: PROP_MAJOR,
 	tasksMd: TASKS_CLEAN,
 	uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html'),
@@ -181,6 +182,8 @@ check('A9 major 完整 + 原型存在 + pending → block ui-approval-pending', 
 check('A9 pending 优先于 approval 但原型缺失仍先报 prototype（表序：原型先于审批）', isBlock(evaluateUiContract(contract({ uiDesignText: UI_MAJOR_FULL('pending', 'none') })), 'ui-prototype-missing'));
 check('A10 major 完整 + 原型存在 + approved → pass', evaluateUiContract(contract()).kind === 'pass');
 check('A11 legacy schema（spec-driven/null）→ legacy（不硬阻断）', evaluateUiContract(contract({ schema: 'spec-driven' })).kind === 'legacy' && evaluateUiContract(contract({ schema: null })).kind === 'legacy');
+check('D4 workflowSchema 未传或为 null → 合同按 legacy 处理',
+	[undefined, null].every((workflowSchema) => evaluateUiContract(contract({ workflowSchema, uiDesignText: null })).kind === 'legacy'));
 check('A12 marker 前后空白容忍（ui-design 侧）', evaluateUiContract(contract({ uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html').replace('<!-- ui-impact: major -->', '<!--  ui-impact:  major  -->') })).kind === 'pass');
 check('A13 超长自由文本输入不抛异常', (() => { try { const big = 'x'.repeat(50000); evaluateUiContract(contract({ proposalText: big, tasksMd: big, uiDesignText: big })); return true; } catch { return false; } })());
 
@@ -190,7 +193,7 @@ const TOOL = { agent: { kind: 'agent-dispatch', subagentType: null }, read: { ki
 const mut = (p) => ({ kind: 'mutation', targetPath: p });
 const dispatch = (t) => ({ kind: 'agent-dispatch', subagentType: t });
 const gate = (over = {}) => ({
-	schema: UI_SCHEMA, stageFamily: 'implementation', boundChange: 'chg',
+	schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, stageFamily: 'implementation', boundChange: 'chg',
 	proposalText: PROP_MAJOR, tasksMd: TASKS_CLEAN,
 	uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'),
 	designMd: DESIGN_PSEUDO,
@@ -203,6 +206,7 @@ check('B1 planning 族任意工具 → 静默放行', decideUiToolGate(gate({ st
 check('B2 未绑定阶段/未绑定 change → 静默放行', decideUiToolGate(gate({ stageFamily: null })).action === 'allow' && decideUiToolGate(gate({ boundChange: null })).action === 'allow');
 check('B3 合同 pass：Agent 派发与 mutation 均放行（零噪声）', decideUiToolGate(gate({ uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html') })).action === 'allow');
 check('B4 合同 block + Agent 派发 → block ui-approval-pending', isBlock(decideUiToolGate(gate()), 'ui-approval-pending') || (decideUiToolGate(gate()).action === 'block' && decideUiToolGate(gate()).reasonCode === 'ui-approval-pending'));
+check('D4 workflowSchema 未传 → 不阻断待审批 UI 的实现派发', decideUiToolGate(gate({ workflowSchema: undefined })).action === 'allow');
 check('B4 合同 block + 项目代码 mutation → block', decideUiToolGate(gate({ tool: mut('src/x.go') })).action === 'block' && decideUiToolGate(gate({ tool: mut('backend-go/main.go') })).action === 'block');
 check('B5 合同 block + 当前 change 内 ui-design.md / ui-prototype/** 修复 → 放行', decideUiToolGate(gate({ tool: mut('openspec/changes/chg/ui-design.md') })).action === 'allow' && decideUiToolGate(gate({ tool: mut('openspec/changes/chg/ui-prototype/index.html') })).action === 'allow');
 check('B6 合同 block + 当前 change 内其他规划制品 → 放行', decideUiToolGate(gate({ tool: mut('openspec/changes/chg/tasks.md') })).action === 'allow');
@@ -317,7 +321,7 @@ function writeChange(cwd, name, files) {
 	}
 	return dir;
 }
-const SCHEMA_UI = `schema: ${UI_SCHEMA}\ncreated: 2026-09-03\n`;
+const SCHEMA_UI = `schema: ${SCHEMA_NAME}\ncreated: 2026-09-03\n`;
 
 
 
@@ -521,11 +525,12 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 
 		// D8 归档证据检查纯函数速测（规划制品保留项；验收实物对账已下放
 		// scripts/harness/ui-verification-trace.sh，详测在 spec-gate.smoke.cjs 8 系真跑真脚本）
-		check('D8 missingArchiveUiEvidence：legacy → 空（不硬阻断）', missingArchiveUiEvidence({ schema: 'spec-driven', proposalText: PROP_MAJOR, uiDesignText: null, changeDirFiles: [] }).length === 0);
+		check('D8 missingArchiveUiEvidence：legacy → 空（不硬阻断）', missingArchiveUiEvidence({ schema: 'spec-driven', workflowSchema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: null, changeDirFiles: [] }).length === 0);
+		check('D4 workflowSchema 未传 → 不判 UI 归档证据', missingArchiveUiEvidence({ schema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: null, changeDirFiles: [] }).length === 0);
 		const UI_MAJOR_NO_DIFF = UI_MAJOR_FULL('approved', 'ui-prototype/index.html').replace('内容（Acceptance 节含实现与原型差异说明）', '只有普通说明，全篇无那两个字');
-		check('D8 missingArchiveUiEvidence：major approved+原型在且无「差异」字样 → 空（tasks 字样/差异字样检查退役）', !UI_MAJOR_NO_DIFF.includes('差异') && missingArchiveUiEvidence({ schema: UI_SCHEMA, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_NO_DIFF, changeDirFiles: FILES_WITH_PROTO }).length === 0);
-		check('D8b major 审批 pending → 非空（规划制品检查保留）', missingArchiveUiEvidence({ schema: UI_SCHEMA, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'), changeDirFiles: FILES_WITH_PROTO }).length > 0);
-		check('D8b minor 档 → 空（映射实物对账全在脚本）', missingArchiveUiEvidence({ schema: UI_SCHEMA, proposalText: '<!-- ui-impact: minor -->\n## Why\nx', uiDesignText: '<!-- ui-impact: minor -->\n<!-- ui-approval: not-required -->\n<!-- ui-prototype: none -->\n\n## Acceptance\n待定', changeDirFiles: [] }).length === 0);
+		check('D8 missingArchiveUiEvidence：major approved+原型在且无「差异」字样 → 空（tasks 字样/差异字样检查退役）', !UI_MAJOR_NO_DIFF.includes('差异') && missingArchiveUiEvidence({ schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_NO_DIFF, changeDirFiles: FILES_WITH_PROTO }).length === 0);
+		check('D8b major 审批 pending → 非空（规划制品检查保留）', missingArchiveUiEvidence({ schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'), changeDirFiles: FILES_WITH_PROTO }).length > 0);
+		check('D8b minor 档 → 空（映射实物对账全在脚本）', missingArchiveUiEvidence({ schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, proposalText: '<!-- ui-impact: minor -->\n## Why\nx', uiDesignText: '<!-- ui-impact: minor -->\n<!-- ui-approval: not-required -->\n<!-- ui-prototype: none -->\n\n## Acceptance\n待定', changeDirFiles: [] }).length === 0);
 
 		// §E 派发放行与写侧不放宽（add-ui-prototype-editor-agent）
 		//  E1 只读档派发在合同未就绪时放行并记 ui-dispatch-allowed（explore/plan/change-review）
