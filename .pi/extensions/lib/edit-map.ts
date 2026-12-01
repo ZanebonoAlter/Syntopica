@@ -158,7 +158,8 @@ export function isToolManagedPath(p: string, repoRoot?: string): boolean {
  *  被宽规则覆盖但已入库的 .agents/skills/**、tests/** 等照常计入归属），`.pi/project.json` 的
  *  `ignorePaths` 作补充前缀（对已跟踪与未跟踪一视同仁）。
  *  只缓存 Git 判定；根规则、索引或该路径祖先目录的 .gitignore 变化后重判。
- *  整体故障按会话粘住退化，当前批和后续批都只读最新 ignorePaths。 */
+ *  整体故障按会话粘住退化，当前批和后续批都只读最新 ignorePaths。
+ *  侧根为 null（externalize-harness-hooks D7）不改变忽略判定：这里只依赖 Git 与 ignorePaths，不派生任何侧根前缀。 */
 
 interface ArtifactState {
 	stamp: string;

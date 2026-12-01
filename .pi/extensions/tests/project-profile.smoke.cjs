@@ -105,9 +105,9 @@ const realBefore = countReal();
 (async () => {
 try {
 	/* ============================================================
-	 * Scenario: 配置文件缺失时行为与外置前一致
+	 * Scenario: 配置文件缺失时按无布局处理
 	 * ============================================================ */
-	section('配置文件缺失时行为与外置前一致');
+	section('配置文件缺失时按无布局处理');
 	{
 		const root = mkrepo('pp-missing-');
 		mkpi(root);
@@ -116,31 +116,31 @@ try {
 		write(root, 'backend-go/go.mod', 'module syntopica-backend\n');
 		write(root, 'dist/a.js', 'x');
 		const p1 = pp.getProjectProfile(root, 'pp-s1');
-		check('缺省 profile 逐字段等于内置缺省（backend-go / front / [] / source=default）',
-			p1.backendRoot === 'backend-go' && p1.frontendRoot === 'front' && Array.isArray(p1.ignorePaths)
+		check('缺省 profile：两侧根均为 null（不猜 backend-go / front），source=default',
+			p1.backendRoot === null && p1.frontendRoot === null && Array.isArray(p1.ignorePaths)
 			&& p1.ignorePaths.length === 0 && p1.source === 'default', JSON.stringify(p1));
-		check('内置缺省常量 = 外置前硬编码值', pp.PROJECT_PROFILE_DEFAULTS.backendRoot === 'backend-go'
-			&& pp.PROJECT_PROFILE_DEFAULTS.frontendRoot === 'front' && pp.PROJECT_PROFILE_DEFAULTS.ignorePaths.length === 0);
+		check('内置缺省常量：两侧根均为 null、ignorePaths 为空', pp.PROJECT_PROFILE_DEFAULTS.backendRoot === null
+			&& pp.PROJECT_PROFILE_DEFAULTS.frontendRoot === null && pp.PROJECT_PROFILE_DEFAULTS.ignorePaths.length === 0);
 		p1.ignorePaths.push('mutated-by-caller');
 		check('返回值与缓存隔离（调用方改 ignorePaths 不污染下次读取）',
 			pp.getProjectProfile(root, 'pp-s1').ignorePaths.length === 0);
-		check('会话内收到一次「使用缺省项目布局」提示（policy=project-profile / missing-file）',
+		check('会话内收到一次 missing-file 提示（policy=project-profile）',
 			ppRows(root, 'missing-file').length === 1 && ppRows(root, 'missing-file')[0].sessionId === 'pp-s1',
 			JSON.stringify(ppRows(root, 'missing-file')));
 		pp.getProjectProfile(root, 'pp-s1');
 		check('同会话再读不重复提示', ppRows(root, 'missing-file').length === 1);
 		pp.getProjectProfile(root, 'pp-s1b');
 		check('新会话各提示一次（去重按 sessionId）', ppRows(root, 'missing-file').length === 2);
-		// 各消费者在缺省下的判定 = 外置前写死值的判定（纯函数层证据；quality-gate 前端触发在「无前端项目」段 A/B）
-		check('edit-map：缺省下产物判定与外置前一致（backend-go/frontend/ 为产物、普通源码不是）',
+		// 无侧根不改 edit-map 的 Git 忽略语义；其余依赖侧根的消费方整体跳过。
+		check('edit-map：无侧根时仍按 gitignore 判定（backend-go/frontend/ 为产物、普通源码不是）',
 			emap.isToolManagedPath('backend-go/frontend/index.html', root) === true
 			&& emap.isToolManagedPath('src/a.go', root) === false);
-		check('test-scope-guard：缺省后端根下 go test ./... 判 full（外置前写死 backend-go 同判）',
-			tsg.classifyTestRun('cd backend-go && go test ./...', root, root, 'pp-s1c') === 'full');
-		check('failure-classify：缺省后端根下包锚点归一到 backend-go/<pkg>/',
-			JSON.stringify(fcls.extractFailurePaths('# syntopica-backend/internal/foo\n', { repoRoot: root })) === JSON.stringify(['backend-go/internal/foo/']));
-		check('ui-design-gate：缺省前端根 front/ 的路径信号照常命中（声明 none 的反向质询）',
-			typeof uig.scanImpactMismatch('none', '改 front/app/x.vue', '', null, undefined) === 'string');
+		check('test-scope-guard：无后端根时 go test ./... 不判 full',
+			tsg.classifyTestRun('cd backend-go && go test ./...', root, root, 'pp-s1c') !== 'full');
+		check('failure-classify：无后端根时跳过包锚点归一（不猜 backend-go）',
+			JSON.stringify(fcls.extractFailurePaths('# syntopica-backend/internal/foo\n', { repoRoot: root })) === '[]');
+		check('ui-design-gate：无前端侧时前端路径不命中',
+			uig.scanImpactMismatch('none', '改 front/app/x.vue', '', null, null) === null);
 	}
 
 	/* ============================================================
@@ -163,9 +163,9 @@ try {
 			let p = null;
 			let threw = false;
 			try { p = pp.getProjectProfile(root, sid); } catch { threw = true; }
-			// 每个用例只含一个非法字段，其余字段缺省 → 整份 profile 等于内置缺省，source 仍是 file（文件读到了）
-			check(`${label}：非法字段回落缺省（backend-go / front / []），不抛异常`, !threw && p !== null
-				&& p.backendRoot === 'backend-go' && p.frontendRoot === 'front' && p.ignorePaths.length === 0 && p.source === 'file',
+			// 每个用例只含一个非法字段，其余字段缺省 → 两侧根均为 null，source 仍是 file（文件读到了）
+			check(`${label}：非法字段按无该侧处理（两侧 null / []），不抛异常`, !threw && p !== null
+				&& p.backendRoot === null && p.frontendRoot === null && p.ignorePaths.length === 0 && p.source === 'file',
 				threw ? 'threw' : JSON.stringify(p));
 			check(`${label}：提示恰一次（${reason}）`, ppRows(root, reason).length === 1, JSON.stringify(policyRows(root)));
 			pp.getProjectProfile(root, sid);
@@ -178,8 +178,8 @@ try {
 		let pb = null;
 		let threwB = false;
 		try { pb = pp.getProjectProfile(bad, 'pp-s2'); } catch { threwB = true; }
-		check('JSON 非法：整份视同缺失（全部缺省、source=default、不抛）', !threwB && pb.source === 'default'
-			&& pb.backendRoot === 'backend-go' && pb.frontendRoot === 'front', JSON.stringify(pb));
+		check('JSON 非法：整份视同缺失（两侧 null、source=default、不抛）', !threwB && pb.source === 'default'
+			&& pb.backendRoot === null && pb.frontendRoot === null, JSON.stringify(pb));
 		check('JSON 非法：提示 invalid-json 恰一次', ppRows(bad, 'invalid-json').length === 1);
 		// 其他键（可推导事实）出现即忽略并提示
 		const unk = mkrepo('pp-unknown-');
@@ -207,8 +207,8 @@ try {
 		write(root, '.pi/project.json', JSON.stringify({ stack: { backend: { root: 'x&y' }, frontend: { root: ' x' } } }));
 		const p = pp.getProjectProfile(root, 'pp-cmd-path');
 		pp.getProjectProfile(root, 'pp-cmd-path');
-		check('CMD 元字符和空白的栈目录均回落缺省并按类提示一次',
-			p.backendRoot === 'backend-go' && p.frontendRoot === 'front'
+		check('CMD 元字符和空白的栈目录均按无该侧处理并按类提示一次',
+			p.backendRoot === null && p.frontendRoot === null
 			&& ppRows(root, 'invalid-backend-root').length === 1 && ppRows(root, 'invalid-frontend-root').length === 1, JSON.stringify(p));
 	}
 
@@ -275,7 +275,7 @@ try {
 		try {
 			const withFront = mkrepo('pp-q-front-');
 			mkpi(withFront);
-			write(withFront, '.pi/project.json', JSON.stringify(GATE_FRONT));
+			write(withFront, '.pi/project.json', JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, ...GATE_FRONT }));
 			mkq(withFront);
 			const a = await runQ(withFront, 'front/app/x.ts');
 			check('quality-gate 对照组（有前端侧、仅前端文件变更）→ 派发前端命令（pnpm exec eslint . 直接参数，cwd=<repo>/front）',
@@ -325,6 +325,7 @@ try {
 	{
 		const root = mkrepo('pp-gomod-');
 		mkpi(root);
+		write(root, '.pi/project.json', '{"stack":{"backend":{"root":"backend-go"}}}');
 		write(root, 'backend-go/go.mod', 'module example-api\n\ngo 1.22\n');
 		const out = fcls.extractFailurePaths('# example-api/internal/foo\nFAIL example-api/internal/bar 0.01s\n', { repoRoot: root, sessionId: 'pp-s4' });
 		check('缺省后端根：example-api/internal/foo 归一为 backend-go/internal/foo/（包锚点两条都归一）',
@@ -411,6 +412,7 @@ try {
 	{
 		const root = mkrepo('pp-nogomod-');
 		mkpi(root);
+		write(root, '.pi/project.json', '{"stack":{"backend":{"root":"backend-go"}}}');
 		const out = fcls.extractFailurePaths('# example-api/internal/foo\nexample-api/internal/foo/bar.go:12:3: undefined: x\n', { repoRoot: root, sessionId: 'pp-s6' });
 		check('无 go.mod：包锚点归一规则跳过（不猜 module 名）',
 			!out.some((p) => p.endsWith('/')), JSON.stringify(out));
@@ -696,12 +698,13 @@ try {
 		mkpi(troot);
 		fs.mkdirSync(path.join(troot, 'backend-go'), { recursive: true });
 		fs.mkdirSync(path.join(troot, 'server'), { recursive: true });
-		check('2.9 test-scope-guard 缺省后端根判 full（签名向后兼容：第 4 参可选）', tsg.classifyTestRun('cd backend-go && go test ./...', troot, troot) === 'full');
-		check('2.9 传 sessionId 后缺省提示落账（missing-file 恰一次，归该会话）',
-			tsg.classifyTestRun('cd backend-go && go test ./...', troot, troot, 'pp-t1') === 'full' && ppRows(troot, 'missing-file').length === 1
-			&& ppRows(troot, 'missing-file')[0].sessionId === 'pp-t1', JSON.stringify(policyRows(troot)));
+		write(troot, '.pi/project.json', '{"stack":{"backend":{"root":"backend-go"}}}');
+		check('2.9 test-scope-guard 显式后端根判 full（签名向后兼容：第 4 参可选）', tsg.classifyTestRun('cd backend-go && go test ./...', troot, troot) === 'full');
+		check('2.9 传 sessionId 后缺省门禁提示落账（missing-quality-gate 恰一次，归该会话）',
+			tsg.classifyTestRun('cd backend-go && go test ./...', troot, troot, 'pp-t1') === 'full' && ppRows(troot, 'missing-quality-gate').length === 1
+			&& ppRows(troot, 'missing-quality-gate')[0].sessionId === 'pp-t1', JSON.stringify(policyRows(troot)));
 		tsg.classifyTestRun('cd backend-go && go test ./...', troot, troot, 'pp-t1');
-		check('2.9 同会话再判不重复提示', ppRows(troot, 'missing-file').length === 1);
+		check('2.9 同会话再判不重复提示', ppRows(troot, 'missing-quality-gate').length === 1);
 		write(troot, '.pi/project.json', '{"stack":{"backend":{"root":"server"}}}');
 		check('2.9 自定义后端根 server：cd server && go test ./... 判 full，backend-go 下判非 full',
 			tsg.classifyTestRun('cd server && go test ./...', troot, troot, 'pp-t1') === 'full'

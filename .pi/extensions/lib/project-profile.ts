@@ -4,8 +4,8 @@
  * change: externalize-project-profile（design D1/D2/D4，spec harness-project-profile）。
  *
  * 为什么抽一个共享读取点：`backend-go` / `front` 两个根目录原先各自写死在六个扩展里，
- * 换项目就得改代码，且同一事实有六份副本。缺省值 = 外置前各门禁的硬编码取值，
- * 因此「文件不存在」必须与改造前完全等价（零行为变化是本 change 的硬验收）。
+ * 换项目就得改代码，且同一事实有六份副本。外置后缺省不再猜目录：未声明 `stack` 时两侧均为
+ * `null`，由消费方跳过该侧（externalize-harness-hooks D7）。
  *
  * 语义要点：
  *   - repoRoot 由调用方传入。禁用 `import.meta.url` / `__dirname` 定位仓库：引擎 smoke
@@ -147,8 +147,8 @@ export interface GateCommandSet {
 }
 
 export interface ProjectProfile {
-	/** 仓库相对路径，无首尾斜杠 */
-	backendRoot: string;
+	/** 仓库相对路径，无首尾斜杠；null = 无后端侧，后端侧判定与路径归一整体跳过 */
+	backendRoot: string | null;
 	/** 同上；null = 无前端侧，前端侧判定与路径归一整体跳过 */
 	frontendRoot: string | null;
 	/** 仓库相对前缀，已去首尾斜杠 */
@@ -167,15 +167,13 @@ export interface ProjectProfile {
 
 const PROFILE_REL = ".pi/project.json";
 
-/* 缺省值刻意等于外置前的硬编码值：Syntopica 无配置时的判定必须逐字节一致 */
-const DEFAULT_BACKEND_ROOT = "backend-go";
-const DEFAULT_FRONTEND_ROOT = "front";
+/* 未声明 stack = 无项目布局；不再用 backend-go / front 猜消费方目录 */
 
 /* 冻结缺省数组：对外只给全新数组，调用方改返回值不会反过来污染缺省 */
 const EMPTY_IGNORE_PATHS: string[] = Object.freeze([]) as unknown as string[];
 
 /** 空命令集（两侧零命令）：节缺失 / 整节非法 / 内置缺省的共同形态，sides 按布局给 root */
-export function emptyGateCommandSet(backendRoot: string, frontendRoot: string | null): GateCommandSet {
+export function emptyGateCommandSet(backendRoot: string | null, frontendRoot: string | null): GateCommandSet {
 	return {
 		sides: { backend: emptyGateSide("backend", backendRoot), frontend: emptyGateSide("frontend", frontendRoot) },
 		labelSide: new Map(),
@@ -284,11 +282,11 @@ export const DEFAULT_DEV_PROCESS: DevProcessSpec = Object.freeze({
 }) as unknown as DevProcessSpec;
 
 export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze({
-	backendRoot: DEFAULT_BACKEND_ROOT,
-	frontendRoot: DEFAULT_FRONTEND_ROOT,
+	backendRoot: null,
+	frontendRoot: null,
 	ignorePaths: EMPTY_IGNORE_PATHS,
 	source: "default",
-	qualityGate: emptyGateCommandSet(DEFAULT_BACKEND_ROOT, DEFAULT_FRONTEND_ROOT),
+	qualityGate: emptyGateCommandSet(null, null),
 	testScopeGuardAdapter: "go-test",
 	harness: DEFAULT_HARNESS,
 	devProcess: DEFAULT_DEV_PROCESS,
@@ -301,11 +299,12 @@ export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze(
  * 不进账本 payload（policy.decision 只收 reasonCode + 有界 target）。
  */
 export const PROJECT_PROFILE_REASON_TEXT = {
-	"missing-file": "仓库无 .pi/project.json，使用内置缺省项目布局",
+	"missing-file": "仓库无 .pi/project.json，按无项目布局处理",
+	"missing-stack": "本仓未配置项目布局，自动门禁与布局相关能力不启用",
 	"invalid-json": ".pi/project.json 读失败 / 不是合法 JSON / 顶层不是对象，整份配置视同缺失：qualityGate 存在性无法判定，按无自动门禁处理，不另报 missing-quality-gate",
 	"invalid-stack": "stack 不是对象，stack 节视同缺失",
-	"invalid-backend-root": "stack.backend.root 非法（非字符串 / 绝对 / 含 .. / 含空白或 shell 元字符），回落缺省",
-	"invalid-frontend-root": "stack.frontend.root 非法（类型不符 / 绝对 / 含 .. / 含空白或 shell 元字符），回落缺省",
+	"invalid-backend-root": "stack.backend.root 非法（非字符串 / 绝对 / 含 .. / 含空白或 shell 元字符），按无后端侧处理",
+	"invalid-frontend-root": "stack.frontend.root 非法（类型不符 / 绝对 / 含 .. / 含空白或 shell 元字符），按无前端侧处理",
 	"invalid-ignore-paths": "ignorePaths 不是数组或含非法元素（非字符串 / 绝对 / 含 ..），非法元素被丢弃",
 	"unknown-key": "配置含不采纳的键（可推导事实或未知键），已忽略",
 	"go-mod-missing": "推导 Go module 名时读不到 <backendRoot>/go.mod，包锚点归一规则跳过（不猜）",
@@ -540,8 +539,8 @@ const GATE_SELECTOR_KEYS = ["adapter", "script", "from", "args", "tier", "timeou
 const GATE_SHORT_CIRCUIT_KEYS = ["onOutputIncludes", "scope"];
 
 export interface ResolveGateCommandsOptions {
-	/** 仓库相对侧根（stack 节已解析）；frontendRoot 为 null = 无前端侧 */
-	backendRoot: string;
+	/** 仓库相对侧根（stack 节已解析）；null = 无该侧 */
+	backendRoot: string | null;
 	frontendRoot: string | null;
 }
 
@@ -792,7 +791,7 @@ function resolveGateSide(
 	}
 	const commandsRaw = sideRaw.commands;
 	if (root === null) {
-		// 无该侧（frontendRoot 为 null）却声明了命令：无法给出缺省 cwd，整侧命令不采纳 + 定位到侧
+		// 无该侧却声明了命令：无法给出缺省 cwd，整侧命令不采纳 + 定位到侧
 		if (commandsRaw !== undefined && !(Array.isArray(commandsRaw) && commandsRaw.length === 0)) {
 			invalid.push(side);
 		}
@@ -1147,8 +1146,8 @@ function buildProfile(obj: Record<string, unknown>): {
 } {
 	const warnings: ProfileWarning[] = [];
 	const profile: ProjectProfile = {
-		backendRoot: DEFAULT_BACKEND_ROOT,
-		frontendRoot: DEFAULT_FRONTEND_ROOT,
+		backendRoot: null,
+		frontendRoot: null,
 		ignorePaths: [],
 		source: "file",
 		qualityGate: cloneGateCommandSet(PROJECT_PROFILE_DEFAULTS.qualityGate),
@@ -1158,12 +1157,13 @@ function buildProfile(obj: Record<string, unknown>): {
 	};
 
 	const stackRaw = obj.stack;
-	if (stackRaw !== undefined && !isPlainObject(stackRaw)) {
+	if (stackRaw === undefined) warnings.push({ reasonCode: "missing-stack" });
+	else if (!isPlainObject(stackRaw)) {
 		warnings.push({ reasonCode: "invalid-stack" });
 	}
 	const stack: Record<string, unknown> = isPlainObject(stackRaw) ? stackRaw : {};
 
-	// backend 无空值语义（design D3）：显式空串 / 非字符串 / 绝对 / 含 .. 都是非法，回落缺省
+	// backend 无显式空值语义；缺失 / 非字符串 / 绝对 / 含 .. 都按无后端侧处理
 	const backend = rawSideRoot(stack.backend);
 	if (!backend.ok) warnings.push({ reasonCode: "invalid-backend-root" });
 	else if (backend.present) {

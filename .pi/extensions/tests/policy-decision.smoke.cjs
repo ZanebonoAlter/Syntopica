@@ -170,6 +170,11 @@ function makePi() {
 			const root = fs.realpathSync(mktmp()); tmps.push(root);
 			execSync('git init -q', { cwd: root, stdio: ['ignore', 'ignore', 'ignore'] });
 			fs.mkdirSync(path.join(root, 'backend-go/internal'), { recursive: true });
+			fs.mkdirSync(path.join(root, '.pi'), { recursive: true });
+			fs.writeFileSync(path.join(root, '.pi/project.json'), JSON.stringify({
+				stack: { backend: { root: 'backend-go' } },
+				qualityGate: { sides: {} },
+			}));
 			return root;
 		};
 		// pi 桩：exec 走真 git（与 quality-gate 同源链路；resolveRepoRoot 依赖）

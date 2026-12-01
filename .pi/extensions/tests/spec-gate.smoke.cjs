@@ -864,7 +864,7 @@ const majorEvidence = (dir) => {
 		//      harness.scripts 配置（不以 exit 127 出现）；附加 steer 每脚本首见各一条；旁路账 hook-script-unresolved
 		const t12a = mktmp(); tmps.push(t12a);
 		fs.mkdirSync(path.join(t12a, '.pi'), { recursive: true });
-		fs.writeFileSync(path.join(t12a, '.pi', 'project.json'), JSON.stringify({ harness: { scripts: { root: 'scripts/nowhere' } } }));
+		fs.writeFileSync(path.join(t12a, '.pi', 'project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, harness: { scripts: { root: 'scripts/nowhere' } } }));
 		const bashCalls12a = [];
 		const g12a = makeGatePi(async (cmd, args, opts) => {
 			if (cmd === 'bash') { bashCalls12a.push({ args, opts }); return { code: 127, stdout: '', stderr: 'No such file or directory' }; }
@@ -915,7 +915,7 @@ const majorEvidence = (dir) => {
 
 		const t12d = mktmp(); tmps.push(t12d);
 		fs.mkdirSync(path.join(t12d, '.pi'));
-		fs.writeFileSync(path.join(t12d, '.pi/project.json'), JSON.stringify({ harness: {
+		fs.writeFileSync(path.join(t12d, '.pi/project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, harness: {
 			scripts: { root: 'tools/hooks' },
 			commands: { 'constraint-digest': 'bash {scripts}/constraint-digest.sh --brief --domains <域>' },
 		} }));

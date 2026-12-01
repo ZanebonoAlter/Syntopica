@@ -314,7 +314,10 @@ function readGoModule(file: string): string | null {
 export function resolveGoModule(repoRoot: string, sessionId?: string): string | null {
 	try {
 		const root = resolve(repoRoot);
-		const rel = join(getProjectProfile(root).backendRoot, "go.mod");
+		const backendRoot = getProjectProfile(root).backendRoot;
+		// 未配置后端侧：没有可推导的 go.mod 位置，跳过规则且不误报 go-mod-missing。
+		if (backendRoot === null) return null;
+		const rel = join(backendRoot, "go.mod");
 		const file = join(root, rel);
 		let st: { mtimeMs: number; size: number } | null = null;
 		try {
@@ -379,8 +382,8 @@ export function extractFailurePaths(
 		return out;
 	}
 	// 惰性：首个包锚点行才读 go.mod（无包锚点的输出不触发读取与提示）
-	let goFacts: { module: string | null; backendRoot: string } | undefined;
-	const resolveGoFacts = (): { module: string | null; backendRoot: string } => {
+	let goFacts: { module: string | null; backendRoot: string | null } | undefined;
+	const resolveGoFacts = (): { module: string | null; backendRoot: string | null } => {
 		if (goFacts) return goFacts;
 		const root =
 			typeof context.repoRoot === "string" && context.repoRoot
@@ -398,7 +401,7 @@ export function extractFailurePaths(
 		const pkg = line.match(GO_PKG_ANCHOR_RE);
 		if (pkg) {
 			const g = resolveGoFacts();
-			if (g.module) {
+			if (g.module && g.backendRoot !== null) {
 				const prefix = goPkgToDirPrefix(pkg[1], g.module, g.backendRoot);
 				if (prefix) push(prefix);
 			}

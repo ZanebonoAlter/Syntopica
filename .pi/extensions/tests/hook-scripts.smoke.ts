@@ -29,7 +29,7 @@ try {
 	mkdirSync(subdir);
 	execFileSync("git", ["init", "-q"], { cwd: repoRoot });
 	const profileFile = join(repoRoot, ".pi/project.json");
-	writeFileSync(profileFile, JSON.stringify({ qualityGate: { sides: {} } }));
+	writeFileSync(profileFile, JSON.stringify({ stack: { backend: { root: "backend-go" }, frontend: { root: "front" } }, qualityGate: { sides: {} } }));
 	const defaults = getProjectProfile(repoRoot);
 	checked("兼容缺省：getProjectProfile 的 harness 逐字段等于外置前字面量", () => {
 		assert.deepEqual(defaults.harness, {

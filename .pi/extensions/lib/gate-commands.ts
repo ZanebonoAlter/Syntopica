@@ -279,7 +279,7 @@ export interface SpawnInput {
 
 export interface SpawnOptions extends ResolveOptions {
 	repoRoot: string;
-	/** 侧根（仓库相对）；input.cwd 缺省时的工作目录 */
+	/** 侧根（仓库相对）；input.cwd 缺省时的工作目录。仅在该侧 root 非 null 时由调用方构造 */
 	sideRoot: string;
 	/** 该侧 env：直接参数形态经 `env K=V` 前缀施加，cmd.exe 形态经 `set K=V &&` 施加（执行通道无 env 选项，D4） */
 	env?: Record<string, string> | null;
@@ -375,7 +375,8 @@ export function buildSpawn(input: SpawnInput, opts: SpawnOptions): SpawnSpec | S
 	};
 }
 
-/** 路径相对于 selector 所选的根；预检失败交给调用方既有 catch，按 selector-failed 跳过。 */
+/** 路径相对于 selector 所选的根；预检失败交给调用方既有 catch，按 selector-failed 跳过。
+ *  selector 自身不使用 sideRoot，cwd 始终是仓库根；无侧根的调用方必须在构造 opts 前跳过。 */
 export function buildSelectorSpawn(selector: GateSelectorSpec, opts: SpawnOptions): SpawnSpec {
 	const from = selector.from ?? "repo";
 	const script = precheckHookScript(
@@ -395,6 +396,7 @@ export function buildSelectorSpawn(selector: GateSelectorSpec, opts: SpawnOption
 /**
  * selector target 的 spawn：`bash -c <cmd>`，cwd = <repoRoot>/<cwd ?? 侧根>（design D4：target 例外，始终 bash -c）。
  * target 继承所属侧的 env（spec「选择器 JSON 协议」）：侧 env 非空时以 `env K=V … bash -c <cmd>` 施加（执行通道无 env 选项）。
+ * target.cwd 缺省时回落非空 sideRoot；无侧根的调用方 MUST NOT 调用本函数。
  */
 export function buildTargetSpawn(
 	target: SelectorTarget,

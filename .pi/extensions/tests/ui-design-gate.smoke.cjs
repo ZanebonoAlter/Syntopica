@@ -58,6 +58,11 @@ const mktmp = () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uig-smoke-'));
 	fs.mkdirSync(path.join(dir, 'openspec'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'openspec/config.yaml'), `schema: ${SCHEMA_NAME}\n`);
+	fs.mkdirSync(path.join(dir, '.pi'), { recursive: true });
+	fs.writeFileSync(path.join(dir, '.pi/project.json'), JSON.stringify({
+		stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+		qualityGate: { sides: {} },
+	}));
 	return dir;
 };
 const loadFresh = (p) => {
@@ -128,6 +133,7 @@ const DESIGN_PSEUDO = [
 const contract = (over = {}) => ({
 	schema: SCHEMA_NAME,
 	workflowSchema: SCHEMA_NAME,
+	frontendRoot: 'front',
 	proposalText: PROP_MAJOR,
 	tasksMd: TASKS_CLEAN,
 	uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html'),
@@ -193,7 +199,7 @@ const TOOL = { agent: { kind: 'agent-dispatch', subagentType: null }, read: { ki
 const mut = (p) => ({ kind: 'mutation', targetPath: p });
 const dispatch = (t) => ({ kind: 'agent-dispatch', subagentType: t });
 const gate = (over = {}) => ({
-	schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, stageFamily: 'implementation', boundChange: 'chg',
+	schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, frontendRoot: 'front', stageFamily: 'implementation', boundChange: 'chg',
 	proposalText: PROP_MAJOR, tasksMd: TASKS_CLEAN,
 	uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'),
 	designMd: DESIGN_PSEUDO,

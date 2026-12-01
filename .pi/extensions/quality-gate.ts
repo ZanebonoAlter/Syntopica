@@ -647,18 +647,18 @@ function statGitFiles(repoRoot: string, files: string): Map<string, FileStat> {
  * internal/tagmanagement/... 形态），eslint 在 <frontendRoot>/ 下报 front 相对路径——mine 与
  * foreign 同等注册「repo 根相对 + 侧相对」两种形态，文件锚点才能精确命中；两侧对称
  * 展开不改保守方向（mine 命中优先于 foreign，混合一律回现状本会话失败）。
- * 侧根读项目布局（externalize-project-profile D3）：前端为空 → 该分支整体跳过。
+ * 侧根读项目布局（externalize-project-profile D3 / externalize-harness-hooks D7）：任一側为 null → 该分支整体跳过。
  */
 function expandSideForms(
 	paths: ReadonlySet<string>,
-	backendRoot: string,
+	backendRoot: string | null,
 	frontendRoot: string | null,
 ): Set<string> {
 	const out = new Set(paths);
-	const backendPrefix = `${backendRoot}/`;
+	const backendPrefix = backendRoot === null ? null : `${backendRoot}/`;
 	const frontendPrefix = frontendRoot === null ? null : `${frontendRoot}/`;
 	for (const p of paths) {
-		if (p.startsWith(backendPrefix)) out.add(p.slice(backendPrefix.length));
+		if (backendPrefix !== null && p.startsWith(backendPrefix)) out.add(p.slice(backendPrefix.length));
 		else if (frontendPrefix !== null && p.startsWith(frontendPrefix)) {
 			out.add(p.slice(frontendPrefix.length));
 		}

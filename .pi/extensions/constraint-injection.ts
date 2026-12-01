@@ -512,7 +512,8 @@ function finalizeSections(raw: unknown): ConstraintConfig["sections"] {
 /**
  * 补齐缺省 + 派生路径信号（externalize-project-profile D1 / D6）。
  * 路径信号由项目布局派生（`<root>/`）：json 不再手写 `front/` / `backend-go/`（两处维护必漂移）；
- * frontendRoot 为 null = 无前端侧 → 不派生、不提示（design D3）。关键词信号（.go / .vue …）原样保留。
+ * frontendRoot 为 null = 无前端侧 → 不派生、不提示（design D3）；backendRoot 为 null 同理（externalize-harness-hooks D7）。
+ * 关键词信号（.go / .vue …）原样保留。
  */
 function finalizeConfig(raw: ConstraintConfig, profile: ProjectProfile): ConstraintConfig {
 	const stack = (raw.stackSignals ?? {}) as Partial<Record<"backend" | "frontend", unknown>>;
@@ -525,7 +526,7 @@ function finalizeConfig(raw: ConstraintConfig, profile: ProjectProfile): Constra
 		sections: finalizeSections(raw.sections),
 		docs: profile.harness.docs,
 		stackSignals: {
-			backend: [`${profile.backendRoot}/`, ...backend],
+			backend: profile.backendRoot === null ? backend : [`${profile.backendRoot}/`, ...backend],
 			frontend:
 				profile.frontendRoot === null
 					? frontend

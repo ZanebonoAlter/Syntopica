@@ -348,6 +348,7 @@ const check = (name, ok) => checks.push([name, ok]);
 	const EDIT_TURN = { toolResults: [{ toolName: 'edit' }] };
 	/** Syntopica 配置化门禁 fixture（design D7 对照表；与 behavior smoke 的 GATE_CFG 同形） */
 	const GATE_CFG = {
+		stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
 		qualityGate: { sides: {
 			backend: { requires: ['go', 'golangci-lint'], trigger: { includeSuffixes: ['.go'] }, env: { GOMAXPROCS: '2' }, commands: [
 				{ id: 'lint', kind: 'lint', label: 'golangci-lint', argv: ['golangci-lint', 'run', '--allow-parallel-runners', '--concurrency=2', './...'],

@@ -336,11 +336,12 @@ function scanSegments(
 	repoRoot: string,
 	sessionId?: string,
 ): ScanResult {
-	// 后端根读项目布局（externalize-project-profile D3）：缺配置 → 内置缺省 backend-go，
-	// 与写死时逐字相同；loader 自带 mtime 缓存，逐段调用不产生额外 IO。
-	const backendRoot = normalizePath(
-		`${repoRoot}/${getProjectProfile(repoRoot, sessionId).backendRoot}`,
-	);
+	// 后端根读项目布局（externalize-project-profile D3 / externalize-harness-hooks D7）：
+	// 无后端侧时不猜目录，也不可能把任何 cwd 判成后端全量测试；其余 go test 仍按 scoped 处理。
+	const configuredBackendRoot = getProjectProfile(repoRoot, sessionId).backendRoot;
+	const backendRoot = configuredBackendRoot === null
+		? null
+		: normalizePath(`${repoRoot}/${configuredBackendRoot}`);
 	let cwd = normalizePath(sessionCwd);
 	let cwdBroken = false;
 	let verdict: TestRunVerdict = "none";
@@ -361,7 +362,7 @@ function scanSegments(
 		}
 		if (stripped[0] === "go" && stripped[1] === "test") {
 			if (hasBarePattern(stripped.slice(2))) {
-				if (!cwdBroken && normalizePath(cwd) === backendRoot) verdict = "full";
+				if (backendRoot !== null && !cwdBroken && normalizePath(cwd) === backendRoot) verdict = "full";
 				else if (verdict !== "full") verdict = "scoped";
 			} else if (verdict === "none") {
 				verdict = "scoped"; // 无包参数（等同当前目录单包）或子树/单包 → 非全量

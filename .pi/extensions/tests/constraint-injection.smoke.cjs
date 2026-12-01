@@ -503,7 +503,7 @@ const present = (sp, marker, heading) =>
 		);
 		declDb.close();
 		const profileFile = path.join(tmp, '.pi/project.json');
-		fs.writeFileSync(profileFile, JSON.stringify({ qualityGate: { sides: {} }, harness: {
+		fs.writeFileSync(profileFile, JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} }, harness: {
 			scripts: { root: 'tools/hooks' },
 			commands: { 'constraint-digest': 'bash {scripts}/constraint-digest.sh --domains {domain} --brief' },
 		} }));
@@ -1964,7 +1964,7 @@ const present = (sp, marker, heading) =>
 			fs.writeFileSync(abs, text);
 		};
 		const saveD5Config = () => writeD5('.pi/constraint-injection.json', JSON.stringify(d5Config));
-		const saveD5Profile = (docs) => writeD5('.pi/project.json', JSON.stringify({ harness: { docs }, qualityGate: { sides: {} } }));
+		const saveD5Profile = (docs) => writeD5('.pi/project.json', JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, harness: { docs }, qualityGate: { sides: {} } }));
 		const d5Context = (id) => ({ cwd: d5, hasUI: false, sessionManager: { getSessionId: () => `d5-${id}` } });
 		const bindD5 = async (ctx) => {
 			await emit('session_start', { reason: 'new' }, ctx);

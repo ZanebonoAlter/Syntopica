@@ -30,7 +30,7 @@ function makeRepo() {
 }
 function writeProfile(root, devProcess) {
 	fs.mkdirSync(path.join(root, '.pi'), { recursive: true });
-	fs.writeFileSync(path.join(root, '.pi/project.json'), JSON.stringify({ qualityGate: { sides: {} }, devProcess }));
+	fs.writeFileSync(path.join(root, '.pi/project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} }, devProcess }));
 }
 function patternsFor(root) {
 	return getDevCmdlinePatterns(root, getProjectProfile(root).devProcess.patterns);

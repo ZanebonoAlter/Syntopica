@@ -133,7 +133,7 @@ try {
 			p.qualityGate !== null && p.qualityGate.sides.backend.commands.length === 0 && p.qualityGate.sides.frontend.commands.length === 0
 			&& p.qualityGate.labelSide.size === 0, J(p.qualityGate));
 		check('只含 stack 与 ignorePaths：testScopeGuardAdapter 缺省 go-test', p.testScopeGuardAdapter === 'go-test');
-		check('布局照常生效（server / front / gen）', p.backendRoot === 'server' && p.frontendRoot === 'front' && J(p.ignorePaths) === J(['gen']));
+		check('布局照常生效（server / 无前端 / gen）', p.backendRoot === 'server' && p.frontendRoot === null && J(p.ignorePaths) === J(['gen']));
 		check('spec「节缺失时无自动门禁」：missing-quality-gate 提示恰一次（会话 qgc-nogate），不把两个可选节当作未知键（无 unknown-key）',
 			ppRows(root, 'missing-quality-gate').length === 1 && ppRows(root, 'missing-quality-gate')[0].sessionId === 'qgc-nogate'
 			&& ppRows(root, 'unknown-key').length === 0 && policyRows(root).length === 1, J(policyRows(root)));
@@ -144,7 +144,8 @@ try {
 			p2.qualityGate.labelSide.size === 0 && p2.qualityGate.sides.backend.commands.length === 0 && p2.qualityGate.sides.frontend.commands.length === 0
 			&& ppRows(dflt, 'missing-file').length === 1 && ppRows(dflt, 'missing-quality-gate').length === 1
 			&& policyRows(dflt).length === 2, J(policyRows(dflt)));
-		check('内置缺省常量含 qualityGate 空命令集 / testScopeGuardAdapter go-test', pp.PROJECT_PROFILE_DEFAULTS.qualityGate.labelSide.size === 0
+		check('内置缺省常量：两侧根 null、qualityGate 空命令集 / testScopeGuardAdapter go-test', pp.PROJECT_PROFILE_DEFAULTS.backendRoot === null
+			&& pp.PROJECT_PROFILE_DEFAULTS.frontendRoot === null && pp.PROJECT_PROFILE_DEFAULTS.qualityGate.labelSide.size === 0
 			&& pp.PROJECT_PROFILE_DEFAULTS.qualityGate.sides.frontend.commands.length === 0
 			&& pp.PROJECT_PROFILE_DEFAULTS.testScopeGuardAdapter === 'go-test');
 		const r0 = pp.resolveGateCommands(undefined, ROOTS);
@@ -623,6 +624,8 @@ try {
 		check('go-toolchain 对照：方括号行在 go-toolchain 下不出路径（现行为）', J(fcls.extractFailurePaths('[ERROR] src/main/java/Foo.java:[12,5] cannot find symbol', legacySid)) === J([]));
 		// go-toolchain 字节级不变样本（改前基线；有 go.mod 的临时仓库）
 		const repo2 = mkrepo('qgc-legacy2-');
+		mkpi(repo2);
+		write(repo2, '.pi/project.json', J({ stack: { backend: { root: 'backend-go' } }, qualityGate: { sides: {} } }));
 		write(repo2, 'backend-go/go.mod', 'module example-api\n\ngo 1.22\n');
 		const c2 = { repoRoot: repo2 };
 		const samples = [
@@ -647,11 +650,11 @@ try {
 	{
 		const cases = [
 			['无节', '{"stack":{"backend":{"root":"server"}}}', 'go-test', 0, null],
-			['adapter off', '{"testScopeGuard":{"adapter":"off"}}', 'off', 0, null],
-			['adapter go-test', '{"testScopeGuard":{"adapter":"go-test"}}', 'go-test', 0, null],
-			['adapter maven-test（非法）', '{"testScopeGuard":{"adapter":"maven-test"}}', 'go-test', 1, 'testScopeGuard.adapter'],
-			['节为字符串', '{"testScopeGuard":"off"}', 'go-test', 1, 'testScopeGuard'],
-			['节为空对象', '{"testScopeGuard":{}}', 'go-test', 0, null],
+			['adapter off', '{"stack":{"backend":{"root":"server"}},"testScopeGuard":{"adapter":"off"}}', 'off', 0, null],
+			['adapter go-test', '{"stack":{"backend":{"root":"server"}},"testScopeGuard":{"adapter":"go-test"}}', 'go-test', 0, null],
+			['adapter maven-test（非法）', '{"stack":{"backend":{"root":"server"}},"testScopeGuard":{"adapter":"maven-test"}}', 'go-test', 1, 'testScopeGuard.adapter'],
+			['节为字符串', '{"stack":{"backend":{"root":"server"}},"testScopeGuard":"off"}', 'go-test', 1, 'testScopeGuard'],
+			['节为空对象', '{"stack":{"backend":{"root":"server"}},"testScopeGuard":{}}', 'go-test', 0, null],
 		];
 		for (const [i, [label, json, expect, hints, target]] of cases.entries()) {
 			const root = mkrepo('qgc-tsg-');
@@ -665,7 +668,7 @@ try {
 				p.testScopeGuardAdapter === expect && rows.length === hints && (target === null || rows[0].payload.target === target), J(policyRows(root)));
 		}
 		check('reasonCode 类型集合含 invalid-quality-gate / quality-gate-reloaded / selector-failed（+ invalid-test-scope-guard）与既有码',
-			['invalid-quality-gate', 'quality-gate-reloaded', 'selector-failed', 'invalid-test-scope-guard', 'missing-file', 'go-mod-missing', 'openspec-schema-missing', 'git-unavailable']
+			['invalid-quality-gate', 'quality-gate-reloaded', 'selector-failed', 'invalid-test-scope-guard', 'missing-file', 'missing-stack', 'go-mod-missing', 'openspec-schema-missing', 'git-unavailable']
 				.every((c) => typeof pp.PROJECT_PROFILE_REASON_TEXT[c] === 'string' && pp.PROJECT_PROFILE_REASON_TEXT[c].length > 0), J(Object.keys(pp.PROJECT_PROFILE_REASON_TEXT)));
 	}
 
@@ -740,7 +743,7 @@ try {
 		check('shortCircuit 内未知键 → unknown-key（qualityGate.sides 不另报），命令保留', unk.gate.sides.backend.commands.length === 2 && J(unk.unknown) === J(['backend.lint.shortCircuit.extra']) && unk.invalid.length === 0, J(unk));
 		const root = mkrepo('qgc-sc-clone-');
 		mkpi(root);
-		write(root, '.pi/project.json', J({ qualityGate: withRest(lint({ onOutputIncludes: ['typechecking error'], scope: 'rest-of-side' })) }));
+		write(root, '.pi/project.json', J({ stack: { backend: { root: 'server' } }, qualityGate: withRest(lint({ onOutputIncludes: ['typechecking error'], scope: 'rest-of-side' })) }));
 		const p1 = pp.getProjectProfile(root, 'qgc-sc-clone');
 		p1.qualityGate.sides.backend.commands[0].shortCircuit.onOutputIncludes.push('polluted');
 		const p2 = pp.getProjectProfile(root, 'qgc-sc-clone');

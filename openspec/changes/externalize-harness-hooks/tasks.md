@@ -45,9 +45,9 @@
 
 ## 8. `stack` 缺省改「无」（design D7，本 change 唯一语义变更，最后做）
 
-- [ ] 8.1 `lib/project-profile.ts`：`backendRoot: string | null`；缺 `stack` → 两侧 null + reasonCode `missing-stack`；`emptyGateCommandSet` 与缺省求值同步
-- [ ] 8.2 逐处处理 null（**不许加 `!`**）：`test-scope-guard.ts:337-339`、`constraint-injection.ts:508-518` 的 `stackSignals` 派生、`lib/edit-map.ts` 的 ignore 判定、`lib/gate-commands.ts` 的侧根
-- [ ] 8.3 smoke：删掉 `stack` 的仓 → 零命令零探测零记账 + `missing-stack` 提示一次；`test-scope-guard` 不因无后端根而误判 full
+- [x] 8.1 `lib/project-profile.ts`：`backendRoot: string | null`；缺 `stack` → 两侧 null + reasonCode `missing-stack`；`emptyGateCommandSet` 与缺省求值同步
+- [x] 8.2 逐处处理 null（**不许加 `!`**）：`test-scope-guard.ts:337-339`、`constraint-injection.ts:508-518` 的 `stackSignals` 派生、`lib/edit-map.ts` 的 ignore 判定、`lib/gate-commands.ts` 的侧根
+- [x] 8.3 smoke：删掉 `stack` 的仓 → 零命令零探测零记账 + `missing-stack` 提示一次；`test-scope-guard` 不因无后端根而误判 full
 
 ## 9. 纯标签清理（design D10）
 

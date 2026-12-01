@@ -78,7 +78,11 @@ const GATE_CFG = {
 };
 const writeGateConfig = (repo, extra) => {
 	fs.mkdirSync(path.join(repo, '.pi'), { recursive: true });
-	fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify({ ...extra, ...GATE_CFG }));
+	fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify({
+		stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+		...extra,
+		...GATE_CFG,
+	}));
 };
 /** selector 脚本 stub 的「无 domain 目标」输出（协议键 targets，migrate design D5） */
 const SELECTOR_NONE = { code: 0, stdout: '{"targets":[]}', stderr: '' };
@@ -240,7 +244,7 @@ const setup = (router) => {
 		try {
 			process.env.PATH = win ? bin : `${fakeWinDir}${path.delimiter}${bin}`;
 			fs.mkdirSync(path.join(repo, '.pi'));
-			fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify({ qualityGate: { sides: {
+			fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' } }, qualityGate: { sides: {
 				backend: { requires: ['mvn'], commands: [{ id: 'compile', kind: 'build', argv: ['mvn', '-B', 'compile'] }] },
 			} } }));
 			// 只模拟 Windows 工具和 WSL cwd 映射；快照、归属和账本仍使用真实临时仓。
