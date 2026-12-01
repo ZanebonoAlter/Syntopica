@@ -116,6 +116,27 @@ jobs:
           }
           Write-Host '本地库冒烟通过'
 
+      - name: 裁剪开发件（只留运行时）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $before = [math]::Round((Get-ChildItem pgsql -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+          # 头文件、PGXS、文档、静态库都是编译期用的，运行时不需要。
+          foreach ($p in @('include', 'lib\pgxs', 'share\doc', 'share\man', 'share\locale', 'share\tsearch_data')) {
+            if (Test-Path "pgsql\$p") { Remove-Item "pgsql\$p" -Recurse -Force }
+          }
+          Get-ChildItem pgsql\lib -Filter *.lib -File | Remove-Item -Force
+          # 包内自带的 Python/Tcl 是 PL/Python 与 debug 工具链，产品用不到。
+          Get-ChildItem pgsql -Recurse -File | Where-Object {
+            $_.Name -match '^(python|wish|tclsh|tcl9|tk9)' -or $_.FullName -match '\\lib\\(python|tcl|tk|tdbc|itcl)|\\share\\(tcl|tk)'
+          } | Remove-Item -Force
+          # 保留许可证：删完再核对一遍关键文件还在。
+          foreach ($f in @('pgsql\bin\postgres.exe', 'pgsql\bin\initdb.exe', 'pgsql\bin\pg_ctl.exe', 'pgsql\share\extension\vector.control')) {
+            if (-not (Test-Path $f)) { Write-Output "::error title=裁剪误伤::缺 $f"; exit 1 }
+          }
+          $after = [math]::Round((Get-ChildItem pgsql -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+          Write-Host "pgsql 解包体积：$before MB → $after MB"
+
       - name: 上传 pgsql-windows-x64
         uses: actions/upload-artifact@v4
         with:
