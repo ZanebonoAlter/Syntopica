@@ -1,5 +1,5 @@
 /**
- * harness-log — harness 事实库共享模块（唯一写入方）@Syntopica
+ * harness-log — harness 事实库共享模块（唯一写入方）@harness
  *
  * 迁移自源项目（快照 docs/research/lib/harness-log.ts），change: harness-facts-tier-a。
  * 存储：.pi/harness/events.db（SQLite WAL；单表 + JSON payload；append-only，除 TTL 清扫外不删）。

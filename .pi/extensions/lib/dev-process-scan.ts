@@ -1,5 +1,5 @@
 /**
- * dev-process-scan — 孤儿 dev 进程扫描库：纯函数判定 + /proc IO 默认实现 @Syntopica
+ * dev-process-scan — 孤儿 dev 进程扫描库：纯函数判定 + /proc IO 默认实现 @harness
  *
  * change: dev-process-guard（design D2/D3/D8；用例契约 openspec/changes/dev-process-guard/test-cases.md §0）。
  * 分层（D8）：纯函数全部 export（esbuild bundle 成 .cjs 后直接 require 白盒断言）；

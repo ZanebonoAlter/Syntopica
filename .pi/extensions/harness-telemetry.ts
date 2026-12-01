@@ -1,5 +1,5 @@
 /**
- * harness-telemetry — harness 事实库采集扩展 @Syntopica
+ * harness-telemetry — harness 事实库采集扩展 @harness
  *
  * 迁移自源项目（快照 docs/research/harness-telemetry.ts），change: harness-facts-tier-a。
  * 设计文档：openspec/changes/harness-facts-tier-a/design.md（D1/D4）。

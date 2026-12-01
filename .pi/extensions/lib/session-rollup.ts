@@ -1,5 +1,5 @@
 /**
- * session-rollup — 单会话效能汇总聚合器 @Syntopica
+ * session-rollup — 单会话效能汇总聚合器 @harness
  *
  * change: harness-effectiveness-metrics（design D1/D2，spec「session 效能汇总记账」）。
  *

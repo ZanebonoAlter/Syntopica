@@ -1,5 +1,5 @@
 /**
- * edit-map — change 文件归属地图（共享模块）@Syntopica
+ * edit-map — change 文件归属地图（共享模块）@harness
  *
  * change: coordinate-concurrent-changes（design D2，实现修正见 change explore-findings §3）。
  *

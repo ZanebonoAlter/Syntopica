@@ -1,5 +1,5 @@
 /**
- * dev-process-guard.ts — pi extension：孤儿 dev 进程治理（会话生命周期挂钩）@Syntopica
+ * dev-process-guard.ts — pi extension：孤儿 dev 进程治理（会话生命周期挂钩）@harness
  *
  * change: dev-process-guard（design D1~D7；用例契约 openspec/changes/dev-process-guard/test-cases.md）。
  * 背景：AI 会话起 dev 服务用手搓 nohup setsid 全脱管，2026-09-17 实测孤儿 Nuxt 栈 +

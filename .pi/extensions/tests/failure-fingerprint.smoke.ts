@@ -33,7 +33,7 @@ const nf = normalizeDiagFingerprint;
 		"22:56:07", "22:58:16", "22:58:57",
 	];
 	const diagAt = (ts: string, line: string, table: string): string =>
-		`2026/09/28 ${ts} /home/zanebono/software/Syntopica/backend-go/internal/platform/airouter/store_vendor.go:${line} SQL logic error: no such table: ${table} (1)`;
+		`2026/09/28 ${ts} /home/zanebono/software/harness-repo/backend-go/internal/platform/airouter/store_vendor.go:${line} SQL logic error: no such table: ${table} (1)`;
 	const seriesA = TS_260.map((ts) => diagAt(ts, "260", "ai_vendors"));
 	const seriesB = TS_86.map((ts) => diagAt(ts, "86", "ai_route_models"));
 
@@ -105,7 +105,7 @@ const nf = normalizeDiagFingerprint;
 	);
 	check(
 		"W5 仓库根前缀剥除：绝对路径 vs 仓库相对路径 → 相等",
-		nf("/home/x/Syntopica/backend-go/a.go:1:1: e") === nf("backend-go/a.go:1:1: e"),
+		nf("/home/x/harness-repo/backend-go/a.go:1:1: e", "/checkout/harness-repo") === nf("backend-go/a.go:1:1: e"),
 	);
 	check(
 		"W6 错误主体保留：undefined: modelsA vs modelsB → 不相等",
@@ -117,7 +117,7 @@ const nf = normalizeDiagFingerprint;
 		nf("2026/09/28 22:33:46 GET http://127.0.0.1:34505/x (0.02s) store.go:260: boom") ===
 			nf("2026/09/28 22:44:35 GET http://127.0.0.1:38117/x (0.03s) store.go:86: boom"),
 	);
-	// 非仓库根的绝对路径前缀保留（规则 5 仅剥 /…/Syntopica/ 仓库根，不误伤其他绝对路径）
+	// 非仓库根的绝对路径前缀保留（规则 5 仅剥 /…/<仓库根名>/，不误伤其他绝对路径）
 	check(
 		"W5b 非本仓库绝对路径不被剥除（仅数字压平参与）",
 		nf("/usr/local/go/src/x.go:1:1: e") === "/usr/local/go/src/x.go:<N>:<N>: e",
@@ -127,7 +127,7 @@ const nf = normalizeDiagFingerprint;
 /* ---------- 段三：确定性断言（任务 1.2：相同输入字节两次调用输出恒等 / 规则幂等稳定） ---------- */
 {
 	const sample =
-		"2026/09/28 22:33:46 /home/zanebono/software/Syntopica/backend-go/internal/platform/airouter/store_vendor.go:260 SQL logic error: no such table: ai_vendors (1)";
+		"2026/09/28 22:33:46 /home/zanebono/software/harness-repo/backend-go/internal/platform/airouter/store_vendor.go:260 SQL logic error: no such table: ai_vendors (1)";
 	const once = nf(sample);
 	check("D1 相同输入字节两次调用输出恒等（无隐藏状态）", once === nf(sample) && once === nf(sample));
 	check("D2 规则幂等：归一化输出再归一化恒等（输出不含可再剥形态）", nf(once) === once);

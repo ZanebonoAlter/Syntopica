@@ -1,5 +1,5 @@
 /**
- * constraint-injection — 阶段驱动的约束路由 + 自主导入（Syntopica 版）
+ * constraint-injection — 阶段驱动的约束路由 + 自主导入（通用 harness 扩展）
  *
  * 源自用户另一项目实战 extension（快照：docs/research/extensions/extensions/constraint-injection.ts，
  * 移植 change：openspec/changes/port-constraint-injection，设计决策见其 design.md）。
@@ -253,7 +253,7 @@ type SessionState = {
 	/** JIT 命中集合（会话内只增不减）：write/edit 路径命中 doc-impact-applies 标签即入列。
 	 *  改造后**只进路由清单**（路径 + 节名），不再送达整节正文。 */
 	jitDocHits: Map<string, DocEntry>;
-	/** 关键词命中集合（会话内只增不减，@Syntopica）：命中源含滚动输入窗，词条滚出窗口
+	/** 关键词命中集合（会话内只增不减，@harness）：命中源含滚动输入窗，词条滚出窗口
 	 *  不移除——注入块缩水会让 system prompt 字节变化 → 全部历史前缀缓存报废。
 	 *  改造后只作路由清单的「本次会话提及」标注，不送达正文。 */
 	keywordDocHits: Map<string, DocEntry>;
@@ -830,7 +830,7 @@ function basename(rel: string): string {
 	return parts[parts.length - 1];
 }
 
-/* ---------- 节提取（@Syntopica：flow 只注「业务约束与不变量」节） ---------- */
+/* ---------- 节提取（@harness：flow 只注「业务约束与不变量」节） ---------- */
 
 /**
  * 从文档全文提取「## <节名>」节内容（到下一个 ## 标题为止）。
@@ -2657,7 +2657,7 @@ export default function (pi: ExtensionAPI) {
 					],
 				};
 			}
-			// 目标解析（防 research 落错库，@2026-08-20；@Syntopica 修订）：
+			// 目标解析（防 research 落错库，@2026-08-20；本仓修订）：
 			//   ① 显式 change 参数（目录存在即用，无论档位）
 			//   ② 档激活：modeBoundChange → implementation 档 mtime 兜底（apply 语境落点合理）；
 			//      requirements 档（explore 新想法）不兜底，无绑定 → research 库

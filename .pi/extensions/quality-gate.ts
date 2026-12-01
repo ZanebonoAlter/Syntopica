@@ -1141,7 +1141,7 @@ export default function (pi: ExtensionAPI) {
 				try {
 					// 包锚点（# pkg / FAIL pkg / vet: file:line）→ 目录∩已知归属集展开（D3）。
 					// Fix B（attribution D4）：先剥仓库根绝对前缀——测试日志行常打绝对路径
-					//（2026-09-28 实账：`/home/…/Syntopica/backend-go/…/store_vendor.go:260`），
+					//（2026-09-28 实账：`/home/…/本仓/backend-go/…/store_vendor.go:260`），
 					// 绝对形态与 repo 相对判定集永不精确命中 → P⊆foreign 恒假。
 					const stripRepoRoot = (p: string): string =>
 						p.startsWith(`${repoRoot}/`) ? p.slice(repoRoot.length + 1) : p;

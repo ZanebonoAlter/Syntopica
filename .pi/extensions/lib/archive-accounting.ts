@@ -1,5 +1,5 @@
 /**
- * archive-accounting — 归档成功记账纯函数 @Syntopica
+ * archive-accounting — 归档成功记账纯函数 @harness
  *
  * change: task-cost-metrics（design D4）。
  *

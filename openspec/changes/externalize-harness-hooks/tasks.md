@@ -51,8 +51,8 @@
 
 ## 9. 纯标签清理（design D10）
 
-- [ ] 9.1 10 个文件头 `@Syntopica`（12 处）与体内提及改中性措辞
-- [ ] 9.2 `tests/failure-fingerprint.smoke.ts:36/:108/:120/:130` 的 fixture 与断言**同步**改（仓库根剥离规则的回归锚点）
+- [x] 9.1 10 个文件头 `@Syntopica`（12 处）与体内提及改中性措辞
+- [x] 9.2 `tests/failure-fingerprint.smoke.ts:36/:108/:120/:130` 的 fixture 与断言**同步**改（仓库根剥离规则的回归锚点）
 
 ## 10. 测试
 
