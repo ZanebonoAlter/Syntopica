@@ -70,17 +70,30 @@ jobs:
       - name: 补 app-local VC 运行库
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vs) { throw '找不到 Visual Studio' }
-          Write-Host "VS: $vs"
-          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Recurse -Filter VCRUNTIME140.dll |
-            Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-          if (-not $crt) { throw "VC Redist 里找不到 x64 的 VCRUNTIME140.dll（$vs\VC\Redist\MSVC）" }
+          $vsList = @(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          Write-Host "vswhere → $($vsList -join ' | ')"
+          $roots = @($vsList | Where-Object { $_ }) + @(
+            "$env:ProgramFiles\Microsoft Visual Studio",
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $crt = $null
+          foreach ($root in $roots) {
+            $hit = Get-ChildItem $root -Recurse -Filter VCRUNTIME140.dll -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if ($hit) { $crt = $hit; break }
+            Write-Host "$root 下没找到；顶层：[$((Get-ChildItem $root -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', ')]"
+          }
+          if (-not $crt) {
+            Write-Output "::error title=CRT 未找到::搜索根=[$($roots -join '; ')]；vswhere=[$($vsList -join ' | ')]"
+            exit 1
+          }
           Write-Host "CRT 目录：$($crt.Directory.FullName)"
           Copy-Item "$($crt.Directory.FullName)\*.dll" pgsql\bin\
-          Get-ChildItem pgsql\bin\*.dll | Where-Object { $_.Name -match '^(VCRUNTIME|MSVCP|CONCRT)' } | Select-Object -ExpandProperty Name
+          $copied = Get-ChildItem pgsql\bin\*.dll | Where-Object { $_.Name -match '^(VCRUNTIME|MSVCP|CONCRT)' }
+          if (-not $copied) { Write-Output '::error title=CRT 未拷入::pgsql/bin 下没有 VCRUNTIME/MSVCP'; exit 1 }
+          Write-Host "已拷入：$($copied.Name -join ', ')"
 
       - name: 冒烟（initdb → 起库 → vector 扩展 → 向量查询 → 停库）
         shell: pwsh
