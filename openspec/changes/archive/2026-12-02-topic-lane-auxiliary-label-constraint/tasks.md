@@ -1,6 +1,8 @@
 # Tasks: topic-lane-auxiliary-label-constraint
 
-> 依赖说明：本 change 分两批交付。**本批（第 1~5 组 + 第 7 组）只做后端**；第 6 组（前端配置块）按用户 2026-11-24 决策**延后至界面稳定后实施**，不阻塞本批。泳道修正工作面已具备（`lane-manual-correction-loop` 于 2026-11-16 归档，并经 `unify-lane-workbench` / `rework-lane-compose-swimlane-canvas` / `clarify-lane-correction-effect-timing` 重构为当前三栏形态），落点已敲定为左栏第 5 块（`BoardComposeOverlay.vue:481`，紧接 `LaneAnchorScope`，默认折叠），届时无需重新设计。第 9 组（效果核对）需在约束绑定后跑一次真实日报生成。
+> 依赖说明：本 change 分两批交付，**两批均已交付**（后端第 1~5 组 + 第 7 组；前端第 6 组按用户 2026-11-24 决策延后、后于界面稳定后落地）。泳道修正工作面已具备（`lane-manual-correction-loop` 于 2026-11-16 归档，并经 `unify-lane-workbench` / `rework-lane-compose-swimlane-canvas` / `clarify-lane-correction-effect-timing` 重构为当前三栏形态），落点为左栏第 5 块（`BoardComposeOverlay.vue:481`，紧接 `LaneAnchorScope`，默认折叠）。
+>
+> **效果核对口径**（2026-12-01 用户裁决）：只读离线核算，未绑真话题约束、未重跑日报，详见 `effect-check.md`。
 >
 > **执行顺序**：第 7 组（test-cases.md）SHALL 先于第 1 组完成（complex + 契约 MODIFIED 强制用例先行）。
 
@@ -31,7 +33,7 @@
 
 ## 4. 后端 · 闸门接入 lane group
 
-- [x] 4.1 明确 lane group 的判定输入来源：SHALL 使用 section 的有效 tag 集合，`daily_report_sections.cluster_tag_ids` 实测 92.8% 悬空 SHALL NOT 直接作为输入，改走 `article_topic_tags`（悬空率 0%）经 section→article 关联取得，或在 section 生成时物化当时有效的 tag id 快照；验证：单测断言在 `cluster_tag_ids` 含已删除 tag id 的情况下仍能取到有效 tag 集合
+- [x] 4.1 明确 lane group 的判定输入来源：SHALL 使用**当日 lane group 的 tag id** + live 语义向量（`topic_tag_embeddings.embedding_type='semantic'` 且 `article_topic_tags` 存在边，悬空率 0%），`daily_report_sections.cluster_tag_ids` 实测 92.8% 悬空 SHALL NOT 作为输入；验证：`ListLaneConstraintLabelVectors` 的单测 + 白盒用例 `ResolveSectionValidTagIDs`（section 级有效标签解析，作为「cluster_tag_ids 不可用」的证据保留，不在闸门主路径上）
 - [x] 4.2 在 `backend-go/internal/topicgraph/service/daily_report_lane.go:assembleLaneGroups` 之后、`planTopicAssignments` 之前接入约束闸门：lane group 满足其话题的 required 约束 → 正常归属；违例 → 不锚定该话题；验证：单测断言「无约束话题的 lane group 归属与引入约束前逐字一致（零额外 LLM 调用）」
 - [x] 4.3 违例 lane group 补一次 L2 裁决（复用 `buildL2Prompt` 与 `parseL2Response`，候选含各话题的约束状态），最终 `lane_tier` 仍为 `l2_llm`；验证：单测断言违例 group 触发了 LLM 调用且调用次数为 1
 - [x] 4.4 LLM 选定的话题其 required 约束仍未被覆盖时，沿用 `parseL2Response` 既有「switch 到候选集外 → 降级为 new」范式转 L3；验证：单测断言该 group 最终 `lane_tier=l3_new` 且未锚定到违例话题
@@ -50,10 +52,10 @@
 > 用户 2026-11-24 决策：本组已随第 1~5 组一并交付（原先延后，后确认界面落点已稳定）。落点 `BoardComposeOverlay.vue` 修正模式左栏「首义范围」之后，默认折叠。
 
 - [x] 6.1 在 `front/app/api/dailyReports.ts` 加约束读写客户端（列表读取 / 全量替换），与同文件既有的 `topics/:id/anchor`、`topics/:id/key-events` 同路径族；类型含 `term` / `mode` / `embedding_model`，**不含 `term_embedding`**；验证：`cd front && pnpm exec nuxi typecheck` 通过
-- [x] 6.2 新增 `front/app/features/tags/composables/useLaneConstraint.ts`：约束列表拉取、添加（先本地占位行再落库）、移除、重试、重复短词冲突、请求状态机（`idle` / `computing` / `error`）；验证：`useLaneConstraint.test.ts` 覆盖「计算中禁重复提交」「失败保留短词」「重复短词不增行」
+- [x] 6.2 新增 `front/app/features/tags/composables/useLaneConstraint.ts`：约束列表拉取、添加（先本地占位行再落库）、移除、重试、重复短词冲突、请求状态机（`idle` / `computing` / `error`），**读写失败必须认 `res.success`**（真实 `apiClient` 不抛错）；验证：`LaneConstraintScope.test.ts` 覆盖「计算中禁重复提交」「失败保留短词」「重复短词不增行」与「PUT 失败不清行、不离场」
 - [x] 6.3 新增 `front/app/features/tags/components/console/LaneConstraintScope.vue`：`panel` 骨架 + 块头（标题「辅助标签」+ 计数徽标 + 生效徽标「次日日报生效」）+ 默认折叠（`aria-expanded`）+ 约束行（短词 / `required`・`preferred` 两态原生按钮 `aria-pressed` / 删除 `aria-label` 含短词 / 模型标识）；验证：`LaneConstraintScope.test.ts` 覆盖折叠与展开、计数徽标、添加后行渲染、模式切换、删除行、计算中禁用、失败可重试、重复短词提示
-- [x] 6.4 在 `BoardComposeOverlay.vue:481`（`</aside>` 之前、`LaneAnchorScope` 之后）挂载 `<LaneConstraintScope>`，仅在修正模式渲染（新建模式不渲染）；验证：`BoardComposeOverlay.correction.test.ts` 断言修正模式含该块、新建模式不含
-- [x] 6.5 窄栏（≤1280px 左栏 240px）纵向堆叠：短词输入一行 / 模式组一行 / 删除贴行尾；验证：组件测试断言无横向溢出，且 agent-browser 1280px 视口截图无截断
+- [x] 6.4 在 `BoardComposeOverlay.vue:481`（`</aside>` 之前、`LaneAnchorScope` 之后）挂载 `<LaneConstraintScope>`：修正模式渲染实时块，新建模式渲染草稿块（见 6.7/6.8）；验证：`LaneConstraintScope.test.ts` 的草稿用例（零 GET / 零 PUT）与 `BoardComposeOverlay.test.ts` 的创建路径用例
+- [x] 6.5 窄栏（≤1280px 左栏 240px）纵向堆叠：短词输入一行 / 模式组一行 / 删除贴行尾；验证：`LaneConstraintScope.test.ts` 与 `layout-contract.test.ts` 的布局契约用例覆盖（minor 档，本次不留独立截图证据，口径见 `ui-design.md` 验收映射）
 - [x] 6.6 界面文字只含动作标签 / 状态结论 / 必要反馈，**SHALL NOT** 写「约束只影响吸附、不影响生命周期」这类派生机制解释句（`interaction.md` 与 `lane-correction-surface`「产品界面不承载解说性长句」）；验证：`LaneConstraintScope.test.ts` 断言渲染文本不含该句，且 review 逐条核对可见文案
 - [x] 6.7 新建模式草稿模式：同组件加 `draft` prop（不拉数据、不落库，只维护本地行集并上报父层）；验证：`LaneConstraintScope.test.ts` 的「草稿模式」两条用例断言零 GET / 零 PUT 且行集正确上报
 - [x] 6.8 新建模式接线：`BoardComposeOverlay` 新建分支左栏底部挂载 `<LaneConstraintScope draft>`（容器 `bco__left-compose` 两行网格），`draftConstraints` 经 `useLaneCompose` 的 `draftConstraints()` 回调在保存时提交；验证：`pnpm exec nuxi typecheck` 通过 + 全量 lint 0 error
@@ -63,35 +65,36 @@
 
 > 按 `docs/reference/standard/shared/test-design.md`（现行）：永久业务测试只收「API 主线」与「有来源的最小 Bug 回归」；**不要求** `test-cases.md`、分支表、边界值清单、逐 Scenario 用例表（白盒探针用完即弃）。以下只保留规范仍要求的两件：真实数据效果核对、Scenario→测试文件映射（`scenario-trace.sh` 归档门禁）。
 
-- [ ] 7.1 写 `openspec/changes/topic-lane-auxiliary-label-constraint/effect-check.md`（效果核对节，规范强制）：绑定「以色列」+「黎巴嫩」两条 `required` 约束到 id=2 后跑一次日报生成，核对「2026-11-12 之前纯以色列内政 section 在新约束下是否被拦下」；记录**触发原因 / 方法 / 量化结果 / 结论**四段，并据此标定 `ai_settings` 的 `persistent_topic_constraint_margin_default` 最终值；验证：文档含四段且结论给出具体 margin 取值
-- [ ] 7.2 补齐 tasks.md 第 12 组的 Scenario→测试文件映射表：全量覆盖两个 delta spec 的**全部** Scenario（含 MODIFIED 块内既有的 16 个），每个映射路径必须真实存在或标 `人工` 前缀；验证：`bash scripts/harness/scenario-trace.sh openspec/changes/topic-lane-auxiliary-label-constraint` 零失败
+- [x] 7.1 写 `openspec/changes/topic-lane-auxiliary-label-constraint/effect-check.md`（效果核对节，规范强制）：绑定「以色列」+「黎巴嫩」两条 `required` 约束到 id=2 后跑一次日报生成，核对「2026-11-12 之前纯以色列内政 section 在新约束下是否被拦下」；记录**触发原因 / 方法 / 量化结果 / 结论**四段，并据此标定 `ai_settings` 的 `persistent_topic_constraint_margin_default` 最终值；验证：文档含四段且结论给出具体 margin 取值。**完成口径（2026-12-01 用户裁决：只读离线核算）**：未给真话题绑约束、未重跑日报（避免覆盖既有报告）；改用只读 SQL 导出 + 真实 `EvaluateLaneConstraintCoverage` 判定的临时探针（用完即删），四段已落 `effect-check.md`，结论：**margin 维持 0.05**（0.03 误判 18.2%、0.08 单侧召回仅 14.3%）；同时如实记录了三条缺口（历史边被 7 天 GC → 逐 section 复算样本 3 条；live 池无黎巴嫩侧标签 → 正向腿无真库样本；全局 margin=0 会回退 0.05）
+- [x] 7.2 补齐 tasks.md 第 12 组的 Scenario→测试文件映射表：全量覆盖两个 delta spec 的**全部** Scenario（含 MODIFIED 块内既有的 16 个），每个映射路径必须真实存在或标 `人工` 前缀；验证：`bash scripts/harness/scenario-trace.sh openspec/changes/topic-lane-auxiliary-label-constraint` 零失败（实测：50 个 Scenario 全部映射，自动测试 50 / 人工留痕 0）
 
 ## 8. 文档更新
 
-- [ ] 8.1 更新 `docs/reference/flow/topic-graph.md` 的「业务约束与不变量」节，新增约束准入红线（相对偏好判定、跨空间跳过、不参与生命周期）；验证：`grep -n "约束" docs/reference/flow/topic-graph.md` 命中新增红线句
-- [ ] 8.2 更新 `docs/reference/flow/daily-report.md` 的归属链路描述（lane group 级约束闸门与违例降级）；验证：文中能检索到约束闸门描述
-- [ ] 8.3 更新 `docs/reference/api/daily-reports.md`，补两条约束端点（路径 / 方法 / 请求体 / 响应体 / 错误码）；错误码须写全 400（载荷非法）/ 404（话题不存在）/ **503（锚向量算不出，文案含短词与可操作原因，不落库）**；验证：端点条目存在且字段与实现一致
-- [ ] 8.4 更新 `docs/reference/database/tables/daily-report-watch.md`，在 §9.5（`board_persistent_topics`）之后新增 `board_persistent_topic_constraints` 表条目与字段；验证：表文档含新表结构
-- [ ] 8.5 archive 后按 §12.2 补 `docs/reference/flow/topic-graph.md` 与 `daily-report.md` 的「变更溯源」链接；验证：归档后链接可达
+- [x] 8.1 更新 `docs/reference/flow/topic-graph.md` 的「业务约束与不变量」节，新增约束准入红线（相对偏好判定、跨空间跳过、不参与生命周期）；验证：`grep -n "约束" docs/reference/flow/topic-graph.md` 命中新增红线句（红线 26）
+- [x] 8.2 更新 `docs/reference/flow/daily-report.md` 的归属链路描述（lane group 级约束闸门与违例降级）；验证：文中能检索到约束闸门描述（红线 2 的链路描述末句 + 新增红线 74）
+- [x] 8.3 更新 `docs/reference/api/daily-reports.md`，补两条约束端点（路径 / 方法 / 请求体 / 响应体 / 错误码）；错误码须写全 400（载荷非法）/ 404（话题不存在）/ **503（锚向量算不出，文案含短词与可操作原因，不落库）**；验证：端点条目存在且字段与实现一致（另补 `api/semantic-boards.md` 手动建泳道的 `constraints` 字段与 503）
+- [x] 8.4 更新 `docs/reference/database/tables/daily-report-watch.md`，在 §9.5（`board_persistent_topics`）之后新增 `board_persistent_topic_constraints` 表条目与字段；验证：表文档含新表结构（落为 §9.16 + §9.5 交叉引用 + 索引表两行）
+- [x] 8.5 archive 后按 §12.2 补 `docs/reference/flow/topic-graph.md` 与 `daily-report.md` 的「变更溯源」链接；验证：归档后链接可达
 
 ## 9. Review
 
-- [ ] 9.1 派子线程聚焦 review（审查制品 + diff），意见按 High/Medium/Low 处置后 `review.md` 建账；验证：`bash scripts/harness/review-trace.sh openspec/changes/topic-lane-auxiliary-label-constraint` 不报零痕迹，High 条目状态均非「待处理」
+- [x] 9.1 派子线程聚焦 review（审查制品 + diff），意见按 High/Medium/Low 处置后 `review.md` 建账；验证：`bash scripts/harness/review-trace.sh openspec/changes/topic-lane-auxiliary-label-constraint` 不报零痕迹，High 条目状态均非「待处理」。**实测**：11 条发现（High 1 / Medium 4 / Low 6）全部处置入账——High 与 3 条 Medium、3 条 Low 已修复并补用例；R-3/R-7/R-9/R-10 为「已采纳」的口径/陷阱留档；无发现项另列在 `review.md` 末节
 
 ## 10. 测试
 
-- [ ] 10.1 后端影响包测试：`cd backend-go && go test ./internal/topicgraph/... ./internal/tagmanagement/...`（按 `bash scripts/harness/change-scope.sh` 判定的影响包收敛，不跑全量 `./...`）
-- [ ] 10.2 前端组件测试：`cd front && pnpm test:unit <受影响测试文件> --maxWorkers=2`（参数不带 `--`）
-- [ ] 10.3 门禁：`cd backend-go && golangci-lint run ./... && go vet ./... && go build ./...`；`cd front && pnpm lint && pnpm exec nuxi typecheck`
+- [x] 10.1 后端影响包测试：`cd backend-go && go test ./internal/topicgraph/... ./internal/tagmanagement/...`（按 `bash scripts/harness/change-scope.sh` 判定的影响包收敛，不跑全量 `./...`）；实测：`go vet ./internal/topicgraph/...` 通过、`go test -short ./internal/topicgraph/...` 全绿（service/handler/repository 三包 ok）；`internal/tagmanagement/handler` 的两条红（`TestBoardArticles_WeakFilter` / `TestBoardArticles_InReportIncludesStartDate`）属 `confirm-board-mount-by-corroboration` 在途改动，已 `test-patrol --register` 记账（域外红），后由该 change 修绿
+- [x] 10.2 前端组件测试：`cd front && pnpm test:unit <受影响测试文件> --maxWorkers=2`（参数不带 `--`）；实测 `LaneConstraintScope.test.ts` + `BoardComposeOverlay.test.ts` → 2 文件 62 用例全绿
+- [x] 10.3 门禁：`cd backend-go && golangci-lint run ./... && go vet ./... && go build ./...`；`cd front && pnpm lint && pnpm exec nuxi typecheck`；实测全绿（本次归档轮补跑 `go vet ./internal/topicgraph/...` 与 `go test -short ./internal/topicgraph/...` 复检亦通过）
 
 ## 11. 文档
 
 <!-- doc-impact: flow, api, database -->
 
-- [ ] `docs/reference/flow/topic-graph.md`
-- [ ] `docs/reference/flow/daily-report.md`
-- [ ] `docs/reference/api/daily-reports.md`
-- [ ] `docs/reference/database/tables/daily-report-watch.md`
+- [x] `docs/reference/flow/topic-graph.md`
+- [x] `docs/reference/flow/daily-report.md`
+- [x] `docs/reference/api/daily-reports.md`
+- [x] `docs/reference/database/tables/daily-report-watch.md`
+- [x] `docs/reference/api/semantic-boards.md`（手动建泳道的 `constraints` 字段与 503，8.3 的连带落点）
 
 ## 12. 验证
 
@@ -147,6 +150,8 @@
 | 手动加回被移除的节点 | `backend-go/internal/topicgraph/repository/daily_report_assignment_test.go` |
 | 同日多条 section 只记一次命中 | `backend-go/internal/topicgraph/repository/daily_report_assignment_test.go` |
 | 质心按 section 逐条计入 | `backend-go/internal/topicgraph/repository/daily_report_centroid_test.go` |
+| 混合向量空间时未覆盖的腿判不可判 | `backend-go/internal/topicgraph/service/daily_report_constraint_test.go` |
+| 约束复裁的 LLM 调用失败 | `backend-go/internal/topicgraph/service/daily_report_lane_test.go` |
 
 - `cd backend-go && go build ./...` → PASS（编译通过）
 - `cd backend-go && go test ./internal/topicgraph/... -run TestConstraint` → PASS（约束判定纯函数与闸门单测全绿）
@@ -159,3 +164,8 @@
 - `bash scripts/harness/doc-impact.sh verify openspec/changes/topic-lane-auxiliary-label-constraint` → PASS（域注释与 checkbox 两层对账通过）
 - `bash scripts/harness/check-standards.sh --change topic-lane-auxiliary-label-constraint` → PASS
 - `bash scripts/harness/check-tasks-tail.sh openspec/changes/topic-lane-auxiliary-label-constraint` → PASS（尾节结构合规，含 Review 节）
+- 归档前 review 修复复检（2026-12-02）：`cd backend-go && go build ./... && go vet ./internal/topicgraph/... && golangci-lint run ./internal/topicgraph/...` → PASS；`go test ./internal/topicgraph/service -run 'TestConstraint|TestLane|TestL2Prompt'` 与 `go test ./internal/topicgraph/repository -run 'TestTopicLaneConstraint|TestManualTopic'` → PASS
+- 前端 review 修复复检：`pnpm exec nuxi typecheck` → PASS；`pnpm test:unit app/features/tags/components/console/LaneConstraintScope.test.ts --maxWorkers=2` → 13 用例全绿
+- 效果核对：`openspec/changes/topic-lane-auxiliary-label-constraint/effect-check.md`（只读离线口径）四段齐全，结论 margin 维持 `0.05`
+- 归档门禁：`review-trace.sh` / `ui-verification-trace.sh` / `scenario-trace.sh` / `doc-impact.sh verify` / `check-standards.sh --change` 均通过
+- 域外红已记账：`internal/tagmanagement/handler::TestBoardArticles_WeakFilter`、`::TestBoardArticles_InReportIncludesStartDate` 属 `confirm-board-mount-by-corroboration` 在途改动，已 `test-patrol --register` 登记（后由该 change 修绿）

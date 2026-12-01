@@ -18,7 +18,7 @@
 
 - **新增话题约束数据模型**：`board_persistent_topic_constraints`（`topic_id` / `term` 用户输入短词 / `term_embedding` 约束锚向量 / `embedding_model` 向量空间标识 / `mode`（`required`｜`preferred`）/ `threshold` / `created_at` / `updated_at`）。约束以**向量**为载体而非 tag id 集合——`article_topic_tags` 边按 `tag_edge_retention_days`（默认 7 天）回收、孤立 tag 随之清理，任何基于 tag id 的约束会在 7 天后自行失效，向量则与 GC 无关。
 - **新增约束锚向量计算**：用户在泳道修正工作面输入短词（如「以色列」），后端用**当前 embedding 顺位**（`ai_routes` id=4 `ordered_failover`，priority 1 = 远程 `qwen3-embedding`、priority 2 = 本地 gguf）计算向量并落库，同时记录 `embedding_model` 作为向量空间标识。用户**只输入短词**，不输入 description——描述由用户补齐的心智负担过高，约束锚的语义由短词本身承载。
-- **新增归属闸门**：section 锚定到话题前，逐个 tag 与该话题的约束锚比对距离。`required` 约束要求 section 的标签集合**覆盖全部** required 约束（AND 语义，`preferred` 仅加权不拦截）。不满足时该 section **不得** `l1_direct` 直挂，改走 L2 交 LLM 重新裁决（复用 `candidate-topic-l2-gate` 的 candidate 降级范式）；LLM 若仍 keep 到约束不满足的话题，按 `parseL2Response` 既有「switch 到候选集外 → 降级为 new」的范式处理。
+- **新增归属闸门**：section 锚定到话题前，逐个 tag 与该话题的约束锚比对距离。`required` 约束要求 section 的标签集合**覆盖全部** required 约束（AND 语义，`preferred` 只进 L2 提示词、不拦截也不进相对偏好参照集，见 D11）。不满足时该 section **不得** `l1_direct` 直挂，改走 L2 交 LLM 重新裁决（复用 `candidate-topic-l2-gate` 的 candidate 降级范式）；LLM 若仍 keep 到约束不满足的话题，按 `parseL2Response` 既有「switch 到候选集外 → 降级为 new」的范式处理。
 - **新增约束管理 API**：话题约束的读取与批量替换（幂等），供前端修正工作面调用。
 - **新增前端配置块**：泳道修正工作面的左栏（`aside.bco__left`，`LaneAnchorScope` 之后）新增一个可折叠「辅助标签」panel——输入短词、选 `required`/`preferred`、展示已绑定约束与模型标识。**不新增入口、不改布局模式**（入口沿用 E2/E3 进修正工作面）。
 - **新建泳道时也可配约束**：手动建话题接口接受可选 `constraints`，与话题**同事务**创建（锚向量在事务外预计算）；前端新建模式左栏底部提供同一配置块的**草稿模式**（不落库，保存时随建话题一并提交）。避免「先建泳道、再重新打开修正面配约束」的两步流程，以及新泳道首次日报无约束保护的空窗。
@@ -49,11 +49,14 @@
 
 **后端**（`backend-go/internal/topicgraph/`）：
 - `repository/daily_report_topic_repository.go` — 新增 `TopicLaneConstraint` 模型与 CRUD、`LoadTopicConstraints` 读取
-- `repository/daily_report_assignment.go` — 约束准入检查接入归属映射（`planTopicAssignments` 上游）
+- `repository/daily_report_assignment.go` — 约束违例的 group 落到 `lane_tier`=l3 后，由既有 `planTopicAssignments` 建新 candidate（本 change 在 `planTopicAssignments` **上游**接入，不修改其逻辑）
+- `service/daily_report_lane.go` — 闸门真正落点：`ApplyLaneConstraintGate`（`assembleLaneGroups` 之后、`planTopicAssignments` 之前）+ 违例 group 降 L2 复裁与召回标签剔除
+- `repository/daily_report_constraint_repository.go` — 约束行读写、判定输入（live tag 向量）加载、维度校验
+- `handler/daily_report_constraint_handler.go` — 约束读写端点（GET/PUT）
 - `service/daily_report_lane.go` — L1 直挂前的约束过滤 + 违例降 L2 的分桶调整
 - `service/daily_report_constraint.go`（新）— 约束锚向量计算（调 airouter embedding）与判定纯函数（便于单测）
-- `handler/daily_report_handler.go` — 约束读写端点
-- `internal/platform/database/postgres_migrations.go` — 显式迁移建表
+- `handler/daily_report_handler.go` — 约束读写端点（GET/PUT）
+- `internal/platform/database/postgres_migrations.go` + `topic_lane_constraint_migration.go` — 显式迁移建表与 `ai_settings` 播种
 
 **前端**（`front/app/features/tags/`）：
 - 泳道修正工作面左栏的「辅助标签」配置块（`console/LaneConstraintScope.vue` + `composables/useLaneConstraint.ts`，挂在 `BoardComposeOverlay.vue:481` 的 `LaneAnchorScope` 之后）

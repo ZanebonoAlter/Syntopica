@@ -57,6 +57,8 @@
 
 - **L1 直挂（lane_tier=l1_direct）**：当天 tag 经 embedding 质心匹配，到某 **active** topic 质心距离 < `lane_l1_threshold`（默认 0.18）且该 topic 非 vacuum 时，section 直接归属该 topic，topic_match_confidence=anchor_hit，不调用 LLM。**candidate topic 不享有直挂资格**：即使距离 < `lane_l1_threshold`，最近话题为 candidate 时该 tag SHALL 降级进入 L2 band（观察期门禁，`persistent_topic_candidate_l1_gate_enabled` 默认启用；开关关闭时回退为 active/candidate 均可直挂的旧行为）。
 - **L2 LLM 裁决（lane_tier=l2_llm）**：质心距离在 [`lane_l1_threshold`, `lane_l2_threshold`]（默认 [0.18, 0.30]）的 tag，或最近话题为 candidate 的近距离 tag，系统 SHALL 将其与 embedding 预筛的 top-K 候选 topic（默认 K=5）一并交 LLM 做「留/换/新」三选一；LLM 选「留」归属候选 topic（confidence=anchor_hit），选「换」归属 LLM 指定 topic（须校验在候选集内，confidence=anchor_hit），选「新」转 L3。**keep 解析尊重显式 target**：LLM 输出「留」但显式携带候选集内另一 target_topic_id 时（小模型常态混用 keep/switch），SHALL 尊重该指定归属而非静默改写回最近候选——否则 keep 会把 tag 无条件吸附回 embedding 最近处（含僵尸 candidate）；target 为空或不在候选集内时归属最近候选（安全网，不降级 new）。
+- **约束准入（topic-lane-constraint）**：话题若配置了 `required` 辅助标签约束，lane group 的 section 标签集合 SHALL 先过约束覆盖判定（语义见 `topic-lane-constraint`）。未覆盖任一 required 约束时，该 lane group SHALL NOT 以 `l1_direct` 直挂该话题，SHALL 降级进入 L2 band 由 LLM 重新裁决（`lane_tier` 最终仍为 `l2_llm`）。**无约束话题 SHALL 逐字保持既有行为，不产生额外 LLM 调用。**
+- **约束违例的终态**：L2 裁决若仍选中该话题、而其 required 约束依旧未被覆盖，系统 SHALL 沿用既有「switch 到候选集外 → 降级 new」范式，转 L3 新建 candidate，SHALL NOT 锚定到违例话题。
 - **L3 新建（lane_tier=l3_new）**：质心距离 > `lane_l2_threshold` 或 L2 LLM 选「新」的 tag，系统 SHALL 新建 candidate topic 归属，topic_match_confidence=auto_new。
 
 embedding 为空时 confidence=unmatched、lane_tier 允许为空、persistent_topic_id 允许为 NULL（仅此例外）。`persistent_topic_id` 列 SHALL NOT 加 NOT NULL 约束。`topic_match_confidence=manual` 表示用户手动改写（非算法判定），lane_tier 保持改写前的值，`topic_match_distance` 为该 section embedding 到所属话题质心的距离。
@@ -160,6 +162,24 @@ embedding 为空时 confidence=unmatched、lane_tier 允许为空、persistent_t
 - **GIVEN** topic #502 在某日报内有 3 条 section（各自 embedding 不同）
 - **WHEN** 系统重算该话题质心
 - **THEN** 3 条 section 的 embedding SHALL 各自计入 `centroid_window` 窗口，SHALL NOT 按当日合并为一条
+
+#### Scenario: required 约束未覆盖时不得直挂
+
+- **GIVEN** 话题 #2 绑定了 `required` 约束「以色列」与「黎巴嫩」，某 lane group 的 section 标签集合只覆盖「以色列」侧
+- **WHEN** 该 lane group 到话题 #2 质心的距离小于 `persistent_topic_lane_l1_threshold`
+- **THEN** 系统 SHALL NOT 以 `l1_direct` 直挂话题 #2，SHALL 降级进入 L2 band
+
+#### Scenario: 约束满足时 L1 直挂不变
+
+- **GIVEN** 同上话题，某 lane group 的标签集合分别覆盖「以色列」与「黎巴嫩」两条 required 约束
+- **WHEN** 该 lane group 到话题 #2 质心的距离小于 `persistent_topic_lane_l1_threshold`
+- **THEN** 系统 SHALL 按既有规则直接归属话题 #2，`lane_tier` 为 `l1_direct`、`topic_match_confidence` 为 `anchor_hit`，且 SHALL NOT 调用 LLM
+
+#### Scenario: 无约束话题的 L1 直挂不变
+
+- **GIVEN** 话题 #3 未配置任何辅助标签约束
+- **WHEN** 某 lane group 到话题 #3 质心的距离小于 `persistent_topic_lane_l1_threshold`
+- **THEN** 系统 SHALL 按既有规则直接归属，行为与引入约束机制前逐字一致，且 SHALL NOT 产生额外 LLM 调用
 
 ### Requirement: ClusterTags 注入历史叙事框架
 

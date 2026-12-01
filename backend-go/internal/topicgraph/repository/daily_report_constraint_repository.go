@@ -101,6 +101,14 @@ func (r *TopicGraphRepository) ReplaceTopicLaneConstraints(topicID uint, inputs 
 		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// Serialize full replacements for the same topic. Without this lock,
+		// concurrent PUTs can both read the old set and then commit their union
+		// instead of the last writer's complete replacement.
+		var lockedID uint
+		if err := tx.Raw("SELECT id FROM board_persistent_topics WHERE id = ? FOR UPDATE", topicID).
+			Row().Scan(&lockedID); err != nil {
+			return fmt.Errorf("lock topic %d lane constraints: %w", topicID, err)
+		}
 		var existing []TopicLaneConstraint
 		if err := tx.Where("topic_id = ?", topicID).Find(&existing).Error; err != nil {
 			return fmt.Errorf("load existing lane constraints: %w", err)
@@ -160,20 +168,6 @@ func (r *TopicGraphRepository) ReplaceTopicLaneConstraints(topicID uint, inputs 
 		}
 		return nil
 	})
-}
-
-// DeleteTopicLaneConstraint removes one constraint by (topic, id). Returns
-// ErrLaneConstraintNotFound when the row does not belong to that topic.
-func (r *TopicGraphRepository) DeleteTopicLaneConstraint(topicID, constraintID uint) error {
-	res := r.db.Where("id = ? AND topic_id = ?", constraintID, topicID).
-		Delete(&TopicLaneConstraint{})
-	if res.Error != nil {
-		return fmt.Errorf("delete lane constraint %d: %w", constraintID, res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return ErrLaneConstraintNotFound
-	}
-	return nil
 }
 
 // validateLaneConstraintInputs mirrors the DB CHECK constraints in Go so the

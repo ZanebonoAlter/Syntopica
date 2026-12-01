@@ -542,6 +542,44 @@ func TestConstraintGate_ViolatedGroupIsNotDirectAttached(t *testing.T) {
 	assert.Equal(t, "l3", groups[0].Lane, "降级 new → lane_tier=l3_new")
 }
 
+// TestConstraintGate_ViolatedLaneRecalledGroupIsDropped pins that the
+// constraint-violation downgrade cannot turn lane-only evidence into a new
+// candidate.
+func TestConstraintGate_ViolatedLaneRecalledGroupIsDropped(t *testing.T) {
+	f := newConstraintGateFixture()
+	f.tags = f.tags[:1]
+	f.emb = map[uint][]float64{1: f.emb[1]}
+	f.labelVectors = map[uint]repository.LaneLabelVector{1: f.labelVectors[1]}
+	f.option = WithLaneConstraints(f.option.ConstraintsByTopic, f.labelVectors)
+	f.option.LaneRecalled = map[uint]bool{1: true}
+	stubLaneChat(t, `{"decisions":[{"tag_id":1,"decision":"keep"}]}`)
+
+	groups, err := ClusterTagsLane(context.Background(), f.tags, f.topics, f.emb, nil, laneCfg(), f.option)
+	require.NoError(t, err)
+	assert.Empty(t, groups, "a recalled-only violating group must not produce an L3 candidate")
+	assert.Empty(t, groupIDsOf(groups, 1))
+}
+
+// TestConstraintGate_ViolationDowngradeKeepsOnlyNonRecalledTags checks the
+// mixed-group counterpart: recalled tags are removed, board-channel tags still
+// follow the existing L3 path.
+func TestConstraintGate_ViolationDowngradeKeepsOnlyNonRecalledTags(t *testing.T) {
+	f := newConstraintGateFixture()
+	f.emb[2] = f.emb[1]
+	f.labelVectors[2] = f.labelVectors[1]
+	f.option = WithLaneConstraints(f.option.ConstraintsByTopic, f.labelVectors)
+	f.option.LaneRecalled = map[uint]bool{1: true}
+	stubLaneChat(t, `{"decisions":[{"tag_id":1,"decision":"keep"}]}`)
+
+	groups, err := ClusterTagsLane(context.Background(), f.tags, f.topics, f.emb, nil, laneCfg(), f.option)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.Equal(t, []uint{2}, groups[0].TagIDs)
+	assert.Nil(t, groups[0].MatchedTopicID)
+	assert.Equal(t, "l3", groups[0].Lane)
+	assert.Equal(t, "真主党与以军交火", groups[0].GroupName, "group name comes from the first retained tag")
+}
+
 // TestConstraintGate_BypassingL1DowngradesToL2Tier pins the tier contract: when
 // a violating group is rescued onto another topic that satisfies its
 // constraints, the final lane stays l2_llm (spec：违例的 L1 直挂降级进 L2 band).

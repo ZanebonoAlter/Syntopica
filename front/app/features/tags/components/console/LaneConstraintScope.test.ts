@@ -27,14 +27,19 @@ vi.mock('~/api/dailyReports', () => ({
   useDailyReportsApi: () => reportsMock,
 }))
 
-function constraint(term: string, mode: 'required' | 'preferred' = 'required') {
+function constraint(
+  term: string,
+  mode: 'required' | 'preferred' = 'required',
+  margin: number | null = null,
+  maxDistance: number | null = null,
+) {
   return {
     id: 1,
     topicId: 2,
     term,
     mode,
-    margin: null,
-    maxDistance: null,
+    margin,
+    maxDistance,
     embeddingModel: 'qwen3-embedding',
     createdAt: '2026-11-24T00:00:00Z',
     updatedAt: '2026-11-24T00:00:00Z',
@@ -45,9 +50,9 @@ describe('LaneConstraintScope', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     reportsMock.getTopicLaneConstraints.mockResolvedValue({ success: true, data: { constraints: [] } })
-    reportsMock.putTopicLaneConstraints.mockImplementation((_id: number, rows: Array<{ term: string, mode: 'required' | 'preferred' }>) => Promise.resolve({
+    reportsMock.putTopicLaneConstraints.mockImplementation((_id: number, rows: Array<{ term: string, mode: 'required' | 'preferred', margin?: number | null, maxDistance?: number | null }>) => Promise.resolve({
       success: true,
-      data: { constraints: rows.map((row, i: number) => ({ ...constraint(row.term, row.mode), id: i + 1 })) },
+      data: { constraints: rows.map((row, i: number) => ({ ...constraint(row.term, row.mode, row.margin ?? null, row.maxDistance ?? null), id: i + 1 })) },
     }))
   })
 
@@ -83,7 +88,7 @@ describe('LaneConstraintScope', () => {
     await wrapper.find('[data-testid="lane-constraint-submit"]').trigger('click')
     await flushPromises()
 
-    expect(reportsMock.putTopicLaneConstraints).toHaveBeenCalledWith(2, [{ term: '以色列', mode: 'required' }])
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenCalledWith(2, [{ term: '以色列', mode: 'required', margin: null, maxDistance: null }])
     expect(wrapper.findAll('[data-testid="lane-constraint-row"]')).toHaveLength(1)
     expect(wrapper.find('[data-testid="lane-constraint-count"]').text()).toBe('1')
   })
@@ -100,7 +105,7 @@ describe('LaneConstraintScope', () => {
     await wrapper.find('[data-testid="lane-constraint-mode"]').trigger('click')
     await flushPromises()
 
-    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(2, [{ term: '以色列', mode: 'preferred' }])
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(2, [{ term: '以色列', mode: 'preferred', margin: null, maxDistance: null }])
   })
 
   it('移除约束提交省略该条', async () => {
@@ -115,23 +120,104 @@ describe('LaneConstraintScope', () => {
     await wrapper.findAll('[data-testid="lane-constraint-remove"]')[0]!.trigger('click')
     await flushPromises()
 
-    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(2, [{ term: '黎巴嫩', mode: 'required' }])
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(2, [{ term: '黎巴嫩', mode: 'required', margin: null, maxDistance: null }])
     expect(wrapper.find('[data-testid="lane-constraint-count"]').text()).toBe('1')
   })
 
-  it('失败时回滚并提示，保留草稿短词', async () => {
-    reportsMock.putTopicLaneConstraints.mockRejectedValueOnce(new Error('embedding unavailable'))
+  it('PUT 503 时保留既有行与输入，并展示后端错误', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValue({
+      success: true,
+      data: { constraints: [constraint('以色列'), constraint('黎巴嫩')] },
+    })
+    reportsMock.putTopicLaneConstraints.mockResolvedValueOnce({
+      success: false,
+      status: 503,
+      error: '约束「埃及」锚向量计算失败：embedding 服务不可用',
+    })
     const wrapper = mount(LaneConstraintScope, { props: { topicId: 2 } })
     await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
     await flushPromises()
 
-    await wrapper.find('#lane-constraint-term').setValue('以色列')
+    await wrapper.find('#lane-constraint-term').setValue('埃及')
     await wrapper.find('[data-testid="lane-constraint-submit"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="lane-constraint-error"]').text()).toContain('embedding unavailable')
-    expect(wrapper.findAll('[data-testid="lane-constraint-row"]')).toHaveLength(0)
-    expect((wrapper.find('#lane-constraint-term').element as HTMLInputElement).value).toBe('以色列')
+    expect(wrapper.find('[data-testid="lane-constraint-error"]').text()).toContain('约束「埃及」锚向量计算失败：embedding 服务不可用')
+    expect(wrapper.findAll('[data-testid="lane-constraint-row"]')).toHaveLength(2)
+    expect(wrapper.text()).toContain('以色列')
+    expect(wrapper.text()).toContain('黎巴嫩')
+    expect((wrapper.find('#lane-constraint-term').element as HTMLInputElement).value).toBe('埃及')
+    expect(wrapper.find('[data-testid="lane-constraint-count"]').text()).toBe('2')
+    expect(wrapper.find('[data-testid="lane-constraint-empty"]').exists()).toBe(false)
+  })
+
+  it('GET 500 时展示读取失败而不是空态，且计数不冒充 0', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({
+      success: false,
+      status: 500,
+      error: '读取约束失败：数据库不可用',
+    })
+    const wrapper = mount(LaneConstraintScope, { props: { topicId: 2 } })
+    await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="lane-constraint-error"]').text()).toContain('读取约束失败：数据库不可用')
+    expect(wrapper.find('[data-testid="lane-constraint-retry"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="lane-constraint-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="lane-constraint-count"]').text()).toBe('—')
+  })
+
+  it('失败后重试成功仍提交全部既有条目', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValue({
+      success: true,
+      data: { constraints: [constraint('以色列')] },
+    })
+    reportsMock.putTopicLaneConstraints.mockResolvedValueOnce({
+      success: false,
+      status: 503,
+      error: '约束「黎巴嫩」锚向量计算失败：embedding 服务不可用',
+    })
+    const wrapper = mount(LaneConstraintScope, { props: { topicId: 2 } })
+    await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('#lane-constraint-term').setValue('黎巴嫩')
+    await wrapper.find('[data-testid="lane-constraint-submit"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('#lane-constraint-term').element as HTMLInputElement).value).toBe('黎巴嫩')
+
+    await wrapper.find('[data-testid="lane-constraint-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(2, [
+      { term: '以色列', mode: 'required', margin: null, maxDistance: null },
+      { term: '黎巴嫩', mode: 'required', margin: null, maxDistance: null },
+    ])
+    expect(wrapper.findAll('[data-testid="lane-constraint-row"]')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="lane-constraint-error"]').exists()).toBe(false)
+  })
+
+  it('切换另一行模式时保留所有行的 margin 与 max_distance', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValue({
+      success: true,
+      data: {
+        constraints: [
+          constraint('以色列', 'required', 0.08, 0.45),
+          constraint('黎巴嫩', 'required', 0.12, 0.5),
+        ],
+      },
+    })
+    const wrapper = mount(LaneConstraintScope, { props: { topicId: 2 } })
+    await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.findAll('[data-testid="lane-constraint-mode"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(2, [
+      { term: '以色列', mode: 'required', margin: 0.08, maxDistance: 0.45 },
+      { term: '黎巴嫩', mode: 'preferred', margin: 0.12, maxDistance: 0.5 },
+    ])
   })
 
   it('重复短词在前端拦下，不发请求', async () => {

@@ -37,7 +37,6 @@ const isDraft = computed(() => props.draft === true)
 
 const {
   phase,
-  loadError,
   rows,
   count,
   isEmpty,
@@ -110,7 +109,7 @@ async function submit() {
         <span class="lcs-caret" :class="{ 'is-open': expanded }" aria-hidden="true">▸</span>
         <h3 class="lcs-title">辅助标签</h3>
       </button>
-      <span class="lcs-count" data-testid="lane-constraint-count">{{ count }}</span>
+      <span class="lcs-count" data-testid="lane-constraint-count">{{ count ?? '—' }}</span>
       <span class="lcs-timing">次日日报生效</span>
     </header>
 
@@ -187,13 +186,11 @@ async function submit() {
             >添加</AppButton>
           </div>
         </div>
-
-        <p v-if="actionError" class="lcs-error" role="alert" data-testid="lane-constraint-error">
-          {{ actionError }}
-        </p>
       </template>
 
-      <p v-if="loadError && phase === 'error'" class="lcs-error" role="alert">{{ loadError }}</p>
+      <p v-if="actionError" class="lcs-error" role="alert" data-testid="lane-constraint-error">
+        {{ actionError }}
+      </p>
     </div>
   </section>
 </template>

@@ -143,6 +143,8 @@
 
 **一次性清理迁移 `20260628_0001`**：幂等硬删所有 `status=candidate AND consecutive_hits < upgrade_threshold` 的历史 candidate。删除采用 `DeleteTopic` 语义：先将引用 section 的 `persistent_topic_id` / `topic_match_distance` / `topic_match_confidence` / `topic_status_at_report` 置 NULL（section 内容保留，仍可渲染为"其他动态"独立节点），再硬删 candidate 行，最后按 board 重建 relations 以清除指向已删 topic 的 identity/similarity 边。不可逆但 section 内容完整保留。第二次执行是 no-op。
 
+**准入约束**：话题可绑定辅助标签约束（`required` 硬门 / `preferred` 软提示），日报生成时 section 须先过闸门才允许锚定到本话题；表结构见 §9.16，判定口径见 [`flow/daily-report.md`](../../flow/daily-report.md) 约束 74。约束不写本表任何列。
+
 ### 9.6 board_topic_watches（用户声明的话题 Watch 标签）
 
 版块上用户声明的 Watch 标签。与持久话题刻意独立：无共享 FK、无共享生命周期；命中始终是只读覆盖层，不影响任何 topic 状态。`type=label` 是日报结束时的 AI 单信号检测；`type=keyword` 是 threads 标题+摘要的确定性文本匹配，并在创建时回扫近 14 天历史日报。
@@ -357,6 +359,30 @@ CHECK 约束第三条：`ck_daily_report_backfill_runs_window` — `window_end >
 
 > **同迁移播种的设置项**：`20261125_0001` 同时向 `ai_settings` 播种 `daily_report_backfill_budget_minutes` = `60`（描述「日报缺档补填整轮预算（分钟）」）——整轮补填的分钟预算可在设置里在线调；读不到 / 非法值时回退默认 60。键值属 AI 路由域（见 [`ai-routing.md`](ai-routing.md)），此处只记它与本表同迁移落地。
 
+### 9.16 board_persistent_topic_constraints（话题辅助标签约束，topic-lane-auxiliary-label-constraint）
+
+话题上的人工准入约束：用户输入主体短词（如「以色列」），后端算成**约束锚向量**落库；日报生成时 section 的标签集合必须**分腿覆盖**全部 `required` 约束才允许锚定到该话题（判定口径见 [`flow/daily-report.md`](../../flow/daily-report.md) 约束 74、[`flow/topic-graph.md`](../../flow/topic-graph.md) 红线 26）。以**向量**而非 tag id 承载——tag 边按 `tag_edge_retention_days`（默认 7 天）回收，id 集合会自行失效，向量与 GC 无关。
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | bigserial PK | |
+| `topic_id` | bigint NOT NULL | → `board_persistent_topics.id`，**真实 DB FK** `fk_board_persistent_topic_constraints_topic`，`ON DELETE CASCADE`（话题删则约束随删） |
+| `term` | varchar(100) NOT NULL | 用户输入的短词本体（前端原样回显） |
+| `term_embedding` | vector NOT NULL | 约束锚向量，**不限维度**（与 `unify-vector-column-dimension` 终态一致）；写入时校验与存量 tag 向量同空间同维度 |
+| `embedding_model` | varchar(100) NOT NULL | 向量空间标识：与 tag 向量的 `model` 不同或维度不同时该 tag 被跳过（既不判满足也不判违反） |
+| `mode` | varchar(16) NOT NULL DEFAULT `required` | CHECK `mode IN ('required','preferred')`；`preferred` 只进 L2 提示词、不拦截也不进相对偏好参照集 |
+| `margin` | numeric NULL | 相对偏好严格度覆写，CHECK `NULL 或 0≤margin≤1`；NULL = 取 `ai_settings.persistent_topic_constraint_margin_default`（默认 `0.05`） |
+| `max_distance` | numeric NULL | 绝对距离上限覆写，CHECK `NULL 或 0≤max_distance≤1`；NULL = 取 `persistent_topic_constraint_max_distance_default`（默认 `0.55`） |
+| `created_at` / `updated_at` | timestamptz NOT NULL | |
+
+约束与索引（迁移 `20261124_0001`，幂等重跑安全）：
+
+- `uq_board_persistent_topic_constraints_topic_term` UNIQUE `(topic_id, term)`——同一话题内短词唯一；
+- `idx_board_persistent_topic_constraints_topic` `(topic_id)`；
+- 锚向量是短词的纯函数：PUT 批量替换时**短词未变即复用存量向量**（不依赖 embedding 可用），要重算则先删后加。
+
+> **不参与生命周期**：约束不改 `hit_count` / `consecutive_hits` / `status` / `centroid`，也不参与质心计算；锚算失败严格拒绝写入（503），不留「有话题无约束」的半成品。
+
 ---
 
 
@@ -394,6 +420,8 @@ CHECK 约束第三条：`ck_daily_report_backfill_runs_window` — `window_end >
 | `story_signals_story_content_idx` | story_signals | `(story_id, content_key)` | `20261110_0001` |
 | `uq_daily_report_backfill_runs_run_id` | daily_report_backfill_runs | UNIQUE `(run_id)` | `20261125_0001` |
 | `idx_daily_report_backfill_runs_started` | daily_report_backfill_runs | `(started_at DESC)` | `20261125_0001` |
+| `uq_board_persistent_topic_constraints_topic_term` | board_persistent_topic_constraints | UNIQUE `(topic_id, term)` | `20261124_0001` |
+| `idx_board_persistent_topic_constraints_topic` | board_persistent_topic_constraints | `(topic_id)` | `20261124_0001` |
 
 
 ## 域 ER 图

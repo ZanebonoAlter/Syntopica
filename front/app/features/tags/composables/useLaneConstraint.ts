@@ -23,6 +23,8 @@ export type LaneConstraintPhase = 'idle' | 'loading' | 'ready' | 'error'
 export interface LaneConstraintRow {
   term: string
   mode: 'required' | 'preferred'
+  margin: number | null
+  maxDistance: number | null
   /** 计算中的临时行（后有 anchor 返回前不可再操作）。 */
   computing: boolean
   /** 该行最近一次失败原因（保留 term 供重试）。 */
@@ -45,7 +47,7 @@ export function useLaneConstraint() {
   /** 最近一次操作级反馈（重复短词 / 保存失败）。 */
   const actionError = ref<string | null>(null)
 
-  const count = computed(() => rows.value.length)
+  const count = computed(() => phase.value === 'ready' ? rows.value.length : null)
   const isEmpty = computed(() => phase.value === 'ready' && rows.value.length === 0)
   const hasComputing = computed(() => rows.value.some(row => row.computing))
 
@@ -65,6 +67,8 @@ export function useLaneConstraint() {
     return list.map(item => ({
       term: item.term,
       mode: item.mode,
+      margin: item.margin,
+      maxDistance: item.maxDistance,
       computing: false,
       error: null,
     }))
@@ -72,7 +76,12 @@ export function useLaneConstraint() {
 
   /** 把当前行集还原成 PUT 载荷（computing/error 行不带 anchor，交给后端重算）。 */
   function toPayload(list: LaneConstraintRow[]): TopicLaneConstraintInput[] {
-    return list.map(row => ({ term: row.term, mode: row.mode }))
+    return list.map(row => ({
+      term: row.term,
+      mode: row.mode,
+      margin: row.margin,
+      maxDistance: row.maxDistance,
+    }))
   }
 
   async function load(id: number) {
@@ -80,14 +89,24 @@ export function useLaneConstraint() {
     topicId.value = id
     phase.value = 'loading'
     loadError.value = null
+    actionError.value = null
     try {
       const res = await api.getTopicLaneConstraints(id)
+      if (!res.success) {
+        const message = res.error ?? '读取失败'
+        phase.value = 'error'
+        loadError.value = message
+        actionError.value = message
+        return
+      }
       rows.value = toRows(res.data?.constraints ?? [])
       phase.value = 'ready'
     }
     catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
       phase.value = 'error'
-      loadError.value = err instanceof Error ? err.message : String(err)
+      loadError.value = message
+      actionError.value = message
     }
   }
 
@@ -114,6 +133,11 @@ export function useLaneConstraint() {
     rows.value = next
     try {
       const res = await api.putTopicLaneConstraints(topicId.value, toPayload(next))
+      if (!res.success) {
+        rows.value = previous
+        actionError.value = res.error ?? '保存失败'
+        return false
+      }
       rows.value = toRows(res.data?.constraints ?? [])
       return true
     }
@@ -135,7 +159,7 @@ export function useLaneConstraint() {
       actionError.value = '该辅助标签已存在'
       return false
     }
-    return commit([...rows.value, { term, mode, computing: true, error: null }])
+    return commit([...rows.value, { term, mode, margin: null, maxDistance: null, computing: true, error: null }])
   }
 
   /** 删除一条约束（省略即删除）。 */

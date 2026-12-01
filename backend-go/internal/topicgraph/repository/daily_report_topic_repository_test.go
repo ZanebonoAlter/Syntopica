@@ -217,6 +217,31 @@ func TestTopicLaneConstraint_ReplaceIsIdempotent(t *testing.T) {
 	assert.Equal(t, "以色列", first[0].Term)
 }
 
+// TestTopicLaneConstraint_ReplaceSerialLastWriteWins guards full-replacement
+// semantics across different consecutive PUTs: the final set is exactly the
+// last request, never the union of both requests.
+func TestTopicLaneConstraint_ReplaceSerialLastWriteWins(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	repo := NewTopicGraphRepository(db)
+	boardID := seedTestBoard(t, db)
+	topic := seedConstraintTopic(t, db, boardID, "连续替换话题", TopicStatusActive, 1)
+
+	require.NoError(t, repo.ReplaceTopicLaneConstraints(topic.ID, []LaneConstraintInput{{
+		Term: "以色列", Mode: LaneConstraintModeRequired,
+		TermEmbedding: FloatsToPgVector([]float64{1, 0, 0}), EmbeddingModel: "qwen3-embedding",
+	}}))
+	require.NoError(t, repo.ReplaceTopicLaneConstraints(topic.ID, []LaneConstraintInput{{
+		Term: "黎巴嫩", Mode: LaneConstraintModePreferred,
+		TermEmbedding: FloatsToPgVector([]float64{0, 1, 0}), EmbeddingModel: "qwen3-embedding",
+	}}))
+
+	rows, err := repo.ListTopicLaneConstraints(topic.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "last PUT replaces the whole set")
+	assert.Equal(t, "黎巴嫩", rows[0].Term)
+	assert.Equal(t, LaneConstraintModePreferred, rows[0].Mode)
+}
+
 // TestTopicLaneConstraint_InvalidItemRollsBackWholeReplace covers Scenario
 // 「非法载荷不部分写入」at the repository level: a valid + an invalid entry must
 // leave the stored set exactly as it was.

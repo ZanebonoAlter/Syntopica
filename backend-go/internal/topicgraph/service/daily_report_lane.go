@@ -408,7 +408,7 @@ func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []r
 	}
 
 	// Normal path: L2 LLM adjudication over each tag's candidate set.
-	system, user := buildL2Prompt(l2, topicByID, briefs)
+	system, user := buildL2Prompt(l2, topicByID, briefs, laneOpts.ConstraintsByTopic)
 	content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.decide_l2_tags")
 	if err != nil {
 		return nil, fmt.Errorf("l2 decide AI call failed: %w", err)
@@ -473,7 +473,7 @@ func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []r
 // tag is rendered with its top-K candidate topics (label, status, distance) and
 // each candidate's recent section/thread content (when briefs are available) so
 // the LLM judges attribution by narrative substance, not label surface.
-func buildL2Prompt(l2 []LaneTagAssign, topicByID map[uint]repository.BoardPersistentTopic, briefs map[uint][]repository.TopicRecentBrief) (system, user string) {
+func buildL2Prompt(l2 []LaneTagAssign, topicByID map[uint]repository.BoardPersistentTopic, briefs map[uint][]repository.TopicRecentBrief, constraintsByTopic ...map[uint][]repository.TopicLaneConstraint) (system, user string) {
 	system = `你是一名专业的新闻叙事分析师。下面给出若干"待定"标签，每个标签附带其最近的若干已有话题候选（含近期内容）。请判断每个标签的归属：
 - keep：标签应归入其最近候选话题（语义最贴近的现有框架），target_topic_id 填该最近候选
 - switch：标签应归入候选集内的另一个话题（而非最近候选），target_topic_id 填该话题
@@ -505,6 +505,11 @@ func buildL2Prompt(l2 []LaneTagAssign, topicByID map[uint]repository.BoardPersis
 			}
 			fmt.Fprintf(&sb, "- [topic:%d] %s（状态:%s，最近命中:%s，累计%d天，距离%.3f）\n",
 				t.ID, t.Label, statusLabel, t.LastSeenDate.Format("2006-01-02"), t.HitCount, c.Distance)
+			if len(constraintsByTopic) > 0 {
+				if preferred := laneConstraintPreferredTerms(constraintsByTopic[0][t.ID]); preferred != "" {
+					fmt.Fprintf(&sb, "  偏好: %s（仅提示不拦截）\n", preferred)
+				}
+			}
 			if items := briefs[t.ID]; len(items) > 0 {
 				var frame strings.Builder
 				for _, item := range items {
@@ -733,13 +738,11 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 	content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.constraint_l2_rework")
 	if err != nil {
 		logging.Warnf("daily-report: constraint rework AI call failed (%v) — %d violating lane group(s) degrade to new (SHALL NOT anchor a violating topic)", err, len(violating))
-		for _, idx := range violating {
-			groups[idx] = downgradeLaneGroupToNew(groups[idx], tagByID)
-		}
-		return groups
+		return downgradeLaneGroupsToNew(groups, violating, tagByID, opt.LaneRecalled)
 	}
 	decisions := parseL2Response(content, assigns)
 
+	toNew := make([]int, 0, len(violating))
 	for k, idx := range violating {
 		dec := decisions[k]
 		target := dec.targetTopicID
@@ -756,7 +759,7 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 			}
 		}
 		if target == 0 {
-			groups[idx] = downgradeLaneGroupToNew(groups[idx], tagByID)
+			toNew = append(toNew, idx)
 			continue
 		}
 		topicID := target
@@ -764,7 +767,7 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 		// 违例 group 的最终 lane_tier 仍是 l2_llm（spec：违例的 L1 直挂降级进 L2 band）。
 		groups[idx].Lane = "l2"
 	}
-	return groups
+	return downgradeLaneGroupsToNew(groups, toNew, tagByID, opt.LaneRecalled)
 }
 
 // buildLaneConstraintAssign renders one violating lane group as a single L2
@@ -920,16 +923,54 @@ func laneConstraintCoverageLabel(cov LaneConstraintCoverage) string {
 	}
 }
 
+// downgradeLaneGroupsToNew degrades the selected groups and removes any that
+// contain only lane-recalled tags: lane evidence must never seed a new lane,
+// including on the constraint-violation path.
+func downgradeLaneGroupsToNew(groups []repository.ClusterGroup, indexes []int, tagByID map[uint]repository.TagInput, laneRecalled map[uint]bool) []repository.ClusterGroup {
+	dropped := make(map[int]bool, len(indexes))
+	for _, idx := range indexes {
+		group, keep := downgradeLaneGroupToNew(groups[idx], tagByID, laneRecalled)
+		if !keep {
+			dropped[idx] = true
+			continue
+		}
+		groups[idx] = group
+	}
+	if len(dropped) == 0 {
+		return groups
+	}
+	out := make([]repository.ClusterGroup, 0, len(groups)-len(dropped))
+	for i, group := range groups {
+		if !dropped[i] {
+			out = append(out, group)
+		}
+	}
+	return out
+}
+
 // downgradeLaneGroupToNew turns a group into an L3 new-narrative group (no
-// topic anchor). The group name is filled from the first tag label so the
-// section still renders a readable title.
-func downgradeLaneGroupToNew(group repository.ClusterGroup, tagByID map[uint]repository.TagInput) repository.ClusterGroup {
-	if group.GroupName == "" && len(group.TagIDs) > 0 {
+// topic anchor). Lane-recalled tags are removed first; an empty group is
+// discarded rather than creating a candidate from lane-only evidence. The
+// group name is filled from the first retained tag label.
+func downgradeLaneGroupToNew(group repository.ClusterGroup, tagByID map[uint]repository.TagInput, laneRecalled map[uint]bool) (repository.ClusterGroup, bool) {
+	if len(laneRecalled) > 0 {
+		kept := make([]uint, 0, len(group.TagIDs))
+		for _, id := range group.TagIDs {
+			if !laneRecalled[id] {
+				kept = append(kept, id)
+			}
+		}
+		group.TagIDs = kept
+	}
+	if len(group.TagIDs) == 0 {
+		return repository.ClusterGroup{}, false
+	}
+	if group.GroupName == "" {
 		if t, ok := tagByID[group.TagIDs[0]]; ok {
 			group.GroupName = t.Label
 		}
 	}
 	group.MatchedTopicID = nil
 	group.Lane = "l3"
-	return group
+	return group, true
 }

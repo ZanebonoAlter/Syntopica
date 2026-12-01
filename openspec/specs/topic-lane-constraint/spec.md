@@ -1,8 +1,12 @@
+<!-- domain: topic-graph, daily-report -->
+
+# topic-lane-constraint Specification
+
 ## Purpose
 
 话题泳道的辅助标签约束：为话题绑定主体短词（如「以色列」「黎巴嫩」）作为 section 锚定到该话题的准入条件，解决「宽口径话题被单边内容殖民」——被吸进的内容成为质心滚动窗口的一员、质心随之偏移、下一批同类内容吸附更容易，形成自我强化的闭环。约束以**向量**为载体（而非 tag id 集合），因标签边按 `tag_edge_retention_days`（默认 7 天）回收、孤立标签随之清理，基于标签 id 的约束会自行失效。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 话题辅助标签约束数据模型
 
@@ -130,6 +134,12 @@
 - **WHEN** 系统判定约束覆盖
 - **THEN** 该标签 SHALL 被跳过，既不计入覆盖也不判违反
 
+#### Scenario: 混合向量空间时未覆盖的腿判不可判
+
+- **GIVEN** 话题 #2 有 required 约束「以色列」「黎巴嫩」，section 的标签里有同空间标签覆盖了「以色列」腿，而「黎巴嫩」腿的可比标签**全部**因 `embedding_model` 不同被跳过
+- **WHEN** 系统判定约束覆盖
+- **THEN** 「黎巴嫩」约束 SHALL 记入「不可判定」而 **SHALL NOT** 记入「未覆盖」，整体判定 SHALL 为「不可判定」并放行；只有当该腿没有任何被跳过的标签时，未覆盖才判「违反」
+
 #### Scenario: 无标签 section 跳过约束检查
 
 - **WHEN** section 的标签集合为空
@@ -179,6 +189,12 @@
 - **GIVEN** 话题 #9 无任何约束行
 - **WHEN** 系统执行三层分桶
 - **THEN** 归属行为 SHALL 与引入约束前逐字一致，SHALL NOT 产生额外 LLM 调用
+
+#### Scenario: 约束复裁的 LLM 调用失败
+
+- **GIVEN** 某 lane group 因 required 约束未被覆盖进入约束复裁，而该次 LLM 调用失败（超时 / provider 报错）
+- **WHEN** 系统处理复裁结果
+- **THEN** 该 group SHALL NOT 锚定到约束不满足的话题（never-anchor 不因失败而破例），SHALL 降级为 `l3` 走既有新建候选路径（同时剔除泳道召回标签，见 daily-report 红线 72/74），失败 SHALL 记日志且 SHALL NOT 连带整份日报失败
 
 ### Requirement: 约束管理接口
 

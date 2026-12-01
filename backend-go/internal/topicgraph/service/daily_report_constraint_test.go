@@ -190,16 +190,40 @@ func TestConstraint_CrossSpaceLabelsSkipped(t *testing.T) {
 	assert.Equal(t, LaneConstraintUndecided, cov.Verdict)
 	assert.False(t, cov.Blocks(), "cross-space tags SHALL NOT 判违反")
 
-	// 跨空间标签不改变「同空间标签」的判定结果。
+	// 一条同空间标签覆盖一侧、另一条腿只有异空间证据：未覆盖腿记
+	// Undecided 并整体放行，不能把异空间标签当成反证。
 	withForeign := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
 		labelFixture(1, "qwen3-embedding", unitVec(18)),
 		labelFixture(2, "local-gguf-q4", unitVec(72)),
 	}, cfg)
+	assert.Equal(t, LaneConstraintUndecided, withForeign.Verdict)
+	assert.Equal(t, []string{"以色列"}, withForeign.Covered)
+	assert.Empty(t, withForeign.Uncovered, "uncovered with skipped cross-space labels is undecided, not violated")
+	assert.Equal(t, []string{"黎巴嫩"}, withForeign.Undecided)
+	assert.False(t, withForeign.Blocks())
+
+	// 没有任何跳过标签时，未覆盖仍然是真违反，行为不变。
 	withoutForeign := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
 		labelFixture(1, "qwen3-embedding", unitVec(18)),
 	}, cfg)
-	assert.Equal(t, withoutForeign.Verdict, withForeign.Verdict)
-	assert.Equal(t, withoutForeign.Uncovered, withForeign.Uncovered)
+	assert.Equal(t, LaneConstraintViolated, withoutForeign.Verdict)
+	assert.Equal(t, []string{"黎巴嫩"}, withoutForeign.Uncovered)
+}
+
+// TestConstraint_SplitLegWithCrossSpaceEvidenceIsUndecided covers the mixed
+// case explicitly: one required leg has same-space coverage, while the other
+// has only a different-dimension vector. The uncovered leg is undecided and
+// the aggregate verdict passes the gate.
+func TestConstraint_SplitLegWithCrossSpaceEvidenceIsUndecided(t *testing.T) {
+	cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+		labelFixture(1, "qwen3-embedding", unitVec(18)),
+		labelFixture(2, "qwen3-embedding", []float64{0, 1, 0}),
+	}, constraintCfg())
+	assert.Equal(t, LaneConstraintUndecided, cov.Verdict)
+	assert.Equal(t, []string{"以色列"}, cov.Covered)
+	assert.Empty(t, cov.Uncovered)
+	assert.Equal(t, []string{"黎巴嫩"}, cov.Undecided)
+	assert.False(t, cov.Blocks())
 }
 
 // --- 3.4 单约束退化 --------------------------------------------------------

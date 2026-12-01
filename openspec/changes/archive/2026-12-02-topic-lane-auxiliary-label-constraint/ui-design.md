@@ -59,6 +59,8 @@
 
 - **empty**：块头折叠态显示计数徽标 `0`；展开后列表区为空（不渲染空态说明句——「未绑定辅助标签」属状态结论，可作为行内单行文案，但 SHALL NOT 附加「约束只影响吸附、不影响生命周期」这类派生机制解释）。
 - **单条 required 陷阱（已实测验证）**：`max_distance` 为空时会取 `ai_settings` 全局默认 0.55，所以**单条 required 真的会拦**。对双边话题而言，只绑「以色列」会变成「只要以色列、反而挡黎巴嫩」——效果与意图相反。界面不得用解说句讲这件事（属于派生机制），由下一条约束的存在本身约束使用方式；本条只在 ui-design 留档提醒实现/评审。
+- **近义双 required 陷阱（review R-10 实测）**：两条 required 的锚向量若几乎重合（实测间距约 0.0006），相对偏好要求「到本锚比到其它锚近至少 `margin`」，此时任何标签（包括锚本身方向、两条各放一个标签）都**覆盖不了任何一腿**，话题被判全拦且不报错。写侧目前不做间距校验；用户加两个近义词等于把话题关死，属已知陷阱，不在本 change 修复。
+- **维度校验范围（review R-9）**：锚向量维度只在同一 `embedding_model` 已有存量 tag 向量时才比对；换新模型名首次使用时不做比对，约束会返回 200 但永远判 `undecided`（proposal 已知限制）。
 - **loading**：提交一条新约束后，该行进入「计算中」态（短词已显示、锚向量未返回），该行的模式切换与删除禁用。
 - **error**：锚向量计算失败 → 行内错误态 + 重试动作，**保留用户已输入的短词**（不静默丢弃）；`role="alert"`。
 - **success**：行内展示短词 + 模式徽标 + 模型标识；块头计数徽标同步。
@@ -94,6 +96,6 @@
 
 - **组件测试**：`front/app/features/tags/components/console/LaneConstraintScope.test.ts` —— 折叠默认态与 `aria-expanded`、计数徽标、添加后行渲染、`required`/`preferred` 切换（`aria-pressed`）、删除行、计算中禁用、失败保留短词并可重试、重复短词提示、240px 窄栏纵向堆叠不横向溢出；`BoardComposeOverlay.test.ts` —— 带约束建泳道失败时命名弹窗内展示后端原因、成员不丢。
 - **后端**：`backend-go/internal/topicgraph/handler/` 约束读写 handler 测试 —— 读取不返回 `term_embedding`、批量替换幂等、非法载荷不部分写入、404 语义。
-- **真库效果核对**：绑定「以色列」+「黎巴嫩」两条 `required` 约束到 id=2 后跑一次日报生成，核对 2026-11-12 之前 32 条纯以色列内政 section 是否被拦下，记录触发原因 / 方法 / 量化结果 / 结论，并据此标定 `margin` 全局默认值。
-- **视觉/交互**：agent-browser 主链路（E2 进入修正工作面 → 展开「辅助标签」→ 添加「以色列」→ 见行与模式徽标 → 删除）在 `ui-verification/report.md` 建账；两档视口（1440×900 / 1920×1080）各截图一次，另需 1280px 窄栏一次（左栏塌至 240px 的堆叠态）。
+- **真库效果核对（只读口径）**：从库里**只读**取出 id=2 的历史 section 及其标签向量，在外部复算「以色列 + 黎巴嫩」两条 `required` 约束的分腿覆盖判定（不写库、不建约束行、不重跑日报），核对 2026-11-12 之前那批纯以色列内政 section 是否被判为违例；走**真库实现口径**（直接调 `EvaluateLaneConstraintCoverage`，不另写一份判定），记录触发原因 / 方法 / 量化结果 / 结论四段，并据此标定 `margin` 全局默认值（见 `effect-check.md`）。
+- **视觉/交互**：以组件测试为唯一验收证据——`LaneConstraintScope.test.ts` 覆盖折叠默认态与 `aria-expanded`、计数徽标、添加后行渲染、`required`/`preferred` 切换（`aria-pressed`）、删除行、计算中禁用、失败保留短词并可重试、重复短词提示、240px 窄栏纵向堆叠不横向溢出；`layout-contract.test.ts` 覆盖块在左栏的布局契约。本次不另留存独立视觉验收证据（minor 档，块形态完全复用 `LaneAnchorScope`，无新布局模式）。
 - **不适用**：无需 `ui-prototype/`（minor 档；无新交互范式，形态完全复用 `LaneAnchorScope`）。

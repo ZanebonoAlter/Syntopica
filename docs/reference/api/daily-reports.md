@@ -29,6 +29,8 @@
 | PATCH | `/daily-reports/topics/:id/anchor` | 人工重设泳道首义（选定节点范围；lane-manual-correction-loop） |
 | GET | `/daily-reports/topics/:id/anchor` | 读当前泳道首义状态（来源 + 节点集；纯读） |
 | GET | `/daily-reports/topics/:id/anchor/history` | 首义改写完整历史（append-only 留痕，按时间升序；纯读） |
+| GET | `/daily-reports/topics/:id/constraints` | 话题辅助标签约束列表（只回元信息，不回锚向量；topic-lane-auxiliary-label-constraint） |
+| PUT | `/daily-reports/topics/:id/constraints` | 批量替换话题辅助标签约束（幂等；锚算失败 503 不落库） |
 | PATCH | `/daily-reports/sections/:id/assignment` | 泳道节点归属变更（`topic_id` 为 null = 移除，为 id = 加回） |
 | GET | `/daily-reports/sections/:id/assignment/history` | 节点归属变更完整历史（append-only 留痕，按时间升序；纯读） |
 | POST | `/daily-reports/topics/:id/detach-date` | 批量移除某泳道某一天的全部归属 |
@@ -716,6 +718,77 @@ Response `data`：
 - `section_ids` = 被释放的节点 id（升序）。
 
 错误码：`400` `period_date` 格式非法；`404` 话题不存在；`500` 其它失败（含关系重建失败 → 整体回滚）。
+
+## 话题辅助标签约束（topic-lane-auxiliary-label-constraint）
+
+话题（泳道）上的**人工准入约束**：用户只输入若干主体短词（如「以色列」「黎巴嫩」），后端用当前 embedding 顺位（`ai_routes` 的 `ordered_failover`）算出锚向量并落库。日报生成时 section 必须先过这道门才允许锚定到该话题（闸门语义见 [`flow/daily-report.md`](../flow/daily-report.md) 约束 74）。
+
+约束以**向量**承载而非 tag id 集合：tag 边按 `tag_edge_retention_days`（默认 7 天）回收，任何基于 tag id 的约束会在 7 天后自行失效，向量与 GC 无关。表结构见 [`database/tables/daily-report-watch.md`](../database/tables/daily-report-watch.md) §9.16。
+
+### GET `/daily-reports/topics/:id/constraints`
+
+读取某话题的约束列表（纯读，不回锚向量本体）。
+
+Response `data`：
+
+```json
+{
+  "constraints": [
+    {
+      "id": 12,
+      "topic_id": 2,
+      "term": "以色列",
+      "mode": "required",
+      "margin": null,
+      "max_distance": null,
+      "embedding_model": "qwen3-embedding",
+      "created_at": "2026-11-24T10:00:00+08:00",
+      "updated_at": "2026-11-24T10:00:00+08:00"
+    }
+  ]
+}
+```
+
+- `term`：用户输入的短词（≤100 字符），同一话题内唯一。
+- `mode`：`required`（硬门，AND 语义）| `preferred`（软提示，只进 L2 提示词、不拦截）。
+- `margin` / `max_distance`：`null` = 沿用 `ai_settings` 全局默认（`persistent_topic_constraint_margin_default` 默认 `0.05`、`persistent_topic_constraint_max_distance_default` 默认 `0.55`）；非空即该行覆写（取值 `[0,1]`）。注意：(a) **全局 `margin` 默认设 `0` 会被当作未设置回退到内置 `0.05`**——想表达「无余量」只能逐行把 `margin` 写成 `0`；(b) **行内 `max_distance` 写 `0` 表示不设绝对上限**（单约束话题因此退化「无法判定」并放行）。(c) 锚向量维度只在同一 `embedding_model` 已有存量 tag 向量时校验；新模型名首次使用时不做比对（约束可能落库但永远判 `undecided`，属已知限制）。取值实测与标定见 change `topic-lane-auxiliary-label-constraint` 的 `effect-check.md`。
+- `embedding_model`：锚向量的**向量空间标识**——与 tag 向量的 `model` 不同或维度不同时该 tag 被跳过（既不判满足也不判违反）。
+
+错误码：`404` 话题不存在；`500` 其它失败。
+
+### PUT `/daily-reports/topics/:id/constraints`
+
+**批量替换**某话题的全部约束（幂等）：列表里没出现的旧约束会被删除，同一 `{term, mode, margin, max_distance}` 重复提交结果一致。
+
+Request：
+
+```json
+{
+  "constraints": [
+    { "term": "以色列", "mode": "required" },
+    { "term": "黎巴嫩", "mode": "required", "margin": 0.08 }
+  ]
+}
+```
+
+- `mode` 缺省 = `required`；`margin` / `max_distance` 缺省 `null`（沿用全局默认）。
+- **短词未变即复用已落库锚向量**（幂等，不依赖 embedding 可用）；要重算某条锚向量，把它从列表移除再重新提交（先删后加 → 新行必重算）。
+
+事务语义：校验 → **事务外**算锚（embedding 是网络调用，不在事务内长时间占行锁）→ 单事务整体替换。任一步失败**整体回滚**，不留「删了旧的、没写新的」半状态。
+
+Response `data` 与 GET 同形（返回替换后的列表）。
+
+错误码：
+
+| 状态 | 触发 |
+| --- | --- |
+| `400` | 载荷非法：`term` 为空或超长、`mode` 非 `required`/`preferred`、`margin` / `max_distance` 越界（`[0,1]`）、同一请求内 `term` 重复 |
+| `404` | 话题不存在 |
+| `503` | **锚向量算不出**：embedding 服务不可用 / 返回空向量或非有限值 / 缺模型名 / 维度与既有向量空间不一致。文案含**具体短词 + 可操作中文原因**（如「约束「以色列」锚向量计算失败：embedding 服务暂不可用，请确认服务启动后重试」），原始网络错误只进日志、不透内部地址；**失败不落库** |
+
+### 与手动建泳道的关系
+
+`POST /semantic-boards/:id/persistent-topics/manual` 接受可选的 `constraints`（同形），与建话题**同一事务**写入（锚向量在事务外预计算），避免「先建泳道、再重开修正面配约束」的空窗期。锚算失败同样答 `503` 且**不建话题**（严格拒绝，不留半成品）。手动建话题仍直接落 `active`、归属置信 `manual`；约束不改变这一语义，也不改命中计数与话题状态。
 
 ## GET `/semantic-boards/:id/topics`
 

@@ -310,6 +310,7 @@ func EvaluateLaneConstraintCoverage(constraints []repository.TopicLaneConstraint
 	}
 
 	anyUndecided := false
+	skippedCrossSpace := false
 	for i := range anchors {
 		anchor := anchors[i]
 		// Comparable peers: the *other required* anchors in the same vector
@@ -332,6 +333,7 @@ func EvaluateLaneConstraintCoverage(constraints []repository.TopicLaneConstraint
 		cands := make([]candidate, 0, len(labels))
 		for _, label := range labels {
 			if label.Model == "" || label.Model != anchor.model || len(label.Vector) != len(anchor.vec) {
+				skippedCrossSpace = true
 				continue // 跨向量空间 → 跳过（不判满足也不判违反）
 			}
 			d := cosineFloats(label.Vector, anchor.vec)
@@ -405,6 +407,14 @@ func EvaluateLaneConstraintCoverage(constraints []repository.TopicLaneConstraint
 			out.Uncovered = append(out.Uncovered, anchor.term)
 			out.Verdict = LaneConstraintViolated
 		}
+	}
+	if skippedCrossSpace && len(out.Uncovered) > 0 {
+		// 未覆盖腿不能在其他空间标签被跳过时判真违反：本次判定缺少
+		// 可比证据，SHALL 按无法判定放行，而不是把异空间当反证。
+		out.Undecided = append(out.Undecided, out.Uncovered...)
+		out.Uncovered = nil
+		out.Verdict = LaneConstraintUndecided
+		return out
 	}
 	if out.Verdict == LaneConstraintViolated {
 		return out

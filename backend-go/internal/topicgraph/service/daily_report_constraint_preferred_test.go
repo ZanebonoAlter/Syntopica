@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,6 +42,39 @@ func TestConstraint_PreferredReachesL2PromptAsHint(t *testing.T) {
 	assert.Contains(t, block, "以色列, 黎巴嫩", "required legs are still listed")
 	assert.Contains(t, block, "偏好:真主党", "preferred term reaches the prompt as a hint")
 	assert.Contains(t, block, "仅提示不拦截", "the prompt states preferred does not gate")
+}
+
+// TestBuildL2Prompt_PreferredHint verifies the regular L2 path, while the
+// no-preferred assertions pin the pre-change prompt byte-for-byte.
+func TestBuildL2Prompt_PreferredHint(t *testing.T) {
+	l2, topics, briefs := l2PromptFixture()
+	const legacyPrompt = `## 待定标签与候选话题
+
+### 标签 [ID:1] 中芯国际
+候选话题:
+- [topic:10] 半导体产业链（状态:正式，最近命中:2026-03-07，累计5天，距离0.220）
+  近期 section 实际标签:
+  - section (2026-03-06): 半导体国产替代 / 光刻机出口管制
+
+请为以上每个标签给出 keep / switch / new 决策。
+`
+
+	baseSystem, withoutPreferred := buildL2Prompt(l2, topics, briefs)
+	assert.Equal(t, legacyPrompt, withoutPreferred, "no preferred constraints must preserve the original prompt byte-for-byte")
+	_, withEmptyMap := buildL2Prompt(l2, topics, briefs, map[uint][]repository.TopicLaneConstraint{})
+	assert.Equal(t, legacyPrompt, withEmptyMap)
+
+	constraints := map[uint][]repository.TopicLaneConstraint{
+		10: {laneConstraintFixture("真主党", repository.LaneConstraintModePreferred, []float64{0, 1}, nil, nil)},
+	}
+	hintedSystem, withPreferred := buildL2Prompt(l2, topics, briefs, constraints)
+	assert.Equal(t, baseSystem, hintedSystem)
+	assert.Contains(t, withPreferred, "  偏好: 真主党（仅提示不拦截）\n")
+	assert.NotContains(t, withPreferred, "要求:", "required constraints do not enter the regular L2 prompt")
+	want := strings.Replace(legacyPrompt,
+		"（状态:正式，最近命中:2026-03-07，累计5天，距离0.220）\n",
+		"（状态:正式，最近命中:2026-03-07，累计5天，距离0.220）\n  偏好: 真主党（仅提示不拦截）\n", 1)
+	assert.Equal(t, want, withPreferred, "only the preferred hint line is added")
 }
 
 // TestConstraint_PreferredAbsentLeavesBlockUnchanged pins that a topic without
