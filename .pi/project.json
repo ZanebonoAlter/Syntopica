@@ -14,21 +14,7 @@
   "harness": {
     "scripts": {
       "root": "scripts/harness",
-      "from": "package",
-      "overrides": {
-        "test-patrol.sh": {
-          "script": "scripts/harness/test-patrol.sh",
-          "from": "repo"
-        },
-        "constraint-coverage.sh": {
-          "script": "scripts/harness/constraint-coverage.sh",
-          "from": "repo"
-        },
-        "merge-spec-family.sh": {
-          "script": "scripts/harness/merge-spec-family.sh",
-          "from": "repo"
-        }
-      }
+      "from": "repo"
     },
     "docs": {
       "standardDir": "docs/reference/standard",
@@ -212,7 +198,6 @@
             "selector": {
               "adapter": "json-script",
               "script": "scripts/harness/change-scope.sh",
-              "from": "package",
               "args": [
                 "--json"
               ],
