@@ -1,14 +1,70 @@
 # pi harness 扩展机制（全景 + 注入 + 门禁）
 
 <!--
-doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json, .pi/project.json, .pi/harness.json, scripts/harness/harness-retro, scripts/harness/domain-history.sh, scripts/harness/constraint-digest.sh, scripts/harness/change-scope.sh, scripts/harness/change-abandon.sh
+doc-impact-applies: pi-harness/extensions, .pi/workflows, .pi/constraint-injection.json, .pi/project.json, .pi/harness.json, scripts/harness/harness-retro, scripts/harness/domain-history.sh, scripts/harness/constraint-digest.sh, scripts/harness/change-scope.sh, scripts/harness/change-abandon.sh
 -->
 
 > **权威源**：本文件是 pi harness 扩展**机制参考**的唯一权威——扩展全景表、约束注入/质量门禁的工作原理、事件账本入口。改 harness 相关代码或排查「为什么注入了/为什么被拦」先读这里。agent 日常行为红线（[回归]必修、测试范围、平台分流）在 AGENTS.md，流程编排在《开发执行规范》§0.6，两文互引不重复。事件考古查 skill `harness-facts`，改进复盘查 skill `harness-retro`。
 
-## pi 扩展全景（`.pi/extensions/`）
+## 安装与升级（pi-harness 包）
 
-**源码已入库**——`.gitignore` 的 `/.*` 排除后单独放行 `.pi/extensions/**` 与 `.pi/constraint-injection.json`。
+pi harness 扩展和通用脚本由独立的 `pi-harness` 包提供，不再住在消费方仓库。包内路径是 `<pkg>/extensions/`；Syntopica 已全局安装，包源码在 `~/software/pi-harness`。
+
+**安装**：本地目录或 git tag 都可以装：
+
+```bash
+pi install <本地目录>
+pi install git:<repo>@<tag>
+```
+
+装完执行 `/reload` 或重启 pi。**升级**：换成新 tag，再跑 `pi install git:<repo>@<tag>`，然后 `/reload`。
+
+**包里有什么**：
+
+- `<pkg>/extensions/`：pi 扩展与共享 `lib/`。
+- `<pkg>/scripts/harness/`：通用脚本与各自的 smoke。
+- `<pkg>/tests/`：扩展和包结构的回归测试，pi 不加载。
+
+**消费方必须自己声明项目事实**，包不猜目录：
+
+| 声明 | 作用 | 不写时 |
+| --- | --- | --- |
+| `stack` | 后端、前端根目录 | 两侧都不启用，相关门禁与布局判定跳过 |
+| `harness.scripts` | 通用脚本从包还是 repo 取，以及单脚本覆盖 | 按 `root: scripts/harness`、`from: repo` 缺省，不会自动改成包 |
+| `harness.docs` | 标准文档、研究文档、宪法文件的位置 | 不扫文档 |
+| `devProcess` | 认领哪些 dev 进程、pidfile 在哪、怎么启动 | 不认领 dev 进程 |
+| `qualityGate` | 两侧门禁命令、触发条件、工具链与解析器 | 无自动门禁 |
+
+**消费方专有脚本留在 repo**：`doc-impact.sh`、`check-standards.sh`、`test-patrol.sh`、`constraint-coverage.sh` 靠 `harness.scripts.overrides` 的 `from: "repo"` 引用。Syntopica 的配置如下：
+
+```json
+{
+  "harness": {
+    "scripts": {
+      "root": "scripts/harness",
+      "from": "package",
+      "overrides": {
+        "doc-impact.sh": { "script": "scripts/harness/doc-impact.sh", "from": "repo" },
+        "check-standards.sh": { "script": "scripts/harness/check-standards.sh", "from": "repo" },
+        "test-patrol.sh": { "script": "scripts/harness/test-patrol.sh", "from": "repo" },
+        "constraint-coverage.sh": { "script": "scripts/harness/constraint-coverage.sh", "from": "repo" }
+      }
+    },
+    "commands": {
+      "test-patrol-register": "bash scripts/harness/test-patrol.sh --register {test_id} --context {change}",
+      "test-patrol-report": "bash scripts/harness/test-patrol.sh --report"
+    }
+  }
+}
+```
+
+`test-patrol` 的命令模板必须写字面 repo 路径，不能写 `{scripts}`：包的 `scripts/harness/` 里没有这个脚本，用 `{scripts}` 会解析到包目录。
+
+`scripts/harness/lib/config.sh` 在包内和 repo 内各有一份。通用脚本 source 包内那份，消费方专有脚本 source 自己 repo 那份；**改 `cfg_value` 要两边同步**。
+
+## pi 扩展全景（pi-harness 包 `extensions/`）
+
+**扩展由 `pi-harness` 包提供（Syntopica 全局安装）**，包内路径为 `<pkg>/extensions/`。本仓不再保存扩展源码；改动在 `~/software/pi-harness` 做，并在那边跑测试。
 
 | 扩展 | 挂点 | 触发 | 软硬 | fail 策略 | 事件库记账 |
 | --- | --- | --- | --- | --- | --- |
@@ -29,7 +85,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 ## 项目布局配置（project-profile，自动，管"项目长什么样"）
 
-`.pi/project.json` + `.pi/constraint-injection.json` 两个键，把「这个项目长什么样」从引擎代码里挪出来（externalize-project-profile；为抽成可复用 pi package 做准备，Syntopica 自己当第一个消费者）。loader 在 `.pi/extensions/lib/project-profile.ts`，各门禁经 `getProjectProfile(repoRoot)` 读取，按文件 mtime 缓存。
+`.pi/project.json` + `.pi/constraint-injection.json` 两个键，把「这个项目长什么样」从引擎代码里挪出来（externalize-project-profile；为抽成可复用 pi package 做准备，Syntopica 自己当第一个消费者）。loader 在 `pi-harness` 包的 `extensions/lib/project-profile.ts`，各门禁经 `getProjectProfile(repoRoot)` 读取，按文件 mtime 缓存。
 
 | 事实 | 放哪 | 消费者 | 缺省 |
 | --- | --- | --- | --- |
@@ -205,7 +261,7 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 - `--paths <路径>[,<路径>...]`：按文档头部 `doc-impact-applies` 标签反查受影响文档 → 导出域清单；反查语义与 constraint-injection 的 `scanAppliesTags` 一致（只扫文档头部 15 行、同一正则、纯子串匹配、单文档首个匹配行即止）。
 - `--domains <域>[,<域>...]`：直接指定业务域（域名 MUST 取域唯一真相源里的名字，未知域名非零退出并列出可用域名）。
 - 输出形态：「域标题 + 源文档相对路径 + 逐行红线句 + 细节层 read 指引」，单域红线正文 ≤8 行——供主线程**原样**粘进派发任务文本的 `## 约束（红线，源 docs/reference/flow/<域>.md）` 段（该段落格式是 telemetry 解析契约，取数三步与模板见《开发执行规范》§0.6 步骤 3）。
-- **红线提取复用 constraint-injection 的同一实现**（`.pi/extensions/lib/constraint-redlines.ts` 的 `extractRedlines()`），MUST NOT 在脚本内重写第二份正则；**域清单唯一真相源 = `docs/reference/flow/*.md` basename**——`.pi/constraint-injection.json` 的 `keywordDocs` 是别名/子集（改造后仅用于路由清单的「本次会话提及」标注与域限定，**不再用作注入正文的入口**）、`docs/reference/constraints-index.md` 域表是面向模型的人读索引、`scripts/harness/doc-impact.sh menu` 的 8 项是**文档目录轴**（flow/api/database/…）不是业务域轴，三处禁止混用。
+- **红线提取复用 constraint-injection 的同一实现**（`pi-harness` 包的 `extensions/lib/constraint-redlines.ts` 的 `extractRedlines()`），MUST NOT 在脚本内重写第二份正则；**域清单唯一真相源 = `docs/reference/flow/*.md` basename**——`.pi/constraint-injection.json` 的 `keywordDocs` 是别名/子集（改造后仅用于路由清单的「本次会话提及」标注与域限定，**不再用作注入正文的入口**）、`docs/reference/constraints-index.md` 域表是面向模型的人读索引、`scripts/harness/doc-impact.sh menu` 的 8 项是**文档目录轴**（flow/api/database/…）不是业务域轴，三处禁止混用。
 
 **可观测（append-only）**：`subagent.dispatch` 事件追加两个字段——`constraintDigest`（`present`/`absent`：任务文本有无 `## 约束` 段）与 `constraintDomains`（`string[]`，从该段 `源 docs/reference/flow/<域>.md` 收域；段存在但收不到域名记 `present` + `[]`，不猜域、不阻断派发）。改造前的历史记录无这两个字段 → `harness-retro` 计「未知」并从带域比例分母剔除（**不回溯**记 `absent`，否则把历史数据算成遗漏），报告显式标注未知条数。
 
@@ -221,7 +277,7 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 
 ## 约束注入（constraint-injection，自动，管"知道"）
 
-`.pi/extensions/constraint-injection.ts` 按**混合通道**注入约束上下文（harden-constraint-injection-channel 定通道，stage-driven-constraint-injection 定内容形态）。
+`pi-harness` 包的 `extensions/constraint-injection.ts` 按**混合通道**注入约束上下文（harden-constraint-injection-channel 定通道，stage-driven-constraint-injection 定内容形态）。
 
 **注入形态 = 红线层 + 路由清单 + 模型自主 read**（stage-driven-constraint-injection D4）——扩展**不再主动推送约束文档正文**，只给红线句和「去哪读」：
 
@@ -251,7 +307,7 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 | 层 | 落点 | 内容 |
 | --- | --- | --- |
 | 选哪些文档 | `.pi/constraint-injection.json` 的 `stages.<stage>.docs`（6 档各一份：`required` 无条件进清单 / `conditional.backend` `conditional.frontend` 按栈命中） | **只写路径**，不写节名 |
-| 节名 | `.pi/extensions/lib/stage.ts` 的 `ROUTING_DOC_CATALOG`（path → 节名，含 `ROUTING_UI_CONTRACT_DOCS` / `ROUTING_CODE_DOCS_BY_STACK` / `ROUTING_ACCEPTANCE_DOCS`） | 唯一维护点，未知路径 → 整篇读（fail-open 不丢文档） |
+| 节名 | `pi-harness` 包的 `extensions/lib/stage.ts` 的 `ROUTING_DOC_CATALOG`（path → 节名，含 `ROUTING_UI_CONTRACT_DOCS` / `ROUTING_CODE_DOCS_BY_STACK` / `ROUTING_ACCEPTANCE_DOCS`） | 唯一维护点，未知路径 → 整篇读（fail-open 不丢文档） |
 | 无配置兜底 | 同文件 `STAGE_ROUTING_PLAN` + 上述常量 | 临时目录 / 烟测 / 配置未升级时等价装配 |
 
 清单构成（累加式，对齐 spec 表格）：`explore`/`propose` = 索引 + 声明域文档；`design` + UI 契约（`standard/frontend/layout.md`、`interaction.md`）；`implement` + 按栈代码与测试规范（`standard/backend/` 的 code-style/lint/package-layout/testing 或 `standard/frontend/` 的 code-style/lint/testing）；`verify`/`archive` + 验收与归档规范（`standard/shared/` 的 test-design/commit-pr/doc-authoring）。声明域文档的清单行给 `bash scripts/harness/constraint-digest.sh --brief --domains <域>`（红线摘要）+ 细节层 read 指引。
@@ -272,11 +328,11 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 - **记账（三本账）**：`constraint.inject`（送达时记，payload 含 `reason`：`index` / `routing` / `declaration` / `change-file` 与 `mode`（**文档形态** `section`/`digest`/`full`，MUST NOT 当档位用））；**`stage.set`**（payload `stage` / `stageFamily` / `boundChange` / `source`：`command`/`skill`/`edit-dir`/`recover`/`inherit`/`fallback`，隐性绑定不存在）；**`constraint.read`**（`read` 工具**成功完成**（tool_execution_end 且非 error）且命中约束文档白名单——flow 顶层 `.md` 与 `standard/**/*.md`——时记，payload 仓库根相对路径 + 当时 `boundChange`；失败/未回执的读取不记；写入失败 MUST NOT 阻断 agent 动作）。`mode.set` **已停写**，读方过渡期**双读**（先查 `stage.set`，无则查 `mode.set` 并按 `requirements`→planning、`implementation`→implementation 映射回族；既有行不改写，30 天保留期自然消退，D7）。观测入口 `bash scripts/harness/harness-retro.sh`；事件考古 skill `harness-facts`。
 - **读取对账（归档兜底，D6）**：`bash scripts/harness/constraint-read-trace.sh <change-dir>` 逐声明域检查 flow 文档是否被**归属本 change 的成功 read**读过（证据双条件：change 列 = 本 change + 落在实现期窗——首条 implementation 族 `stage.set` 之后；他会话/规划期的读取不算证据）——未读 → 退出码 1 并给 `constraint-digest.sh --brief --domains <域>` 取数指引；legacy change（无 `stage.md`）豁免。已接入归档门禁 `spec-gate` 与 `archive-readiness.sh`。已知边界：只认 `read` 工具事件，用 bash `cat` 读不计（无法可靠归因路径），误报成本 = 补一次 read。
 - **生命周期边界**：主会话 `session_compact` → 下一注入时机重发索引 + 路由清单（`pendingSnapshot` 机制）；**无 `before_agent_start` 的子线程 compact 不重发**（该事件在子线程 SDK 不存在，不伪造通道），同文档重复编辑也不重投（去重语义）；同进程 fork / 子线程继承时 `jitDocHits`/`keywordDocHits` 与指纹随 channel 拷贝（用于清单标注，不再携带正文）；reload / resume 会话状态重建 → 阶段从事实库 `stage.set` 恢复（双读 `mode.set`），命中集清零。跨进程子线程靠 `boundChange`+stage 通道继承（D8）。
-- **回滚**：本改造无环境变量开关；要回到「推正文」形态需回退 `.pi/extensions/constraint-injection.ts` 与 `lib/stage.ts` 的对应版本（历史注入消息不受影响，重载会话后按旧行为走）。`channel:"legacy"` 仍只切通道形态（每 turn 全量进 system prompt），不改内容来源。
+- **回滚**：本改造无环境变量开关；要回到「推正文」形态需回退 `pi-harness` 包的 `extensions/constraint-injection.ts` 与 `extensions/lib/stage.ts` 的对应版本（历史注入消息不受影响，重载会话后按旧行为走）。`channel:"legacy"` 仍只切通道形态（每 turn 全量进 system prompt），不改内容来源。
 
 ## 增量质量门禁（quality-gate，自动，管"做到"）
 
-`.pi/extensions/quality-gate.ts` 已挂 `turn_end`，按**会话内增量路由**触发——会话开始时的 git 脏文件进基线不触发，仅本回合新增/变化路径命中后端（`<backend.root>/**.go`，根目录缺省 `backend-go`、读自 `.pi/project.json`，见「项目布局配置」节）才跑该侧配置的命令（Syntopica 是 `golangci-lint`+`go vet`+`go build`+影响包 `go test -short`，经 `scripts/harness/change-scope.sh` 判定，DB 集成测试 -short 下自动 skip），命中前端（`front/` 非 .md）才跑 eslint（带 `--cache --cache-location`；`front/package.json` 的 `pnpm lint` 仍全量供人工/归档用）；命令按配置数组顺序串行。**编译失败短路来自配置、不是引擎**：Syntopica 在后端 lint 上写了 `shortCircuit`——lint 报 `typechecking error` / `[build failed]` 时 vet / build / 影响包测试本回合跳过（不执行、不记账、不提示），下回合照常从第一条开始。
+`pi-harness` 包的 `extensions/quality-gate.ts` 已挂 `turn_end`，按**会话内增量路由**触发——会话开始时的 git 脏文件进基线不触发，仅本回合新增/变化路径命中后端（`<backend.root>/**.go`，根目录缺省 `backend-go`、读自 `.pi/project.json`，见「项目布局配置」节）才跑该侧配置的命令（Syntopica 是 `golangci-lint`+`go vet`+`go build`+影响包 `go test -short`，经 `scripts/harness/change-scope.sh` 判定，DB 集成测试 -short 下自动 skip），命中前端（`front/` 非 .md）才跑 eslint（带 `--cache --cache-location`；`front/package.json` 的 `pnpm lint` 仍全量供人工/归档用）；命令按配置数组顺序串行。**编译失败短路来自配置、不是引擎**：Syntopica 在后端 lint 上写了 `shortCircuit`——lint 报 `typechecking error` / `[build failed]` 时 vet / build / 影响包测试本回合跳过（不执行、不记账、不提示），下回合照常从第一条开始。
 
 **命令来自哪**：只有 `.pi/project.json` 的 `qualityGate` 一个来源，引擎内没有缺省命令集。这一节缺失或整节非法 → **本仓没有自动门禁**：零命令、零工具链探测、零记账、零锁，会话内提示一次（缺失 `missing-quality-gate` / 非法 `invalid-quality-gate`），没有第二条路径可回。字段与执行方式见「工具链命令集配置」节。
 
@@ -381,7 +437,7 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 
 ## 孤儿 dev 进程治理（dev-process-guard）
 
-`.pi/extensions/dev-process-guard.ts` 治理「会话起 dev 服务不杀、进程孤儿化堆积」（2026-09-17 事故取证：`docs/research/orphan-dev-processes/explore-findings.md`）：
+`pi-harness` 包的 `extensions/dev-process-guard.ts` 治理「会话起 dev 服务不杀、进程孤儿化堆积」（2026-09-17 事故取证：`docs/research/orphan-dev-processes/explore-findings.md`）：
 
 - **泄漏类判定（五条件合取）**：cmdline 命中特征（go run 后端 / go-build 编译产物 / pnpm dev / nuxt dev 系 / **agent-browser CLI 及其无头 chromium 的 user-data-dir 窄锚点**）∧ cwd 在仓库内 ∧ 无控制终端（tty_nr=0，豁免用户终端手起的服务）∧ PGID 不在 pidfile 白名单 ∧ 非自身进程组。
 - **pidfile 白名单协议**：`scripts/dev/start-dev.sh` 起服务写 `.pi/run/{backend,front}.pgid`（setsid 会话首进程=PGID）；经脚本起的服务是合法长驻，guard 永不杀、stop 端口+pidfile 双路组清（覆盖僵尸栈：端口已释放但进程组存活）。**红线：dev 服务起停必须走 start-dev.sh，手提 nohup setsid 的会在会话结束时被自动清理**。
@@ -400,7 +456,7 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 
 ## 派发额度门禁（quota-gate）
 
-`.pi/extensions/quota-gate.ts` 在每次 Agent 派发前自动查目标 provider 剩余额度：GLM/Kimi 查 5h/周窗口（GLM 老套餐仅 5h 窗口，MCP 的 TIME_LIMIT 不参与判定）；DeepSeek 查余额；opencode-go 无 API 直接放行。窗口剩余 <10% 或余额 <¥1 时派发被 **block**。阈值可用环境变量 `QUOTA_GATE_WINDOW_PCT` / `QUOTA_GATE_MIN_BALANCE` 调整；查询失败一律 fail-open 放行。收到 block 后的操作纪律（换 provider 全称重试）见开发执行规范 §0.6「子线程并行派发」。
+`pi-harness` 包的 `extensions/quota-gate.ts` 在每次 Agent 派发前自动查目标 provider 剩余额度：GLM/Kimi 查 5h/周窗口（GLM 老套餐仅 5h 窗口，MCP 的 TIME_LIMIT 不参与判定）；DeepSeek 查余额；opencode-go 无 API 直接放行。窗口剩余 <10% 或余额 <¥1 时派发被 **block**。阈值可用环境变量 `QUOTA_GATE_WINDOW_PCT` / `QUOTA_GATE_MIN_BALANCE` 调整；查询失败一律 fail-open 放行。收到 block 后的操作纪律（换 provider 全称重试）见开发执行规范 §0.6「子线程并行派发」。
 
 ## 测试欠账巡检（test-patrol.sh，脚本 + 事实库记账）
 
