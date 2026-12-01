@@ -250,29 +250,39 @@ jobs:
           Remove-Item Env:DATABASE_DSN -ErrorAction Ignore
           $out = Join-Path $env:RUNNER_TEMP 'server.out.log'
           $err = Join-Path $env:RUNNER_TEMP 'server.err.log'
-          $p = Start-Process -FilePath .\dist\syntopica-server.exe -WorkingDirectory .\dist -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
-          $deadline = (Get-Date).AddSeconds(180)
-          $body = $null
+          $p = $null
+          function Report([string]$msg) {
+            $o = (Get-Content $out -Raw -ErrorAction Ignore); $e = (Get-Content $err -Raw -ErrorAction Ignore)
+            $detail = "err=[$e] out=[$o]" -replace "`r?`n", ' | '
+            if ($detail.Length -gt 1200) { $detail = $detail.Substring($detail.Length - 1200) }
+            Write-Output "::error title=$msg::$detail"
+          }
           try {
+            $p = Start-Process -FilePath .\dist\syntopica-server.exe -WorkingDirectory .\dist -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+            $deadline = (Get-Date).AddSeconds(180)
+            $body = $null
             while ((Get-Date) -lt $deadline) {
-              if ($p.HasExited) { throw "服务端提前退出（码 $($p.ExitCode)）：$(Get-Content $err -Raw -ErrorAction Ignore)" }
+              if ($p.HasExited) { Report "服务端提前退出（码 $($p.ExitCode)）"; exit 1 }
               try {
                 $r = Invoke-WebRequest 'http://127.0.0.1:5199/health' -TimeoutSec 2 -UseBasicParsing
                 if ($r.StatusCode -eq 200) { $body = $r.Content | ConvertFrom-Json; break }
               } catch { Start-Sleep -Milliseconds 500 }
             }
-            if (-not $body) { throw "180s 内未就绪：$(Get-Content $out -Raw -ErrorAction Ignore)" }
-            if ($body.status -ne 'ready' -or $body.pg -ne 'embedded') { throw "health 不符：$($body | ConvertTo-Json -Compress)" }
+            if (-not $body) { Report '180s 内未就绪'; exit 1 }
+            if ($body.status -ne 'ready' -or $body.pg -ne 'embedded') { Report "health 不符：$($body | ConvertTo-Json -Compress)"; exit 1 }
             Write-Host "ready（pg=$($body.pg)）"
             Invoke-WebRequest 'http://127.0.0.1:5199/admin/shutdown' -Method Post -ContentType 'application/json' -Body '{"reason":"ci"}' -UseBasicParsing | Out-Null
-            if (-not $p.WaitForExit(30000)) { throw '关停 30s 未退出' }
+            if (-not $p.WaitForExit(30000)) { Report '关停 30s 未退出'; exit 1 }
             Write-Host "退出码 $($p.ExitCode)"
+          } catch {
+            Report "异常：$($_.Exception.Message)"
+            exit 1
           } finally {
-            if (-not $p.HasExited) { $p.Kill(); throw '服务端未退出，已强杀' }
+            if ($p -and -not $p.HasExited) { $p.Kill() }
           }
           Start-Sleep -Seconds 2
           $left = @(Get-Process -Name 'postgres' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*s1-embedded*' })
-          if ($left.Count -gt 0) { throw "关停后仍有 $($left.Count) 个包内 postgres 进程" }
+          if ($left.Count -gt 0) { Report "关停后仍有 $($left.Count) 个包内 postgres 进程"; exit 1 }
           Write-Host '包内库端到端冒烟通过'
 
       # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面 + 一键启动脚本 + 包内数据库。
