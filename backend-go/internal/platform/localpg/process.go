@@ -75,7 +75,11 @@ func (r *Runtime) pgctl(ctx context.Context, mode string, timeout time.Duration)
 }
 
 func (r *Runtime) stopChild(ctx context.Context, graceful bool) error {
-	if r.proc == nil || r.proc.check() != nil {
+	if r.proc == nil {
+		// Windows：服务端由 pg_ctl 拉起（受限令牌），没有子进程句柄，只能用 pg_ctl 停。
+		return r.stopManaged(ctx, graceful)
+	}
+	if r.proc.check() != nil {
 		return nil
 	}
 	var stopErr error
@@ -110,6 +114,29 @@ func (r *Runtime) stopChild(ctx context.Context, graceful bool) error {
 		return fmt.Errorf("pg_ctl stop failed; postgres was terminated: %w", stopErr)
 	}
 	return err
+}
+
+// stopManaged 在没有子进程句柄时（Windows）用 pg_ctl 停库；不在运行就当作成功。
+func (r *Runtime) stopManaged(ctx context.Context, graceful bool) error {
+	if !r.running(ctx) {
+		return nil
+	}
+	var stopErr error
+	if graceful {
+		stopErr = r.pgctl(ctx, "fast", fastTimeout)
+		if stopErr == nil {
+			return nil
+		}
+		_, _ = fmt.Fprintln(r.log, "PostgreSQL fast stop did not complete; trying immediate stop")
+	}
+	stopErr = errors.Join(stopErr, r.pgctl(ctx, "immediate", immediateTimeout))
+	if !r.running(ctx) {
+		return nil
+	}
+	if stopErr == nil {
+		stopErr = errors.New("postgres still running after pg_ctl stop")
+	}
+	return stopErr
 }
 
 func waitChild(ctx context.Context, p *postmaster, timeout time.Duration) bool {

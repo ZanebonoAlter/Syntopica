@@ -172,6 +172,88 @@ func ensure(ctx context.Context, o Options, connect connectFunc) (_ *Runtime, re
 	return r, nil
 }
 
+// startManaged 用 pg_ctl 启动本地库（Windows 专用路径，见 start 的说明）。
+func (r *Runtime) startManaged(ctx context.Context, connect connectFunc) (maintenanceConn, error) {
+	logPath := filepath.Join(r.options.DataDir, "logs", "postgres.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return nil, err
+	}
+	const firstPort, portCount = 49152, 65535 - 49152 + 1
+	used := make(map[int]bool)
+	var lastErr error
+	for len(used) < 5 && ctx.Err() == nil {
+		//nolint:gosec // Port choice is collision avoidance, not a source of secrets.
+		port := firstPort + randv2.IntN(portCount)
+		if used[port] {
+			continue
+		}
+		used[port], r.port = true, port
+		opts := fmt.Sprintf("-p %d -c listen_addresses=127.0.0.1", port)
+		err := r.runTool(ctx, "pg_ctl", "start", "-D", r.pgdata, "-l", logPath, "-w", "-t", "30", "-o", opts)
+		if err != nil {
+			lastErr = fmt.Errorf("pg_ctl start on port %d: %w", port, err)
+			if !portConflict(logPath) {
+				break
+			}
+			continue
+		}
+		conn, err := r.waitReadyManaged(ctx, connect)
+		if err == nil {
+			_, _ = fmt.Fprintf(r.log, "PostgreSQL ready on port %d (database %s)\n", port, r.options.DbName)
+			return conn, nil
+		}
+		lastErr = err
+		_ = r.pgctl(context.Background(), "immediate", immediateTimeout)
+		break
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("waiting for PostgreSQL readiness: %w", err)
+	}
+	return nil, fmt.Errorf("PostgreSQL failed to start (log: %s): %w", logPath, lastErr)
+}
+
+// waitReadyManaged 轮询连接（pg_ctl -w 已等到 ready，这里再确认认证与库可达）。
+func (r *Runtime) waitReadyManaged(ctx context.Context, connect connectFunc) (maintenanceConn, error) {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		attempt, cancel := context.WithTimeout(ctx, time.Second)
+		conn, err := connect(attempt, r.dsn("postgres"))
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// portConflict 判断 pg_ctl 失败是否因为端口被占（只要日志尾部有绑定失败特征）。
+func portConflict(logPath string) bool {
+	data, err := os.ReadFile(logPath) //nolint:gosec // logPath is our own data dir, not user input.
+	if err != nil {
+		return false
+	}
+	tail := string(data)
+	if len(tail) > 8192 {
+		tail = tail[len(tail)-8192:]
+	}
+	for _, needle := range []string{"could not bind", "Address already in use", "address already in use", "could not create listen socket"} {
+		if strings.Contains(tail, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// running 用 pg_ctl status 判活（0=运行，3=未运行）。
+func (r *Runtime) running(ctx context.Context) bool {
+	return r.runTool(ctx, "pg_ctl", "status", "-D", r.pgdata) == nil
+}
+
 func (r *Runtime) stage(stage string) {
 	if r.options.OnStage != nil {
 		r.options.OnStage(stage)
@@ -361,6 +443,13 @@ func (r *Runtime) ensureExtensions(ctx context.Context, connect connectFunc) err
 func (r *Runtime) start(ctx context.Context, connect connectFunc) (maintenanceConn, error) {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
+
+	// Windows 上不能直接 exec postgres：管理员令牌会被 PostgreSQL 拒绝
+	// （"Execution of PostgreSQL by a user with administrative permissions is not permitted"）。
+	// pg_ctl 会用受限令牌拉起服务端，普通账户与「以管理员身份运行」都能起。
+	if runtime.GOOS == "windows" {
+		return r.startManaged(ctx, connect)
+	}
 
 	args := []string{"-D", r.pgdata, "-c", "listen_addresses=127.0.0.1"}
 	if runtime.GOOS != "windows" {
