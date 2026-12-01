@@ -252,13 +252,18 @@ jobs:
           $err = Join-Path $env:RUNNER_TEMP 'server.err.log'
           $p = $null
           function Report([string]$msg) {
-            $o = (Get-Content $out -Raw -ErrorAction Ignore); $e = (Get-Content $err -Raw -ErrorAction Ignore)
-            $log = ''
-            Get-ChildItem (Join-Path $env:SYNTOPICA_DATA_DIR 'logs') -Filter 'sidecar-*.log' -ErrorAction Ignore |
-              ForEach-Object { $log += (Get-Content $_.FullName -Raw -ErrorAction Ignore) }
-            $detail = "err=[$e] out=[$o] sidecar=[$log]" -replace "`r?`n", ' | '
-            if ($detail.Length -gt 2000) { $detail = $detail.Substring($detail.Length - 2000) }
-            Write-Output "::error title=$msg::$detail"
+            $e = (Get-Content $err -Raw -ErrorAction Ignore)
+            $o = (Get-Content $out -Raw -ErrorAction Ignore)
+            $logFile = Get-ChildItem (Join-Path $env:SYNTOPICA_DATA_DIR 'logs') -Filter 'sidecar-*.log' -ErrorAction Ignore | Select-Object -First 1
+            $hits = ''
+            if ($logFile) {
+              $hits = ((Get-Content $logFile.FullName | Select-String -Pattern 'ERROR|FATAL|panic|Failed|failed' | Select-Object -Last 4 | ForEach-Object { $_.Line }) -join ' || ')
+            }
+            $tail = if ($o.Length -gt 300) { $o.Substring($o.Length - 300) } else { $o }
+            $detail = "原因: $msg | stderr=[$e] | 错误行=[$hits] | stdout尾=[$tail]"
+            $detail = $detail -replace "`r?`n", ' '
+            if ($detail.Length -gt 1900) { $detail = $detail.Substring(0, 1900) }
+            Write-Output "::error title=包内库冒烟失败::$detail"
           }
           try {
             $p = Start-Process -FilePath .\dist\syntopica-server.exe -WorkingDirectory .\dist -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
