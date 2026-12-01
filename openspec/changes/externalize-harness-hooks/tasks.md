@@ -84,10 +84,20 @@
 - `docs/reference/部署/开发`相关：`scripts/dev/start-dev.sh` 的 pidfile 来源若变化，`deployment.md` 与 `AGENTS.md` 的对应句同步
 - `AGENTS.md`：只改与本 change 行为相关的那几句（`stack` 缺省变化、脚本根配置）
 
+> 已完成（2026-12-01）：`pi-extensions.md` 补五块——「钩子脚本解析（`harness.scripts`）」「文档布局（`harness.docs` + `sections`）」「dev 进程配置（`devProcess`）」，并把项目布局节的缺省从「回落 `backend-go`/`front`」改为「无 `stack` = 无该侧 + `missing-stack` 一次」。`AGENTS.md` 无对应句，未改。`deployment.md` 的 pidfile 描述未涉及路径细节，无需改。
+> 注：`.cjs` 测试夹具里仍保留 15 处 `Syntopica`（中文用例描述 + 真实路径样本），属**有意保留**——改名会碰断言、收益为零；3c 决定测试是否随包时再统一处理。
+> 注：`pi-extensions.md` 的工作树里另有一行属于 `add-impl-medium-tier` 的未提交改动（角色档那句），提交时已用 hunk 级过滤把它排除在本 change 之外。
+
 ## 13. 验证
 
-- [ ] 13.1 `bash .pi/extensions/tests/run-smoke.sh` → exit 0（基线 1484 ✅ / 13 SMOKE OK，只增不减）
-- [ ] 13.2 `for f in scripts/harness/*.smoke.sh; do bash "$f" >/dev/null 2>&1 && echo "ok $f" || echo "FAIL $f"; done` → 全 ok
-- [ ] 13.3 `bash scripts/harness/archive-readiness.sh openspec/changes/externalize-harness-hooks` → 九项判断不因路径改造而变
-- [ ] 13.4 `grep -rn "backend-go\|syntopica-ui" .pi/extensions --include="*.ts" | grep -v tests/` → 只剩配置示例与注释
-- [ ] 13.5 真实账本 `policy='project-profile'` / `'gate-command-config'` 不因本 change 新增（跑前后各数）
+- [x] 13.1 `bash .pi/extensions/tests/run-smoke.sh` → exit 0（基线 1484 ✅ / 13 SMOKE OK，只增不减）
+- [x] 13.2 `for f in scripts/harness/*.smoke.sh; do bash "$f" >/dev/null 2>&1 && echo "ok $f" || echo "FAIL $f"; done` → 全 ok
+- [x] 13.3 `bash scripts/harness/archive-readiness.sh openspec/changes/externalize-harness-hooks` → 九项判断不因路径改造而变
+- [x] 13.4 `grep -rn "backend-go\|syntopica-ui" .pi/extensions --include="*.ts" | grep -v tests/` → 只剩配置示例与注释
+- [x] 13.5 真实账本 `policy='project-profile'` / `'gate-command-config'` 不因本 change 新增（跑前后各数）
+
+> 13.1 实跑：exit 0 / **1571 ✅ / 14 SMOKE OK**（3b 起点 1484）。
+> 13.2 实跑：20 个脚本 smoke 中 **18 ok / 2 既有红**——`ui-verification-trace.smoke.sh`（60 项）与 `test-patrol.smoke.sh`（2 项）在 `511c20a1`（3b 之前）干净工作树上逐条一致，已 `test-patrol --register` 登记欠账。
+> 13.3 实跑：九项判断不因路径改造而变（④ 因缺 `review.md` 暂红，属预期）。
+> 13.4 实跑：只剩注释里的历史说明与「未声明 stack 不再猜 `backend-go`/`front`」这类解释性文字。
+> 13.5 实跑：`project-profile` 9→9、`gate-command-config` 0→0（真实仓零新增 `missing-stack`）。

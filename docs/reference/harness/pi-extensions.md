@@ -31,21 +31,60 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 `.pi/project.json` + `.pi/constraint-injection.json` 两个键，把「这个项目长什么样」从引擎代码里挪出来（externalize-project-profile；为抽成可复用 pi package 做准备，Syntopica 自己当第一个消费者）。loader 在 `.pi/extensions/lib/project-profile.ts`，各门禁经 `getProjectProfile(repoRoot)` 读取，按文件 mtime 缓存。
 
-| 事实 | 放哪 | 消费者 | 缺省（= 外置前硬编码值） |
+| 事实 | 放哪 | 消费者 | 缺省 |
 | --- | --- | --- | --- |
-| 后端根目录 | `.pi/project.json` → `stack.backend.root` | quality-gate（路径归一 / 后端 cwd / 触发判定）、test-scope-guard（全量判定）、failure-classify（go.mod 定位） | `backend-go` |
-| 前端根目录 | `stack.frontend.root` | quality-gate（前端触发）、ui-design-gate（前端路径前缀）、constraint-injection（判栈路径信号） | `front`；`null` = 无前端侧，相关判定跳过 |
+| 后端根目录 | `.pi/project.json` → `stack.backend.root` | quality-gate（路径归一 / 后端 cwd / 触发判定）、test-scope-guard（全量判定）、failure-classify（go.mod 定位） | `null` = 无后端侧，相关判定跳过 |
+| 前端根目录 | `stack.frontend.root` | quality-gate（前端触发）、ui-design-gate（前端路径前缀）、constraint-injection（判栈路径信号） | `null` = 无前端侧，相关判定跳过 |
 | 额外忽略前缀 | `ignorePaths` | edit-map（git 忽略语义之外的补充） | `[]`（Syntopica 实配两条：`backend-go/.frontend-before-`、`front/dist`——后者是符号链接，git 无法评估） |
 | 约束域文档目录 | `constraint-injection.json` → `domainDir` | constraint-injection（合法域 = 该目录下 `*.md` basename）；`constraint-digest.sh` 等脚本仍写死缺省 | `docs/reference/flow` |
 | 红线节名 | `redlineSection` | constraint-injection（声明域红线层提取） | `业务约束与不变量` |
 
 **能推导的不声明**：Go module 名读 `<backend.root>/go.mod`；仓库根前缀用运行时 repoRoot；openspec schema 名读 `openspec/config.yaml`。写进配置会被忽略并提示一次。
 
-**缺省与回落**：文件缺失 / JSON 非法 / 字段类型不符 / 绝对路径 / 含 `..` → 该字段按缺省处理；每会话每类原因只提示一次（`policy=project-profile` 记账，不 steer 不 block；仓库连 `.pi` 目录都没有时没有落账位，按契约例外不落账，也不占去重位）。原因码分开报：文件/节不存在 → `missing-file`（文件）+ `missing-quality-gate`（节），JSON 读坏 / 语法坏 → `invalid-json`（不附 `missing-quality-gate`），节存在但值非法 → `invalid-quality-gate`——「无法判定」不报成「没有」。删掉 `.pi/project.json` 引擎照常运行：**布局回落、门禁进空命令集（无自动门禁）**，不再等同于外置前的命令集。
+**缺省与回落**：未声明 `stack` 时，`backendRoot` 与 `frontendRoot` 均为 `null`，会话内提示一次 `missing-stack`（「本仓未配置项目布局，自动门禁与布局相关能力不启用」）；只声明一侧时，另一侧保持 `null`，不补目录、不额外提示。任一侧没有有效根时，该侧路径匹配、栈信号、工具链探测、selector、门禁锁与 `gate.check` 全部跳过；后端根缺失时，全量测试守卫不会把 `go test ./...` 误判为后端全量测试。文件缺失仍提示 `missing-file`（门禁节缺失另提示 `missing-quality-gate`）；JSON 非法提示 `invalid-json`；字段类型不符 / 绝对路径 / 含 `..` 按无该侧处理并提示对应 `invalid-*`。每会话每类原因只提示一次（`policy=project-profile` 记账，不 steer 不 block；仓库连 `.pi` 目录都没有时没有落账位，按契约例外不落账，也不占去重位）。删掉 `.pi/project.json` 引擎照常运行：**两侧都无布局、门禁进空命令集（无自动门禁）**，不再等同于外置前的命令集。
 
 **忽略路径以 git 忽略语义为主**：edit-map 每次调用用一次 `git check-ignore --stdin -z` 批量判定（index-aware：已跟踪文件不受忽略规则影响，仅未跟踪路径按 .gitignore 模式判定），`ignorePaths` 只是补充；个别路径无法评估（如符号链接之下）导致整批 fatal 时逐条重试；git 不可用退化为仅按 `ignorePaths` 并提示一次。
 
 **不在范围**：`scripts/harness/` 项目专属脚本仍写死路径（模板化留待 init 脚手架）；门禁命令集本身见下一节「工具链命令集配置」——Syntopica 已迁到 `qualityGate`，引擎里不再有 Go + pnpm 的缺省命令。
+
+## 钩子脚本解析（`harness.scripts`，externalize-harness-hooks）
+
+**是什么**：扩展调用 `scripts/harness/*.sh` 时不再拼字面路径，统一走解析协议（`lib/hook-scripts.ts`）。配置在 `.pi/project.json` 的 `harness.scripts`：
+
+| 字段 | 含义 | 缺省（= 外置前硬编码值） |
+| --- | --- | --- |
+| `root` | 脚本目录（相对所选基准根） | `scripts/harness` |
+| `from` | 基准根：`repo` = 仓库根，`package` = 扩展包根（由 `import.meta.url` 推导） | `repo` |
+| `overrides.<name>` | 单脚本覆盖 `{script, from?}`，给「留在消费方仓库的项目专有脚本」用 | 无 |
+
+**解析顺序固定**：`from` 定基准根 → 取 `overrides`（缺省 `{script: name, from: cfg.from}`）→ 拼合并按 `normalizeGateDir` 校验（非绝对、无 `..`、无空白与 shell 元字符）→ `from==="package"` 时结果必须在包根内（校验**真实路径**，防符号链接逃逸）→ **存在性预检** → 返回 `{path, cwd}`，执行时**显式传 `cwd` = 仓库根**（不再依赖 process cwd）。
+
+**两条失败语义相反，别混用**：
+
+- **归档门禁（spec-gate）fail-CLOSED**：路径解析不到 / 脚本缺失 → 告警明说「检查 `harness.scripts` 配置或脚本缺失」+ 该检查判失败。写错一个字段的后果是「整仓归档不了」，而不是「hook 静默不跑」。
+- **selector（门禁命令）fail-OPEN**：`selector-failed` → 跳过该命令、不落 `gate.check`、一次性提示，**不硬阻断 agent**。
+
+**命令模板（`harness.commands`）**：运行期文案里那条可复制执行的命令由模板提供，`{scripts}` 占位替换为解析后的脚本根（另有 `{change}` / `{domains}` 等占位）。引擎做占位符替换，**不做字符串拼路径**——否则会出现 `<root>/<root>/` 那种双拼。
+
+**脚本三分类**（决定 3c 谁能随包）：随包 = 通用脚本 + 已配置化的 6 个；消费方专有（`test-patrol` / `check-standards` / `constraint-coverage` / `doc-impact` / `start-dev`）靠 `overrides` 的 `from:"repo"` 引用，模板由 init 生成；`scripts/harness/systemd/*` 只能 init 生成。
+
+**`pi.exec` 没有 `env`**：给脚本传配置只能走 argv 或让脚本自己读配置（`with 已有的 env 接缝`优先，别发明新协议）。`scripts/harness/lib/config.sh` 的 `cfg_value <file> <jsonpath> <default>` 是脚本侧读配置的共用实现（`node -p`，不依赖 jq）。
+
+## 文档布局（`harness.docs` + `constraint-injection.json` 的 `sections`）
+
+`harness.docs` 提供三个根：`standardDir`（`docs/reference/standard`）、`researchDir`（`docs/research`）、`constitutionFile`（`AGENTS.md`，注入块顶部那句「与…冲突时以宪法为准」引用它）。`harness-telemetry` 的域路径正则与 `constraint-injection.json` 的 `domainDir` **同源**——域目录改名后遥测仍能解析出域，不会漏记。
+
+「路径 → 节名」表（14 条）在 `.pi/constraint-injection.json` 的 `sections`，供路由清单里的 `read ... 「节名」` 使用；缺失时退化为「整篇」，**不报错**（这是有意的宽松：读整篇比读不到好）。注意 `buildStageRouting` 在有配置时直接返回，那张表**只当节名查表**用，不是「文档清单」——按文档清单去搬会复制出十几条重复路径。
+
+## dev 进程配置（`devProcess`）
+
+| 字段 | 含义 | 缺省 |
+| --- | --- | --- |
+| `patterns` | 认领 dev 进程的 cmdline 正则（字符串数组，顺序与锚定敏感） | 8 条（go run / go-build 产物 / nuxt ×3 / pnpm dev / agent-browser ×2） |
+| `pidfiles` | `{dir, names}`，与 `scripts/dev/start-dev.sh` **同源** | `.pi/run` + `backend.pgid` / `front.pgid` |
+| `startCommand` | 恢复建议文案里的启停命令 | `bash scripts/dev/start-dev.sh` |
+
+单条正则写坏 → 跳过该条 + 一次性提示，不让整节失效。**改 `pidfiles` 时两边一起变**：脚本用 `node -p` 读同一份配置（扩展与脚本各写一份路径是历史漂移，已在本 change 收口）。
 
 ## 工具链命令集配置（qualityGate）
 
