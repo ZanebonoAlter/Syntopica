@@ -38,11 +38,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { logEvent } from "./lib/harness-log";
 import { renderCommand } from "./lib/hook-scripts";
-import { getProjectProfile, resolveRepoRoot } from "./lib/project-profile";
+import {
+	getProjectProfile,
+	resolveRepoRoot,
+	type DevProcessSpec,
+} from "./lib/project-profile";
 import {
 	computeStarttimeSec,
 	decide,
 	getClkTckDefault,
+	getDevCmdlinePatterns,
 	groupAliveDefault,
 	killGroupDefault,
 	listProcDirDefault,
@@ -80,7 +85,7 @@ export interface DevGuardDeps {
 	getClkTck: () => number;
 	readCmdline: (pid: number) => string | null;
 	readCwd: (pid: number) => string | null;
-	readPidfiles: (repoRoot: string) => Set<number>;
+	readPidfiles: (repoRoot: string, pidfiles: DevProcessSpec["pidfiles"]) => Set<number>;
 	killGroup: (pgid: number, sig: "TERM" | "KILL") => void;
 	/** 组存活谓词（B-12 经 deps 注入使宽限状态机可测） */
 	groupAlive: (pgid: number) => boolean;
@@ -201,9 +206,13 @@ function ownPgidOf(d: DevGuardDeps): number {
 }
 
 /** pidfile 白名单读取；异常 → 空集合（fail-open，宁可漏杀不可误杀） */
-function safePidfiles(d: DevGuardDeps, repoRoot: string): Set<number> {
+function safePidfiles(
+	d: DevGuardDeps,
+	repoRoot: string,
+	pidfiles: DevProcessSpec["pidfiles"],
+): Set<number> {
 	try {
-		return d.readPidfiles(repoRoot);
+		return d.readPidfiles(repoRoot, pidfiles);
 	} catch {
 		return new Set<number>();
 	}
@@ -290,7 +299,7 @@ function buildWarnMessage(
 			`- pid ${p.pid} ｜ pgid ${p.pgid} ｜ 年龄 ${formatAgeSec(ageOf(nowSec, p.starttimeSec))} ｜ ${truncateCmdline(p.cmdline)}`,
 	);
 	return [
-		`[dev-process-guard] 检测到 ${inWindow} 个本会话制造、会话结束将被自动清理的泄漏类 dev 进程（cmdline 命中 dev/agent-browser 特征 + cwd 在仓库内 + 无控制终端 + 非 start-dev.sh pidfile 接管）：`,
+		`[dev-process-guard] 检测到 ${inWindow} 个本会话制造、会话结束将被自动清理的泄漏类 dev 进程（cmdline 命中项目 dev 进程规则 + cwd 在仓库内 + 无控制终端 + PGID 不在 pidfile 白名单）：`,
 		...lines,
 		...(historicalOnly > 0
 			? [
@@ -337,11 +346,14 @@ export function createDevProcessGuard(
 			const repoRoot = normalizeRepoRoot(ctx.cwd ?? process.cwd());
 			const windowStart = windowsBySession.get(sessionId);
 			windowsBySession.delete(sessionId); // 只清自己的窗口，其他会话不动（I-08）
+			const profileRoot = resolveRepoRoot(repoRoot); // 配置与 PID 文件用 Git 根，不扩大原有 cwd 清理范围。
+			const { devProcess } = getProjectProfile(profileRoot, sessionId);
 			const nowSec = d.now();
 			const { kills } = decide(scanSnapshots(d), {
 				repoRoot,
 				window: windowStart === undefined ? undefined : { start: windowStart },
-				pidfilePgids: safePidfiles(d, repoRoot),
+				cmdlinePatterns: getDevCmdlinePatterns(profileRoot, devProcess.patterns, sessionId),
+				pidfilePgids: safePidfiles(d, profileRoot, devProcess.pidfiles),
 				ownPgid: ownPgidOf(d),
 				now: nowSec,
 			});
@@ -391,12 +403,16 @@ export function createDevProcessGuard(
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			if (!sessionId || warnedSessions.has(sessionId)) return; // 每会话至多一次（I-04）
 			const repoRoot = normalizeRepoRoot(ctx.cwd ?? process.cwd());
+			const profileRoot = resolveRepoRoot(repoRoot);
+			const profile = getProjectProfile(profileRoot, sessionId);
+			const { devProcess } = profile;
 			const windowStart = windowsBySession.get(sessionId);
 			const nowSec = d.now();
 			const { kills, leaks } = decide(scanSnapshots(d), {
 				repoRoot,
 				window: windowStart === undefined ? undefined : { start: windowStart },
-				pidfilePgids: safePidfiles(d, repoRoot),
+				cmdlinePatterns: getDevCmdlinePatterns(profileRoot, devProcess.patterns, sessionId),
+				pidfilePgids: safePidfiles(d, profileRoot, devProcess.pidfiles),
 				ownPgid: ownPgidOf(d),
 				now: nowSec,
 			});
@@ -422,8 +438,9 @@ export function createDevProcessGuard(
 			const deduped = kills.length - warnList.length;
 			warnedSessions.add(sessionId);
 			for (const p of warnList) warnedPgids.add(warnKeyOf(p)); // 先标记再发：发失败也不重复报
-			const profile = getProjectProfile(resolveRepoRoot(repoRoot));
-			const startCommand = renderCommand(profile, "dev-process", { startCommand: profile.devProcess.startCommand });
+			const startCommand = renderCommand(profile, "dev-process", {
+				startCommand: devProcess.startCommand,
+			});
 			pi.sendMessage(
 				{
 					customType: "dev-process-guard-reminder",

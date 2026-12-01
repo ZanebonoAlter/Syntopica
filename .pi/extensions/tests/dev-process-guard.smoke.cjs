@@ -1,8 +1,7 @@
 // dev-process-guard smoke（change: dev-process-guard）：纯函数层（.dps.cjs：D/P/N/K/B 纯函数
 // 部分）+ handler 层（.dpg.cjs 经 createDevProcessGuard 工厂注入桩回放 I 节与 B 节 handler 部分）
 // + B-12 真实进程版（setsid bash trap "" TERM，Linux 本机真跑）。
-// 用例契约：openspec/changes/dev-process-guard/test-cases.md（本冒烟覆盖 §1/§2/§3/§5 共 72 条；
-// §4 SD 系列归 scripts/dev/start-dev.smoke.sh，change 总数 82）。断言失败 exit 1。
+// 原用例契约：openspec/changes/dev-process-guard/test-cases.md；启动脚本另跑 scripts/dev/start-dev.smoke.sh。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -21,11 +20,28 @@ const scenarioKillLogs = [];
 
 /* ================= 纯函数层（.dps.cjs） ================= */
 const scan = loadFresh('./.dps.cjs');
-const { decide, isDevCmdline, joinCmdline, parseStatLine, computeStarttimeSec, parsePidfileContent } = scan;
+const { decide, getDevCmdlinePatterns, joinCmdline, parseStatLine, computeStarttimeSec, parsePidfileContent, readPidfilesDefault } = scan;
+const { getProjectProfile } = loadFresh('./.pprof.cjs');
+const tmps = [];
+function makeRepo() {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-profile-'));
+	tmps.push(root);
+	return root;
+}
+function writeProfile(root, devProcess) {
+	fs.mkdirSync(path.join(root, '.pi'), { recursive: true });
+	fs.writeFileSync(path.join(root, '.pi/project.json'), JSON.stringify({ qualityGate: { sides: {} }, devProcess }));
+}
+function patternsFor(root) {
+	return getDevCmdlinePatterns(root, getProjectProfile(root).devProcess.patterns);
+}
 
-const REPO = '/home/zanebono/software/Syntopica';
+const REPO = makeRepo();
+writeProfile(REPO);
+const defaultPatterns = patternsFor(REPO);
+const isDevCmdline = (cmdline) => scan.isDevCmdline(cmdline, defaultPatterns);
 const P0 = { pid: 4242, pgid: 4242, cmdline: 'go run cmd/server/main.go', cwd: `${REPO}/backend-go`, ttyNr: 0, starttimeSec: 1010 };
-const ENV = { repoRoot: REPO, window: { start: 1000 }, pidfilePgids: new Set([5555, 6666]), ownPgid: 7777, now: 2000 };
+const ENV = { repoRoot: REPO, window: { start: 1000 }, cmdlinePatterns: defaultPatterns, pidfilePgids: new Set([5555, 6666]), ownPgid: 7777, now: 2000 };
 const pids = (arr) => arr.map((p) => p.pid).sort((a, b) => a - b);
 const eqPids = (arr, want) => JSON.stringify(pids(arr)) === JSON.stringify([...want].sort((a, b) => a - b));
 const runDecide = (procs, patch) => decide(procs, { ...ENV, ...(patch ?? {}) });
@@ -99,11 +115,30 @@ const negCases = [
 ];
 for (const [id, cmd] of negCases) check(`${id} 反例不命中`, isDevCmdline(cmd) === false);
 
-for (const [id, cmd] of [
+const neighborCases = [
 	['K-01', 'pnpm dev:ssg'],
 	['K-02', 'pnpm dev-remote'],
 	['K-03', 'grep -rn nuxt.mjs dev front/app'],
-]) check(`${id} 邻界命中（回归锚点，禁静漂移）`, isDevCmdline(cmd) === true);
+];
+for (const [id, cmd] of neighborCases) check(`${id} 邻界命中（回归锚点，禁静漂移）`, isDevCmdline(cmd) === true);
+
+// 1d939073 中 dev-process-scan.ts 的改造前正则，不能从现行 profile 派生预期值。
+const legacyPatterns = [
+	/go run .*cmd\/server\/main\.go/,
+	/\.cache\/go-build\/.*\/main$/,
+	/\bsh -c nuxt dev\b/,
+	/nuxt\.mjs dev\b/,
+	/@nuxt\+cli.*dev\/index\.mjs/,
+	/\bpnpm dev\b/,
+	/\bagent-browser\b/,
+	/--user-data-dir=\/tmp\/agent-browser-chrome-/,
+];
+const sampleCmdlines = [...posCases, ...negCases, ...neighborCases].map(([, cmdline]) => cmdline);
+legacyPatterns.forEach((legacy, i) => {
+	const actual = defaultPatterns[i];
+	check(`W5 缺省 m${i + 1} 来源、顺序与样本结果等价`, defaultPatterns.length === legacyPatterns.length &&
+		actual?.source === legacy.source && sampleCmdlines.every((cmdline) => actual.test(cmdline) === legacy.test(cmdline)));
+});
 
 /* ---------- §3 B 节纯函数部分 ---------- */
 {
@@ -170,7 +205,7 @@ const leak = (pid, pgid, o = {}) => ({
 async function scenario(opts = {}) {
 	const clk = opts.clk ?? 100;
 	const btime = opts.btime ?? 0;
-	const table = new Map((opts.table ?? []).map((p) => [p.pid, { ttyNr: 0, cwd: `${REPO}/backend-go`, ...p }]));
+	const table = new Map((opts.table ?? []).map((p) => [p.pid, { ttyNr: 0, cwd: `${opts.cwd ?? REPO}/backend-go`, ...p }]));
 	const dead = new Set(); // killGroup 标记死组（模拟 /proc 条目消失，I-08 二次扫描口径）
 	const killCalls = [];
 	const logCalls = [];
@@ -203,7 +238,7 @@ async function scenario(opts = {}) {
 			if (!p || dead.has(p.pgid)) return null;
 			return p.cwd;
 		},
-		readPidfiles: () => new Set(opts.pidfilePgids ?? []),
+		...(opts.pidfilePgids ? { readPidfiles: () => new Set(opts.pidfilePgids) } : {}),
 		killGroup: (pgid, sig) => {
 			killCalls.push({ pgid, sig, ts: Date.now() });
 			if (killThrow.has(pgid)) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
@@ -240,8 +275,80 @@ const duoTable = [
 ];
 
 (async () => {
-	const tmps = [];
 	try {
+		const repo = makeRepo();
+		const example = 'example-dev --serve';
+		const custom = {
+			patterns: ['^example-dev --serve$'],
+			pidfiles: { dir: 'tmp/run', names: ['api.pid'] },
+			startCommand: 'bash tools/dev/run.sh',
+		};
+		writeProfile(repo, custom);
+		const patterns = patternsFor(repo);
+		check('W5 自定义单条模式替代八条缺省',
+			patterns.length === 1 && scan.isDevCmdline(example, patterns) &&
+			sampleCmdlines.every((cmdline) => !scan.isDevCmdline(cmdline, patterns)));
+		const otherRepo = makeRepo();
+		writeProfile(otherRepo);
+		check('W5 同仓同模式复用编译结果，跨仓不复用',
+			patternsFor(repo) === patterns && patternsFor(REPO) === defaultPatterns && patternsFor(otherRepo) !== defaultPatterns);
+
+		fs.mkdirSync(path.join(repo, 'tmp/run'), { recursive: true });
+		fs.writeFileSync(path.join(repo, 'tmp/run/api.pid'), '4243\n');
+		fs.mkdirSync(path.join(repo, '.pi/run'));
+		fs.writeFileSync(path.join(repo, '.pi/run/backend.pgid'), '4242\n');
+		const whitelist = readPidfilesDefault(repo);
+		check('W5 PID 文件只读配置路径，不读缺省路径', whitelist.size === 1 && whitelist.has(4243));
+
+		const s = await scenario({ cwd: repo, table: [
+			leak(4242, 4242, { cmdline: example }), // 命中，只有缺省 PID 文件试图豁免
+			leak(4243, 4243, { cmdline: example }), // 命中，但由自定义 PID 文件豁免
+			leak(4244, 4244, { cmdline: 'pnpm dev' }), // 只命中旧模式
+		] });
+		await s.start('w5-custom', 1000);
+		await s.turnEnd('w5-custom', 2000);
+		await s.shutdown('w5-custom', 2000);
+		check('W5 turn_end 和 shutdown 都使用自定义认领和 PID 白名单',
+			s.steerCalls.length === 1 && s.logCalls[0]?.payload.offenders?.map((p) => p.pid).join() === '4242' &&
+			s.killCalls.length === 1 && s.killCalls[0].pgid === 4242);
+		const message = s.steerCalls[0]?.msg.content ?? '';
+		check('W5 恢复文案采用自定义启动和停止命令',
+			message.includes('bash tools/dev/run.sh stop') && message.includes('新起 dev 服务一律走 bash tools/dev/run.sh') &&
+			!message.includes('start-dev.sh'));
+
+		writeProfile(repo, { ...custom, patterns: ['^worker --watch$', '(', '^watcher$'] });
+		const refreshed = patternsFor(repo);
+		check('W5 改写配置后仅重编译该仓发生变化的模式',
+			refreshed !== patterns && patternsFor(REPO) === defaultPatterns && !scan.isDevCmdline(example, refreshed));
+		check('W5 非法正则被跳过，其余模式保留原顺序',
+			refreshed.map((re) => re.source).join() === '^worker --watch$,^watcher$' &&
+			scan.isDevCmdline('worker --watch', refreshed) && scan.isDevCmdline('watcher', refreshed));
+
+		await s.start('w5-invalid-pattern', 1000);
+		await s.turnEnd('w5-invalid-pattern', 2000);
+		await s.turnEnd('w5-invalid-pattern', 2000);
+		await s.shutdown('w5-invalid-pattern', 2000);
+		const dbFile = path.join(repo, '.pi/harness/events.db');
+		let warnings = 0;
+		if (fs.existsSync(dbFile)) {
+			const { DatabaseSync } = require('node:sqlite');
+			const db = new DatabaseSync(dbFile, { readOnly: true });
+			db.exec('BEGIN;');
+			try {
+				warnings = db.prepare(`
+					SELECT count(*) AS n FROM events
+					WHERE kind = 'policy.decision' AND session_id = 'w5-invalid-pattern'
+						AND json_extract(payload, '$.policy') = 'project-profile'
+						AND json_extract(payload, '$.reasonCode') = 'invalid-dev-process'
+						AND json_extract(payload, '$.target') = 'devProcess.patterns'
+				`).get().n;
+			} finally {
+				db.exec('ROLLBACK;');
+				db.close();
+			}
+		}
+		check('W5 非法正则提示同一会话恰好一次（只查临时账本）', warnings === 1);
+
 		/* ---------- §5 I 节：集成场景 ---------- */
 		{
 			const s = await scenario({ table: duoTable });

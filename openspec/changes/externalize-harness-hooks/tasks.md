@@ -13,10 +13,10 @@
 
 ## 3. 文档布局（design D5）
 
-- [ ] 3.1 `.pi/constraint-injection.json` 新增 `sections`（14 条路径 → 节名，逐条照 design 的清单）；`lib/stage.ts` `catalogSection`（`:305-307`）改读配置，miss 仍返回 `null`
-- [ ] 3.2 `constraint-injection.ts`：`walkDocs`（`:765`）根改 `harness.docs.standardDir`；`RESEARCH_DIR`（`:205`，含 `:2583/:2609/:2629` 文案同源）改 `harness.docs.researchDir`；宪法注入头（`:1414/:1862/:1946`）改 `harness.docs.constitutionFile`
-- [ ] 3.3 `harness-telemetry.ts:118-120` 的 flow 域正则改为与 `domainDir` 同源（改配置后仍能解析）
-- [ ] 3.4 Wave 2 的等价性验证：改前/改后 `constraint-digest.sh --brief --domains reading` 字节 diff 必须为空
+- [x] 3.1 `.pi/constraint-injection.json` 新增 `sections`（14 条路径 → 节名，逐条照 design 的清单）；`lib/stage.ts` `catalogSection`（`:305-307`）改读配置，miss 仍返回 `null`
+- [x] 3.2 `constraint-injection.ts`：`walkDocs`（`:765`）根改 `harness.docs.standardDir`；`RESEARCH_DIR`（`:205`，含 `:2583/:2609/:2629` 文案同源）改 `harness.docs.researchDir`；宪法注入头（`:1414/:1862/:1946`）改 `harness.docs.constitutionFile`
+- [x] 3.3 `harness-telemetry.ts:118-120` 的 flow 域正则改为与 `domainDir` 同源（改配置后仍能解析）
+- [x] 3.4 Wave 2 的等价性验证：改前/改后 `constraint-digest.sh --brief --domains reading` 字节 diff 必须为空
 
 ## 4. schema 名单源（design D4）
 
@@ -26,9 +26,9 @@
 
 ## 5. dev-process（design D6）
 
-- [ ] 5.1 `lib/dev-process-scan.ts:79-90` 的 8 条正则改读 `devProcess.patterns`（缺省 = 今天 8 条，顺序与锚定不变）；`:285-300` 的 pidfile 改读 `devProcess.pidfiles`
-- [ ] 5.2 `scripts/dev/start-dev.sh:121` 与上同源（accept `--pidfile-dir` / 读同一配置），删第二份硬编码
-- [ ] 5.3 `dev-process-guard.ts:297` 文案改 `devProcess.startCommand`
+- [x] 5.1 `lib/dev-process-scan.ts:79-90` 的 8 条正则改读 `devProcess.patterns`（缺省 = 今天 8 条，顺序与锚定不变）；`:285-300` 的 pidfile 改读 `devProcess.pidfiles`
+- [x] 5.2 `scripts/dev/start-dev.sh:121` 与上同源（accept `--pidfile-dir` / 读同一配置），删第二份硬编码
+- [x] 5.3 `dev-process-guard.ts:297` 文案改 `devProcess.startCommand`
 
 ## 6. 脚本内部配置化（design D8 的可配置 6 个）
 
@@ -41,7 +41,7 @@
 
 - [ ] 7.1 域白名单：`check-standards.sh:122` 与 `doc-impact.sh:28` 统一从 `domainDir` 派生（判定内容不变）
 - [ ] 7.2 黑名单：`doc-impact.sh:122-135` 改读 `ignorePaths`（argv 传入），删「与 `edit-map` 同口径」的错误注释
-- [ ] 7.3 pidfile 同源（已在 5.2）
+- [x] 7.3 pidfile 同源（已在 5.2）
 
 ## 8. `stack` 缺省改「无」（design D7，本 change 唯一语义变更，最后做）
 

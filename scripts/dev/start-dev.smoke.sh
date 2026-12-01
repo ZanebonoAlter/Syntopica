@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # start-dev.sh pidfile 契约冒烟：复制脚本到临时目录并换成假端口（15901/15902），
 # 在副本上验证 spawn_detached 写 pidfile / stop 组清 + 删文件 / 僵尸栈清理 /
-# 损坏 pidfile 降级 / status 只读显示。全程绝不触碰真实 dev 栈（5100/3000）
+# 损坏 pidfile 降级 / 自定义路径与 status 只读显示。全程绝不触碰真实 dev 栈（5100/3000）
 # 与真实仓库的 .pi/run/。
 set -euo pipefail
 
@@ -83,9 +83,14 @@ run_copy zero selftest
 pid="$(tr -d '[:space:]' <"$PIDDIR/selftest.pgid")"
 [[ "$pid" =~ ^[0-9]+$ ]] || bad "A2：pidfile 内容非数字（$pid）"
 FAKE_PGIDS+=("$pid")
-[ -n "$(ps -o pgid= -p "$pid" 2>/dev/null)" ] || bad "A3：PID $pid 不存在（进程没起来）"
-pgid="$(ps -o pgid= -p "$pid" | tr -d '[:space:]')"
-[ "$pgid" = "$pid" ] || bad "A4：pidfile 记录 $pid，实际 PGID 是 $pgid（$! ≠ PGID，契约破）"
+# $! 在子进程执行 setsid 之前就可写出，等测试进程加入新组再断言。
+pgid=""
+for ((i = 0; i < 50; i++)); do
+	pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || true
+	[ "$pgid" = "$pid" ] && break
+	sleep 0.1
+done
+[ "$pgid" = "$pid" ] || bad "A3：pidfile 记录 $pid，实际 PGID 是 ${pgid:-未找到}"
 kill -- "-$pid" 2>/dev/null || true
 wait_group_dead "$pid" || bad 'A5：kill 组后 sleep 300 未退出'
 ok '用例 A：spawn_detached 写 pidfile、PGID==PID、组可清理'
@@ -144,6 +149,42 @@ run_copy zero stop
 port_listening 15902 && bad 'E1：stop 后 15902 仍被监听（KILL 升级未生效）'
 wait_group_dead "$stubborn" || bad 'E2：stop 后 TERM 免疫进程组仍存活'
 ok '用例 E：TERM 免疫端口进程被 KILL 升级清理，端口释放'
+
+echo '用例 F：status 读取临时仓 .pi/project.json，不起服务'
+custom_dir="$TMP/tmp/dev run"
+mkdir -p "$custom_dir"
+printf '%s\n' '{"devProcess":{"pidfiles":{"dir":" ./tmp//dev run/. ","names":["../invalid","api.pid","web.pid"]}}}' >"$TMP/.pi/project.json"
+printf '%s\n' invalid >"$custom_dir/api.pid"
+printf '%s\n' invalid >"$PIDDIR/front.pgid"
+status_states() { printf '%s\n' "$RUN_OUTPUT" | grep -E '^    (pidfile 过期|无 pidfile)'; }
+expired='    pidfile 过期（组已死），已可清理'
+unmanaged='    无 pidfile（非 start-dev.sh 托管或未起）'
+
+run_copy zero status
+[[ "$(status_states)" == "$expired"$'\n'"$unmanaged" ]] ||
+	bad "F1：应只读到自定义后端 PID 文件（输出：$RUN_OUTPUT）"
+ok '用例 F1：使用规范化目录及自定义后端 PID 文件，不混读缺省'
+mv "$custom_dir/api.pid" "$custom_dir/web.pid"
+run_copy zero status
+[[ "$(status_states)" == "$unmanaged"$'\n'"$expired" ]] ||
+	bad "F2：应只读到自定义前端 PID 文件（输出：$RUN_OUTPUT）"
+ok '用例 F2：使用自定义前端 PID 文件'
+
+printf '%s\n' '{"devProcess":{"pidfiles":{"dir":"tmp/dev run","names":["api.pid"]}}}' >"$TMP/.pi/project.json"
+run_copy zero status
+[[ "$RUN_OUTPUT" == *"无 pidfile（未配置接管）"* && "$RUN_OUTPUT" != *"pidfile 过期"* ]] ||
+	bad "F3：未配置前端时不补缺省 PID 文件（输出：$RUN_OUTPUT）"
+ok '用例 F3：单名称没有隐式前端路径'
+
+printf '%s\n' '{"devProcess":{"pidfiles":{"dir":"../outside","names":["../invalid"]}}}' >"$TMP/.pi/project.json"
+run_copy zero status
+[[ "$RUN_OUTPUT" == *"pidfile 过期"* ]] || bad "F4：非法值应回退到缺省前端 PID 文件（输出：$RUN_OUTPUT）"
+ok '用例 F4：非法目录和名称回退缺省'
+
+printf '%s\n' '{invalid json' >"$TMP/.pi/project.json"
+run_copy zero status
+[[ "$RUN_OUTPUT" == *"pidfile 过期"* ]] || bad "F5：读坏 JSON 应回退到缺省前端 PID 文件（输出：$RUN_OUTPUT）"
+ok '用例 F5：坏 JSON 静默回退缺省'
 
 echo
 echo 'start-dev smoke：全部用例通过'
