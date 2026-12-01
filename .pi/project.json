@@ -1,12 +1,48 @@
 {
   "stack": {
-    "backend": { "root": "backend-go" },
-    "frontend": { "root": "front" }
+    "backend": {
+      "root": "backend-go"
+    },
+    "frontend": {
+      "root": "front"
+    }
   },
-  "ignorePaths": ["backend-go/.frontend-before-", "front/dist"],
+  "ignorePaths": [
+    "backend-go/.frontend-before-",
+    "front/dist"
+  ],
   "harness": {
-    "scripts": { "root": "scripts/harness", "from": "repo" },
-    "docs": { "standardDir": "docs/reference/standard", "researchDir": "docs/research", "constitutionFile": "AGENTS.md" }
+    "scripts": {
+      "root": "scripts/harness",
+      "from": "package",
+      "overrides": {
+        "doc-impact.sh": {
+          "script": "scripts/harness/doc-impact.sh",
+          "from": "repo"
+        },
+        "check-standards.sh": {
+          "script": "scripts/harness/check-standards.sh",
+          "from": "repo"
+        },
+        "test-patrol.sh": {
+          "script": "scripts/harness/test-patrol.sh",
+          "from": "repo"
+        },
+        "constraint-coverage.sh": {
+          "script": "scripts/harness/constraint-coverage.sh",
+          "from": "repo"
+        }
+      }
+    },
+    "docs": {
+      "standardDir": "docs/reference/standard",
+      "researchDir": "docs/research",
+      "constitutionFile": "AGENTS.md"
+    },
+    "commands": {
+      "test-patrol-register": "bash scripts/harness/test-patrol.sh --register {test_id} --context {change}",
+      "test-patrol-report": "bash scripts/harness/test-patrol.sh --report"
+    }
   },
   "devProcess": {
     "patterns": [
@@ -19,38 +55,109 @@
       "\\bagent-browser\\b",
       "--user-data-dir=\\/tmp\\/agent-browser-chrome-"
     ],
-    "pidfiles": { "dir": ".pi/run", "names": ["backend.pgid", "front.pgid"] },
+    "pidfiles": {
+      "dir": ".pi/run",
+      "names": [
+        "backend.pgid",
+        "front.pgid"
+      ]
+    },
     "startCommand": "bash scripts/dev/start-dev.sh"
   },
   "qualityGate": {
     "sides": {
       "backend": {
-        "trigger": { "includeSuffixes": [".go"] },
-        "requires": ["go", "golangci-lint"],
-        "env": { "GOMAXPROCS": "2" },
+        "trigger": {
+          "includeSuffixes": [
+            ".go"
+          ]
+        },
+        "requires": [
+          "go",
+          "golangci-lint"
+        ],
+        "env": {
+          "GOMAXPROCS": "2"
+        },
         "parser": "go-toolchain",
         "commands": [
           {
-            "id": "lint", "kind": "lint", "label": "golangci-lint",
-            "argv": ["golangci-lint", "run", "--allow-parallel-runners", "--concurrency=2", "./..."],
-            "shortCircuit": { "onOutputIncludes": ["typechecking error", "[build failed]"], "scope": "rest-of-side" }
+            "id": "lint",
+            "kind": "lint",
+            "label": "golangci-lint",
+            "argv": [
+              "golangci-lint",
+              "run",
+              "--allow-parallel-runners",
+              "--concurrency=2",
+              "./..."
+            ],
+            "shortCircuit": {
+              "onOutputIncludes": [
+                "typechecking error",
+                "[build failed]"
+              ],
+              "scope": "rest-of-side"
+            }
           },
-          { "id": "vet", "kind": "vet", "label": "go vet", "argv": ["go", "vet", "./..."] },
-          { "id": "build", "kind": "build", "label": "go build", "argv": ["go", "build", "./..."] },
           {
-            "id": "domain-test", "kind": "test",
-            "selector": { "adapter": "json-script", "script": "scripts/harness/change-scope.sh", "args": ["--json"], "tier": "domain" }
+            "id": "vet",
+            "kind": "vet",
+            "label": "go vet",
+            "argv": [
+              "go",
+              "vet",
+              "./..."
+            ]
+          },
+          {
+            "id": "build",
+            "kind": "build",
+            "label": "go build",
+            "argv": [
+              "go",
+              "build",
+              "./..."
+            ]
+          },
+          {
+            "id": "domain-test",
+            "kind": "test",
+            "selector": {
+              "adapter": "json-script",
+              "script": "scripts/harness/change-scope.sh",
+              "args": [
+                "--json"
+              ],
+              "tier": "domain"
+            }
           }
         ]
       },
       "frontend": {
-        "trigger": { "excludeSuffixes": [".md"] },
-        "requires": ["pnpm"],
+        "trigger": {
+          "excludeSuffixes": [
+            ".md"
+          ]
+        },
+        "requires": [
+          "pnpm"
+        ],
         "parser": "go-toolchain",
         "commands": [
           {
-            "id": "lint", "kind": "lint", "label": "pnpm lint",
-            "argv": ["pnpm", "exec", "eslint", ".", "--cache", "--cache-location", "node_modules/.cache/eslint/.eslintcache"]
+            "id": "lint",
+            "kind": "lint",
+            "label": "pnpm lint",
+            "argv": [
+              "pnpm",
+              "exec",
+              "eslint",
+              ".",
+              "--cache",
+              "--cache-location",
+              "node_modules/.cache/eslint/.eslintcache"
+            ]
           }
         ]
       }
