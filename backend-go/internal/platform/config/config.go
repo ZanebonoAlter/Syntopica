@@ -86,7 +86,14 @@ func (c ServerConfig) ResolveListenAddr() string {
 	return ":" + c.Port
 }
 
+const (
+	DatabaseAuto     = "auto"
+	DatabaseEmbedded = "embedded"
+	DatabaseExternal = "external"
+)
+
 type DatabaseConfig struct {
+	Mode     string
 	Driver   string
 	DSN      string
 	Postgres PostgresConfig
@@ -160,6 +167,7 @@ func LoadConfig(configPath string) error {
 	// Set defaults
 	viper.SetDefault("server.port", "5100")
 	viper.SetDefault("server.mode", "debug")
+	viper.SetDefault("database.mode", DatabaseAuto)
 	viper.SetDefault("database.driver", "postgres")
 	viper.SetDefault("database.dsn", "host=127.0.0.1 user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable TimeZone=Asia/Shanghai")
 	// 与 configs/config.yaml 保持一致（fix-radar-overview-false-zero）：雷达总览等聚合端点
@@ -215,7 +223,6 @@ func LoadConfig(configPath string) error {
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return err
 		}
-		fmt.Println("Config file not found, using defaults")
 	}
 
 	AppConfig = &Config{}
@@ -226,6 +233,13 @@ func LoadConfig(configPath string) error {
 
 	applyEnvOverrides(AppConfig)
 
+	switch AppConfig.Database.Mode {
+	case "", DatabaseAuto:
+		AppConfig.Database.Mode = DatabaseAuto
+	case DatabaseEmbedded, DatabaseExternal:
+	default:
+		return fmt.Errorf("database.mode must be auto, embedded or external")
+	}
 	return nil
 }
 
@@ -246,6 +260,10 @@ func applyEnvOverrides(cfg *Config) {
 
 	if value := strings.TrimSpace(os.Getenv("SERVER_MODE")); value != "" {
 		cfg.Server.Mode = value
+	}
+
+	if value := strings.TrimSpace(os.Getenv("DATABASE_MODE")); value != "" {
+		cfg.Database.Mode = value
 	}
 
 	if value := strings.TrimSpace(os.Getenv("DATABASE_DRIVER")); value != "" {

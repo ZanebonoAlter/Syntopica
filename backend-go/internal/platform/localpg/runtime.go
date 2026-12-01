@@ -1,0 +1,400 @@
+package localpg
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	randv2 "math/rand/v2"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	StageInitDB   = "pg_initdb"
+	StageStart    = "pg_start"
+	StageDatabase = "pg_database"
+
+	startTimeout = 30 * time.Second
+	// 12s 而非 30s：壳在关窗后最多等 20s 就 SIGKILL 边车，停库预算必须留在它里面，
+	// 否则会出现「边车还在优雅停库、壳已把整个进程组杀掉」。超时后 immediate 兜底。
+	fastTimeout      = 12 * time.Second
+	immediateTimeout = 5 * time.Second
+)
+
+type Options struct {
+	BinDir  string
+	DataDir string // root containing pgdata, logs and pgpass
+	DbName  string
+	Logger  io.Writer // nil writes to the daily sidecar log
+	OnStage func(string)
+}
+
+type Runtime struct {
+	options  Options
+	pgdata   string
+	logPath  string
+	log      io.Writer
+	logFile  *os.File
+	lock     *os.File
+	password string
+	port     int
+	proc     *postmaster
+	stopOnce sync.Once
+	stopErr  error
+}
+
+type maintenanceConn interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Close(context.Context) error
+}
+
+type connectFunc func(context.Context, string) (maintenanceConn, error)
+
+func Ensure(ctx context.Context, options Options) (*Runtime, error) {
+	return ensure(ctx, options, func(ctx context.Context, dsn string) (maintenanceConn, error) {
+		return pgx.Connect(ctx, dsn)
+	})
+}
+
+func ensure(ctx context.Context, o Options, connect connectFunc) (_ *Runtime, result error) {
+	var err error
+	if o.DataDir == "" {
+		o.DataDir, err = ResolveDataDir()
+	} else {
+		o.DataDir, err = filepath.Abs(o.DataDir)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve PostgreSQL data root: %w", err)
+	}
+	r := &Runtime{options: o, pgdata: filepath.Join(o.DataDir, "pgdata"), logPath: LogPath(o.DataDir), log: o.Logger}
+	committed := false
+	defer func() {
+		if !committed {
+			// Startup may have been canceled; cleanup must get its own deadline.
+			cleanupErr := r.abort()
+			if result != nil {
+				result = r.withLog(errors.Join(result, cleanupErr))
+			}
+		}
+	}()
+
+	if o.BinDir == "" {
+		r.options.BinDir, err = ResolveBinDir()
+	} else {
+		r.options.BinDir, err = filepath.Abs(o.BinDir)
+		if err == nil {
+			err = checkBinaries(r.options.BinDir)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.options.DbName == "" {
+		r.options.DbName = "syntopica"
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.log == nil {
+		r.logFile, err = OpenLog(o.DataDir)
+		if err != nil {
+			return nil, err
+		}
+		r.log, r.logPath = r.logFile, r.logFile.Name()
+	} else if f, ok := r.log.(*os.File); ok {
+		r.logPath = f.Name()
+	}
+	r.log = &synchronizedWriter{dst: r.log}
+
+	// Keep the lock through Stop, not just initdb: a second sidecar must not
+	// mistake this sidecar's live postmaster for an orphan.
+	if err := os.MkdirAll(o.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	r.lock, err = os.OpenFile(filepath.Join(o.DataDir, "pg.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(r.lock); err != nil {
+		return nil, fmt.Errorf("lock PostgreSQL data root (another sidecar may be using it): %w", err)
+	}
+
+	if err := r.initialize(ctx); err != nil {
+		return nil, err
+	}
+	r.stage(StageStart)
+	if err := r.recoverPostmaster(ctx); err != nil {
+		return nil, err
+	}
+
+	conn, err := r.start(ctx, connect)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+	}()
+	r.stage(StageDatabase)
+	dbCtx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	if err := createDatabase(dbCtx, conn, r.options.DbName); err != nil {
+		return nil, err
+	}
+	if err := r.proc.check(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	committed = true
+	return r, nil
+}
+
+func (r *Runtime) stage(stage string) {
+	if r.options.OnStage != nil {
+		r.options.OnStage(stage)
+	}
+}
+
+func (r *Runtime) withLog(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w (PostgreSQL log: %s)", err, r.logPath)
+}
+
+func (r *Runtime) initialize(ctx context.Context) error {
+	_, err := os.Stat(filepath.Join(r.pgdata, "PG_VERSION"))
+	initialized := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect PG_VERSION: %w", err)
+	}
+	if !initialized {
+		r.stage(StageInitDB)
+	}
+	pwfile := filepath.Join(r.options.DataDir, "pgpass")
+	r.password, err = passwordFile(pwfile, initialized)
+	if err != nil {
+		return fmt.Errorf("read or create PostgreSQL password file: %w", err)
+	}
+	if initialized {
+		return nil
+	}
+	if err := r.runTool(ctx, "initdb", "-D", r.pgdata, "--encoding=UTF8", "--locale=C",
+		"--username=postgres", "--auth=scram-sha-256", "--pwfile="+pwfile); err != nil {
+		return fmt.Errorf("initdb failed: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.pgdata, "PG_VERSION")); err != nil {
+		return fmt.Errorf("initdb completed without PG_VERSION: %w", err)
+	}
+	return nil
+}
+
+func passwordFile(path string, initialized bool) (string, error) {
+	info, err := os.Lstat(path)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("not a regular file: %s", path)
+		}
+		if err := protectPrivate(path); err != nil {
+			return "", err
+		}
+		//nolint:gosec // A fixed pgpass path under the locked data root; regular file checked above.
+		p, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		value := strings.TrimSuffix(string(p), "\n")
+		if len(value) != 64 {
+			return "", fmt.Errorf("invalid PostgreSQL password file")
+		}
+		if _, err := hex.DecodeString(value); err != nil {
+			return "", fmt.Errorf("invalid PostgreSQL password file")
+		}
+		return value, nil
+	case !errors.Is(err, os.ErrNotExist) || initialized:
+		return "", err
+	}
+
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return "", err
+	}
+	value := hex.EncodeToString(secret[:])
+	f, err := os.CreateTemp(filepath.Dir(path), ".pgpass-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if err := protectPrivate(f.Name()); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	_, writeErr := f.WriteString(value + "\n")
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		return "", err
+	}
+	return value, os.Rename(f.Name(), path)
+}
+
+type pidFile struct {
+	pid   int
+	ready bool
+}
+
+func (r *Runtime) readPID() (pidFile, error) {
+	b, err := os.ReadFile(filepath.Join(r.pgdata, "postmaster.pid"))
+	if err != nil {
+		return pidFile{}, err
+	}
+	lines := strings.Split(string(b), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(lines[0]))
+	if err != nil || pid <= 0 || pid > math.MaxInt32 {
+		return pidFile{}, fmt.Errorf("invalid postmaster.pid; retained for inspection")
+	}
+	return pidFile{pid: pid, ready: len(lines) >= 8 && strings.TrimSpace(lines[7]) == "ready"}, nil
+}
+
+func (r *Runtime) recoverPostmaster(ctx context.Context) error {
+	pid, err := r.readPID()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	alive, owned, err := identifiesPostgres(ctx, pid.pid, binary(r.options.BinDir, "postgres"))
+	if err != nil {
+		return fmt.Errorf("identify postmaster PID %d: %w", pid.pid, err)
+	}
+	if !alive {
+		return os.Remove(filepath.Join(r.pgdata, "postmaster.pid"))
+	}
+	if !owned {
+		return fmt.Errorf("postmaster.pid points to unrelated live PID %d; refusing to stop or remove it", pid.pid)
+	}
+	if err := r.pgctl(ctx, "immediate", immediateTimeout); err != nil {
+		return fmt.Errorf("stop orphaned postmaster PID %d: %w", pid.pid, err)
+	}
+	return nil
+}
+
+func (r *Runtime) DSN() string { return r.dsn(r.options.DbName) }
+
+func (r *Runtime) dsn(db string) string {
+	u := url.URL{
+		Scheme:   "postgres",
+		Host:     net.JoinHostPort("127.0.0.1", strconv.Itoa(r.port)),
+		User:     url.UserPassword("postgres", r.password),
+		Path:     "/" + db,
+		RawQuery: "sslmode=disable&connect_timeout=5&TimeZone=Asia%2FShanghai",
+	}
+	return u.String()
+}
+
+func createDatabase(ctx context.Context, conn maintenanceConn, name string) error {
+	// CREATE DATABASE cannot run within a transaction.
+	_, err := conn.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
+	var pgErr *pgconn.PgError
+	switch {
+	case err == nil, errors.As(err, &pgErr) && pgErr.Code == "42P04":
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case pgErr != nil:
+		return fmt.Errorf("CREATE DATABASE failed (SQLSTATE %s)", pgErr.Code)
+	default:
+		// Driver errors can embed connection information.
+		return fmt.Errorf("CREATE DATABASE failed")
+	}
+}
+
+func (r *Runtime) start(ctx context.Context, connect connectFunc) (maintenanceConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+
+	args := []string{"-D", r.pgdata, "-c", "listen_addresses=127.0.0.1"}
+	if runtime.GOOS != "windows" {
+		socket := filepath.Join(r.options.DataDir, "run")
+		if err := os.MkdirAll(socket, 0o700); err != nil {
+			return nil, err
+		}
+		args = append(args, "-c", "unix_socket_directories="+socket)
+	}
+	const firstPort, portCount = 49152, 65535 - 49152 + 1
+	used := make(map[int]bool)
+	var lastErr error
+	for len(used) < 5 && ctx.Err() == nil {
+		//nolint:gosec // Port choice is collision avoidance, not a source of secrets.
+		port := firstPort + randv2.IntN(portCount)
+		if used[port] {
+			continue
+		}
+		used[port], r.port = true, port
+		proc, err := r.launch(append(args, "-p", strconv.Itoa(port)))
+		if err != nil {
+			return nil, fmt.Errorf("launch postgres: %w", err)
+		}
+		r.proc = proc
+		conn, err := r.waitReady(ctx, connect)
+		if err == nil {
+			_, _ = fmt.Fprintf(r.log, "PostgreSQL ready on port %d (database %s)\n", port, r.options.DbName)
+			return conn, nil
+		}
+		lastErr = err
+		if proc.check() == nil {
+			break // the shared deadline elapsed; abort reaps this attempt
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("waiting for PostgreSQL readiness: %w", err)
+	}
+	return nil, fmt.Errorf("PostgreSQL failed on %d candidate ports: %w", len(used), lastErr)
+}
+
+func (r *Runtime) waitReady(ctx context.Context, connect connectFunc) (maintenanceConn, error) {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := r.proc.check(); err != nil {
+			return nil, err
+		}
+		// Do not probe a port owned by an unrelated server before this child has bound it.
+		if pid, err := r.readPID(); err == nil && pid.pid == r.proc.cmd.Process.Pid && pid.ready {
+			attempt, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			conn, err := connect(attempt, r.dsn("postgres"))
+			cancel()
+			if err == nil {
+				if err := r.proc.check(); err != nil {
+					_ = conn.Close(ctx)
+					return nil, err
+				}
+				return conn, nil
+			}
+		}
+		select {
+		case <-r.proc.done:
+			return nil, r.proc.check()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}

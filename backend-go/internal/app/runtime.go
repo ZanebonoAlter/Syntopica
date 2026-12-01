@@ -435,12 +435,12 @@ func registerDiscoveryV2Jobs(registry *admin.SchedulerRegistry, enabled bool) {
 // 任一步骤 panic/失败/超时都只记日志、不阻断后续步骤；序列结束后 close(done) 让 main
 // 正常 return，使 tracer flush / logging.Close 等 defer 真实执行（不再绕过 defer 链硬退出）。
 
-// shutdownTimings 记录四步关停各自的耗时与总耗时。
 type shutdownTimings struct {
 	HTTP     time.Duration
 	Registry time.Duration
 	Repair   time.Duration
 	Workers  time.Duration
+	PG       time.Duration
 	Total    time.Duration
 }
 
@@ -485,32 +485,46 @@ var (
 	listenAndServeFn = func(srv *http.Server) error { return srv.ListenAndServe() }
 )
 
-// shutdownController 是进程内唯一的关停控制器：once 保证四步序列只跑一次（信号、
+// shutdownController 是进程内唯一的关停控制器：once 保证关停序列只跑一次（信号、
 // /admin/shutdown、父进程监视共用），started 在请求到达时置位（main 据此在启动阶段之间
 // 跳过后续阶段），done 在序列结束后关闭。initDone 由 SetupGracefulShutdown 关闭（初始化
 // 结束）：degraded 期到达的关停请求等 main 跑完当前阶段、跳过后续阶段后再执行序列，
 // 这样已经启动的 runtime 也会被 registry/workers 步骤停掉；此前 rt 为 nil，序列对尚未
 // 初始化的组件 nil 安全。srv 在监听建立后登记；serveErrCh 由 ListenAndServe 写入、RunServer 消费。
 type shutdownController struct {
-	once     sync.Once
-	initOnce sync.Once
-	initDone chan struct{}
-	done     chan struct{}
-	started  atomic.Bool
+	once          sync.Once
+	initOnce      sync.Once
+	signalOnce    sync.Once
+	initDone      chan struct{}
+	done          chan struct{}
+	started       atomic.Bool
+	startupCtx    context.Context
+	cancelStartup context.CancelFunc
 
-	mu         sync.Mutex
-	rt         *Runtime
-	srv        *http.Server
-	serveErrCh <-chan error
+	mu          sync.Mutex
+	rt          *Runtime
+	srv         *http.Server
+	serveErrCh  <-chan error
+	stopLocalDB func()
 }
 
 var shutdown = newShutdownController()
 
 func newShutdownController() *shutdownController {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &shutdownController{
-		initDone: make(chan struct{}),
-		done:     make(chan struct{}),
+		initDone: make(chan struct{}), done: make(chan struct{}),
+		startupCtx: ctx, cancelStartup: cancel,
 	}
+}
+
+func StartupContext() context.Context { return shutdown.startupCtx }
+
+// SetLocalDatabaseShutdown registers pool close + PG stop after the workers step.
+func SetLocalDatabaseShutdown(stop func()) {
+	shutdown.mu.Lock()
+	defer shutdown.mu.Unlock()
+	shutdown.stopLocalDB = stop
 }
 
 func (c *shutdownController) setTargets(rt *Runtime, srv *http.Server) {
@@ -538,6 +552,7 @@ func (c *shutdownController) targets() (*Runtime, *http.Server, <-chan error) {
 func RequestShutdown(reason string) <-chan struct{} {
 	shutdown.once.Do(func() {
 		shutdown.started.Store(true)
+		shutdown.cancelStartup() // cancel initdb/readiness before waiting for main to finish initialization
 		// defer 兜底：序列外层（事件输出 / 目标读取）panic 时 done 也必须关闭——否则 main 在
 		// RunServer 永久阻塞，而 sync.Once 已视为完成，后续调用拿到的就是这个永不关闭的 done。
 		defer close(shutdown.done)
@@ -570,7 +585,7 @@ func runShutdownStep(name string, fn func()) (elapsed time.Duration) {
 	return elapsed
 }
 
-// runShutdownSequence 同步执行四步关停并返回各步耗时。
+// runShutdownSequence 同步执行关停并返回各步耗时。
 // 任一步骤 panic/失败/超时都不阻断后续步骤；汇总行固定格式且跳过步骤字段照打（值 0.0s）。
 func runShutdownSequence(rt *Runtime, srv *http.Server) shutdownTimings {
 	startedAt := time.Now()
@@ -639,36 +654,48 @@ func runShutdownSequence(rt *Runtime, srv *http.Server) shutdownTimings {
 		}
 	})
 
+	shutdown.mu.Lock()
+	stopLocalDB := shutdown.stopLocalDB
+	shutdown.mu.Unlock()
+	if stopLocalDB != nil {
+		timings.PG = runShutdownStep("pg", stopLocalDB)
+	}
+
 	timings.Total = time.Since(startedAt)
-	logging.Infof("shutdown steps: http=%.1fs repair=%.1fs registry=%.1fs workers=%.1fs total=%.1fs",
+	logging.Infof("shutdown steps: http=%.1fs repair=%.1fs registry=%.1fs workers=%.1fs total=%.1fs pg=%dms",
 		timings.HTTP.Seconds(), timings.Repair.Seconds(), timings.Registry.Seconds(),
-		timings.Workers.Seconds(), timings.Total.Seconds())
+		timings.Workers.Seconds(), timings.Total.Seconds(), timings.PG.Milliseconds())
 	return timings
 }
 
 // SetupGracefulShutdown 登记关停目标、标记初始化结束、注册 SIGINT/SIGTERM 信号处理，并
-// 返回关停完成信号通道 done。信号触发后经 RequestShutdown 走四步序列（与 HTTP 端点 /
-// 父进程监视共用同一 sync.Once，序列只跑一次）。done 关闭后 main 正常 return，defer 链
-// （tracer flush / logging.Close）真实执行——不再绕过 defer 链直接终止进程。
+// 返回关停完成信号通道 done。
 func SetupGracefulShutdown(rt *Runtime, srv *http.Server) <-chan struct{} {
 	shutdown.setTargets(rt, srv)
 	shutdown.initOnce.Do(func() { close(shutdown.initDone) })
-	sigChan := signalChanFactory()
+	WatchShutdownSignals()
+	return shutdown.done
+}
 
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logging.Errorf("Graceful shutdown panicked: %v", r)
+// WatchShutdownSignals can run before initialization so signals cancel local PG startup.
+func WatchShutdownSignals() {
+	shutdown.signalOnce.Do(func() {
+		sigChan := signalChanFactory()
+		done := shutdown.done
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logging.Errorf("Graceful shutdown panicked: %v", r)
+				}
+			}()
+			select {
+			case sig := <-sigChan:
+				logging.Infof("Received signal: %v, shutting down gracefully...", sig)
+				RequestShutdown("signal")
+			case <-done:
 			}
 		}()
-
-		sig := <-sigChan
-		logging.Infof("Received signal: %v, shutting down gracefully...", sig)
-		RequestShutdown("signal")
-		logging.Infoln("Graceful shutdown completed")
-	}()
-
-	return shutdown.done
+	})
 }
 
 // SwapHandler 允许 degraded 期先以 bootstrap 路由（/health + /admin/shutdown + 就绪门）

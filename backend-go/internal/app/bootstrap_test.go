@@ -87,6 +87,7 @@ func TestReadinessGate(t *testing.T) {
 	resetShutdownForTest()
 	gate := NewReadinessGate()
 	gate.SetStage("migrate")
+	gate.SetDatabaseConnected()
 	srv := httptest.NewServer(BuildBootstrapRouter(gate))
 	t.Cleanup(srv.Close)
 	client := newTestHTTPClient()
@@ -100,14 +101,23 @@ func TestReadinessGate(t *testing.T) {
 	require.Equal(t, "connected", body["database"])
 	require.Empty(t, header.Get("Retry-After"), "/health 自身就带状态语义，不需要 Retry-After")
 
-	// degraded：/api 与静态页一律 503 + Retry-After: 1，不执行业务逻辑。
-	for _, path := range []string{"/api/tasks/status", "/"} {
-		code, header, body = doJSON(t, client, http.MethodGet, srv.URL+path, "", nil)
-		require.Equal(t, http.StatusServiceUnavailable, code, path)
-		require.Equal(t, "1", header.Get("Retry-After"), path)
-		require.Equal(t, "starting", body["error"], path)
-		require.Equal(t, "migrate", body["stage"], path)
-	}
+	// degraded：/api 一律 503 + Retry-After: 1，不执行业务逻辑。
+	code, header, body = doJSON(t, client, http.MethodGet, srv.URL+"/api/tasks/status", "", nil)
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Equal(t, "1", header.Get("Retry-After"))
+	require.Equal(t, "starting", body["error"])
+	require.Equal(t, "migrate", body["stage"])
+
+	// degraded：页面与静态资源放行（前端要靠它显示启动屏）。这里没有 frontend/ 目录，
+	// 放行后落到 bootstrap 路由的 404，而不是被门拦成 503。
+	code, header, _ = doJSON(t, client, http.MethodGet, srv.URL+"/", "", nil)
+	require.Equal(t, http.StatusNotFound, code)
+	require.Empty(t, header.Get("Retry-After"))
+
+	// degraded：写请求仍被拦（启动屏不能顺带改数据）。
+	code, header, _ = doJSON(t, client, http.MethodPost, srv.URL+"/", "", nil)
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Equal(t, "1", header.Get("Retry-After"))
 
 	// degraded：/admin/shutdown 不被就绪门拦截——故意用非 JSON 让它走到 handler 的 415，
 	// 证明放行（被门拦会是 503）且不触发真实关停。
@@ -120,7 +130,8 @@ func TestReadinessGate(t *testing.T) {
 	code, header, body = doJSON(t, client, http.MethodGet, srv.URL+"/health", "", nil)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "ready", body["state"])
-	require.Equal(t, "healthy", body["status"])
+	require.Equal(t, "ready", body["status"])
+	require.Equal(t, "external", body["pg"])
 	require.Equal(t, "connected", body["database"])
 	require.NotContains(t, body, "stage")
 	// ready：就绪门放行——bootstrap 路由没有业务路由，恢复 404 而非 503。
@@ -129,6 +140,35 @@ func TestReadinessGate(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, code, path)
 		require.Empty(t, header.Get("Retry-After"), path)
 	}
+}
+
+func TestEmbeddedHealthProgress(t *testing.T) {
+	gate := NewEmbeddedReadinessGate()
+	router := BuildBootstrapRouter(gate)
+	poll := func(wantStatus int) map[string]any {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/health", nil))
+		require.Equal(t, wantStatus, resp.Code)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		return body
+	}
+	for _, stage := range []string{"pg_initdb", "pg_start", "pg_database", "migrate"} {
+		gate.SetStage(stage)
+		first := poll(http.StatusServiceUnavailable)
+		require.Equal(t, "starting", first["status"])
+		require.Equal(t, stage, first["stage"])
+		require.NotContains(t, first, "database")
+		gate.SetStage(stage) // a repeated report must not reset elapsed
+		time.Sleep(2 * time.Millisecond)
+		second := poll(http.StatusServiceUnavailable)
+		require.Greater(t, second["stage_elapsed_ms"].(float64), first["stage_elapsed_ms"].(float64))
+	}
+	gate.SetReady()
+	require.Equal(t, map[string]any{
+		"status": "ready", "state": "ready", "database": "connected", "pg": "embedded",
+	}, poll(http.StatusOK))
 }
 
 // ── /admin/shutdown 两道闸（Requirement: 环回优雅关停端点） ──

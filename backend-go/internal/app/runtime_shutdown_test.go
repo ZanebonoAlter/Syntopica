@@ -53,6 +53,35 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+func TestShutdownCancelsStartupBeforeWalkingSteps(t *testing.T) {
+	f := newShutdownTestFixture(t)
+	ctx := StartupContext()
+	done := make(chan struct{})
+	go func() {
+		RequestShutdown("test")
+		close(done)
+	}()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("startup was not canceled before initDone")
+	}
+	select {
+	case <-done:
+		t.Fatal("shutdown ran without the initialized targets")
+	default:
+	}
+	SetLocalDatabaseShutdown(func() { logging.Infoln("local database stopped") })
+	shutdown.initOnce.Do(func() { close(shutdown.initDone) })
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not finish")
+	}
+	require.Contains(t, f.log.String(), "local database stopped")
+	require.Contains(t, f.log.String(), "pg=")
+}
+
 // shutdownTestFixture 收敛用例间共享的可变全局状态（日志 writer + 4 个注入缝 + 3 个上限），
 // 由 t.Cleanup 机械还原（INV-8 测试独立性）。
 type shutdownTestFixture struct {
@@ -1174,19 +1203,18 @@ func TestShutdownSourceHasNoOsExit(t *testing.T) {
 
 // ── main.go 行为兼容源码契约（TC-18 附注 + 行为兼容清单） ──
 
-// main.go 保留 Fatalf 启动失败分支（端口占用行为不变）、不再用 r.Run(addr)、不引入 os.Exit，
-// 并接上 SetupGracefulShutdown/RunServer 与 5s tracer 超时。
+// main.go waits for run's defers before any nonzero exit, and keeps the normal shutdown path.
 func TestShutdownMainSourceContract(t *testing.T) {
 	src, err := os.ReadFile("../../cmd/server/main.go")
 	require.NoError(t, err)
 	mainSrc := string(src)
 
-	require.Contains(t, mainSrc, `logging.Fatalf("Failed to start server: %v", err)`,
-		"端口占用仍须 Fatalf（错误日志 + 非 0 退出码行为不变）")
+	require.Contains(t, mainSrc, "if code := run(); code != 0 {", "only startup failure exits nonzero")
+	require.Equal(t, 1, strings.Count(mainSrc, "os.Exit("), "the exit must come after run's defers")
 	require.Contains(t, mainSrc, "appbootstrap.SetupGracefulShutdown(runtime, srv)")
 	require.Contains(t, mainSrc, "appbootstrap.RunServer(srv, done)")
 	require.Contains(t, mainSrc, "context.WithTimeout(context.Background(), 5*time.Second)",
 		"tracer flush 必须有界（替换 context.Background()）")
 	require.NotContains(t, mainSrc, "r.Run(addr)", "启动须显式持有 *http.Server")
-	require.NotContains(t, mainSrc, "os.Exit", "main 正常 return，不得 os.Exit")
+	require.NotContains(t, mainSrc, "logging.Fatalf", "启动失败也不能绕过数据库清理")
 }

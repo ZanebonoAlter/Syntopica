@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -23,6 +25,36 @@ func TestLoadConfigAppliesEnvironmentOverrides(t *testing.T) {
 	require.Equal(t, "5500", AppConfig.Server.Port)
 	require.Equal(t, "postgres://postgres:postgres@localhost:5432/postgres", AppConfig.Database.DSN)
 	require.Equal(t, []string{"http://localhost:3301", "http://127.0.0.1:3301"}, AppConfig.CORS.Origins)
+}
+
+func TestDatabaseMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, yamlMode, env, want string
+	}{
+		{name: "default", want: DatabaseAuto},
+		{name: "yaml embedded", yamlMode: DatabaseEmbedded, want: DatabaseEmbedded},
+		{name: "env overrides yaml", yamlMode: DatabaseEmbedded, env: DatabaseExternal, want: DatabaseExternal},
+		{name: "bad mode", env: "typo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATABASE_MODE", tc.env)
+			t.Setenv("DATABASE_DSN", "")
+			viper.Reset()
+			t.Cleanup(func() { viper.Reset(); AppConfig = nil })
+			dir := t.TempDir()
+			if tc.yamlMode != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("database:\n  mode: "+tc.yamlMode+"\n"), 0o600))
+			}
+			err := LoadConfig(dir)
+			if tc.want == "" {
+				require.ErrorContains(t, err, "database.mode")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, AppConfig.Database.Mode)
+			require.Contains(t, AppConfig.Database.DSN, "dbname=syntopica")
+		})
+	}
 }
 
 func TestServerPortDefaultsTo5100(t *testing.T) {

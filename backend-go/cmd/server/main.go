@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"syntopica-backend/internal/admin"
 	appbootstrap "syntopica-backend/internal/app"
@@ -20,6 +22,7 @@ import (
 	"syntopica-backend/internal/platform/config"
 	"syntopica-backend/internal/platform/database"
 	"syntopica-backend/internal/platform/httpclient"
+	"syntopica-backend/internal/platform/localpg"
 	"syntopica-backend/internal/platform/logging"
 	"syntopica-backend/internal/platform/middleware"
 	"syntopica-backend/internal/platform/tracing"
@@ -29,86 +32,143 @@ import (
 )
 
 func main() {
+	if code := run(); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func run() int {
 	if err := config.LoadConfig("./configs"); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
+		// YAML/DSN parser errors can quote configuration contents.
+		fmt.Fprintln(os.Stderr, "Failed to load config; check config.yaml and DATABASE_MODE (auto, embedded, external)")
+		return 1
+	}
+	cfg := config.AppConfig
+	binDir, locateErr := bundledPostgres(cfg.Database.Mode, os.Getenv("DATABASE_DSN"), localpg.ResolveBinDir)
+	embedded := binDir != ""
+	if locateErr != nil && cfg.Database.Mode == config.DatabaseEmbedded {
+		fmt.Fprintf(os.Stderr, "Failed to locate embedded PostgreSQL: %v\n", locateErr)
+		return 1
 	}
 
-	if config.AppConfig != nil {
-		logging.Init(
-			config.AppConfig.Log.Level,
-			logging.FileConfig{
-				Enabled:    config.AppConfig.Log.File.Enabled,
-				Path:       config.AppConfig.Log.File.Path,
-				MaxSizeMB:  config.AppConfig.Log.File.MaxSizeMB,
-				MaxBackups: config.AppConfig.Log.File.MaxBackups,
-				MaxAgeDays: config.AppConfig.Log.File.MaxAgeDays,
-				Compress:   config.AppConfig.Log.File.Compress,
-			},
-		)
-		defer logging.Close()
-
-		// Gin 的访问/恢复日志默认直写 os.Stdout，而 dev 栈把 stdout 重定向到
-		// 无轮转的 backend-go/nohup.out。指向同一个 lumberjack 实例，让访问日志
-		// 也落在 logs/app.log 里（fix-log-stdout-rotation D1/D3）。
-		if w := logging.FileWriter(); w != nil {
-			gin.DefaultWriter = w
-			gin.DefaultErrorWriter = w
-			fmt.Printf("[logging] 运行日志 → %s（轮转 %dMB×%d 份×%d 天）；nohup.out 仅启动兜底\n",
-				config.AppConfig.Log.File.Path,
-				config.AppConfig.Log.File.MaxSizeMB,
-				config.AppConfig.Log.File.MaxBackups,
-				config.AppConfig.Log.File.MaxAgeDays)
+	var dataDir string
+	var sidecarLog *os.File
+	if embedded {
+		var err error
+		dataDir, err = localpg.ResolveDataDir()
+		if err == nil {
+			sidecarLog, err = localpg.OpenLog(dataDir)
 		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to open local sidecar log: %v\n", err)
+			return 1
+		}
+		defer func() { _ = sidecarLog.Close() }()
+		// The app lifecycle writer captured the original stdout at package init.
+		os.Stdout, os.Stderr = sidecarLog, sidecarLog
+		gin.DefaultWriter, gin.DefaultErrorWriter = sidecarLog, sidecarLog
 	}
 
-	if config.AppConfig != nil && config.AppConfig.Server.Mode == "release" {
+	configureLogging(cfg.Log, embedded)
+	defer logging.Close()
+
+	if locateErr != nil {
+		logging.Warnf("Embedded PostgreSQL unavailable; using configured external DSN: %v", locateErr)
+	}
+
+	if cfg.Server.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
 		gin.SetMode(gin.DebugMode)
 	}
 
-	// 启动顺序「连接 → 监听 → 初始化 → 置 ready」（sidecar-process-contract）：
-	// 慢启动项（AutoMigrate / 域初始化 / 运行时）都在监听之后跑，/health 在此期间报
-	// degraded；各阶段耗时进 ready 事件的 stages。stage 让 /health 的 stage 字段与
-	// 阶段计时共用同一个阶段名。
 	timer := appbootstrap.NewStageTimer()
+	stage := timer.Run
 	gate := appbootstrap.NewReadinessGate()
-	stage := func(name string, fn func()) {
-		gate.SetStage(name)
-		timer.Run(name, fn)
+	if embedded {
+		gate = appbootstrap.NewEmbeddedReadinessGate()
 	}
-
-	// db-connect：监听前快速失败（DB 连不上 → 非零退出，无 listening 事件）。
-	stage("db-connect", func() {
-		if err := database.Connect(config.AppConfig); err != nil {
-			logging.Fatalf("Failed to initialize database: %v", err)
-		}
-	})
-
-	// 先以 bootstrap 路由（就绪门 + /health + /admin/shutdown）监听：壳从 listening 事件
-	// 取实际端口，degraded 期用户关窗也能经 /admin/shutdown 优雅退出。
 	swapper := appbootstrap.NewSwapHandler(appbootstrap.BuildBootstrapRouter(gate))
-	addr := config.AppConfig.Server.ResolveListenAddr()
-
-	//nolint:gosec // G112：与 gin r.Run 的历史启动语义一致（本 change 只改关停协议，不动协议层超时）
+	addr := cfg.Server.ResolveListenAddr()
+	//nolint:gosec // G112: preserve the existing HTTP server timeout policy.
 	srv := &http.Server{Addr: addr, Handler: swapper}
-
-	var ln net.Listener
-	var serveErr <-chan error
-	stage("listen", func() {
-		ln, serveErr = appbootstrap.ListenAndServe(srv, addr)
-	})
-	if ln == nil {
-		logging.Fatalf("Failed to start server: %v", <-serveErr)
+	port := 0
+	startHTTP := func() error {
+		var ln net.Listener
+		var serveErr <-chan error
+		stage("listen", func() { ln, serveErr = appbootstrap.ListenAndServe(srv, addr) })
+		if ln == nil {
+			return <-serveErr
+		}
+		port = ln.Addr().(*net.TCPAddr).Port
+		logging.Infof("Server listening on %s (port %d)", addr, port)
+		logging.Infof("Environment: %s", cfg.Server.Mode)
+		appbootstrap.EmitLifecycle("listening", map[string]any{"port": port})
+		return nil
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	logging.Infof("Server listening on %s (port %d)", addr, port)
-	logging.Infof("Environment: %s", config.AppConfig.Server.Mode)
-	appbootstrap.EmitLifecycle("listening", map[string]any{"port": port})
 
-	// degraded 期到达的关停请求（/admin/shutdown）在阶段之间被感知：当前阶段跑完后跳过
-	// 后续阶段，四步序列由 RequestShutdown 在 SetupGracefulShutdown 之后执行。
+	var progress func(string)
+	var stopProgress func()
+	if embedded {
+		// Bind before initdb so both health and shutdown work while PG is starting.
+		appbootstrap.WatchShutdownSignals()
+		if err := startHTTP(); err != nil {
+			logging.Errorf("Failed to start server: %v (log: %s)", err, sidecarLog.Name())
+			return 1
+		}
+		if pid := appbootstrap.ParentPID(); pid > 0 {
+			appbootstrap.WatchParent(pid)
+		}
+		progress, stopProgress = reportStartup(gate, sidecarLog.Name())
+		defer stopProgress()
+		pg, err := localpg.Ensure(appbootstrap.StartupContext(), localpg.Options{
+			BinDir: binDir, DataDir: dataDir, Logger: sidecarLog, OnStage: progress,
+		})
+		if err != nil {
+			if !appbootstrap.ShutdownRequested() {
+				logging.Errorf("Failed to start embedded PostgreSQL: %v", err)
+				return 1
+			}
+			logging.Infof("Local PostgreSQL startup interrupted: %v", err)
+		}
+		if pg != nil {
+			stop := sync.OnceFunc(func() { stopLocalDatabase(pg) })
+			defer stop()
+			appbootstrap.SetLocalDatabaseShutdown(stop)
+			cfg.Database.DSN = pg.DSN()
+		}
+	}
+
 	if !appbootstrap.ShutdownRequested() {
+		var connectErr error
+		stage("db-connect", func() {
+			// Reject malformed DSNs before GORM can log parser errors that quote them.
+			if _, err := pgx.ParseConfig(cfg.Database.DSN); err != nil {
+				connectErr = fmt.Errorf("invalid database connection configuration")
+				return
+			}
+			connectErr = database.Connect(cfg)
+		})
+		if connectErr != nil && !appbootstrap.ShutdownRequested() {
+			logging.Errorf("Failed to initialize database; check the connection settings and server availability")
+			return 1
+		}
+		if connectErr == nil {
+			gate.SetDatabaseConnected()
+		}
+	}
+	if !embedded {
+		// Preserve S0's fail-before-listening contract for external databases.
+		if err := startHTTP(); err != nil {
+			logging.Errorf("Failed to start server: %v", err)
+			return 1
+		}
+	}
+
+	if !appbootstrap.ShutdownRequested() {
+		if progress != nil {
+			progress(appbootstrap.StageMigrate)
+		}
 		stage("automigrate", func() {
 			if err := database.RunAutoMigrate(database.DB); err != nil {
 				logging.Warnf("AutoMigrate warning (non-fatal): %v", err)
@@ -116,16 +176,18 @@ func main() {
 		})
 	}
 	if !appbootstrap.ShutdownRequested() {
-		stage("migrate", func() {
-			if err := database.RunMigrations(database.DB); err != nil {
-				logging.Fatalf("Failed to initialize database: %v", err)
-			}
-		})
+		var err error
+		stage("migrate", func() { err = database.RunMigrations(database.DB) })
+		if err != nil {
+			logging.Errorf("Failed to initialize database: %v", err)
+			return 1
+		}
 	}
 
 	// flushTracer 在 main 结束时刷新遥测尾部（provider 在 domain 阶段建成）。
 	var flushTracer func()
 	if !appbootstrap.ShutdownRequested() {
+		var initErr error
 		stage("domain", func() {
 			// Initialize feature repositories
 			admin.InitRepository(database.DB)
@@ -145,7 +207,8 @@ func main() {
 			// service instance. A failure here is fatal: it must not degrade into a
 			// nil service or silently missing routes.
 			if err := taggingdomain.InitDescriptionRepairChain(database.DB); err != nil {
-				logging.Fatalf("Failed to initialize the description-repair chain: %v", err)
+				initErr = err
+				return
 			}
 
 			// Seed the research data sources catalog (idempotent upsert; non-fatal —
@@ -209,6 +272,10 @@ func main() {
 			appbootstrap.SetupRoutes(r, gate)
 			swapper.Swap(r)
 		})
+		if initErr != nil {
+			logging.Errorf("Failed to initialize the description-repair chain: %v", initErr)
+			return 1
+		}
 	}
 	if flushTracer != nil {
 		defer flushTracer()
@@ -227,8 +294,11 @@ func main() {
 		})
 	}
 
+	if stopProgress != nil {
+		stopProgress()
+	}
 	// 关停信号处理总是注册：demo 模式（runtime 为 nil）也要优雅摘端口，只是跳过 Registry 步骤。
-	// 这里同时标记「初始化结束」——degraded 期挂起的关停请求自此才会执行四步序列。
+	// 这里同时标记「初始化结束」——启动期挂起的关停请求自此才执行关停序列。
 	done := appbootstrap.SetupGracefulShutdown(runtime, srv)
 
 	if !appbootstrap.ShutdownRequested() {
@@ -239,13 +309,87 @@ func main() {
 		})
 	}
 
-	// 父进程监视（opt-in）：SYNTOPICA_PARENT_PID 为正整数时父死自退；未设置不监视。
-	if pid := appbootstrap.ParentPID(); pid > 0 {
-		appbootstrap.WatchParent(pid)
+	if !embedded {
+		if pid := appbootstrap.ParentPID(); pid > 0 {
+			appbootstrap.WatchParent(pid)
+		}
 	}
 
 	if err := appbootstrap.RunServer(srv, done); err != nil {
-		// 端口占用等真实启动失败：保持 Fatalf（错误日志 + 非 0 退出码）行为不变。
-		logging.Fatalf("Failed to start server: %v", err)
+		logging.Errorf("Failed to start server: %v", err)
+		return 1
+	}
+	return 0
+}
+
+func configureLogging(cfg config.LogConfig, embedded bool) {
+	logging.Init(cfg.Level, logging.FileConfig{
+		Enabled: !embedded && cfg.File.Enabled, Path: cfg.File.Path,
+		MaxSizeMB: cfg.File.MaxSizeMB, MaxBackups: cfg.File.MaxBackups,
+		MaxAgeDays: cfg.File.MaxAgeDays, Compress: cfg.File.Compress,
+	})
+	// The dev stack sends stdout to non-rotating nohup.out; reuse the app log for Gin.
+	if w := logging.FileWriter(); w != nil {
+		gin.DefaultWriter, gin.DefaultErrorWriter = w, w
+		fmt.Printf("[logging] 运行日志 → %s（轮转 %dMB×%d 份×%d 天）；nohup.out 仅启动兜底\n",
+			cfg.File.Path, cfg.File.MaxSizeMB, cfg.File.MaxBackups, cfg.File.MaxAgeDays)
+	}
+}
+
+func reportStartup(gate *appbootstrap.ReadinessGate, logPath string) (update func(string), stop func()) {
+	var mu sync.Mutex
+	report := func(name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if name != "" {
+			gate.SetStage(name)
+		}
+		appbootstrap.EmitLifecycle("stage", map[string]any{"stage": gate.Stage(), "log_path": logPath})
+	}
+	cancel, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-cancel:
+				return
+			case <-ticker.C:
+				report("")
+			}
+		}
+	}()
+	return report, sync.OnceFunc(func() {
+		close(cancel)
+		<-done
+	})
+}
+
+func bundledPostgres(mode, envDSN string, locate func() (string, error)) (string, error) {
+	if mode == config.DatabaseExternal || (mode == config.DatabaseAuto && strings.TrimSpace(envDSN) != "") {
+		return "", nil
+	}
+	dir, err := locate()
+	if err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func stopLocalDatabase(pg *localpg.Runtime) {
+	defer func() {
+		if err := pg.Stop(context.Background()); err != nil {
+			logging.Warnf("Local PostgreSQL shutdown: %v", err)
+		}
+	}()
+	if database.DB != nil {
+		pool, err := database.DB.DB()
+		if err == nil {
+			err = pool.Close()
+		}
+		if err != nil {
+			logging.Warnf("Database pool close: %v", err)
+		}
 	}
 }

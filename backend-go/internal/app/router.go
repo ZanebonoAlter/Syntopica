@@ -27,6 +27,9 @@ func BuildBootstrapRouter(gate *ReadinessGate) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(ReadinessMiddleware(gate))
+	// 未就绪期也要把页面发出去：前端靠它显示「正在准备本地数据库」启动屏（/api 仍被门
+	// 拦为 503）。静态文件不依赖数据库，提前挂无副作用；换到完整路由后同一套静态中间件。
+	SetupStaticFiles(r)
 	r.GET("/health", healthHandler(gate))
 	r.POST("/admin/shutdown", adminShutdownHandler(requestShutdown))
 	return r

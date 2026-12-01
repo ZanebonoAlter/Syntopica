@@ -102,7 +102,8 @@ func TestProcessLifecycle(t *testing.T) {
 	code, _, body := getJSON(t, base+"/health")
 	require.Equal(t, http.StatusOK, code, "就绪后 /health 200")
 	require.Equal(t, "ready", body["state"])
-	require.Equal(t, "healthy", body["status"])
+	require.Equal(t, "ready", body["status"])
+	require.Equal(t, "external", body["pg"])
 	require.Equal(t, "connected", body["database"])
 
 	code, _, body = postJSON(t, base+"/admin/shutdown", "application/json", `{"reason":"test"}`)
@@ -123,6 +124,91 @@ func TestProcessLifecycle(t *testing.T) {
 		require.Equal(t, "http:test", ev["reason"])
 	}
 	require.True(t, dialFails(base), "退出后端口必须已释放")
+}
+
+func TestProcessEmbeddedShutdownDuringInitDB(t *testing.T) {
+	requireServerBin(t)
+	dir, bin := t.TempDir(), t.TempDir()
+	script := `#!/bin/sh
+pw="$(cat "${7#--pwfile=}")"
+printf 'initdb running with %s\n' "$pw"
+exec sleep 300
+`
+	for name, content := range map[string]string{"initdb": script, "postgres": "#!/bin/sh\nexit 9\n", "pg_ctl": "#!/bin/sh\nexit 9\n"} {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(content), 0o700))
+	}
+	p := spawnServer(t, "SERVER_LISTEN_ADDR=127.0.0.1:0", "DATABASE_MODE=embedded",
+		"SYNTOPICA_PG_BIN="+bin, "SYNTOPICA_DATA_DIR="+dir)
+	listening := p.waitFor(t, "listening", 10*time.Second)
+	stage := p.waitFor(t, "stage", 10*time.Second)
+	require.Equal(t, "pg_initdb", stage["stage"])
+	logPath, ok := stage["log_path"].(string)
+	require.True(t, ok)
+	require.Equal(t, filepath.Join(dir, "logs"), filepath.Dir(logPath))
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(logPath)
+		return err == nil && bytes.Contains(b, []byte("initdb running with [redacted password]"))
+	}, 5*time.Second, 10*time.Millisecond)
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", portOf(t, listening))
+	code, _, body := getJSON(t, base+"/health")
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Equal(t, "starting", body["status"])
+	require.Equal(t, "pg_initdb", body["stage"])
+	require.Contains(t, body, "stage_elapsed_ms")
+	require.NotContains(t, body, "database")
+	code, _, body = postJSON(t, base+"/admin/shutdown", "application/json", `{"reason":"test"}`)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, true, body["accepted"])
+
+	exitCode, err := p.waitExit(t, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, 0, exitCode)
+	require.Empty(t, p.eventsOf("ready"))
+	require.Equal(t, []string{"start", "done"}, p.shutdownSteps())
+	require.NotContains(t, strings.Join(p.nonEventLines(), "\n"), "initdb running")
+	b, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	secret, err := os.ReadFile(filepath.Join(dir, "pgpass"))
+	require.NoError(t, err)
+	require.NotContains(t, string(b), strings.TrimSpace(string(secret)))
+	require.NotContains(t, fmt.Sprint(stage), strings.TrimSpace(string(secret)))
+}
+
+func TestBundledPostgresSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, envDSN string
+		found, lookup      bool
+	}{
+		{name: "external", mode: "external", found: true},
+		{name: "auto explicit DSN", mode: "auto", envDSN: "host=127.0.0.1", found: true},
+		{name: "auto no env DSN", mode: "auto", found: true, lookup: true},
+		{name: "auto prefers external if missing", mode: "auto", lookup: true},
+		{name: "embedded overrides env DSN", mode: "embedded", envDSN: "host=127.0.0.1", found: true, lookup: true},
+		{name: "embedded missing binaries", mode: "embedded", lookup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			dir, err := bundledPostgres(tc.mode, tc.envDSN, func() (string, error) {
+				called = true
+				if tc.found {
+					return "/fake/bin", nil
+				}
+				return "", fmt.Errorf("binary missing")
+			})
+			require.Equal(t, tc.lookup, called)
+			if tc.lookup && tc.found {
+				require.Equal(t, "/fake/bin", dir)
+			} else {
+				require.Empty(t, dir)
+			}
+			if tc.lookup && !tc.found {
+				require.ErrorContains(t, err, "binary missing")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 // ── degraded 期关停：listening 后、ready 前打 HTTP 并 POST /admin/shutdown（Scenario: 未就绪期间也可关停） ──
@@ -347,6 +433,9 @@ func childEnv(extra ...string) []string {
 		"SERVER_LISTEN_ADDR":   true,
 		"DATABASE_DSN":         true,
 		"DATABASE_DRIVER":      true,
+		"DATABASE_MODE":        true,
+		"SYNTOPICA_PG_BIN":     true,
+		"SYNTOPICA_DATA_DIR":   true,
 		"DEMO_READ_ONLY":       true,
 		"SYNTOPICA_PARENT_PID": true,
 	}

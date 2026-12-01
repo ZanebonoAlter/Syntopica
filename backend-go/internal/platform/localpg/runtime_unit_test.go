@@ -1,0 +1,217 @@
+package localpg
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
+)
+
+const fakeInitDB = `#!/bin/sh
+set -eu
+test "$3 $4 $5 $6" = '--encoding=UTF8 --locale=C --username=postgres --auth=scram-sha-256'
+test -s "${7#--pwfile=}"
+mkdir -p "$2"
+printf '18\n' > "$2/PG_VERSION"
+echo initialized >> "$2/../initdb.calls"
+`
+
+const fakePostgres = `#!/bin/sh
+set -eu
+root="$2/.."
+data="$2"
+shift 2
+while [ "$1" != '-p' ]; do shift 2; done
+port="$2"
+printf '%s\n' "$port" >> "$root/ports"
+if [ -e "$root/retry" ]; then
+  rm "$root/retry"
+  echo 'could not bind IPv4 address'
+  exit 1
+fi
+printf '%s\n%s\n0\n%s\n\n127.0.0.1\n\nready\n' "$$" "$data" "$port" > "$data/postmaster.pid"
+exec sleep 300
+`
+
+const fakePGCtl = `#!/bin/sh
+set -eu
+printf '%s\n' "$5" >> "$3/../stop.modes"
+if [ "$5" = fast ] && [ -e "$3/../fast-fails" ]; then exit 1; fi
+kill "$(head -n 1 "$3/postmaster.pid")"
+rm "$3/postmaster.pid"
+`
+
+func fakeOptions(t *testing.T) Options {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake PostgreSQL tools require POSIX scripts")
+	}
+	o := Options{BinDir: t.TempDir(), DataDir: t.TempDir()}
+	writeFake(t, o, "initdb", fakeInitDB)
+	writeFake(t, o, "postgres", fakePostgres)
+	writeFake(t, o, "pg_ctl", fakePGCtl)
+	return o
+}
+
+func writeFake(t *testing.T, o Options, name, script string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(o.BinDir, name), []byte(script), 0o700))
+}
+
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(b)
+}
+
+func markFile(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+}
+
+type fakeDB struct {
+	err error
+	sql string
+}
+
+func (f *fakeDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	f.sql = sql
+	return pgconn.CommandTag{}, f.err
+}
+func (*fakeDB) Close(context.Context) error { return nil }
+
+func TestEnsureInitializesRetriesAndReuses(t *testing.T) {
+	o := fakeOptions(t)
+	markFile(t, filepath.Join(o.DataDir, "retry"))
+	markFile(t, filepath.Join(o.DataDir, "fast-fails"))
+	var stages []string
+	o.OnStage = func(stage string) { stages = append(stages, stage) }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var probes []string
+	db := &fakeDB{}
+	connect := func(_ context.Context, dsn string) (maintenanceConn, error) {
+		probes = append(probes, dsn)
+		return db, nil
+	}
+	pg, err := ensure(ctx, o, connect)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pg.Stop(context.Background()) })
+	require.Equal(t, []string{StageInitDB, StageStart, StageDatabase}, stages)
+	require.Equal(t, `CREATE DATABASE "syntopica"`, db.sql)
+
+	ports := strings.Fields(readText(t, filepath.Join(o.DataDir, "ports")))
+	require.Len(t, ports, 2)
+	require.NotEqual(t, ports[0], ports[1])
+	for _, p := range ports {
+		port, err := strconv.Atoi(p)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, port, 49152)
+		require.LessOrEqual(t, port, 65535)
+	}
+	require.Len(t, probes, 1, "a failed bind must not probe another server")
+	adminDSN, err := url.Parse(probes[0])
+	require.NoError(t, err)
+	require.Equal(t, ports[1], adminDSN.Port())
+	require.Equal(t, "127.0.0.1", adminDSN.Hostname())
+	require.Equal(t, "/postgres", adminDSN.Path)
+	pwfile := filepath.Join(o.DataDir, "pgpass")
+	storedPassword := readText(t, pwfile)
+	dsn, err := url.Parse(pg.DSN())
+	require.NoError(t, err)
+	require.Equal(t, "/syntopica", dsn.Path)
+	pw, _ := dsn.User.Password()
+	require.Equal(t, strings.TrimSpace(storedPassword), pw)
+	info, err := os.Stat(pwfile)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	_, err = ensure(ctx, o, connect)
+	require.ErrorContains(t, err, "another sidecar")
+	require.NoError(t, pg.Stop(ctx))
+	require.NoError(t, pg.Stop(ctx))
+	require.Equal(t, "fast\nimmediate\n", readText(t, filepath.Join(o.DataDir, "stop.modes")))
+
+	stages = nil
+	db.err = &pgconn.PgError{Code: "42P04"}
+	pg2, err := ensure(ctx, o, connect)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pg2.Stop(context.Background()) })
+	require.Equal(t, []string{StageStart, StageDatabase}, stages)
+	require.Equal(t, "initialized\n", readText(t, filepath.Join(o.DataDir, "initdb.calls")))
+	require.Equal(t, storedPassword, readText(t, pwfile))
+	require.NoError(t, pg2.Stop(ctx))
+}
+
+func TestEnsureReportsLogAndRedactsSecrets(t *testing.T) {
+	o := fakeOptions(t)
+	writeFake(t, o, "initdb", `#!/bin/sh
+set -eu
+p="$(cat "${7#--pwfile=}")"
+printf 'init diagnostic %s postgres://postgres:%s@localhost:49152/postgres\n' "$p" "$p"
+exit 1
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := Ensure(ctx, o)
+	require.ErrorContains(t, err, "initdb failed")
+	require.ErrorContains(t, err, LogPath(o.DataDir))
+	pw := strings.TrimSpace(readText(t, filepath.Join(o.DataDir, "pgpass")))
+	require.NotContains(t, err.Error(), pw)
+	log := readText(t, LogPath(o.DataDir))
+	require.Contains(t, log, "init diagnostic [redacted password] [redacted DSN]")
+	require.NotContains(t, log, pw)
+}
+
+func TestRecoverPostmasterPID(t *testing.T) {
+	o := fakeOptions(t)
+	r := &Runtime{options: o, pgdata: filepath.Join(o.DataDir, "pgdata"), log: io.Discard}
+	require.NoError(t, os.Mkdir(r.pgdata, 0o700))
+	pidFile := filepath.Join(r.pgdata, "postmaster.pid")
+	writePID := func(pid int) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", pid)), 0o600))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dead := exec.CommandContext(ctx, "/bin/sh", "-c", "exit 0")
+	require.NoError(t, dead.Run())
+	writePID(dead.Process.Pid)
+	require.NoError(t, r.recoverPostmaster(ctx))
+	require.NoFileExists(t, pidFile)
+
+	writePID(os.Getpid())
+	require.ErrorContains(t, r.recoverPostmaster(ctx), "unrelated live PID")
+	require.FileExists(t, pidFile)
+
+	sleep, err := exec.LookPath("sleep")
+	require.NoError(t, err)
+	postgres := filepath.Join(o.BinDir, "postgres")
+	require.NoError(t, os.Remove(postgres))
+	require.NoError(t, os.Symlink(sleep, postgres))
+	live := exec.CommandContext(ctx, postgres, "300")
+	require.NoError(t, live.Start())
+	defer func() { _ = live.Process.Kill(); _ = live.Wait() }()
+	writePID(live.Process.Pid)
+	require.NoError(t, r.recoverPostmaster(ctx))
+	require.NoFileExists(t, pidFile)
+	require.Equal(t, "immediate\n", readText(t, filepath.Join(o.DataDir, "stop.modes")))
+}
+
+func TestCreateDatabaseErrorDoesNotLeakDriverText(t *testing.T) {
+	db := &fakeDB{err: &pgconn.PgError{Code: "XX000", Message: "top secret DSN"}}
+	err := createDatabase(context.Background(), db, "syntopica")
+	require.ErrorContains(t, err, "XX000")
+	require.NotContains(t, err.Error(), "top secret DSN")
+}
