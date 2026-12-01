@@ -123,6 +123,7 @@ func run() int {
 		defer stopProgress()
 		pg, err := localpg.Ensure(appbootstrap.StartupContext(), localpg.Options{
 			BinDir: binDir, DataDir: dataDir, Logger: sidecarLog, OnStage: progress,
+			Extensions: []string{"vector"},
 		})
 		if err != nil {
 			if !appbootstrap.ShutdownRequested() {

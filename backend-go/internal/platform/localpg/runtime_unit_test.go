@@ -82,13 +82,17 @@ func markFile(t *testing.T, path string) {
 }
 
 type fakeDB struct {
-	err error
-	sql string
+	err  error
+	sqls []string
 }
 
 func (f *fakeDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	f.sql = sql
-	return pgconn.CommandTag{}, f.err
+	f.sqls = append(f.sqls, sql)
+	// err 只模拟 CREATE DATABASE 的失败（42P04 = 库已存在）；建扩展要能照常通过。
+	if f.err != nil && strings.HasPrefix(sql, "CREATE DATABASE") {
+		return pgconn.CommandTag{}, f.err
+	}
+	return pgconn.CommandTag{}, nil
 }
 func (*fakeDB) Close(context.Context) error { return nil }
 
@@ -98,6 +102,7 @@ func TestEnsureInitializesRetriesAndReuses(t *testing.T) {
 	markFile(t, filepath.Join(o.DataDir, "fast-fails"))
 	var stages []string
 	o.OnStage = func(stage string) { stages = append(stages, stage) }
+	o.Extensions = []string{"vector"}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var probes []string
@@ -110,7 +115,8 @@ func TestEnsureInitializesRetriesAndReuses(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pg.Stop(context.Background()) })
 	require.Equal(t, []string{StageInitDB, StageStart, StageDatabase}, stages)
-	require.Equal(t, `CREATE DATABASE "syntopica"`, db.sql)
+	require.Contains(t, db.sqls, `CREATE DATABASE "syntopica"`)
+	require.Contains(t, db.sqls, `CREATE EXTENSION IF NOT EXISTS "vector"`)
 
 	ports := strings.Fields(readText(t, filepath.Join(o.DataDir, "ports")))
 	require.Len(t, ports, 2)
@@ -121,12 +127,16 @@ func TestEnsureInitializesRetriesAndReuses(t *testing.T) {
 		require.GreaterOrEqual(t, port, 49152)
 		require.LessOrEqual(t, port, 65535)
 	}
-	require.Len(t, probes, 1, "a failed bind must not probe another server")
+	require.Len(t, probes, 2, "one maintenance probe after binding + one to enable extensions")
 	adminDSN, err := url.Parse(probes[0])
 	require.NoError(t, err)
 	require.Equal(t, ports[1], adminDSN.Port())
 	require.Equal(t, "127.0.0.1", adminDSN.Hostname())
 	require.Equal(t, "/postgres", adminDSN.Path)
+	extDSN, err := url.Parse(probes[1])
+	require.NoError(t, err)
+	require.Equal(t, ports[1], extDSN.Port())
+	require.Equal(t, "/syntopica", extDSN.Path)
 	pwfile := filepath.Join(o.DataDir, "pgpass")
 	storedPassword := readText(t, pwfile)
 	dsn, err := url.Parse(pg.DSN())

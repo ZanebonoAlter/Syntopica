@@ -41,6 +41,9 @@ type Options struct {
 	DbName  string
 	Logger  io.Writer // nil writes to the daily sidecar log
 	OnStage func(string)
+	// Extensions 在建库之后、业务连接之前启用（如 vector）。包内库没有服务器装法的
+	// init 脚本，AutoMigrate 会先于「建扩展」的迁移用到 vector 类型，所以必须提前建好。
+	Extensions []string
 }
 
 type Runtime struct {
@@ -154,6 +157,9 @@ func ensure(ctx context.Context, o Options, connect connectFunc) (_ *Runtime, re
 	dbCtx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 	if err := createDatabase(dbCtx, conn, r.options.DbName); err != nil {
+		return nil, err
+	}
+	if err := r.ensureExtensions(dbCtx, connect); err != nil {
 		return nil, err
 	}
 	if err := r.proc.check(); err != nil {
@@ -324,6 +330,32 @@ func createDatabase(ctx context.Context, conn maintenanceConn, name string) erro
 		// Driver errors can embed connection information.
 		return fmt.Errorf("CREATE DATABASE failed")
 	}
+}
+
+// ensureExtensions 逐个在业务库上 CREATE EXTENSION IF NOT EXISTS。错误只暴露扩展名与
+// SQLSTATE（驱动错误可能带连接串，不外抛）。
+func (r *Runtime) ensureExtensions(ctx context.Context, connect connectFunc) error {
+	for _, ext := range r.options.Extensions {
+		conn, err := connect(ctx, r.dsn(r.options.DbName))
+		if err != nil {
+			return fmt.Errorf("connect to enable extension %s: %w", ext, err)
+		}
+		_, execErr := conn.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS "+pgx.Identifier{ext}.Sanitize())
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		closeErr := conn.Close(closeCtx)
+		cancel()
+		if execErr != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(execErr, &pgErr) {
+				return fmt.Errorf("enable extension %s (SQLSTATE %s): check %s/share/extension", ext, pgErr.Code, r.options.BinDir)
+			}
+			return fmt.Errorf("enable extension %s failed", ext)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close extension connection: %w", closeErr)
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) start(ctx context.Context, connect connectFunc) (maintenanceConn, error) {

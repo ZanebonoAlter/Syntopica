@@ -1,0 +1,66 @@
+# desktop-shell 规格增量
+
+## ADDED Requirements
+
+### Requirement: 本地模式零配置启动
+
+壳在 `--local`（或 `SYNTOPICA_LOCAL=1`）模式下 SHALL 只依赖包内相对布局启动后端：MUST NOT 要求用户提供数据库地址、口令或任何数据库环境变量，MUST NOT 询问或探测数据库。
+
+#### Scenario: 双击即用
+
+- **WHEN** 用户在一台只有本包的机器上双击启动入口
+- **THEN** 不需要输入任何内容，等待初始化后直接进入应用
+
+#### Scenario: 旧配置残留
+
+- **WHEN** 程序目录里还留着上一版脚本生成的数据库地址文件
+- **THEN** 壳忽略它，不因它改变启动行为
+
+### Requirement: 启动等待按阶段续期
+
+壳等待后端就绪 SHALL 在每收到一条 stdout 生命周期事件时重置等待计时（默认 60 秒无事件即超时），并设绝对上限 180 秒。超时视为启动失败，失败信息 SHALL 带上最后收到的阶段与后端日志路径。
+
+#### Scenario: 慢盘首次初始化
+
+- **WHEN** 首次 initdb 在慢盘上超过 60 秒但持续有事件输出
+- **THEN** 不误判超时，等初始化完成
+
+#### Scenario: 后端卡死
+
+- **WHEN** 超过 60 秒没有任何事件输出
+- **THEN** 判失败并显示最后阶段与日志路径，而不是无限等待
+
+## MODIFIED Requirements
+
+### Requirement: 关闭即退出且不留残留进程
+
+关闭最后一个窗口时壳 SHALL 结束自身进程树；MUST NOT 留下后台进程继续持有端口或占用资源。本地模式下 MUST NOT 残留 PostgreSQL 进程：关停时先关连接池再优雅停库，超时才强制结束。
+
+#### Scenario: 关闭窗口后无残留
+
+- **WHEN** 用户关闭壳窗口
+- **THEN** 壳进程在数秒内退出，系统中不存在该壳、其 sidecar 或本地 PostgreSQL 的残留进程
+
+#### Scenario: 本地库停不下来
+
+- **WHEN** 优雅停库在 30 秒内没有完成
+- **THEN** 降级为立即停止并记录，壳仍然退出
+
+### Requirement: Windows 分发约束
+
+Windows 安装包 MUST 为 per-user 安装（不要求管理员权限），且 MUST 在缺少 WebView2 Runtime 时给出可执行的安装引导而不是静默失败。安装包 MUST NOT 内嵌固定版本 WebView2。包 MUST 自带数据库运行时（`pgsql/`）与 VC++ 运行库，MUST NOT 要求用户另外安装 PostgreSQL 或 Visual C++ 可再发行组件。
+
+#### Scenario: 普通用户账户安装
+
+- **WHEN** 非管理员账户双击安装包并完成安装
+- **THEN** 安装成功、开始菜单出现入口，启动后进入应用
+
+#### Scenario: 缺少 WebView2 Runtime
+
+- **WHEN** 目标机器未安装 WebView2 Runtime
+- **THEN** 壳启动时提示缺失并提供 Evergreen 安装引导，而不是显示空白窗口或崩溃
+
+#### Scenario: 目标机器没装过数据库
+
+- **WHEN** 目标机器从未安装 PostgreSQL 或 VC++ 运行库
+- **THEN** 本地库能正常初始化并启动，不出现缺 DLL 的错误对话框
