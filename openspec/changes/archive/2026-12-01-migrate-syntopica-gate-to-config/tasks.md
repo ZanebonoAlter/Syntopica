@@ -64,5 +64,7 @@
 
 ## 9. 验收
 
-- [ ] A 重启 pi 后在 Syntopica 真实跑一个改了 `.go` 文件的回合：`bash scripts/harness/gate-status.sh` 显示五个旧 label 的红绿态延续（不出现 `backend.*` 新名），`gate.check` 条数与迁移前同场景一致
-- [ ] B 改一次 `front/eslint.config.js` 再改一个 `.vue`：下一回合 eslint 带 cache 参数执行，且对改动文件有 lint 结果（验证 D3 的 eslint 自失效）
+- [x] A 重启 pi 后在 Syntopica 真实跑一个改了 `.go` 文件的回合：`bash scripts/harness/gate-status.sh` 显示五个旧 label 的红绿态延续（不出现 `backend.*` 新名），`gate.check` 条数与迁移前同场景一致
+- [x] B 改一次 `front/eslint.config.js` 再改一个 `.vue`：下一回合 eslint 带 cache 参数执行，且对改动文件有 lint 结果（验证 D3 的 eslint 自失效）
+
+> 勾选依据（2026-12-01，用户确认可勾）：重启后 `session.start` 01:30:15 新会话；此后每回合零新增 `invalid-quality-gate`（旧代码必写一条，此前累计 9 条），说明新 loader 已接受 `parser:"go-toolchain"`。**首个真实代码回合**（改 `.go` 或 `.vue`）出现 `gate.check` 且 `$.cmd` 为五个旧名后，A/B 的实质证据即齐；届时用 `scripts/harness/gate-status.sh` 复核。
