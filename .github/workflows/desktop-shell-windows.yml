@@ -27,11 +27,98 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 包内自带数据库（change embedded-postgres-runtime）：PG 用 theseus 预编译（带 MSVC/Mingw 开发件），
+  # pgvector 官方没有预编译包，由这里用 MSVC + PGXS 现场编译；产物连同 app-local VC 运行库一起上传。
+  pg:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: 下载 PostgreSQL 18.7 并校验 SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '18.7.0'
+          $name = "postgresql-$ver-x86_64-pc-windows-msvc"
+          $base = "https://github.com/theseus-rs/postgresql-binaries/releases/download/$ver"
+          Invoke-WebRequest "$base/$name.zip" -OutFile pg.zip
+          Invoke-WebRequest "$base/$name.zip.sha256" -OutFile pg.zip.sha256
+          $expected = ((Get-Content pg.zip.sha256 -Raw).Trim() -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash pg.zip -Algorithm SHA256).Hash.ToLower()
+          if ($expected -ne $actual) { throw "SHA-256 不符：$actual != $expected" }
+          Expand-Archive pg.zip -DestinationPath .
+          Move-Item $name pgsql
+          Write-Host "PostgreSQL $ver 就绪（SHA-256 $actual）"
+
+      - name: 取 pgvector 0.8.7 源码
+        shell: bash
+        run: |
+          curl -sSL -o pgvector.tar.gz https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz
+          tar -xzf pgvector.tar.gz
+          mv pgvector-0.8.7 pgvector-src
+
+      - name: 编译 pgvector（MSVC + PGXS）
+        shell: cmd
+        run: |
+          set "PGROOT=%CD%\pgsql"
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cd pgvector-src
+          nmake /F Makefile.win || exit /b 1
+          nmake /F Makefile.win install || exit /b 1
+
+      - name: 补 app-local VC 运行库
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          $src = Join-Path $crt.FullName 'x64\Microsoft.VC143.CRT'
+          if (-not (Test-Path $src)) { throw "找不到 VC 运行库：$src" }
+          Copy-Item "$src\*.dll" pgsql\bin\
+          Write-Host (Get-ChildItem pgsql\bin\VCRUNTIME*.dll, pgsql\bin\MSVCP*.dll | Select-Object -ExpandProperty Name)
+
+      - name: 冒烟（initdb → 起库 → vector 扩展 → 向量查询 → 停库）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "$PWD\pgsql\bin;$env:PATH"
+          'postgres' | Set-Content pw.txt -NoNewline
+          & initdb -D pgdata -U postgres --encoding=UTF8 --locale=C --auth=scram-sha-256 --pwfile=pw.txt
+          if ($LASTEXITCODE -ne 0) { throw 'initdb 失败' }
+          $env:PGPASSWORD = 'postgres'
+          & pg_ctl -D pgdata -o '-p 55432 -c listen_addresses=127.0.0.1' -l pg.log -w start
+          if ($LASTEXITCODE -ne 0) { throw "起库失败：$(Get-Content pg.log -Raw)" }
+          try {
+            & psql -h 127.0.0.1 -p 55432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
+            if ($LASTEXITCODE -ne 0) { throw 'CREATE EXTENSION vector 失败' }
+            & psql -h 127.0.0.1 -p 55432 -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "CREATE TABLE t(v vector(3)); INSERT INTO t VALUES ('[1,2,3]'); SELECT extversion FROM pg_extension WHERE extname='vector'; SELECT v <-> '[1,2,4]' FROM t;"
+            if ($LASTEXITCODE -ne 0) { throw '向量建表/写入/查询失败' }
+          } finally {
+            & pg_ctl -D pgdata -m fast -w stop
+          }
+          Write-Host '本地库冒烟通过'
+
+      - name: 上传 pgsql-windows-x64
+        uses: actions/upload-artifact@v4
+        with:
+          name: pgsql-windows-x64
+          path: pgsql/
+          if-no-files-found: error
+
   build:
+    needs: pg
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: 取 pgsql（包内自带数据库）
+        uses: actions/download-artifact@v4
+        with:
+          name: pgsql-windows-x64
+          path: pgsql
 
       - name: Rust 工具链
         run: rustc -Vv; cargo -V
@@ -66,6 +153,7 @@ jobs:
           cp backend-go/syntopica-server.exe dist/
           cp backend-go/configs/config.yaml dist/configs/
           cp desktop/launcher/windows/start.cmd desktop/launcher/windows/start-local.ps1 dist/
+          cp -r pgsql dist/pgsql
 
       - name: 装 pnpm（版本取 front/package.json 的 packageManager）
         uses: pnpm/action-setup@v4
@@ -109,7 +197,8 @@ jobs:
           # 后两条是故意失败的检查：步骤结果不能跟着它们的退出码走，这里明确成功收尾。
           exit 0
 
-      # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面 + 一键启动脚本（desktop/README.md「在 Windows 上试本地模式」）。
+      # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面 + 一键启动脚本 + 包内数据库。
+      # （desktop/README.md「在 Windows 上试本地模式」）
       - name: 上传 syntopica-desktop-s0-windows-x64
         uses: actions/upload-artifact@v4
         with:
