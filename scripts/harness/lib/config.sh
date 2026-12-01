@@ -17,6 +17,26 @@ cfg_value() {
 	fi
 }
 
+# openspec/config.yaml 顶层 schema 标量；读取/解析失败时输出空串，由调用方决定直调缺省。
+cfg_workflow_schema() {
+	node -e '
+		const fs = require("node:fs");
+		try {
+			const value = /^schema:[ \t]*([^\r\n]*)/m.exec(fs.readFileSync(process.argv[1], "utf8"))?.[1].trim();
+			if (!value || value.startsWith("#")) process.exit(0);
+			if (value.startsWith("\"")) {
+				const quoted = /^("(?:[^"\\]|\\.)*")[ \t]*(?:#.*)?$/.exec(value);
+				if (quoted) console.log(JSON.parse(quoted[1]).trim());
+			} else if (value.charCodeAt(0) === 39) {
+				const quoted = /^\x27((?:[^\x27]|\x27\x27)*)\x27[ \t]*(?:#.*)?$/.exec(value);
+				if (quoted) console.log(quoted[1].replace(/\x27\x27/g, String.fromCharCode(39)).trim());
+			} else {
+				console.log(value.split(/[ \t]+#/, 1)[0].trim());
+			}
+		} catch {}
+	' -- "$1" 2>/dev/null
+}
+
 cfg_repo_root() {
 	git rev-parse --show-toplevel 2>/dev/null || (cd "$1/../.." && pwd)
 }

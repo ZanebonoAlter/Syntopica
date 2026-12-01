@@ -28,7 +28,21 @@ function makeRepo() {
 	tmps.push(root);
 	return root;
 }
-function writeProfile(root, devProcess) {
+const legacyDevProcess = {
+	patterns: [
+		/go run .*cmd\/server\/main\.go/.source,
+		/\.cache\/go-build\/.*\/main$/.source,
+		/\bsh -c nuxt dev\b/.source,
+		/nuxt\.mjs dev\b/.source,
+		/@nuxt\+cli.*dev\/index\.mjs/.source,
+		/\bpnpm dev\b/.source,
+		/\bagent-browser\b/.source,
+		/--user-data-dir=\/tmp\/agent-browser-chrome-/.source,
+	],
+	pidfiles: { dir: '.pi/run', names: ['backend.pgid', 'front.pgid'] },
+	startCommand: 'bash scripts/dev/start-dev.sh',
+};
+function writeProfile(root, devProcess = legacyDevProcess) {
 	fs.mkdirSync(path.join(root, '.pi'), { recursive: true });
 	fs.writeFileSync(path.join(root, '.pi/project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} }, devProcess }));
 }
@@ -349,6 +363,35 @@ const duoTable = [
 		}
 		check('W5 非法正则提示同一会话恰好一次（只查临时账本）', warnings === 1);
 
+		/* ---------- D11 中性缺省与 R-6 文案回归 ---------- */
+		{
+			const neutral = makeRepo();
+			writeProfile(neutral, undefined);
+			fs.writeFileSync(path.join(neutral, '.pi/project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} } }));
+			fs.mkdirSync(path.join(neutral, '.pi/run'), { recursive: true });
+			fs.writeFileSync(path.join(neutral, '.pi/run/backend.pgid'), '4242\n');
+			const neutralPatterns = patternsFor(neutral);
+			check('D11 缺 devProcess：零模式认领、零 pidfile 白名单',
+				neutralPatterns.length === 0 && sampleCmdlines.every((cmdline) => !scan.isDevCmdline(cmdline, neutralPatterns)) &&
+				readPidfilesDefault(neutral).size === 0);
+			const neutralRun = await scenario({ cwd: neutral, table: [leak(4242, 4242)] });
+			await neutralRun.start('d11-neutral', 1000);
+			await neutralRun.turnEnd('d11-neutral', 2000);
+			await neutralRun.shutdown('d11-neutral', 2000);
+			check('D11 缺 devProcess：不提醒、不清理、不记 orphan 事件、不发配置提示',
+				neutralRun.steerCalls.length === 0 && neutralRun.killCalls.length === 0 && neutralRun.logCalls.length === 0 && neutralRun.warnCalls.length === 0);
+		}
+		{
+			const noCommand = makeRepo();
+			writeProfile(noCommand, { patterns: ['^example-dev --serve$'], pidfiles: null, startCommand: null });
+			const run = await scenario({ cwd: noCommand, table: [leak(4242, 4242, { cmdline: 'example-dev --serve' })] });
+			await run.start('d11-no-command', 1000);
+			await run.turnEnd('d11-no-command', 2000);
+			const text = run.steerCalls[0]?.msg.content ?? '';
+			check('D11 startCommand=null：提醒不引用具体启动/停止命令',
+				run.steerCalls.length === 1 && !text.includes('bash scripts/dev/start-dev.sh') && text.includes('新起 dev 服务前先确认本仓的接管与清理方式'));
+		}
+
 		/* ---------- §5 I 节：集成场景 ---------- */
 		{
 			const s = await scenario({ table: duoTable });
@@ -386,6 +429,13 @@ const duoTable = [
 				s.steerCalls.length === 1 && !!st.options && st.options.deliverAs === 'steer' &&
 				text.includes('4242') && text.includes('4343') && text.includes('go run') &&
 				/\d+[hms]/.test(text) && text.includes('start-dev.sh'));
+			const expectedLegacyMessage = [
+				'[dev-process-guard] 检测到 1 个本会话制造、会话结束将被自动清理的泄漏类 dev 进程（cmdline 命中 dev/agent-browser 特征 + cwd 在仓库内 + 无控制终端 + 非 start-dev.sh pidfile 接管）：',
+				'- pid 4242 ｜ pgid 4343 ｜ 年龄 16m30s ｜ go run cmd/server/main.go',
+				'另有 1 个窗口外历史遗留进程不自动杀、不在本提醒内（跨会话残留由定时回收与人工处置承担）。',
+				'建议：接管栈用 bash scripts/dev/start-dev.sh stop 清理；无主进程先 ps 确认再 kill -- -<pgid>；新起 dev 服务一律走 bash scripts/dev/start-dev.sh（自动接管，会话结束自动清理）。',
+			].join('\n');
+			check('R-6 缺省提醒正文与外置前逐字节一致', text === expectedLegacyMessage);
 			check('I-03 补充：orphan-warn 事件落库（spec 要求，test-cases 未断言）',
 				s.logCalls.length === 1 && s.logCalls[0].kind === 'policy.decision' &&
 				s.logCalls[0].payload.decision === 'orphan-warn' &&
@@ -597,6 +647,7 @@ const duoTable = [
 		const b12Real = async () => {
 			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-real-'));
 			tmps.push(tmp);
+			writeProfile(tmp);
 			const scriptDir = path.join(tmp, '.cache', 'go-build', 'smoke');
 			fs.mkdirSync(scriptDir, { recursive: true });
 			const script = path.join(scriptDir, 'main'); // 路径命中 m2（$ 锚定串尾）

@@ -31,15 +31,19 @@ try {
 	const profileFile = join(repoRoot, ".pi/project.json");
 	writeFileSync(profileFile, JSON.stringify({ stack: { backend: { root: "backend-go" }, frontend: { root: "front" } }, qualityGate: { sides: {} } }));
 	const defaults = getProjectProfile(repoRoot);
-	checked("兼容缺省：getProjectProfile 的 harness 逐字段等于外置前字面量", () => {
+	checked("中性缺省：harness 保留脚本约定与命令模板，docs 全部 null", () => {
 		assert.deepEqual(defaults.harness, {
 			scripts: { root: "scripts/harness", from: "repo", overrides: {} },
 			commands: expectedCommands,
-			docs: { standardDir: "docs/reference/standard", researchDir: "docs/research", constitutionFile: "AGENTS.md" },
+			docs: { standardDir: null, researchDir: null, constitutionFile: null },
 		});
 	});
-	checked("兼容缺省：getProjectProfile 的 devProcess 逐字段等于外置前字面量（含正则源顺序）", () => {
-		assert.deepEqual(defaults.devProcess, {
+	checked("中性缺省：devProcess 不认领进程、不读 pidfile、不引用启动命令", () => {
+		assert.deepEqual(defaults.devProcess, { patterns: [], pidfiles: null, startCommand: null });
+	});
+	const syntopicaFacts = resolveHarnessDevProcess(
+		{ docs: { standardDir: "docs/reference/standard", researchDir: "docs/research", constitutionFile: "AGENTS.md" } },
+		{
 			patterns: [
 				/go run .*cmd\/server\/main\.go/.source,
 				/\.cache\/go-build\/.*\/main$/.source,
@@ -52,7 +56,37 @@ try {
 			],
 			pidfiles: { dir: ".pi/run", names: ["backend.pgid", "front.pgid"] },
 			startCommand: "bash scripts/dev/start-dev.sh",
-		});
+		},
+	);
+	checked("Syntopica 真实配置：三个文档根与八条 dev 正则逐项生效", () => {
+		const actual = getProjectProfile(fileURLToPath(new URL("../../../", import.meta.url)));
+		assert.deepEqual(actual.harness.docs, syntopicaFacts.harness.docs);
+		assert.deepEqual(actual.devProcess, syntopicaFacts.devProcess);
+	});
+	checked("显式配置：Syntopica 文档根与八条 dev 正则源顺序保持外置前字面量", () => {
+		assert.deepEqual(syntopicaFacts.harness.docs, { standardDir: "docs/reference/standard", researchDir: "docs/research", constitutionFile: "AGENTS.md" });
+		assert.deepEqual(syntopicaFacts.devProcess.patterns, [
+			/go run .*cmd\/server\/main\.go/.source,
+			/\.cache\/go-build\/.*\/main$/.source,
+			/\bsh -c nuxt dev\b/.source,
+			/nuxt\.mjs dev\b/.source,
+			/@nuxt\+cli.*dev\/index\.mjs/.source,
+			/\bpnpm dev\b/.source,
+			/\bagent-browser\b/.source,
+			/--user-data-dir=\/tmp\/agent-browser-chrome-/.source,
+		]);
+		assert.deepEqual(syntopicaFacts.devProcess.pidfiles, { dir: ".pi/run", names: ["backend.pgid", "front.pgid"] });
+		assert.equal(syntopicaFacts.devProcess.startCommand, "bash scripts/dev/start-dev.sh");
+		assert.deepEqual(syntopicaFacts.warnings, []);
+	});
+	checked("缺失 stack 与缺失 docs/devProcess 互不干扰：仅布局为 null，无非法配置告警", () => {
+		writeFileSync(profileFile, "{}");
+		const profile = getProjectProfile(repoRoot);
+		assert.equal(profile.backendRoot, null);
+		assert.equal(profile.frontendRoot, null);
+		assert.deepEqual(profile.harness.docs, { standardDir: null, researchDir: null, constitutionFile: null });
+		assert.deepEqual(profile.devProcess, { patterns: [], pidfiles: null, startCommand: null });
+		assert.deepEqual(resolveHarnessDevProcess(undefined, undefined).warnings, []);
 	});
 	const validScripts = {
 		root: "hooks", from: "package",
@@ -134,9 +168,9 @@ try {
 		assert.equal(found.devProcess.startCommand, "tool dev");
 		assert.deepEqual(found.warnings.map((w) => w.reasonCode), ["invalid-harness", "invalid-dev-process"]);
 	});
-	checked("模板：缺省取数与启动命令逐字等价", () => {
+	checked("模板：缺省取数命令不变，启动命令缺省为空", () => {
 		assert.equal(renderCommand(defaults, "constraint-digest", { domain: "<域>" }), "bash scripts/harness/constraint-digest.sh --brief --domains <域>");
-		assert.equal(renderCommand(defaults, "dev-process", { startCommand: defaults.devProcess.startCommand }), "bash scripts/dev/start-dev.sh");
+		assert.equal(renderCommand(defaults, "dev-process", { startCommand: defaults.devProcess.startCommand ?? "" }), "");
 	});
 	checked("模板：阶段路由用自定义模板和实际域，命令不含硬编码前缀", () => {
 		const profile = custom({ scripts: { root: "tools/hooks" }, commands: { "constraint-digest": "bash {scripts}/constraint-digest.sh --brief --domains <域>" } });

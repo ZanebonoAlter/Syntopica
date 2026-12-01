@@ -303,6 +303,7 @@ export function readPidfilesDefault(
 	pidfiles = getProjectProfile(repoRoot).devProcess.pidfiles,
 ): Set<number> {
 	const out = new Set<number>();
+	if (pidfiles === null) return out;
 	for (const name of pidfiles.names) {
 		try {
 			const v = parsePidfileContent(

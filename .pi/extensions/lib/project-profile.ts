@@ -23,7 +23,7 @@
  *     只允许 `node:*`；记账 helper 走守卫 require（见 loadPolicyDecision）。
  *   - 钩子脚本 / dev 进程两节（externalize-harness-hooks design D1 / D2 / D6）：可选节 `harness`（脚本根与来源、
  *     单脚本覆盖、命令模板、三个文档路径）与 `devProcess`（cmdline 正则、pidfile、启动命令）在此校验求值
- *     （resolveHarnessDevProcess）；缺省值 = 外置前各处写死的字面量，未声明两节时逐字节等价。
+ *     （resolveHarnessDevProcess）；文档根 / dev 进程规则缺省中性，由消费方配置显式启用（D11）。
  *     路径解析与预检在 lib/hook-scripts（纯函数，不碰进程）。
  */
 import { spawnSync } from "node:child_process";
@@ -161,7 +161,7 @@ export interface ProjectProfile {
 	testScopeGuardAdapter: TestScopeGuardAdapter;
 	/** 钩子脚本根 / 命令模板 / 文档路径（externalize-harness-hooks D1）；未声明 = 内置缺省 */
 	harness: HarnessSpec;
-	/** dev 进程治理配置（D6）；未声明 = 内置缺省 */
+	/** dev 进程治理配置（D6）；未声明 = 中性缺省（D11） */
 	devProcess: DevProcessSpec;
 }
 
@@ -210,9 +210,12 @@ export type HarnessCommandKey =
 	| "dev-process";
 
 export interface HarnessDocsSpec {
-	standardDir: string;
-	researchDir: string;
-	constitutionFile: string;
+	/** null = 不扫描该文档树 */
+	standardDir: string | null;
+	/** null = research 语境不写研究发现 */
+	researchDir: string | null;
+	/** null = 注入头使用通用措辞，不引用项目宪法文件 */
+	constitutionFile: string | null;
 }
 
 export interface HarnessSpec {
@@ -224,21 +227,17 @@ export interface HarnessSpec {
 
 export interface DevProcessSpec {
 	/** dev 服务 cmdline 正则源字符串（顺序与锚定即判定语义，lib/dev-process-scan 消费） */
+	/** dev 服务 cmdline 正则源字符串；[] = 不认领任何进程 */
 	patterns: string[];
-	pidfiles: { dir: string; names: string[] };
-	/** 启动命令（软提醒恢复文案用；清理指引保留其 stop 用法） */
-	startCommand: string;
+	/** null = 不读取 pidfile 白名单 */
+	pidfiles: { dir: string; names: string[] } | null;
+	/** 启动命令；null = 提醒不引用具体启动 / 停止命令 */
+	startCommand: string | null;
 }
 
-/* 缺省值 = 外置前各处写死的字面量（逐字节等价是 externalize-harness-hooks 的硬验收）：
-   - scripts：spec-gate 9 处裸仓库相对路径 scripts/harness/<x>.sh 的公共目录与来源
-   - commands：spec-gate / test-scope-guard / constraint-injection / lib/stage / router-discipline 文案里的命令原文，
-     仅把脚本目录换成 `{scripts}`、把按场景填的参数换成 `{change}` / `{domain}` / `{test_id}` 槽位——
-     缺省根下以尖括号字面量填充即与原文逐字节相同
-   - docs：constraint-injection.ts walkDocs 根 / RESEARCH_DIR / 宪法头文件名
-   - devProcess.patterns：lib/dev-process-scan.ts DEV_CMDLINE_PATTERNS 的 8 条正则源字符串（顺序与锚定不变）
-   - devProcess.pidfiles：lib/dev-process-scan.ts readPidfilesDefault 的 .pi/run/{backend,front}.pgid
-   - devProcess.startCommand：dev-process-guard.ts 软提醒里的 bash scripts/dev/start-dev.sh */
+/* 缺省值（D11）：scripts / commands 是仓库约定与通用模板，保留；
+   docs / devProcess 是消费方事实，缺省中性——未配置不猜文档树、不认领 dev 进程。
+   Syntopica 的逐字节等价由 .pi/project.json 显式配置保证。 */
 /* 冻结缺省（对外只给副本，与 EMPTY_IGNORE_PATHS 同纪律；类型按可变接口标注，运行期冻结） */
 const EMPTY_OVERRIDES: Record<string, HarnessScriptOverride> = Object.freeze({}) as unknown as Record<string, HarnessScriptOverride>;
 export const DEFAULT_HARNESS_SCRIPTS: HarnessScriptsSpec = Object.freeze({
@@ -256,29 +255,20 @@ export const DEFAULT_HARNESS_COMMANDS: Record<HarnessCommandKey, string> = Objec
 	"dev-process": "{startCommand}",
 }) as unknown as Record<HarnessCommandKey, string>;
 export const DEFAULT_HARNESS_DOCS: HarnessDocsSpec = Object.freeze({
-	standardDir: "docs/reference/standard",
-	researchDir: "docs/research",
-	constitutionFile: "AGENTS.md",
+	standardDir: null,
+	researchDir: null,
+	constitutionFile: null,
 }) as unknown as HarnessDocsSpec;
 export const DEFAULT_HARNESS: HarnessSpec = Object.freeze({
 	scripts: DEFAULT_HARNESS_SCRIPTS,
 	commands: DEFAULT_HARNESS_COMMANDS,
 	docs: DEFAULT_HARNESS_DOCS,
 }) as unknown as HarnessSpec;
-export const DEFAULT_DEV_PROCESS_PATTERNS: string[] = Object.freeze([
-	"go run .*cmd\\/server\\/main\\.go", // m1：go run 后端
-	"\\.cache\\/go-build\\/.*\\/main$", // m2：go run 编译产物子进程（$ 锚定 cmdline 尾）
-	"\\bsh -c nuxt dev\\b", // m3：nuxt dev 经 sh -c
-	"nuxt\\.mjs dev\\b", // m4：nuxt 入口
-	"@nuxt\\+cli.*dev\\/index\\.mjs", // m5：@nuxt+cli dev worker
-	"\\bpnpm dev\\b", // m6：pnpm dev
-	"\\bagent-browser\\b", // m7：agent-browser CLI（AI 浏览器自动化）
-	"--user-data-dir=\\/tmp\\/agent-browser-chrome-", // m8：agent-browser 无头 chromium 临时 profile 窄锚点
-]) as unknown as string[];
+export const DEFAULT_DEV_PROCESS_PATTERNS: string[] = Object.freeze([]) as unknown as string[];
 export const DEFAULT_DEV_PROCESS: DevProcessSpec = Object.freeze({
 	patterns: DEFAULT_DEV_PROCESS_PATTERNS,
-	pidfiles: Object.freeze({ dir: ".pi/run", names: Object.freeze(["backend.pgid", "front.pgid"]) }),
-	startCommand: "bash scripts/dev/start-dev.sh",
+	pidfiles: null,
+	startCommand: null,
 }) as unknown as DevProcessSpec;
 
 export const PROJECT_PROFILE_DEFAULTS: Readonly<ProjectProfile> = Object.freeze({
@@ -931,7 +921,7 @@ function cloneHarness(h: HarnessSpec): HarnessSpec {
 function cloneDevProcess(d: DevProcessSpec): DevProcessSpec {
 	return {
 		patterns: [...d.patterns],
-		pidfiles: { dir: d.pidfiles.dir, names: [...d.pidfiles.names] },
+		pidfiles: d.pidfiles === null ? null : { dir: d.pidfiles.dir, names: [...d.pidfiles.names] },
 		startCommand: d.startCommand,
 	};
 }
@@ -956,8 +946,8 @@ function resolveScriptRelOrDefault(raw: unknown, fallback: string, at: string, i
 }
 
 /** 文档 / 目录类字段（normalizeRepoRelativeDir 口径，与 domainDir 同纪律） */
-function resolveDocRelOrDefault(raw: unknown, fallback: string, at: string, invalid: string[]): string {
-	if (raw === undefined) return fallback;
+function resolveDocRelOrDefault(raw: unknown, fallback: string | null, at: string, invalid: string[]): string | null {
+	if (raw === undefined || raw === null) return fallback;
 	const v = normalizeRepoRelativeDir(raw);
 	if (v === null) {
 		invalid.push(at);
@@ -1038,10 +1028,8 @@ function resolveHarnessDocs(raw: unknown, invalid: string[], unknown: string[]):
 	};
 }
 
-/**
- * devProcess 求值：patterns 逐项抢救（非字符串 / 空串 / 编译不过的正则丢弃），全部失效或空数组 → 回落缺省八条
- * （空集 = 静默关掉 dev 进程治理，属「不能形成有效值」）；pidfile 名只接受纯文件名；启动命令按命令模板口径。
- */
+/** devProcess 求值：空 patterns / null pidfiles / null startCommand 是合法中性值；
+ * 非字符串 / 空串 / 编译不过的正则逐项丢弃并提示，pidfile 名只接受纯文件名。 */
 function resolveDevProcess(raw: unknown, invalid: string[], unknown: string[]): DevProcessSpec {
 	const d = DEFAULT_DEV_PROCESS;
 	const spec = cloneDevProcess(d);
@@ -1055,34 +1043,29 @@ function resolveDevProcess(raw: unknown, invalid: string[], unknown: string[]): 
 		if (!Array.isArray(raw.patterns)) invalid.push("devProcess.patterns");
 		else {
 			const kept = raw.patterns.filter((p): p is string => typeof p === "string" && p.length > 0 && regexCompiles(p));
-			if (kept.length === 0) invalid.push("devProcess.patterns");
-			else {
-				if (kept.length !== raw.patterns.length) invalid.push("devProcess.patterns");
-				spec.patterns = kept;
-			}
+			if (kept.length !== raw.patterns.length) invalid.push("devProcess.patterns");
+			spec.patterns = kept;
 		}
 	}
-	if (raw.pidfiles !== undefined) {
+	if (raw.pidfiles !== undefined && raw.pidfiles !== null) {
 		if (!isPlainObject(raw.pidfiles)) invalid.push("devProcess.pidfiles");
 		else {
 			for (const k of Object.keys(raw.pidfiles)) {
 				if (!DEV_PROCESS_PIDFILE_KEYS.includes(k)) unknown.push(`devProcess.pidfiles.${k}`);
 			}
-			spec.pidfiles.dir = resolveDocRelOrDefault(raw.pidfiles.dir, d.pidfiles.dir, "devProcess.pidfiles.dir", invalid);
+			const dir = resolveDocRelOrDefault(raw.pidfiles.dir, null, "devProcess.pidfiles.dir", invalid);
+			let names: string[] = [];
 			if (raw.pidfiles.names !== undefined) {
 				if (!Array.isArray(raw.pidfiles.names)) invalid.push("devProcess.pidfiles.names");
 				else {
-					const kept = raw.pidfiles.names.filter(isPlainName);
-					if (kept.length === 0) invalid.push("devProcess.pidfiles.names");
-					else {
-						if (kept.length !== raw.pidfiles.names.length) invalid.push("devProcess.pidfiles.names");
-						spec.pidfiles.names = kept;
-					}
+					names = raw.pidfiles.names.filter(isPlainName);
+					if (names.length !== raw.pidfiles.names.length) invalid.push("devProcess.pidfiles.names");
 				}
 			}
+			spec.pidfiles = dir === null ? null : { dir, names };
 		}
 	}
-	if (raw.startCommand !== undefined) {
+	if (raw.startCommand !== undefined && raw.startCommand !== null) {
 		if (isCommandTemplate(raw.startCommand)) spec.startCommand = raw.startCommand;
 		else invalid.push("devProcess.startCommand");
 	}

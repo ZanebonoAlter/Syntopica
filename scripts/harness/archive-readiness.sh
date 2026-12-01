@@ -3,9 +3,10 @@
 #
 # 用法：bash scripts/harness/archive-readiness.sh <change>
 #   <change> 为 change 名（kebab-case）；容忍 openspec/changes/<name> 前缀路径（剥离）
-#   --script <name.sh> <已解析路径> 可重复，优先于 --scripts-dir <dir> 和 harness.scripts。
-#   --package-root <dir> 指定包根（入口在 repo 而其他钩子来自包时使用）。
-# 缺省 = 外置前的字面量 scripts/harness，来源 repo。
+#   --script <name.sh> <已解析路径> 可重复，优先于 --scripts-dir <dir> 和配置缺省。
+#   --schema <name> 透传给三个 UI 脚本；缺省从 openspec/config.yaml 推导，再缺省 syntopica-ui。
+# 缺省脚本目录 = lib/config.sh 读取 harness.scripts.root，读不到时回落 scripts/harness。
+# 本脚本不重复规范化/包根逃逸判断；扩展应先传 --script。
 #
 # 与 spec-gate 归档门禁同口径的七项 block 检查聚合自查——七项各自调用门禁同一批
 # 脚本（单一事实源，不另立判定）：
@@ -33,10 +34,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/lib/config.sh"
 REPO_ROOT="$(cfg_repo_root "$SCRIPT_DIR")"
 cd "$REPO_ROOT" || exit 2
-SELF="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
-DEFAULT_SCRIPTS_DIR=scripts/harness
+DEFAULT_SCRIPTS_DIR="$(cfg_repo_dir "$(cfg_value .pi/project.json harness.scripts.root scripts/harness)" || printf '%s' scripts/harness)"
 BIN_DIR="${ARCHIVE_READINESS_BIN_DIR:-}"
-PACKAGE_ROOT=""
+SCHEMA="$(cfg_workflow_schema openspec/config.yaml)"
+SCHEMA="${SCHEMA:-syntopica-ui}"
 name=""
 declare -A script_argv=()
 while [ "$#" -gt 0 ]; do
@@ -48,9 +49,13 @@ while [ "$#" -gt 0 ]; do
 		fi
 		script_argv["$2"]="$3"
 		shift 3 ;;
-	--scripts-dir | --package-root)
+	--scripts-dir)
 		[ "$#" -ge 2 ] && [ -n "$2" ] || { echo "$1 需要一个目录参数" >&2; exit 2; }
-		if [ "$1" = --scripts-dir ]; then BIN_DIR="$2"; else PACKAGE_ROOT="$2"; fi
+		BIN_DIR="$2"
+		shift 2 ;;
+	--schema)
+		[ "$#" -ge 2 ] && [ -n "$2" ] || { echo "$1 需要一个 schema 参数" >&2; exit 2; }
+		SCHEMA="$2"
 		shift 2 ;;
 	*)
 		if [ -n "$name" ] || [[ "$1" = --* ]]; then echo "未知参数: $1" >&2; exit 2; fi
@@ -80,57 +85,14 @@ if [ ! -d "$CHANGE_ABS" ]; then
 	exit 2
 fi
 
-SCRIPTS_CONFIG="$(cfg_value .pi/project.json harness.scripts '{}')"
-
 resolve_script() {
 	local script="$1" path
 	if [ -n "${script_argv[$script]:-}" ]; then
 		path="${script_argv[$script]}"
 	elif [ -n "$BIN_DIR" ]; then
 		path="$BIN_DIR/$script"
-	elif [ "$SCRIPTS_CONFIG" = '{}' ]; then
-		path="$DEFAULT_SCRIPTS_DIR/$script"
 	else
-		path="$(node -e '
-			const [name, raw, repo, self, explicitPackage, defaultRoot] = process.argv.slice(1);
-			const fs = require("node:fs"), p = require("node:path");
-			const obj = v => v != null && typeof v === "object" && !Array.isArray(v);
-			const fail = message => { console.log(message); process.exit(1); };
-			const config = JSON.parse(raw);
-			function rel(v) {
-				if (typeof v !== "string" || !v || /[^\p{L}\p{M}\p{N}_.\/-]/u.test(v) ||
-					v.startsWith("/") || v.split("/").includes("..")) return null;
-				return v.split("/").filter(s => s && s !== ".").join("/");
-			}
-			function entry(hook) {
-				if (!obj(config) || (config.overrides !== undefined && !obj(config.overrides))) return null;
-				if (config.overrides && Object.hasOwn(config.overrides, hook)) {
-					const v = config.overrides[hook];
-					return obj(v) ? { from: v.from, path: rel(v.script) } : null;
-				}
-				const root = rel(Object.hasOwn(config, "root") ? config.root : defaultRoot);
-				return { from: Object.hasOwn(config, "from") ? config.from : "repo",
-					path: root === null ? null : p.join(root, hook) };
-			}
-			const e = entry(name);
-			if (!e?.path || !["repo", "package"].includes(e.from)) fail(`脚本路径非法：${name}`);
-			if (e.from === "repo") { console.log(p.join(repo, e.path)); process.exit(0); }
-			const own = entry("archive-readiness.sh");
-			const suffix = `/${own?.path}`;
-			const inferred = own?.from === "package" && self.endsWith(suffix) ? self.slice(0, -suffix.length) : "";
-			const pkg = explicitPackage ? p.resolve(repo, explicitPackage) : inferred !== repo ? inferred : "";
-			if (!pkg) fail(`无法确定扩展包根：${name}（可传 --package-root 或 --script）`);
-			const candidate = p.join(pkg, e.path);
-			let real, base;
-			try { base = fs.realpathSync(pkg); real = fs.realpathSync(candidate); }
-			catch { fail(`脚本缺失：${candidate}`); }
-			const r = p.relative(base, real);
-			if (!r || p.isAbsolute(r) || r === ".." || r.startsWith(`..${p.sep}`)) fail(`脚本逃出扩展包根：${candidate}`);
-			console.log(real);
-		' -- "$script" "$SCRIPTS_CONFIG" "$REPO_ROOT" "$SELF" "$PACKAGE_ROOT" "$DEFAULT_SCRIPTS_DIR" 2>/dev/null)" || {
-			printf '%s\n' "${path:-脚本路径非法：$script}"
-			return 1
-		}
+		path="$DEFAULT_SCRIPTS_DIR/$script"
 	fi
 	[[ "$path" = /* ]] || path="$REPO_ROOT/$path"
 	if [ ! -f "$path" ] || [ ! -r "$path" ]; then
@@ -178,13 +140,13 @@ run_item "① doc-impact verify" doc-impact.sh verify "$CHANGE_DIR"
 run_item "② check-standards" check-standards.sh --change "$name"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
-run_item "③ tasks.md 尾三节 + doc-impact 声明" check-tasks-tail.sh "$CHANGE_DIR"
+run_item "③ tasks.md 尾三节 + doc-impact 声明" check-tasks-tail.sh "$CHANGE_DIR" --schema "$SCHEMA"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
 run_item "④ review-trace 痕迹对账" review-trace.sh "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
-run_item "⑤ UI 验收痕迹对账" ui-verification-trace.sh "$CHANGE_DIR"
+run_item "⑤ UI 验收痕迹对账" ui-verification-trace.sh "$CHANGE_DIR" --schema "$SCHEMA"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
 run_item "⑥ 约束文档读取对账" constraint-read-trace.sh "$CHANGE_DIR"
@@ -222,7 +184,7 @@ run_item "⑧ diagrams marker 与图/理由一致性" diagrams-trace.sh "$CHANGE
 # ---------- ⑨ 原型可操作性下限（ui-prototype-mechanics） ----------
 # 只对 major 档 + 有 ui-prototype/ + 新 schema 的 change 生效；判定逻辑在脚本里，
 # 与 spec-gate 检查⑨ 共用同一份（ISS-01 教训：判定分散必然漂）。
-run_item "⑨ 原型危险操作二次确认" ui-prototype-check.sh "$CHANGE_DIR"
+run_item "⑨ 原型危险操作二次确认" ui-prototype-check.sh "$CHANGE_DIR" --schema "$SCHEMA"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
 echo ""

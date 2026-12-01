@@ -92,7 +92,7 @@ JIT pathSignals SHALL 复用文档既有 `doc-impact-applies` frontmatter 标签
 #### Scenario: 实现档注入生效
 
 - **WHEN** implementation 档激活且 proposal.md 声明 `constraint-domains: daily-report`
-- **THEN** 稳定层含 daily-report.md「业务约束与不变量」节红线层（首行红线句逐行 + 细节层取回指引），模型无法绕过
+- **THEN** 稳定层仅含索引与阶段路由清单；daily-report.md「业务约束与不变量」节红线层进入动态层（首行红线句逐行 + 细节层取回指引），模型无法绕过
 
 #### Scenario: JIT 路径细化
 

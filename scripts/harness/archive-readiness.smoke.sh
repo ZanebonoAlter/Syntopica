@@ -48,6 +48,11 @@ mkstub() { # $1=目录 $2=脚本名 $3=退出码 $4=输出行（可选）
 	printf '#!/usr/bin/env bash\necho "%s"\nexit %s\n' "${4:-stub $2 ok}" "$3" > "$1/$2"
 	chmod +x "$1/$2"
 }
+mkargstub() { # $1=目录 $2=脚本名 $3=退出码
+	mkdir -p "$1"
+	printf '#!/usr/bin/env bash\nprintf "ARGS:%%s\\n" "$*"\nexit %s\n' "$3" > "$1/$2"
+	chmod +x "$1/$2"
+}
 
 # fixture changes 目录（①②⑤c⑦共用；隔离真实仓库状态——引用的 change 后续归档不再
 # 破坏 smoke；2026-09-29 实例：harden-archive-readiness 归档后 ①②⑤c 集体红）
@@ -211,15 +216,21 @@ R="$TMP/config-repo"
 mkdir -p "$R/.pi" "$R/openspec/changes/wave-six"
 git -C "$R" init -q
 for s in check-standards.sh check-tasks-tail.sh review-trace.sh ui-verification-trace.sh constraint-read-trace.sh diagrams-trace.sh ui-prototype-check.sh feedback.sh; do mkstub "$R/tools/hooks" "$s" 0; done
-mkstub "$R/tools/hooks" doc-impact.sh 1 'wrong hook'
+mkstub "$R/tools/hooks" doc-impact.sh 0
 mkstub "$R/tools/repo" doc-override.sh 0
-printf '%s\n' '{"harness":{"scripts":{"root":"tools/hooks","from":"repo","overrides":{"doc-impact.sh":{"script":"tools/repo/doc-override.sh","from":"repo"}}}}}' >"$R/.pi/project.json"
+printf '%s\n' '{"harness":{"scripts":{"root":"tools/hooks","from":"repo"}}}' >"$R/.pi/project.json"
 ready_in_fixture() { (cd "$R" && bash "$READY" wave-six "$@"); }
 out="$(ready_in_fixture 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [[ "$out" == *'✓ 九项全绿'* ]]; check '配置自定义 root 和单脚本覆盖从调用仓库解析' $?
+[ "$rc" -eq 0 ] && [[ "$out" == *'✓ 九项全绿'* ]]; check '无 --script 时经 lib/config.sh 读取自定义 root' $?
+printf '%s\n' '{"harness":{"scripts":{"root":"tools/hooks","from":"bogus"}}}' >"$R/.pi/project.json"
+out="$(ready_in_fixture 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" == *'✓ 九项全绿'* ]]; check '非法 from 不在聚合层重复判死，保留 repo 直调缺省语义' $?
+printf '%s\n' '{"harness":{"scripts":{"root":"tools/hooks","from":"repo"}}}' >"$R/.pi/project.json"
 mkstub "$R/tools/repo" argv-override.sh 1 'only argv hook'
-out="$(ready_in_fixture --script doc-impact.sh tools/repo/argv-override.sh 2>&1)"; rc=$?
-[ "$rc" -eq 1 ] && [[ "$out" == *'✗ ① doc-impact verify'*'only argv hook'* ]]; check '调用方已解析的单脚本路径优先于配置' $?
+out="$(ready_in_fixture --script doc-impact.sh tools/repo/../repo/argv-override.sh 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" == *'✗ ① doc-impact verify'*'only argv hook'* ]]; check '调用方已解析的单脚本路径优先于配置且不再规范化' $?
+out="$(ready_in_fixture --script doc-impact.sh tools/missing.sh 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" == *'✗ ① doc-impact verify'*'脚本缺失或不可读'*'tools/missing.sh'*'✓ ⑨'* ]]; check '显式脚本路径缺失逐项列红并继续汇总' $?
 rm "$R/tools/hooks/review-trace.sh"
 mkstub "$R/scripts/harness" review-trace.sh 0
 out="$(ready_in_fixture 2>&1)"; rc=$?
@@ -229,17 +240,25 @@ rm "$R/tools/hooks/feedback.sh"
 out="$(ready_in_fixture 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [[ "$out" == *'feedback.sh 未就绪'*'八项硬检查全绿，⑦ 未对账'* && "$out" != *'九项全绿'* ]]; check '反馈缺席保持不阻断且不算通过' $?
 
-P="$TMP/package"
-mv "$R/tools" "$P"
-mkstub "$P/hooks" feedback.sh 0
-mkstub "$R/consumer" doc-override.sh 0
-printf '%s\n' '{"harness":{"scripts":{"root":"hooks","from":"package","overrides":{"doc-impact.sh":{"script":"consumer/doc-override.sh","from":"repo"}}}}}' >"$R/.pi/project.json"
-out="$(ready_in_fixture --package-root "$P" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [[ "$out" == *'✓ 九项全绿'* ]]; check '包基准根与消费方覆盖可同时使用' $?
-rm "$P/hooks/review-trace.sh"
-ln -s "$R/scripts/harness/review-trace.sh" "$P/hooks/review-trace.sh"
-out="$(ready_in_fixture --package-root "$P" 2>&1)"; rc=$?
-[ "$rc" -eq 1 ] && [[ "$out" == *'脚本逃出扩展包根'*'✓ ⑨'* ]]; check '包脚本链接逃逸列红，其他项继续' $?
+# R3：包路径解析与逃逸校验归扩展；聚合脚本只消费 --script，不自行判定。
+P="$TMP/external-hooks"
+for s in check-standards.sh check-tasks-tail.sh review-trace.sh ui-verification-trace.sh constraint-read-trace.sh diagrams-trace.sh ui-prototype-check.sh feedback.sh; do mkargstub "$P" "$s" 0; done
+mkstub "$P" doc-impact.sh 0
+argv=()
+for s in check-standards.sh check-tasks-tail.sh review-trace.sh ui-verification-trace.sh constraint-read-trace.sh diagrams-trace.sh ui-prototype-check.sh feedback.sh doc-impact.sh; do argv+=(--script "$s" "$P/$s"); done
+out="$(ready_in_fixture "${argv[@]}" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" == *'✓ 九项全绿'* ]]; check '扩展传入的包外已解析路径原样消费，不在聚合层判逃逸' $?
+
+# R4：schema 由 openspec/config.yaml 推导后透传三个 UI 脚本；显式 --schema 优先。
+for s in check-tasks-tail.sh ui-verification-trace.sh ui-prototype-check.sh; do mkargstub "$P" "$s" 1; done
+out="$(ready_in_fixture "${argv[@]}" 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" == *"openspec/changes/wave-six --schema syntopica-ui"* ]] && [ "$(printf '%s\n' "$out" | grep -Fc -- '--schema syntopica-ui')" -eq 3 ]; check '无 schema 配置时三个 UI 脚本收到 syntopica-ui 缺省' $?
+mkdir -p "$R/openspec"
+printf 'schema: custom-ui\n' >"$R/openspec/config.yaml"
+out="$(ready_in_fixture "${argv[@]}" 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" == *"openspec/changes/wave-six --schema custom-ui"* ]] && [ "$(printf '%s\n' "$out" | grep -Fc -- '--schema custom-ui')" -eq 3 ]; check 'openspec schema 推导值透传三个 UI 脚本' $?
+out="$(ready_in_fixture "${argv[@]}" --schema cli-ui 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [ "$(printf '%s\n' "$out" | grep -Fc -- '--schema cli-ui')" -eq 3 ]; check '显式 --schema 优先于配置文件' $?
 
 echo ""
 if [ "$failn" -eq 0 ]; then

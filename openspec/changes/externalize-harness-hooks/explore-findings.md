@@ -172,3 +172,19 @@ dev-process 治理的专有事实共 4 组，全部在 `lib/dev-process-scan.ts`
 **引用**：.pi/extensions/spec-gate.ts:runScript、.pi/extensions/lib/gate-commands.ts:buildSelectorSpawn、scripts/harness/constraint-digest.sh:45、scripts/harness/constraint-read-trace.sh:46、scripts/harness/constraint-coverage.sh:38
 
 <!-- pinned 2026-12-01T01:52:00Z -->
+
+## D7 nullable 侧根消费点
+
+D7  nullable 契约：ProjectProfile.backendRoot 与 frontendRoot 均为 string|null；stack 整节缺失时两侧 null 并发一次 missing-stack，只声明一侧时另一侧 null 但不补目录、不额外提示。quality-gate 的 configuredTriggerHit 已对 root=null 返回 false，runConfiguredGate 也在 root=null 时 continue，因此无侧根不会 selector/probe/lock/gate.check。brief 外还有两处 backendRoot 消费：failure-classify.resolveGoModule 必须在 backendRoot=null 时直接返回 null 且不发 go-mod-missing；quality-gate.expandSideForms 必须在 backendRoot=null 时跳过 backend 前缀展开。
+
+**引用**：.pi/extensions/lib/project-profile.ts:ProjectProfile、.pi/extensions/quality-gate.ts:configuredTriggerHit、.pi/extensions/lib/failure-classify.ts:resolveGoModule、.pi/extensions/quality-gate.ts:expandSideForms
+
+<!-- pinned 2026-12-01T04:08:14Z -->
+
+## failure-fingerprint 仓库根剥离规则现状
+
+仓库根剥离已由运行时 repoRoot 派生：先按 `<repoRoot>/` 字面剥除，再按 repoRoot basename 的 `^/…/<name>/` 正则剥除同仓别处 checkout 的绝对路径。failure-fingerprint 的 W5 必须覆盖 basename 规则，不能只测字面匹配；中性 fixture 应传一个同名但不同字面前缀的 repoRoot。W5b 继续验证非仓库根绝对路径保留。
+
+**引用**：.pi/extensions/lib/failure-classify.ts:stripRepoRootPrefix、.pi/extensions/tests/failure-fingerprint.smoke.ts:W5
+
+<!-- pinned 2026-12-01T04:23:10Z -->

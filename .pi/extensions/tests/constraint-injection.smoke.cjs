@@ -74,6 +74,11 @@ function writeDomainFixtures() {
 function makeTempScenario() {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-smoke-'));
 	fs.mkdirSync(path.join(tmp, '.pi'), { recursive: true });
+	fs.writeFileSync(path.join(tmp, '.pi', 'project.json'), JSON.stringify({
+		stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+		qualityGate: { sides: {} },
+		harness: { docs: { standardDir: 'docs/reference/standard', researchDir: 'docs/research', constitutionFile: 'AGENTS.md' } },
+	}));
 	fs.mkdirSync(path.join(tmp, 'docs/reference/standard/backend'), { recursive: true });
 	fs.mkdirSync(path.join(tmp, OPENSPEC_CHANGES_DIR_REL, 'smoke-fixture-temp'), { recursive: true });
 	fs.writeFileSync(
@@ -503,6 +508,7 @@ const present = (sp, marker, heading) =>
 		);
 		declDb.close();
 		const profileFile = path.join(tmp, '.pi/project.json');
+		const originalProfile = fs.readFileSync(profileFile, 'utf8');
 		fs.writeFileSync(profileFile, JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} }, harness: {
 			scripts: { root: 'tools/hooks' },
 			commands: { 'constraint-digest': 'bash {scripts}/constraint-digest.sh --domains {domain} --brief' },
@@ -517,7 +523,7 @@ const present = (sp, marker, heading) =>
 				&& customSp.includes(digest + '（红线摘要）') && customSp.includes('红线摘要：`' + digest + '`')
 				&& !customSp.includes('bash scripts/harness/constraint-digest.sh'));
 		} finally {
-			fs.rmSync(profileFile, { force: true });
+			fs.writeFileSync(profileFile, originalProfile);
 		}
 		await emit('input', { text: '/opsx-apply smoke-fixture-temp' }, tmpCtx);
 
@@ -706,7 +712,7 @@ const present = (sp, marker, heading) =>
 
 		// 16. 标签扫描（@constraint-domain-declaration 4.4）：9 个 flow 文档标签齐全、
 		//     节指向「业务约束与不变量」、所列路径在仓库真实存在
-		const tags = ext.scanAppliesTags(REPO_ROOT);
+		const tags = ext.scanAppliesTags(REPO_ROOT, 'docs/reference/flow', 'docs/reference/standard');
 		const flowDomains = ['semantic-board', 'topic-graph', 'daily-report', 'content-enrichment', 'data-enrichment', 'ai-summary', 'discovery', 'reading', 'scheduler'];
 		for (const d of flowDomains) {
 			const rel = `docs/reference/flow/${d}.md`;
@@ -797,7 +803,7 @@ const present = (sp, marker, heading) =>
 		check('D7: 关键词域过滤剔除集合外命中', ext.filterKeywordDocs([{ doc: 'a' }, { doc: 'b' }], new Set(['a'])).length === 1);
 		check(
 			'D3: 渲染含宪法尾注 / 空集返回 null',
-			/与 AGENTS.md 优先级宪法冲突时，以宪法为准/.test(ext.renderDynamicMessage([dItem]).content) &&
+			/与项目优先级宪法冲突时，以宪法为准/.test(ext.renderDynamicMessage([dItem]).content) &&
 				ext.renderDynamicMessage([]) === null,
 		);
 		check(
@@ -1950,6 +1956,7 @@ const present = (sp, marker, heading) =>
 		const newStd = 'handbook/standards/backend/d5-new.md';
 		const constitutionFile = 'handbook/CONSTITUTION.md';
 		const researchDir = 'notes/research';
+		const d5DefaultDocs = { standardDir: 'docs/reference/standard', researchDir: 'docs/research', constitutionFile: 'AGENTS.md' };
 		const d5Change = 'd5-layout';
 		const d5Config = {
 			indexDoc: d5Index,
@@ -1979,7 +1986,7 @@ const present = (sp, marker, heading) =>
 		writeD5(`${OPENSPEC_CHANGES_DIR_REL}/${d5Change}/explore-findings.md`, '## D5 finding\n\nDynamic content.\n');
 		for (const file of [oldStd, newStd]) writeD5(file, '# Standard\n<!-- doc-impact-applies: d5-target/ | section=JIT -->\nD5 private body');
 		saveD5Config();
-		saveD5Profile({});
+		saveD5Profile(d5DefaultDocs);
 		const missingSections = d5Context('missing');
 		await bindD5(missingSections);
 		const missingRoutes = await systemPromptOnly(missingSections);
@@ -2046,8 +2053,9 @@ const present = (sp, marker, heading) =>
 			} finally {
 				warnDb.close();
 			}
-			check(`D5 非法 standardDir (${id})：只丢弃该项、回落默认并提示一次`,
-				rejectedStable.includes(oldStd) && !rejectedStable.includes(newStd) && rejectedStable.includes(constitutionLine) &&
+			check(`D5 非法 standardDir (${id})：丢弃该项、回落中性不扫描并提示一次`,
+				!rejectedStable.includes(oldStd) && !rejectedStable.includes(newStd) &&
+				rejectedStable.includes(constitutionLine) &&
 				warnings.length === 1 && warnings[0].target === 'harness.docs.standardDir');
 		}
 
@@ -2055,6 +2063,27 @@ const present = (sp, marker, heading) =>
 		const forbiddenPin = await invokePin({ title: 'D5 forbidden', finding: 'must not write' }, pinCtx);
 		check('D5 researchDir 不得将 pin 写进 docs/experience/',
 			forbiddenPin.startsWith('⚠️') && !fs.existsSync(path.join(d5, 'docs/experience')));
+
+		saveD5Profile({});
+		const neutralDocs = d5Context('neutral-docs');
+		await bindD5(neutralDocs);
+		await hitD5Standard(neutralDocs);
+		const neutralStable = await systemPromptOnly(neutralDocs);
+		const neutralResearch = d5Context('neutral-research');
+		const neutralPin = await invokePin({ title: 'D5 neutral', finding: 'must not write' }, neutralResearch);
+		const neutralDb = new EvDb(path.join(d5, '.pi', 'harness', 'events.db'), { readOnly: true });
+		let neutralWarnings;
+		try {
+			neutralWarnings = neutralDb.prepare(`SELECT payload FROM events WHERE kind = 'policy.decision' AND session_id = ?
+				AND json_extract(payload, '$.policy') = 'project-profile' AND json_extract(payload, '$.reasonCode') = 'invalid-harness'`)
+				.all('d5-neutral-research').map(({ payload }) => JSON.parse(payload));
+		} finally {
+			neutralDb.close();
+		}
+		check('D11 docs 缺失：不扫标准树、宪法头通用、research 不写且零非法提示',
+			!neutralStable.includes(oldStd) && !neutralStable.includes(newStd) &&
+			neutralStable.includes('> 与项目优先级宪法冲突时，以宪法为准。') &&
+			neutralPin.startsWith('⚠️') && !fs.existsSync(path.join(d5, 'docs/research')) && neutralWarnings.length === 0);
 
 		let fail = 0;
 		for (const [name, ok] of checks) {

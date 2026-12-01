@@ -141,8 +141,10 @@ const ext = require(process.argv[2]);
 const scriptOut = fs.readFileSync(process.argv[3], "utf8");
 const ROOT = process.argv[4];
 const paths = process.argv.slice(5);
+const profile = JSON.parse(fs.readFileSync(ROOT + "/.pi/project.json", "utf8"));
+const constraint = JSON.parse(fs.readFileSync(ROOT + "/.pi/constraint-injection.json", "utf8"));
 
-const tags = ext.scanAppliesTags(ROOT);
+const tags = ext.scanAppliesTags(ROOT, constraint.domainDir, profile.harness.docs.standardDir);
 const expected = new Map();
 for (const p of paths) {
 	const hits = [];

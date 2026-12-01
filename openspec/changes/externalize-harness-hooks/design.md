@@ -68,6 +68,29 @@
 - **结论**：10 个文件头的 `@Syntopica`（12 处）与体内项目名提及改名（中性措辞：`harness` / `本仓`）。**例外**：`tests/failure-fingerprint.smoke.ts:36/:108/:120/:130` 的 fixture 是「剥仓库根前缀」规则的回归锚点——改名必须**同步改断言**，否则测试仍绿而规则实际失效。
 - **落点**：`dev-process-guard.ts:2`、`tool-output-spill.ts:2`、`harness-telemetry.ts:2/:4`、`constraint-injection.ts:2/:255/:815/:2625`、`lib/{policy-decision,dev-process-scan,session-rollup,archive-accounting,edit-map,harness-log}.ts:2`、`lib/gate-sample.ts:76`、`lib/project-profile.ts:160`、`quality-gate.ts:1144`、`lib/edit-map.ts:155/:318`。
 
+## D11. 项目事实必须落在消费方配置里，包内默认值改成「中性」（review R-1，修订 D1/D6）
+
+- **结论**：Syntopica 把 `harness` 与 `devProcess` **显式写进** `.pi/project.json`（脚本根 / 命令模板 / 三个文档根 / 8 条 dev 正则 / pidfile / 启动命令）。包内默认值改中性：
+  | 字段 | 旧缺省（= Syntopica 事实） | 新缺省 |
+  | --- | --- | --- |
+  | `harness.scripts` | `{root:"scripts/harness", from:"repo"}` | **保留**（这是仓库约定，不是某项目的事实） |
+  | `harness.commands` | 一串 `bash scripts/harness/*.sh …` | 保留同形（`{scripts}` 占位后仍成立） |
+  | `harness.docs.*` | `docs/reference/standard` / `docs/research` / `AGENTS.md` | **null**（该能力不启用；注入侧不扫标准目录、不引宪法文件） |
+  | `devProcess.patterns` | 8 条 Go/Nuxt 正则 | **[]**（不认领任何进程） |
+  | `devProcess.pidfiles` | `.pi/run/{backend,front}.pgid` | **null** |
+  | `devProcess.startCommand` | `bash scripts/dev/start-dev.sh` | **null**（文案退化为不带命令的说明） |
+- **理由**：review 实测「`.pi/project.json` 与 3b 前完全一致」，等于项目事实仍从包内默认值消费——搬包后公司项目不写配置就会静默继承 Go/Nuxt 规则与 Syntopica 文档路径。这与 3a D1（缺配置 = 不猜、不假装）同一条原则。
+- **代价与纪律**：所有消费方必须处理 null/空（已有 nullable 范式）；**夹具纪律**——依赖这些默认值的 smoke 必须补写配置，不许把默认值改回去。逐字节等价由「Syntopica 显式配置 = 旧字面量」保证，而非由默认值保证。
+- **提示**：缺失不提示（中性缺省是合法状态，不是错误）；只有「写了但非法」才提示。
+
+## D12. 脚本读配置的通道：静态事实走配置、单次参数走 argv（review R-2，修订 D2 第 5 条）
+
+- **结论**：D2 原写「给脚本传配置只能走 argv」，与实现（`lib/config.sh` 的 `cfg_value` 直读 `project.json`）不一致。修订为**两条通道各管一类**：
+  - **单次调用参数**（本次要处理哪个 change、哪一侧、哪个 tier、用哪个 schema）→ **argv**，由调用方（扩展）解析后显式传入。
+  - **静态项目事实**（`stack` 根、`domainDir`、`ignorePaths`、`pidfiles`）→ **脚本自己读配置**（统一经 `lib/config.sh`，`node -p`，不依赖 jq）。理由：脚本必须能**人工直接执行**（`gate-status` / `archive-readiness` / `start-dev` 都是人手跑的），那时没有扩展替它传 argv。
+- **纪律**：同一事实只允许一处读法（不许一个脚本 argv、另一个脚本直读）；`cfg_value` 的缺省值必须等于该脚本外置前的字面量，且**随消费方配置**而非包内默认值。
+- **取舍**：否决「全部走 argv」——人工执行会丢配置；否决「全部直读」——schema/tier 这类单次参数放进配置文件会造成「配置随调用变化」的假象。
+
 ## 核心逻辑（伪代码）
 
 ```text

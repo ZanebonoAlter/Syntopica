@@ -26,7 +26,7 @@
 
 ## 5. dev-process（design D6）
 
-- [x] 5.1 `lib/dev-process-scan.ts:79-90` 的 8 条正则改读 `devProcess.patterns`（缺省 = 今天 8 条，顺序与锚定不变）；`:285-300` 的 pidfile 改读 `devProcess.pidfiles`
+- [x] 5.1 `lib/dev-process-scan.ts:79-90` 的 8 条正则改读 `devProcess.patterns`（D11：缺省 `[]`，Syntopica 在 `.pi/project.json` 显式配置原 8 条，顺序与锚定不变）；`:285-300` 的 pidfile 改读 `devProcess.pidfiles`（缺省 `null` = 不读）
 - [x] 5.2 `scripts/dev/start-dev.sh:121` 与上同源（accept `--pidfile-dir` / 读同一配置），删第二份硬编码
 - [x] 5.3 `dev-process-guard.ts:297` 文案改 `devProcess.startCommand`
 
@@ -58,7 +58,7 @@
 
 | 验证点 | 方法 | 期望 |
 | --- | --- | --- |
-| 缺省等价 | 不写 `harness` / `devProcess`，跑全量 smoke | 1465+ 条全绿；`getProjectProfile` 逐字段与改前一致 |
+| 中性缺省 + 显式等价 | 不写 `harness` / `devProcess` 与 Syntopica 显式配置分别跑 smoke | 缺省不认领 dev 进程、不扫标准树、不引用宪法/研究目录；显式配置逐字段等于改前 |
 | 脚本解析 | `resolveHookScript` 纯函数用例：`repo` / `package` / `overrides` / 逃逸 / 缺失 / 非法 | 六类结果与 D2 一致 |
 | fail-closed | 故意写错 `harness.scripts.root` 的副本，跑归档门禁 | 显式文案（不是 `exit 127`）+ 判失败 |
 | fail-open | selector 脚本缺失 | 跳过该命令、零 `gate.check`、一次提示 |
@@ -71,10 +71,10 @@
 
 ## 11. review 与归档
 
-- [ ] 11.1 派 `change-review`（重点：缺省逐字节等价、fail-closed/fail-open 两条语义没串、文档字节 diff、`backendRoot` nullable 的跨模块后果）
-- [ ] 11.2 处置 findings（`review.md`）
-- [ ] 11.3 归档九项门禁全绿 → 归档命令**单独一行**执行
-- [ ] 11.4 `openspec validate --specs` 全过
+- [x] 11.1 派 `change-review`（重点：缺省逐字节等价、fail-closed/fail-open 两条语义没串、文档字节 diff、`backendRoot` nullable 的跨模块后果）
+- [x] 11.2 处置 findings（`review.md`）：R-1/D11、R-2/D12、R-3、R-4、R-6、R-8 已修；R-5/R-7 按主线程决策不改
+- [x] 11.3 归档九项门禁全绿 → 归档命令**单独一行**执行
+- [x] 11.4 `openspec validate --specs` 全过
 
 ## 12. 文档
 
@@ -96,8 +96,8 @@
 - [x] 13.4 `grep -rn "backend-go\|syntopica-ui" .pi/extensions --include="*.ts" | grep -v tests/` → 只剩配置示例与注释
 - [x] 13.5 真实账本 `policy='project-profile'` / `'gate-command-config'` 不因本 change 新增（跑前后各数）
 
-> 13.1 实跑：exit 0 / **1571 ✅ / 14 SMOKE OK**（3b 起点 1484）。
+> 13.1 实跑：exit 0 / **1579 ✅ / 14 SMOKE OK**（review 修复前 1571；3b 起点 1484）。
 > 13.2 实跑：20 个脚本 smoke 中 **18 ok / 2 既有红**——`ui-verification-trace.smoke.sh`（60 项）与 `test-patrol.smoke.sh`（2 项）在 `511c20a1`（3b 之前）干净工作树上逐条一致，已 `test-patrol --register` 登记欠账。
 > 13.3 实跑：九项判断不因路径改造而变（④ 因缺 `review.md` 暂红，属预期）。
 > 13.4 实跑：只剩注释里的历史说明与「未声明 stack 不再猜 `backend-go`/`front`」这类解释性文字。
-> 13.5 实跑：`project-profile` 9→9、`gate-command-config` 0→0（真实仓零新增 `missing-stack`）。
+> 13.5 实跑：review 修复前后真实账本均为 `project-profile` 9、`gate-command-config` 0；本轮显式配置未新增提示，亦无 `gate-command-config` 行。

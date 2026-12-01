@@ -211,6 +211,7 @@ function safePidfiles(
 	repoRoot: string,
 	pidfiles: DevProcessSpec["pidfiles"],
 ): Set<number> {
+	if (pidfiles === null) return new Set<number>();
 	try {
 		return d.readPidfiles(repoRoot, pidfiles);
 	} catch {
@@ -292,21 +293,26 @@ function buildWarnMessage(
 	inWindow: number,
 	historicalOnly: number,
 	nowSec: number,
-	startCommand: string,
+	startCommand: string | null,
 ): string {
 	const lines = warnList.slice(0, EVENT_PROCS_MAX).map(
 		(p) =>
 			`- pid ${p.pid} ｜ pgid ${p.pgid} ｜ 年龄 ${formatAgeSec(ageOf(nowSec, p.starttimeSec))} ｜ ${truncateCmdline(p.cmdline)}`,
 	);
+	const conditions = startCommand === "bash scripts/dev/start-dev.sh"
+		? "cmdline 命中 dev/agent-browser 特征 + cwd 在仓库内 + 无控制终端 + 非 start-dev.sh pidfile 接管"
+		: "cmdline 命中项目 dev 进程规则 + cwd 在仓库内 + 无控制终端 + PGID 不在 pidfile 白名单";
 	return [
-		`[dev-process-guard] 检测到 ${inWindow} 个本会话制造、会话结束将被自动清理的泄漏类 dev 进程（cmdline 命中项目 dev 进程规则 + cwd 在仓库内 + 无控制终端 + PGID 不在 pidfile 白名单）：`,
+		`[dev-process-guard] 检测到 ${inWindow} 个本会话制造、会话结束将被自动清理的泄漏类 dev 进程（${conditions}）：`,
 		...lines,
 		...(historicalOnly > 0
 			? [
 					`另有 ${historicalOnly} 个窗口外历史遗留进程不自动杀、不在本提醒内（跨会话残留由定时回收与人工处置承担）。`,
 				]
 			: []),
-		`建议：接管栈用 ${startCommand} stop 清理；无主进程先 ps 确认再 kill -- -<pgid>；新起 dev 服务一律走 ${startCommand}（自动接管，会话结束自动清理）。`,
+		startCommand === null
+			? "建议：无主进程先 ps 确认再 kill -- -<pgid>；新起 dev 服务前先确认本仓的接管与清理方式。"
+			: `建议：接管栈用 ${startCommand} stop 清理；无主进程先 ps 确认再 kill -- -<pgid>；新起 dev 服务一律走 ${startCommand}（自动接管，会话结束自动清理）。`,
 	].join("\n");
 }
 
@@ -438,9 +444,9 @@ export function createDevProcessGuard(
 			const deduped = kills.length - warnList.length;
 			warnedSessions.add(sessionId);
 			for (const p of warnList) warnedPgids.add(warnKeyOf(p)); // 先标记再发：发失败也不重复报
-			const startCommand = renderCommand(profile, "dev-process", {
-				startCommand: devProcess.startCommand,
-			});
+			const startCommand = devProcess.startCommand === null
+				? null
+				: renderCommand(profile, "dev-process", { startCommand: devProcess.startCommand });
 			pi.sendMessage(
 				{
 					customType: "dev-process-guard-reminder",

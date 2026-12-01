@@ -551,7 +551,7 @@ function loadConfig(cwd: string, sessionId?: string): ConstraintConfig | null {
 	const { standardDir, researchDir, constitutionFile } = profile.harness.docs;
 	const key = [
 		cwd, mtime, profile.backendRoot, profile.frontendRoot ?? "",
-		standardDir, researchDir, constitutionFile,
+		standardDir ?? "", researchDir ?? "", constitutionFile ?? "",
 	].join("\u0000");
 	if (configCache && configCache.key === key) return configCache.config;
 	try {
@@ -772,7 +772,7 @@ function* walkDocs(
 export function scanAppliesTags(
 	cwd: string,
 	domainDir: string = DEFAULT_DOMAIN_DIR,
-	standardDir: string = DEFAULT_HARNESS_DOCS.standardDir,
+	standardDir: string | null = DEFAULT_HARNESS_DOCS.standardDir,
 ): Map<string, { signals: string[]; section: string | null }> {
 	const out = new Map<
 		string,
@@ -780,7 +780,7 @@ export function scanAppliesTags(
 	>();
 	const files = [
 		...walkDocs(cwd, domainDir, 1),
-		...walkDocs(cwd, standardDir, 2),
+		...(standardDir === null ? [] : walkDocs(cwd, standardDir, 2)),
 	];
 	for (const rel of files) {
 		const abs = join(cwd, rel);
@@ -1257,8 +1257,10 @@ function buildRedlineItem(
 	};
 }
 
-function constitutionNotice(file: string): string {
-	return `> 与 ${file} 优先级宪法冲突时，以宪法为准。`;
+function constitutionNotice(file: string | null): string {
+	return file === null
+		? "> 与项目优先级宪法冲突时，以宪法为准。"
+		: `> 与 ${file} 优先级宪法冲突时，以宪法为准。`;
 }
 
 function planInjection(
@@ -1884,7 +1886,7 @@ export function filterKeywordDocs<T extends { doc: string }>(
 export function renderDynamicMessage(
 	items: DynamicItem[],
 	reasonLabel = "📎 约束补充（增量）",
-	constitutionFile = DEFAULT_HARNESS_DOCS.constitutionFile,
+	constitutionFile: string | null = DEFAULT_HARNESS_DOCS.constitutionFile,
 ): { content: string; display: boolean } | null {
 	if (!items.length) return null;
 	const lines: string[] = [
@@ -1972,7 +1974,7 @@ function toDynamicItems(items: PlanItem[]): DynamicItem[] {
 function buildStableHeader(
 	plan: InjectionPlan,
 	stableItems: PlanItem[],
-	constitutionFile: string,
+	constitutionFile: string | null,
 ): string {
 	const docList = stableItems.map((it) => it.docLabel ?? it.short);
 	const lines = [
@@ -2698,6 +2700,9 @@ export default function (pi: ExtensionAPI) {
 						.replace(/[^\w\u4e00-\u9fff.-]/g, "")
 						.slice(0, 60);
 					const root = cfg.docs.researchDir;
+					if (root === null) {
+						return { content: [{ type: "text", text: "⚠️ 未配置 harness.docs.researchDir，研究发现不写入；请显式指定 change 或配置项目研究目录。" }] };
+					}
 					const rel = normalizeRepoPath(`${root}/${topic ? `${topic}/` : ""}${cfg.findingsFile}`);
 					if (
 						!rel?.startsWith(`${root}/`) ||
