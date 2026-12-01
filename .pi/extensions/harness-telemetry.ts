@@ -41,6 +41,7 @@ import {
 } from "./lib/archive-accounting";
 import { classifyFailure, type FailureFact } from "./lib/failure-classify";
 import { detectActiveChange } from "./lib/active-change";
+import { CONSTRAINT_CONFIG_PATH, DEFAULT_DOMAIN_DIR, resolveConstraintDomainDir } from "./lib/stage";
 import {
 	accumulateFromFile,
 	findPrevSessionFile,
@@ -110,19 +111,21 @@ export interface ConstraintBrief {
 	domains: string[];
 }
 
-/** 从派发任务文本解析「约束（红线，源 docs/reference/flow/<域>.md）」段。
- *
- *  解析规则（与 brief 模板构成契约，add-dispatch-constraint-digest design D5）：
- *   1. 定位 `^## 约束` 标题行（标题行本身含源路径，属于段内容）；找不到 → absent + []
- *   2. 段内（到下一个 `## ` 标题或文末）用 /docs\/reference\/flow\/([a-z0-9-]+)\.md/ 全局收域
- *      —— **必须带 `docs/reference/flow/` 目录前缀**（与「业务域唯一真相源 = flow basename」
- *      口径一致：路径里任意出现的 `flow/<x>.md` 不算业务域源路径，review R-3）
- *   3. 段存在但收不到域名 → present + []（不猜域、不阻断派发）
- *
- *  纯函数、不抛异常（输入非字符串/空 → absent + []）；只产派生值，不落任务正文。
- *  域名去重后按字典序排序——同输入恒定输出，跨派发可比。
- */
-export function parseConstraintBrief(prompt: string): ConstraintBrief {
+function readConstraintDomainDir(cwd: string): string {
+	try {
+		const raw = JSON.parse(fs.readFileSync(path.join(cwd, CONSTRAINT_CONFIG_PATH), "utf8"));
+		return resolveConstraintDomainDir(raw?.domainDir);
+	} catch {
+		return DEFAULT_DOMAIN_DIR;
+	}
+}
+
+/** 只从 `## 约束` 段（含标题行）收集带有效 `domainDir` 前缀的域名，去重并排序。
+ *  段存在但没有匹配路径时保留 present + []，不猜域。 */
+export function parseConstraintBrief(
+	prompt: string,
+	domainDir: string = DEFAULT_DOMAIN_DIR,
+): ConstraintBrief {
 	if (typeof prompt !== "string" || prompt.length === 0) {
 		return { digest: "absent", domains: [] };
 	}
@@ -134,9 +137,9 @@ export function parseConstraintBrief(prompt: string): ConstraintBrief {
 	const section = nextHeading
 		? tail.slice(0, heading[0].length + nextHeading.index)
 		: tail;
-	const domains = [...new Set(
-		[...section.matchAll(/docs\/reference\/flow\/([a-z0-9-]+)\.md/g)].map((m) => m[1]),
-	)].sort();
+	const prefix = domainDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const source = new RegExp(String.raw`(?<![\p{L}\p{N}._/\\-])(?:\./)?${prefix}/([a-z0-9-]+)\.md`, "gu");
+	const domains = [...new Set([...section.matchAll(source)].map((m) => m[1]))].sort();
 	return { digest: "present", domains };
 }
 
@@ -379,7 +382,7 @@ export default function (pi: ExtensionAPI) {
 		// 绝不影响派发本身落账。
 		let brief: ConstraintBrief = { digest: "absent", domains: [] };
 		try {
-			brief = parseConstraintBrief(input.prompt ?? "");
+			brief = parseConstraintBrief(input.prompt ?? "", readConstraintDomainDir(ctx.cwd));
 		} catch (e) {
 			console.error(
 				`[harness-telemetry] constraint brief parse failed: ${(e as Error).message}`,

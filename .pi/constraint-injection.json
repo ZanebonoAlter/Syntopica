@@ -152,6 +152,22 @@
   "indexDoc": "docs/reference/constraints-index.md",
   "domainDir": "docs/reference/flow",
   "redlineSection": "业务约束与不变量",
+  "sections": {
+    "docs/reference/constraints-index.md": "执行规范（how，写对代码）",
+    "docs/reference/standard/frontend/layout.md": "Requirements",
+    "docs/reference/standard/frontend/interaction.md": "Requirements",
+    "docs/reference/standard/backend/code-style.md": "格式与静态分析",
+    "docs/reference/standard/backend/lint.md": "推荐启用 linters",
+    "docs/reference/standard/backend/package-layout.md": "Domain 三层结构（统一约束）",
+    "docs/reference/standard/backend/testing.md": "测试分层",
+    "docs/reference/standard/frontend/code-style.md": "1. 通用约定",
+    "docs/reference/standard/frontend/lint.md": "启用规则",
+    "docs/reference/standard/frontend/testing.md": "单元测试（Vitest）",
+    "docs/reference/standard/shared/test-design.md": "永久业务测试只留两类",
+    "docs/reference/standard/shared/commit-pr.md": "提交前检查",
+    "docs/reference/standard/shared/doc-authoring.md": "目录职责表",
+    "docs/reference/开发执行规范.md": "13. change 头部声明与图表达（stage / 域 / diagrams marker）"
+  },
   "budgetBytes": 32768,
   "keywordDocs": [
     {

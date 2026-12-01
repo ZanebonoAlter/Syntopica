@@ -21,7 +21,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderCommand } from "./hook-scripts.ts";
-import { PROJECT_PROFILE_DEFAULTS, type ProjectProfile } from "./project-profile.ts";
+import {
+	PROJECT_PROFILE_DEFAULTS,
+	normalizeRepoRelativeDir,
+	type ProjectProfile,
+} from "./project-profile.ts";
 
 /* ---------- 阶段取值域与派生映射 ---------- */
 
@@ -187,9 +191,11 @@ export interface StageRoutingOptions {
 	redlineSection?: string;
 	/** 声明域的取数命令用项目的 harness 模板和脚本目录。 */
 	profile?: ProjectProfile;
+	/** 仅为已选路径查节名，不参与文档选择。 */
+	sections?: Readonly<Record<string, string>>;
 }
 
-/** 配置里的阶段文档清单：路径集合（节名由 ROUTING_DOC_CATALOG 唯一维护） */
+/** 配置里的阶段文档清单：只选路径，另由 `sections` 指定节名。 */
 export interface StageDocsSelect {
 	/** 阶段必读文档（无条件进入清单） */
 	required?: string[];
@@ -285,38 +291,22 @@ export const STAGE_ROUTING_PLAN: Readonly<
 	archive: { ui: true, code: true, acceptance: true },
 };
 
-/**
- * 路由文档目录（path → 节名）：配置里的阶段清单按**路径**选取文档，节名只此一处维护
- * （配置不写节名 → 避免「配置 + 代码」两处维护同一节名导致漂移）。
- */
-export const ROUTING_DOC_CATALOG: Readonly<Record<string, string | null>> =
-	Object.freeze(
-		Object.fromEntries([
-			[ROUTING_INDEX_DOC.path, ROUTING_INDEX_DOC.section],
-			...ROUTING_UI_CONTRACT_DOCS.map((d) => [d.path, d.section]),
-			...ROUTING_CODE_DOCS_BY_STACK.backend.map((d) => [d.path, d.section]),
-			...ROUTING_CODE_DOCS_BY_STACK.frontend.map((d) => [d.path, d.section]),
-			...ROUTING_ACCEPTANCE_DOCS.map((d) => [d.path, d.section]),
-			// 图与伪代码约定（marker 在 propose 产出，故 explore/propose 即可读）
-			[
-				"docs/reference/开发执行规范.md",
-				"13. change 头部声明与图表达（stage / 域 / diagrams marker）",
-			],
-		]),
-	);
-
-/** 目录查节名：未知路径 → null（整篇读，fail-open 不丢文档） */
-export function catalogSection(path: string): string | null {
-	return ROUTING_DOC_CATALOG[path] ?? null;
+/** 节名未配置 → null（整篇 read 指引）。 */
+export function catalogSection(
+	path: string,
+	sections?: StageRoutingOptions["sections"],
+): string | null {
+	return sections && Object.hasOwn(sections, path) ? sections[path] ?? null : null;
 }
 
-/**
- * 域文档目录与红线节名的内置缺省（externalize-project-profile D1）：等于外置前的写死值。
- * 配置键 `domainDir` / `redlineSection` 缺省或非法时由 constraint-injection 回落到这两个值；
- * 本模块只做「传了就用、没传用缺省」，不读配置（纯函数纪律）。
- */
+export const CONSTRAINT_CONFIG_PATH = ".pi/constraint-injection.json";
 export const DEFAULT_DOMAIN_DIR = "docs/reference/flow";
 export const DEFAULT_REDLINE_SECTION = "业务约束与不变量";
+
+/** 注入与派发遥测共用同一 `domainDir` 校验与缺省。 */
+export function resolveConstraintDomainDir(raw: unknown): string {
+	return normalizeRepoRelativeDir(raw) ?? DEFAULT_DOMAIN_DIR;
+}
 
 /** read 取数指引（不含正文，只给路径 + 节名） */
 function readHow(path: string, section: string | null): string {
@@ -359,9 +349,9 @@ export function buildStageRouting(
 		items.push({ path, section, how });
 	};
 
-	// ① 索引文档（各阶段共有；路径取配置的 indexDoc，节名取目录）
+	// ① 索引文档（各阶段共有）
 	const indexPath = options?.indexDoc ?? ROUTING_INDEX_DOC.path;
-	const indexSection = catalogSection(indexPath);
+	const indexSection = catalogSection(indexPath, options?.sections);
 	push(indexPath, indexSection, readHow(indexPath, indexSection));
 
 	// ② 声明域 flow 文档（业务红线：细节层指引 + 红线摘要命令；目录 / 节名取配置，缺省同外置前）
@@ -379,13 +369,12 @@ export function buildStageRouting(
 		);
 	}
 
-	// ③ 配置驱动的阶段清单（`stages.<stage>.docs`）：配置为真相源，节名取目录
-	//    （容错：配置写成非数组/非字符串时跳过该项，MUST NOT 抛错——注入 fail-open）
+	// ③ 配置驱动的阶段清单（`stages.<stage>.docs`）；非法条目跳过。
 	const select = options?.select;
 	if (select) {
 		const pushByPath = (path: unknown): void => {
 			if (typeof path !== "string" || path.length === 0) return;
-			const section = catalogSection(path);
+			const section = catalogSection(path, options?.sections);
 			push(path, section, readHow(path, section));
 		};
 		const required = select.required;

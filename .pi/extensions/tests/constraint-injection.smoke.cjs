@@ -1942,6 +1942,120 @@ const present = (sp, marker, heading) =>
 				stage.isConstraintDocPath('docs/reference/flow/diagrams/x.md') === false,
 		);
 
+		const d5 = path.join(tmp, 'd5');
+		const d5Index = 'docs/reference/constraints-index.md';
+		const d5Selected = 'docs/reference/standard/frontend/layout.md';
+		const d5Invalid = 'handbook/invalid-section.md';
+		const oldStd = 'docs/reference/standard/backend/d5-old.md';
+		const newStd = 'handbook/standards/backend/d5-new.md';
+		const constitutionFile = 'handbook/CONSTITUTION.md';
+		const researchDir = 'notes/research';
+		const d5Change = 'd5-layout';
+		const d5Config = {
+			indexDoc: d5Index,
+			stages: { implement: { docs: { required: [d5Selected, d5Invalid] } } },
+			keywordDocs: [],
+			findingsFile: 'explore-findings.md',
+			findingsDigestThreshold: 6144,
+		};
+		const writeD5 = (rel, text) => {
+			const abs = path.join(d5, rel);
+			fs.mkdirSync(path.dirname(abs), { recursive: true });
+			fs.writeFileSync(abs, text);
+		};
+		const saveD5Config = () => writeD5('.pi/constraint-injection.json', JSON.stringify(d5Config));
+		const saveD5Profile = (docs) => writeD5('.pi/project.json', JSON.stringify({ harness: { docs }, qualityGate: { sides: {} } }));
+		const d5Context = (id) => ({ cwd: d5, hasUI: false, sessionManager: { getSessionId: () => `d5-${id}` } });
+		const bindD5 = async (ctx) => {
+			await emit('session_start', { reason: 'new' }, ctx);
+			await emit('input', { text: d5Change }, ctx);
+			markMessages();
+		};
+		const hitD5Standard = (ctx) => emit('tool_execution_start', {
+			toolName: 'edit', args: { path: 'd5-target/example.go' },
+		}, ctx);
+		writeD5(d5Index, '# D5 index\n');
+		writeD5(`${OPENSPEC_CHANGES_DIR_REL}/${d5Change}/stage.md`, '<!-- stage: implement -->\n');
+		writeD5(`${OPENSPEC_CHANGES_DIR_REL}/${d5Change}/explore-findings.md`, '## D5 finding\n\nDynamic content.\n');
+		for (const file of [oldStd, newStd]) writeD5(file, '# Standard\n<!-- doc-impact-applies: d5-target/ | section=JIT -->\nD5 private body');
+		saveD5Config();
+		saveD5Profile({});
+		const missingSections = d5Context('missing');
+		await bindD5(missingSections);
+		const missingRoutes = await systemPromptOnly(missingSections);
+		check('D5 sections 缺失：已选索引和阶段文档退化为整篇指引',
+			[d5Index, d5Selected, d5Invalid].every((p) => missingRoutes.includes(`- \`${p}\`（整篇） — read \`${p}\`（整篇）`)));
+
+		d5Config.sections = {
+			[d5Index]: '定制索引节',
+			[d5Selected]: '定制规范节',
+			[d5Invalid]: 42,
+			'handbook/unselected.md': '未选文档',
+		};
+		saveD5Config();
+		const customSections = d5Context('custom');
+		await bindD5(customSections);
+		const customRoutes = await systemPromptOnly(customSections);
+		check('D5 sections 自定义：命中索引与已选文档，未选项不加入，非法节名退化',
+			customRoutes.includes(`\`${d5Index}\`「定制索引节」`) &&
+			customRoutes.includes(`\`${d5Selected}\`「定制规范节」`) &&
+			customRoutes.includes(`\`${d5Invalid}\`（整篇）`) && !customRoutes.includes('handbook/unselected.md'));
+
+		saveD5Profile({ standardDir: 'handbook/standards', researchDir, constitutionFile });
+		const renamedDocs = d5Context('renamed');
+		await bindD5(renamedDocs);
+		await hitD5Standard(renamedDocs);
+		const stableRenamed = await systemPromptOnly(renamedDocs);
+		const dynamicRenamed = dynamicText();
+		const constitutionLine = `> 与 ${constitutionFile} 优先级宪法冲突时，以宪法为准。`;
+		check('D5 standardDir 改名：只扫到新根的一个 JIT 文档，不送达正文',
+			(stableRenamed.match(/编辑路径命中，自主导入/g) ?? []).length === 1 &&
+			stableRenamed.includes(`\`${newStd}\`「JIT」`) && !stableRenamed.includes(oldStd) &&
+			!`${stableRenamed}${dynamicRenamed}`.includes('D5 private body'));
+		d5Config.channel = 'legacy';
+		saveD5Config();
+		const legacy = d5Context('legacy');
+		await bindD5(legacy);
+		const legacyRenamed = await systemPromptOnly(legacy);
+		check('D5 constitutionFile 改名：legacy、稳定层与动态层都引用新文件',
+			[legacyRenamed, stableRenamed, dynamicRenamed].every((text) => text.includes(constitutionLine) && !text.includes('AGENTS.md')));
+		delete d5Config.channel;
+		saveD5Config();
+
+		const pinCtx = d5Context('research');
+		await emit('session_start', { reason: 'new' }, pinCtx);
+		const poolPin = await invokePin({ title: 'D5 pool', finding: 'pool content' }, pinCtx);
+		const topicPin = await invokePin({ title: 'D5 topic', finding: 'topic content', topic: 'layout' }, pinCtx);
+		check('D5 researchDir 改名：通用池与主题文件实际落到新根，结果同步给出路径',
+			[[poolPin, `${researchDir}/explore-findings.md`], [topicPin, `${researchDir}/layout/explore-findings.md`]]
+				.every(([reply, rel]) => reply.includes(rel) && fs.existsSync(path.join(d5, rel))) &&
+			!fs.existsSync(path.join(d5, 'docs/research')));
+
+		for (const [id, standardDir] of [['absolute', '/outside/standards'], ['traversal', 'handbook/../standards']]) {
+			saveD5Profile({ standardDir, researchDir, constitutionFile });
+			const rejected = d5Context(id);
+			await bindD5(rejected);
+			await hitD5Standard(rejected);
+			const rejectedStable = await systemPromptOnly(rejected);
+			const warnDb = new EvDb(path.join(d5, '.pi', 'harness', 'events.db'), { readOnly: true });
+			let warnings;
+			try {
+				warnings = warnDb.prepare(`SELECT payload FROM events WHERE kind = 'policy.decision' AND session_id = ?
+					AND json_extract(payload, '$.policy') = 'project-profile' AND json_extract(payload, '$.reasonCode') = 'invalid-harness'`)
+					.all(`d5-${id}`).map(({ payload }) => JSON.parse(payload));
+			} finally {
+				warnDb.close();
+			}
+			check(`D5 非法 standardDir (${id})：只丢弃该项、回落默认并提示一次`,
+				rejectedStable.includes(oldStd) && !rejectedStable.includes(newStd) && rejectedStable.includes(constitutionLine) &&
+				warnings.length === 1 && warnings[0].target === 'harness.docs.standardDir');
+		}
+
+		saveD5Profile({ researchDir: 'docs/experience/research' });
+		const forbiddenPin = await invokePin({ title: 'D5 forbidden', finding: 'must not write' }, pinCtx);
+		check('D5 researchDir 不得将 pin 写进 docs/experience/',
+			forbiddenPin.startsWith('⚠️') && !fs.existsSync(path.join(d5, 'docs/experience')));
+
 		let fail = 0;
 		for (const [name, ok] of checks) {
 			console.log(`${ok ? '✅' : '❌'} ${name}`);

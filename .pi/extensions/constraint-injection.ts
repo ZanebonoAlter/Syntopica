@@ -56,8 +56,7 @@
  *    未绑定阶段（无 stage.md / 未绑定 change）：**稳定层**仅注入约束索引
  *    （docs/reference/constraints-index.md）。
  * 3. pin_finding 工具：探索阶段持久化关键代码发现到活跃 change 的 explore-findings.md；
- *    research/问答语境（未绑定阶段）落 docs/research/<topic>/（无 topic 落通用池
- *    单文件 docs/research/explore-findings.md），不碰 openspec/changes/ 与 experience
+ *    未绑定阶段时落到 `harness.docs.researchDir`，不碰 openspec/changes/ 与 experience。
  * 4. 事实库记账（harness-facts-tier-a）：constraint.inject（送达时记）/ constraint.read
  *    （读约束文档时记）/ stage.set（阶段与绑定变化记）/ pin.write / pin.read 经
  *    lib/harness-log 自报，模型零参与
@@ -72,8 +71,7 @@
  * 7. 跨进程子线程继承（3.6）：读**父会话**最新 stage.set 取 stage/stageFamily/
  *    boundChange，**stage 随父会话快照写死，不在子线程重算**
  *
- * 与 AGENTS.md 的关系：注入块头部固定标注「与 AGENTS.md 优先级宪法冲突时以宪法为准」
- * ——extension 注入的内容属"项目文档"层，不能悄悄升权。
+ * 注入块头部引用 `harness.docs.constitutionFile`：注入内容不能凌驾于项目宪法。
  *
  * 可靠性：extension 在 harness 层注入，模型无法绕过。子线程靠 plan 内嵌约束兜底（§0.6）。
  */
@@ -101,6 +99,7 @@ import { isChildSession, parentSessionId } from "./lib/child-session";
 import { extractRedlines } from "./lib/constraint-redlines";
 import { renderCommand } from "./lib/hook-scripts";
 import {
+	DEFAULT_HARNESS_DOCS,
 	getProjectProfile,
 	normalizeRepoRelativeDir,
 	resolveRepoRoot,
@@ -112,8 +111,10 @@ import {
 	buildStageRouting,
 	normalizeRepoPath,
 	isConstraintDocPath,
+	CONSTRAINT_CONFIG_PATH,
 	DEFAULT_DOMAIN_DIR,
 	DEFAULT_REDLINE_SECTION,
+	resolveConstraintDomainDir,
 	type Stage,
 	type StageFamily,
 	type StageRoutingItem,
@@ -152,9 +153,8 @@ interface ConstraintConfig {
 		label?: string;
 		commands?: string[];
 		/**
-		 * 本阶段必读文档集合（路由清单数据源；**只写路径**——节名由
-		 * lib/stage.ts 的 ROUTING_DOC_CATALOG 唯一维护）：required 无条件进清单，
-		 * conditional 命中栈才进清单。缺省本段 = 代码兜底（临时目录 / 配置未升级）。
+		 * 本阶段必读文档路径；required 无条件进入，conditional 按栈进入。
+		 * 节名另查 `sections`；缺省本段时用内置文档清单。
 		 */
 		docs?: {
 			required?: string[];
@@ -166,6 +166,9 @@ interface ConstraintConfig {
 	// skill 文件路径片段（agent 自动 read openspec skill 时触发绑定，覆盖斜杠命令外的真实工作流）
 	skillSignals?: { requirements: string[]; implementation: string[] };
 	indexDoc: string;
+	sections?: Readonly<Record<string, string>>;
+	/** 已由 project-profile 逐项校验并补齐缺省。 */
+	docs: ProjectProfile["harness"]["docs"];
 	// 业务域文档目录（仓库根相对；缺省 docs/reference/flow，externalize-project-profile D1）：
 	// 合法域名 = 该目录 *.md 的 basename；声明域红线层与路由清单的文档路径均由此派生
 	domainDir: string;
@@ -198,12 +201,9 @@ interface ConstraintConfig {
 	dynamicDisplay?: "compact" | "full";
 }
 
-const CONFIG_PATH = ".pi/constraint-injection.json";
 // 预算缺省值（tier-b design D1）：实测重估——16K 会在常态上界触发降级，
 // 且让烟测 REPO 场景落入边际降级区（断言随 flow 文档演进漂移）；预算管尾部不管常态
 const DEFAULT_BUDGET_BYTES = 32768;
-// research 库（未绑定阶段语境的 pin 落点；规则出处：openspec/specs/research-retention）
-const RESEARCH_DIR = "docs/research";
 
 /* ---------- 会话作用域状态（per-session-constraint-binding） ---------- */
 // 为什么按会话隔离：pi 一个进程里可同时存在多个会话（多窗口 + pi-subagents 子线程共用同一
@@ -466,7 +466,7 @@ function resetSessionState(state: SessionState): void {
 }
 
 let configCache: { key: string; config: ConstraintConfig } | null = null;
-// doc-impact-applies 标签扫描缓存（design D3）：文档相对路径 → mtime + 解析结果（无标签为 null）
+// doc-impact-applies 标签扫描缓存：绝对路径 → mtime + 解析结果（无标签为 null）
 const appliesTagCache = new Map<
 	string,
 	{ mtime: number; entry: { signals: string[]; section: string | null } | null }
@@ -499,6 +499,16 @@ function signalList(raw: unknown): string[] {
 	return Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : [];
 }
 
+function finalizeSections(raw: unknown): ConstraintConfig["sections"] {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const entries: [string, string][] = [];
+	for (const [path, value] of Object.entries(raw)) {
+		const section = nonEmptyString(value);
+		if (normalizeRepoRelativeDir(path) !== null && section) entries.push([path, section]);
+	}
+	return Object.fromEntries(entries);
+}
+
 /**
  * 补齐缺省 + 派生路径信号（externalize-project-profile D1 / D6）。
  * 路径信号由项目布局派生（`<root>/`）：json 不再手写 `front/` / `backend-go/`（两处维护必漂移）；
@@ -510,8 +520,10 @@ function finalizeConfig(raw: ConstraintConfig, profile: ProjectProfile): Constra
 	const frontend = signalList(stack.frontend);
 	return {
 		...raw,
-		domainDir: normalizeRepoRelativeDir(raw.domainDir) ?? DEFAULT_DOMAIN_DIR,
+		domainDir: resolveConstraintDomainDir(raw.domainDir),
 		redlineSection: nonEmptyString(raw.redlineSection) ?? DEFAULT_REDLINE_SECTION,
+		sections: finalizeSections(raw.sections),
+		docs: profile.harness.docs,
 		stackSignals: {
 			backend: [`${profile.backendRoot}/`, ...backend],
 			frontend:
@@ -524,19 +536,22 @@ function finalizeConfig(raw: ConstraintConfig, profile: ProjectProfile): Constra
 
 /**
  * 读 `.pi/constraint-injection.json`，经 finalizeConfig 补齐缺省与派生信号后返回。
- * 缓存 key = cwd + json mtime + 生效 stack roots：`.pi/project.json` 单独变更（json 未动）也必须
- * 刷新派生信号，否则本扩展的判栈与 quality-gate 等直接读 profile 的消费者漂移。
+ * 缓存键包含生效的栈目录和文档布局：只改 `.pi/project.json` 也要刷新。
  * repoRoot：本文件没有自己的仓库根推导，统一走 resolveRepoRoot(cwd)——loader 不向上查找，必须传仓库根；
  * 不用 import.meta.url（smoke 是 esbuild bundle 后在 tests/ 下跑的，模块路径没有意义）。
  * sessionId（可选，向后兼容）：传真实会话 id 让 project-profile 的一次性提示能落账（2.9）；
- * 桩会话 / 无会话语境省略即可（loader 只去重不落账）。
+ * 桩会话 / 无会话语境省略即可（loader 不落账）。
  */
 function loadConfig(cwd: string, sessionId?: string): ConstraintConfig | null {
-	const path = join(cwd, CONFIG_PATH);
+	const path = join(cwd, CONSTRAINT_CONFIG_PATH);
 	if (!existsSync(path)) return null;
 	const mtime = statSync(path).mtimeMs;
 	const profile = getProjectProfile(resolveRepoRoot(cwd), sessionId);
-	const key = `${cwd}\u0000${mtime}\u0000${profile.backendRoot}\u0000${profile.frontendRoot ?? ""}`;
+	const { standardDir, researchDir, constitutionFile } = profile.harness.docs;
+	const key = [
+		cwd, mtime, profile.backendRoot, profile.frontendRoot ?? "",
+		standardDir, researchDir, constitutionFile,
+	].join("\u0000");
 	if (configCache && configCache.key === key) return configCache.config;
 	try {
 		const raw = readFileSync(path, "utf8");
@@ -756,6 +771,7 @@ function* walkDocs(
 export function scanAppliesTags(
 	cwd: string,
 	domainDir: string = DEFAULT_DOMAIN_DIR,
+	standardDir: string = DEFAULT_HARNESS_DOCS.standardDir,
 ): Map<string, { signals: string[]; section: string | null }> {
 	const out = new Map<
 		string,
@@ -763,7 +779,7 @@ export function scanAppliesTags(
 	>();
 	const files = [
 		...walkDocs(cwd, domainDir, 1),
-		...walkDocs(cwd, "docs/reference/standard", 2),
+		...walkDocs(cwd, standardDir, 2),
 	];
 	for (const rel of files) {
 		const abs = join(cwd, rel);
@@ -773,7 +789,7 @@ export function scanAppliesTags(
 		} catch {
 			continue;
 		}
-		const cached = appliesTagCache.get(rel);
+		const cached = appliesTagCache.get(abs);
 		if (cached && cached.mtime === mtime) {
 			if (cached.entry) out.set(rel, cached.entry);
 			continue;
@@ -790,7 +806,7 @@ export function scanAppliesTags(
 		} catch {
 			/* ignore */
 		}
-		appliesTagCache.set(rel, { mtime, entry });
+		appliesTagCache.set(abs, { mtime, entry });
 		if (entry) out.set(rel, entry);
 	}
 	return out;
@@ -1145,6 +1161,7 @@ function buildRoutingItems(
 		stack,
 		select: config.stages?.[stage]?.docs,
 		indexDoc: config.indexDoc,
+		sections: config.sections,
 		domainDir: config.domainDir,
 		redlineSection: config.redlineSection,
 		profile,
@@ -1237,6 +1254,10 @@ function buildRedlineItem(
 		docLabel: `${display}(${layer === "redline" ? "红线层" : "取数指引"})`,
 		layer,
 	};
+}
+
+function constitutionNotice(file: string): string {
+	return `> 与 ${file} 优先级宪法冲突时，以宪法为准。`;
 }
 
 function planInjection(
@@ -1419,7 +1440,7 @@ function planInjection(
 		[
 			`## 🔒 项目约束（constraint-injection extension 强制注入，本阶段必须遵守）`,
 			``,
-			`> 与 AGENTS.md 优先级宪法冲突时，以宪法为准。`,
+			constitutionNotice(config.docs.constitutionFile),
 			``,
 			stageLine,
 			changeLine,
@@ -1862,12 +1883,13 @@ export function filterKeywordDocs<T extends { doc: string }>(
 export function renderDynamicMessage(
 	items: DynamicItem[],
 	reasonLabel = "📎 约束补充（增量）",
+	constitutionFile = DEFAULT_HARNESS_DOCS.constitutionFile,
 ): { content: string; display: boolean } | null {
 	if (!items.length) return null;
 	const lines: string[] = [
 		`## ${reasonLabel}`,
 		``,
-		`> 与 AGENTS.md 优先级宪法冲突时，以宪法为准。`,
+		constitutionNotice(constitutionFile),
 		``,
 	];
 	for (const it of items) {
@@ -1946,12 +1968,16 @@ function toDynamicItems(items: PlanItem[]): DynamicItem[] {
 }
 
 /** 稳定层 header（split 模式）：只含稳定层信息——动态文档不入 header，保证字节恒定（D2） */
-function buildStableHeader(plan: InjectionPlan, stableItems: PlanItem[]): string {
+function buildStableHeader(
+	plan: InjectionPlan,
+	stableItems: PlanItem[],
+	constitutionFile: string,
+): string {
 	const docList = stableItems.map((it) => it.docLabel ?? it.short);
 	const lines = [
 		`## 🔒 项目约束（constraint-injection extension 强制注入，本阶段必须遵守）`,
 		``,
-		`> 与 AGENTS.md 优先级宪法冲突时，以宪法为准。`,
+		constitutionNotice(constitutionFile),
 		``,
 		`- 阶段：${plan.stage ? `${plan.stage}（族：${plan.stageFamily}）` : "未绑定（仅索引）"}`,
 		`- 活跃变更：${plan.changeName ?? "无"}${plan.bound ? "（阶段绑定）" : ""}`,
@@ -2029,7 +2055,7 @@ function deliverDynamic(
 	);
 	if (!increments.length && !force) return 0;
 	const payloadItems = increments.length ? increments : items;
-	const rendered = renderDynamicMessage(payloadItems, label);
+	const rendered = renderDynamicMessage(payloadItems, label, cfg.docs.constitutionFile);
 	if (!rendered) return 0;
 	state.channel.sentFingerprint = fingerprint;
 	// 指纹随投递记录 regime（fix-injection-transition-fingerprint-wipe）：延迟重建的
@@ -2079,7 +2105,7 @@ function deliverChildInitStable(
 	if (!plan.items.length) return;
 	const { stable, dynamic } = splitPlanItems(plan.items);
 	const key = stableSnapshotKey(state.stageFamily, state.boundChange);
-	const stableBlock = renderStableBlock(buildStableHeader(plan, stable), stable);
+	const stableBlock = renderStableBlock(buildStableHeader(plan, stable, cfg.docs.constitutionFile), stable);
 	pi.sendMessage(
 		{
 			customType: "constraint-injection",
@@ -2315,7 +2341,7 @@ export default function (pi: ExtensionAPI) {
 		//    出现在路由清单里，由模型自主 read。
 		let jitAdded = false;
 		if (event.toolName === "write" || event.toolName === "edit") {
-			for (const [doc, tag] of scanAppliesTags(ctx.cwd, cfg.domainDir)) {
+			for (const [doc, tag] of scanAppliesTags(ctx.cwd, cfg.domainDir, cfg.docs.standardDir)) {
 				if (tag.signals.some((s) => p.includes(s))) {
 					if (!state.jitDocHits.has(doc)) {
 						state.jitDocHits.set(doc, { doc, section: tag.section ?? undefined });
@@ -2495,7 +2521,7 @@ export default function (pi: ExtensionAPI) {
 			const isTransition =
 				state.channel.stableSnapshot !== null &&
 				state.channel.stableSnapshot.key !== key;
-			stableBlock = renderStableBlock(buildStableHeader(plan, stable), stable);
+			stableBlock = renderStableBlock(buildStableHeader(plan, stable, cfg.docs.constitutionFile), stable);
 			state.channel.stableSnapshot = { key, block: stableBlock, items: stable };
 			if (isTransition && state.channel.fingerprintRegime !== key)
 				state.channel.sentFingerprint = new Map();
@@ -2588,7 +2614,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Pin Explore Finding",
 		description:
 			"把关键代码事实（表结构/调用链/集成点/数据流/边界枚举/关键算法）持久化到活跃 change 的 explore-findings.md（有活跃 change 时实现/评审阶段自动注入 system prompt，避免重复探索）；" +
-			"research/问答语境（无活跃 change）则落 docs/research/<topic>/（未传 topic 落通用池单文件），不碰 openspec/changes/。",
+			"research/问答语境（无活跃 change）则落项目配置的研究目录（harness.docs.researchDir，未传 topic 落通用池单文件），不碰 openspec/changes/。",
 		promptSnippet: "持久化探索阶段的关键代码发现，供实现阶段自动读取",
 		promptGuidelines: [
 			"Use pin_finding when exploring requirements (explore/propose stage) and you discover a key code fact worth persisting for the implementation stage — e.g. table schema, call chain, integration point, data flow, boundary enum, or core algorithm.",
@@ -2614,7 +2640,7 @@ export default function (pi: ExtensionAPI) {
 			topic: Type.Optional(
 				Type.String({
 					description:
-						"research 语境（无激活档位且未传 change）时的主题目录名，落 docs/research/<topic>/explore-findings.md；省略则落通用池单文件 docs/research/explore-findings.md",
+						"research 语境（无激活档位且未传 change）时的主题子目录；省略则落项目研究目录的通用池单文件。",
 				}),
 			),
 		}),
@@ -2634,7 +2660,7 @@ export default function (pi: ExtensionAPI) {
 			//   ① 显式 change 参数（目录存在即用，无论档位）
 			//   ② 档激活：modeBoundChange → implementation 档 mtime 兜底（apply 语境落点合理）；
 			//      requirements 档（explore 新想法）不兜底，无绑定 → research 库
-			//   ③ 无档（research 语境）：research 库 docs/research/[topic/]，
+			//   ③ 无档（research 语境）：harness.docs.researchDir/[topic/]，
 			//      不再 mtime 兜底抓无关 change（08-19 源项目 pin 落进无关 change 的教训）
 			const changes = listChangeDirs(ctx.cwd);
 			const explicit = params.change
@@ -2670,9 +2696,17 @@ export default function (pi: ExtensionAPI) {
 						.trim()
 						.replace(/[^\w\u4e00-\u9fff.-]/g, "")
 						.slice(0, 60);
-					label = topic
-						? `${RESEARCH_DIR}/${topic}/${cfg.findingsFile}`
-						: `${RESEARCH_DIR}/${cfg.findingsFile}`;
+					const root = cfg.docs.researchDir;
+					const rel = normalizeRepoPath(`${root}/${topic ? `${topic}/` : ""}${cfg.findingsFile}`);
+					if (
+						!rel?.startsWith(`${root}/`) ||
+						["docs/experience", OPENSPEC_CHANGES_DIR].some((dir) => rel === dir || rel.startsWith(`${dir}/`))
+					) {
+						return {
+							content: [{ type: "text", text: "⚠️ 研究发现只能写入项目研究目录，不能落到 docs/experience/ 或 openspec/changes/。" }],
+						};
+					}
+					label = rel;
 					filePath = join(ctx.cwd, label);
 				}
 			}

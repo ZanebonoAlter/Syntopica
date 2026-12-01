@@ -333,5 +333,28 @@ ok("dispatch 落 constraintDigest/constraintDomains（append-only 派生值）",
 	}
 });
 
+ok("D5 domainDir 改名后，真实 dispatch 账本仍记 present 和正确的域", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tdisp-d5-"));
+	try {
+		const config = path.join(tmp, ".pi", "constraint-injection.json");
+		fs.mkdirSync(path.dirname(config), { recursive: true });
+		fs.writeFileSync(config, JSON.stringify({ domainDir: "./handbook//rules.v2/" }));
+		const { handlers, ctx } = makeTelemetry(tmp);
+		dispatchAgent(handlers, ctx, 1, [
+			"## 约束（红线，源 handbook/rules.v2/billing.md）",
+			"- 旧路径 docs/reference/flow/daily-report.md、相似路径 handbook/rulesXv2/wrong.md 与备份路径 backup/handbook/rules.v2/stale.md 不算。",
+		].join("\n"));
+		fs.writeFileSync(config, JSON.stringify({ domainDir: "handbook/../rules" }));
+		dispatchAgent(handlers, ctx, 2, "## 约束（红线，源 docs/reference/flow/reading.md）");
+
+		assert.deepEqual(dispatchRows(tmp).map(({ payload }) => {
+			const { constraintDigest, constraintDomains } = JSON.parse(payload);
+			return [constraintDigest, constraintDomains];
+		}), [["present", ["billing"]], ["present", ["reading"]]]);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
 fs.rmSync(path.dirname(TMP_BUNDLE), { recursive: true, force: true });
 console.log(`✓ telemetry-dispatch.smoke 全过（${pass} case）`);
