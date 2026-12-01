@@ -51,15 +51,21 @@
 
 ## 4. 壳与启动脚本
 
-- [ ] 4.1 本地模式不再注入 `DATABASE_DSN`/数据库相关环境变量；旧 `local.settings.json` 被忽略。
-- [ ] 4.2 启动等待改为「每收到一条 stdout 事件重置计时」，默认 60s、绝对上限 180s；超时文案带最后阶段与日志路径。
-- [ ] 4.3 `desktop/launcher/windows/start-local.ps1` 删除地址询问、端口探测与 `local.settings.json` 写入；保留包完整性检查与服务端残留清理。
-- [ ] 4.4 单测：事件续期（多条事件不超时）、无事件超时、绝对上限。
+- [x] 4.1 本地模式不再注入
+      - 验证（2026-12-01）：壳原本就不注入 DB 环境变量；启动脚本已不再设置 DATABASE_DSN，旧 local.settings.json 不再被读取。 `DATABASE_DSN`/数据库相关环境变量；旧 `local.settings.json` 被忽略。
+- [x] 4.2 启动等待改为「每收到一条 stdout 事件重置计时」
+      - 验证（2026-12-01）：READY_IDLE_TIMEOUT=60s / READY_MAX_WAIT=180s；超时文案带最后阶段与日志路径；单测覆盖。，默认 60s、绝对上限 180s；超时文案带最后阶段与日志路径。
+- [x] 4.3 `desktop/launcher/windows/start-local.ps1` 删除地址询问
+      - 验证（2026-12-01）：脚本只查包完整性 + 设边车环境 + 起壳 + 清残留；旧参数接受但忽略；退出码 0/2/3。、端口探测与 `local.settings.json` 写入；保留包完整性检查与服务端残留清理。
+- [x] 4.4 单测：事件续期
+      - 验证（2026-12-01）：Rust 单测覆盖多条事件不超时、无事件超时、绝对上限。（多条事件不超时）、无事件超时、绝对上限。
 
 ## 5. 前端启动屏（minor UI）
 
-- [ ] 5.1 首屏在 `/health` 返回 `status=starting` 时显示「正在准备本地数据库（首次约 10–30 秒）」+ 阶段文案，`ready` 后自动进入应用。
-- [ ] 5.2 503 启动态不得走既有错误页/空态；只有非启动态的失败才显示错误与重试。
+- [x] 5.1 首屏在 `/health` 返回 `status=starting` 时显示
+      - 验证（2026-12-01）：`front/app/composables/useDatabaseStartup.ts` + `app.vue`：仅 `pg=embedded` 且 `status=starting` 触发，1.5s 轮询，ready 自动进入。「正在准备本地数据库（首次约 10–30 秒）」+ 阶段文案，`ready` 后自动进入应用。
+- [x] 5.2 503 启动态不得走既有错误页
+      - 验证（2026-12-01）：启动屏只在 embedded 启动态生效；404/500/网络错误仍走原失败路径。/空态；只有非启动态的失败才显示错误与重试。
 
 ## 6. 测试与验收
 
@@ -72,11 +78,16 @@
 
 ## 7. 文档
 
-- [ ] 7.1 `docs/reference/configuration.md`：`database.mode`、`SYNTOPICA_DATA_DIR`、`SYNTOPICA_PG_BIN`、DSN 优先级。
-- [ ] 7.2 `docs/reference/database/`：本地库布局、首启初始化、备份与升级注意（数据目录不能随程序目录删）。
-- [ ] 7.3 `docs/reference/architecture/runtime.md`：本地库生命周期与关停第⑤步。
-- [ ] 7.4 `docs/reference/deployment.md`：桌面包自带库；服务器装法（外部 DSN）不变。
-- [ ] 7.5 `desktop/README.md`：零配置启动；`local.settings.json` 作废；故障排查（日志路径）。
+- [x] 7.1 `docs/reference/configuration.md`
+      - 验证（2026-12-01）：新增 database.mode / SYNTOPICA_DATA_DIR / SYNTOPICA_PG_BIN 与「包内自带数据库」节。：`database.mode`、`SYNTOPICA_DATA_DIR`、`SYNTOPICA_PG_BIN`、DSN 优先级。
+- [x] 7.2 `docs/reference/database/`
+      - 验证（2026-12-01）：`_index.md` 新增「库从哪来（两种装法）」：容器 vs 包内、数据目录、备份注意。：本地库布局、首启初始化、备份与升级注意（数据目录不能随程序目录删）。
+- [x] 7.3 `docs/reference/architecture/runtime.md`
+      - 验证（2026-12-01）：启动主线补库来源与 localpg 阶段；新增「包内自带数据库（桌面端）」节。：本地库生命周期与关停第⑤步。
+- [x] 7.4 `docs/reference/deployment.md`
+      - 验证（2026-12-01）：桌面形态、本地模式自带库、实测数字与包体。：桌面包自带库；服务器装法（外部 DSN）不变。
+- [x] 7.5 `desktop/README.md`
+      - 验证（2026-12-01）：零配置启动；local.settings.json 作废；故障排查指向日志路径。：零配置启动；`local.settings.json` 作废；故障排查（日志路径）。
 - [ ] 7.6 `docs/srs/syntopica-client/PLAN.md`：S1 状态、S0 遗留待办（超时续期、日志落盘）归位。
 
 ## 8. Review 与归档前门禁

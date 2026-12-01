@@ -17,20 +17,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use sidecar::{Decision, LoopState, ShutdownPlan, Signal};
+use sidecar::{Decision, Event, LoopState, ShutdownPlan, Signal};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::webview::PageLoadEvent;
 
 /// 启动探测超时：既要快（用户等窗口），又要容忍慢服务端。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// 本地模式就绪超时：超过则强杀 sidecar 进程组并显示失败页。
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// 生命周期事件续期的无事件超时，以及不受续期影响的就绪上限。
+const READY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const READY_MAX_WAIT: Duration = Duration::from_secs(180);
+const SIDECAR_LOG_PATH_ENV: &str = "SYNTOPICA_SIDECAR_LOG_PATH";
 /// 强杀后等 `Exited` 回流的宽限；到期直接按「启动超时」收尾。
 const KILL_GRACE: Duration = Duration::from_secs(5);
 /// 关窗时给 sidecar 发关停请求的超时（失败只记日志）。
 const SHUTDOWN_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 /// 关窗时等 sidecar 优雅退出的上限，超时强杀进程组。
-const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// 端口未知时轮询句柄等 `listening` 补上端口的间隔。
 const PORT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// ready 导航后等页面加载完成事件的上限：到期即兜底揭窗（显示 WebView 当前样子），
@@ -238,7 +240,7 @@ fn start_sidecar(
 }
 
 /// 事件循环一步：迁移状态，并把端口同步进句柄。任何决策都先同步——`listening` 一到（ready 前）
-/// 端口就能被关停序列取用，这段窗口关窗照常走 `/admin/shutdown`，而不是空等 20s 后强杀。
+/// 端口就能被关停序列取用，这段窗口关窗照常走 `/admin/shutdown`，而不是空等后强杀。
 fn advance(state: &mut LoopState, sidecar: &Arc<Mutex<Option<SidecarHandle>>>, signal: Signal) -> Decision {
     let decision = sidecar::transition(state, signal);
     sync_handle(sidecar, state);
@@ -253,9 +255,12 @@ fn monitor(
     bin: String,
 ) {
     let mut state = LoopState::default();
-    let deadline = Instant::now() + READY_TIMEOUT;
+    let log_path = std::env::var_os(SIDECAR_LOG_PATH_ENV)
+        .filter(|path| !path.is_empty())
+        .map(|path| path.to_string_lossy().into_owned());
+    let mut startup = StartupWait::new(Instant::now(), log_path);
     loop {
-        let Some(signal) = next_signal(&launched.events, &state, deadline) else {
+        let Some(signal) = next_signal(&launched.events, &state, &mut startup) else {
             let reason = sidecar::exit_reason(&state, None);
             let _ = fail(&window, &app, &sidecar, &local_target(state.port, &bin), &reason);
             return;
@@ -290,11 +295,8 @@ fn monitor(
             }
             Decision::Kill => {
                 sidecar::kill_process_group(&mut sidecar::lock_child(&launched.child));
-                let code = match launched.events.recv_timeout(KILL_GRACE) {
-                    Ok(Signal::Exited(code)) => code,
-                    _ => None,
-                };
-                let reason = sidecar::exit_reason(&state, code);
+                let _ = launched.events.recv_timeout(KILL_GRACE);
+                let reason = startup.timeout_reason();
                 let _ = fail(&window, &app, &sidecar, &local_target(state.port, &bin), &reason);
                 return;
             }
@@ -306,14 +308,70 @@ fn monitor(
     }
 }
 
-/// 就绪前按截止时间等事件（到期回报 `Timeout`）；就绪后无期限等。
-/// 超时（`Decision::Kill`）后事件循环只再等一次 `Exited` 就收尾，不会再回到这里。
-fn next_signal(events: &Receiver<Signal>, state: &LoopState, deadline: Instant) -> Option<Signal> {
+struct StartupWait {
+    idle_deadline: Instant,
+    hard_deadline: Instant,
+    last_event: Option<String>,
+    log_path: Option<String>,
+}
+
+impl StartupWait {
+    fn new(now: Instant, log_path: Option<String>) -> Self {
+        Self {
+            idle_deadline: now + READY_IDLE_TIMEOUT,
+            hard_deadline: now + READY_MAX_WAIT,
+            last_event: None,
+            log_path,
+        }
+    }
+
+    fn deadline(&self) -> Instant {
+        self.idle_deadline.min(self.hard_deadline)
+    }
+
+    fn receive(&mut self, now: Instant, signal: Signal) -> Signal {
+        if let Signal::Event(event) = &signal {
+            // 已排队的事件也不能在截止时间后续期。
+            if now >= self.deadline() {
+                return Signal::Timeout;
+            }
+            self.idle_deadline = now + READY_IDLE_TIMEOUT;
+            let label = match event {
+                Event::Listening { .. } => "listening",
+                Event::Ready { .. } => "ready",
+                Event::Other { label, log_path } => {
+                    if let Some(path) = log_path {
+                        self.log_path = Some(path.clone());
+                    }
+                    label
+                }
+            };
+            self.last_event = Some(label.to_owned());
+        }
+        signal
+    }
+
+    fn timeout_reason(&self) -> String {
+        let last_event = self.last_event.as_deref().unwrap_or("无（尚未收到事件）");
+        let reason = format!("{}：最后阶段或事件：{last_event}", sidecar::STARTUP_TIMEOUT_REASON);
+        match &self.log_path {
+            Some(path) => format!("{reason}；sidecar 日志：{path}"),
+            None => reason,
+        }
+    }
+}
+
+/// 就绪后不再应用启动期限。
+fn next_signal(events: &Receiver<Signal>, state: &LoopState, startup: &mut StartupWait) -> Option<Signal> {
     if state.ready {
         return events.recv().ok();
     }
-    match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(signal) => Some(signal),
+    let remaining = startup.deadline().saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Some(Signal::Timeout);
+    }
+    match events.recv_timeout(remaining) {
+        Ok(signal) => Some(startup.receive(Instant::now(), signal)),
         Err(RecvTimeoutError::Timeout) => Some(Signal::Timeout),
         Err(RecvTimeoutError::Disconnected) => None,
     }
@@ -628,7 +686,97 @@ fn ensure_webview2() {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sidecar::Event;
+
+    fn stdout_event(line: &str) -> Signal {
+        Signal::Event(sidecar::parse_event(line).unwrap())
+    }
+
+    #[test]
+    fn startup_renews_with_each_event_until_ready() {
+        let start = Instant::now();
+        let mut startup = StartupWait::new(start, None);
+        let mut state = LoopState::default();
+        for (at, line) in [
+            (20, r#"{"event":"listening","port":5100}"#),
+            (70, r#"{"event":"stage","stage":"pg_initdb"}"#),
+            (120, r#"{"event":"stage","stage":"pg_initdb"}"#),
+        ] {
+            let signal = startup.receive(start + Duration::from_secs(at), stdout_event(line));
+            assert_eq!(sidecar::transition(&mut state, signal), Decision::None);
+        }
+        let ready = startup.receive(
+            start + Duration::from_secs(170),
+            stdout_event(r#"{"event":"ready","port":5100}"#),
+        );
+        assert_eq!(sidecar::transition(&mut state, ready), Decision::Navigate(sidecar::app_url(5100)));
+    }
+
+    #[test]
+    fn startup_idle_timeout_reports_last_stage_and_event_log_path() {
+        let start = Instant::now();
+        let mut startup = StartupWait::new(start, Some("env.log".into()));
+        startup.receive(
+            start,
+            stdout_event(r#"{"event":"stage","stage":"pg_initdb","log_path":"sidecar.log"}"#),
+        );
+        startup.receive(
+            start + Duration::from_secs(10),
+            stdout_event(r#"{"event":"stage","stage":"pg_start"}"#),
+        );
+        assert_eq!(startup.deadline(), start + Duration::from_secs(70));
+        let late = startup.receive(
+            start + Duration::from_secs(70),
+            stdout_event(r#"{"event":"ready","port":5100}"#),
+        );
+        assert_eq!(late, Signal::Timeout);
+        assert_eq!(
+            startup.timeout_reason(),
+            "启动超时：最后阶段或事件：pg_start；sidecar 日志：sidecar.log"
+        );
+    }
+
+    #[test]
+    fn startup_without_stage_uses_event_name_and_environment_log_path() {
+        let start = Instant::now();
+        let mut startup = StartupWait::new(start, Some("env.log".into()));
+        assert_eq!(startup.deadline(), start + Duration::from_secs(60));
+        assert_eq!(
+            startup.timeout_reason(),
+            "启动超时：最后阶段或事件：无（尚未收到事件）；sidecar 日志：env.log"
+        );
+        startup.receive(start, stdout_event(r#"{"event":"listening","port":5100}"#));
+        assert_eq!(
+            startup.timeout_reason(),
+            "启动超时：最后阶段或事件：listening；sidecar 日志：env.log"
+        );
+    }
+
+    #[test]
+    fn startup_has_an_absolute_cap_despite_continued_events() {
+        let start = Instant::now();
+        let cap = start + Duration::from_secs(180);
+        let mut startup = StartupWait::new(start, None);
+        let stage = r#"{"event":"stage","stage":"migrate"}"#;
+        for at in [50, 100, 150, 179] {
+            let now = start + Duration::from_secs(at);
+            assert_eq!(startup.receive(now, stdout_event(stage)), stdout_event(stage));
+        }
+        assert_eq!(startup.deadline(), cap);
+        assert_eq!(startup.receive(cap, stdout_event(stage)), Signal::Timeout);
+    }
+
+    #[test]
+    fn expired_startup_rejects_queued_events_but_ready_monitor_ignores_deadline() {
+        let now = Instant::now();
+        let mut startup = StartupWait::new(now, None);
+        startup.hard_deadline = now;
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Signal::Exited(Some(0))).unwrap();
+        let mut state = LoopState::default();
+        assert_eq!(next_signal(&rx, &state, &mut startup), Some(Signal::Timeout));
+        state.ready = true;
+        assert_eq!(next_signal(&rx, &state, &mut startup), Some(Signal::Exited(Some(0))));
+    }
 
     #[test]
     fn error_url_encodes_reason_and_target() {

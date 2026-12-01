@@ -14,7 +14,10 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 | `SERVER_LISTEN_ADDR` | 否 | *(未设置，等效 `:<SERVER_PORT>`)* | 完整监听地址 `host:port`，设置时**优先于 `SERVER_PORT`**（后者被忽略）。端口写 `0` = 由系统分配，实际端口只能从 stdout 的 `listening` 事件读（`{"event":"listening","port":N}`）——桌面壳本地模式用 `127.0.0.1:0` 走的就是这条。**服务器装法不要设**：设了就只监该地址，不再监听全接口 |
 | `SERVER_MODE` | 否 | `"debug"` | Gin 模式：`"debug"`、`"release"` 或 `"test"` |
 | `DATABASE_DRIVER` | 否 | `"postgres"` | 数据库驱动，主分支仅支持 `"postgres"` |
-| `DATABASE_DSN` | 否 | `"host=127.0.0.1 user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable TimeZone=Asia/Shanghai"` | PostgreSQL 连接字符串 |
+| `DATABASE_DSN` | 否 | `"host=127.0.0.1 user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable TimeZone=Asia/Shanghai"` | PostgreSQL 连接字符串；显式设置时优先于包内库 |
+| `DATABASE_MODE` | 否 | `"auto"` | 库来源：`auto` / `embedded` / `external`（详见下方「包内自带数据库」） |
+| `SYNTOPICA_DATA_DIR` | 否 | Windows `%LOCALAPPDATA%\Syntopica`；其他 `~/.syntopica` | 本地数据根：`pgdata/`、`logs/`、`pgpass` |
+| `SYNTOPICA_PG_BIN` | 否 | `<服务端 exe 所在目录>/pgsql/bin` | 包内 PostgreSQL 的 `bin` 目录 |
 | `CORS_ORIGINS` | 否 | `"http://localhost:3000,http://localhost:3000"` | 逗号分隔的允许 CORS 来源列表（首尾空白会被裁剪）。**精确匹配**（`middleware/cors.go` 逐条比对，无通配回退）：跨 origin 部署时须逐个列出浏览器地址栏里的 origin；同源部署（前端由后端同源托管或反代提供）下不参与。见[部署指南](deployment.md)「多机 / 远程访问」节。 |
 | `MIGRATIONS_ALLOW_DESTRUCTIVE` | 否 | *(未设置)* | 仅设为 `"1"` 时启用破坏性数据库迁移（含 `TRUNCATE`/`DROP` 的历史数据清理迁移）。**生产环境绝不设置**；dev/本地开发设 `"1"` 以执行历史数据清理。见 [部署指南](deployment.md#破坏性迁移开关)。 |
 | `DEMO_READ_ONLY` | 否 | *(未设置)* | 公开只读 demo 开关，**仅裸 `1` 生效**（`middleware.IsDemoReadOnly()` 去空白后比较，但 `cmd/server/main.go` 用原值比较——写成 ` 1 ` 会出现「API 只读已生效、后台调度却照常启动」的半开状态）。置 `1` 时：① `/api` 挂 `middleware.ReadOnly()`——放行 OPTIONS 与 GET，其余方法 405 `read-only demo`，两个 merge-preview SSE GET 流也拦；② 不注册 `/ws`；③ 整个 `StartRuntime()` 跳过（无调度器、无启动自愈/序列对齐/孤儿收敛，保证演示快照零写入）。见[部署指南](deployment.md)「公开只读 Demo」与 `demo/docker-compose.demo.yml`（`DEMO_READ_ONLY: "1"`） |
@@ -70,7 +73,7 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 | `SYNTOPICA_SIDECAR_BIN` | 否 | 壳可执行文件同目录的 `syntopica-server` | sidecar 二进制路径。开发态（`cargo run`）下「壳同目录」是 `target/debug/`，实际用都要显式给 |
 | `SYNTOPICA_SIDECAR_CWD` | 否 | 二进制所在目录 | sidecar 的工作目录。服务端的 `configs/`、`frontend/`、`logs/` 全是 cwd 相对路径，给错就找不到配置与静态页（仓库里对应 `backend-go/`） |
 
-壳 spawn 时固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，其余环境（`DATABASE_DSN` 等）原样继承；sidecar 跑在独立进程组里，壳按行解析它的 stdout 事件（详见[架构文档](architecture/runtime.md)「先看启动主线」）。本地模式**不写** `shell.json`——失败页的「修改地址」在本地模式下被拒绝并提示（模式切换属首启页切片）。
+壳 spawn 时固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0`、`SYNTOPICA_PARENT_PID=<壳 pid>` 与边车工作目录，其余环境原样继承；**桌面端不再注入 `DATABASE_DSN`**（包内库由边车自己管）；sidecar 跑在独立进程组里，壳按行解析它的 stdout 事件（详见[架构文档](architecture/runtime.md)「先看启动主线」）。本地模式**不写** `shell.json`——失败页的「修改地址」在本地模式下被拒绝并提示（模式切换属首启页切片）。
 
 编译与运行方式、已知限制见 [deployment.md](deployment.md)「桌面壳」与 [`desktop/README.md`](../../desktop/README.md)「本地壳」。
 
@@ -557,3 +560,22 @@ go run ./cmd/related-events --experiment --board <boardId>              # 只读
 - 上游 CSV 结构漂移（如 EIA 改列）会显式报 `SCHEMA_CHANGED` 并驱逐缓存，不做模糊容错——这是预期行为，等待上游口径更新后重试。
 
 **消费方式**：七源已注册为 agent 工具（`eia_wpsr_table1`/`jodi_oil_primary`/`wb_wdi`/`un_comtrade_trade`/`yahoo_chart`/`fred_series`/`gdelt_doc`，经 dataenrichment 工具注册表）；唯一授权消费方是板块信号研究 loop（board-signal-reports，用户显式触发「深入分析」），现有增强/问答/调查流程的默认工具集**不含**这些工具（spec「注入后现有工具面不变」）。probe 对三新源自动可用（`yahoo_finance` 取 CL=F 1mo、`fred` 取 DCOILWTICO、`gdelt` 取 oil 声量）。
+
+## 包内自带数据库（桌面端）
+
+桌面分发包带 PostgreSQL 18.7 + pgvector 0.8.7（`pgsql/`）。`database.mode` 决定库从哪来：
+
+| 模式 | 行为 |
+| --- | --- |
+| `auto`（默认） | `DATABASE_DSN` 环境变量非空 → 外部库；否则能找到 `pgsql/bin/postgres` → 包内库；都没有 → 回落 DSN 默认值并记一条 Warn |
+| `external` | 只用 DSN（服务器装法、测试）；不碰本地数据目录 |
+| `embedded` | 必须用包内库；二进制缺失直接启动失败并报出期望路径 |
+
+包内库的行为：
+
+- 首启在 `SYNTOPICA_DATA_DIR/pgdata` 执行 `initdb`（UTF-8 / locale C / 随机口令写 `pgpass`），**之后每次复用**，绝不自动删数据目录。
+- 只监听 `127.0.0.1`，端口从 `49152–65535` 随机候选并由 PostgreSQL 实际绑定（失败换下一个，最多 5 次）。
+- 建库后、业务连接前执行 `CREATE EXTENSION IF NOT EXISTS vector`（包内库没有 docker 装法的 init 脚本，AutoMigrate 会先用到 `vector` 类型）。
+- 关停先关连接池再 `pg_ctl stop -m fast`（12s）→ 超时 `-m immediate`；上次被强杀留下的 `postmaster.pid` 会在下次启动时清场。
+- 日志在 `SYNTOPICA_DATA_DIR/logs/sidecar-YYYYMMDD.log`，stdout 只走生命周期 JSON 事件。
+- **不要**把数据目录放在程序目录里：覆盖升级会连数据一起丢。

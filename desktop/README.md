@@ -70,7 +70,7 @@ cargo tauri build      # 或 pnpm tauri build
 - **明文 HTTP 仅限可信网络**：`http://` 地址适合本机/家庭局域网；公网需前置 TLS 反代。
 - **`https://` 只做 TCP 可达性检查**：启动探测不会做 TLS 握手（壳不需要，明文 HTTP 才是文档化用法），所以 https 下看不到 4xx/5xx 的分类，只区分「端口可达 / 不可达」；也探测不出「端口可达但 TLS 损坏」的场景（导航后由 WebView 原生错误页呈现）。
 - **非安全上下文的 Web API**：在 `http://<局域网IP>` 下 `navigator.clipboard`、`crypto.subtle` 等不可用（`http://localhost` 例外）；当前前端只用 `crypto.getRandomValues`（不受限），新增受限 API 前需评估。
-- 未实现：embedded PG、素材包同步、自动更新、托盘常驻、代码签名（sidecar 本地后端已由 `add-desktop-sidecar-bootstrap` 补上，见下节）。
+- 未实现：素材包同步、自动更新、托盘常驻、代码签名。
 
 ## 本地壳（local mode）
 
@@ -87,6 +87,8 @@ SYNTOPICA_SIDECAR_CWD=~/software/Syntopica/backend-go \
 cargo run -j 2 -- --local
 ```
 
+开发时把 PostgreSQL 运行时放在 sidecar 二进制旁的 `pgsql/bin/`，或用 `SYNTOPICA_PG_BIN` 指向运行时的 `bin/` 目录。
+
 参数与环境变量：
 
 | 项 | 说明 |
@@ -94,41 +96,40 @@ cargo run -j 2 -- --local
 | `--local` / `SYNTOPICA_LOCAL=1` | 进本地模式（`SYNTOPICA_LOCAL` 只认裸 `1`）；显式 `--server-url` 优先，两者同时给也走远程 |
 | `SYNTOPICA_SIDECAR_BIN` | sidecar 二进制路径，缺省 = 壳可执行文件同目录的 `syntopica-server`（开发态那个目录是 `target/debug/`，实际用都得显式给） |
 | `SYNTOPICA_SIDECAR_CWD` | sidecar 工作目录，缺省 = 二进制所在目录 |
+| `SYNTOPICA_SIDECAR_LOG_PATH` | 可选的超时诊断提示；sidecar 在 stdout 事件报告的 `log_path` 优先 |
 
 **cwd 是最容易踩的坑**：服务端的 `configs/`、`frontend/`、`logs/` 全是 cwd 相对路径，所以 `SYNTOPICA_SIDECAR_CWD` 要指到 `backend-go/`（那里同时有 `configs/` 和 `scripts/dev/deploy-frontend.sh` 铺好的 `frontend/`）。指错了不一定会「启动失败」：服务端对缺失的 `configs/`（回落代码默认值）与 `frontend/`（不注册静态路由）都是容错启动，表现是就绪后窗口一片空白 / 404，或连到了意外的库。排查一律先看壳的 stderr——sidecar 的非事件输出都转发在那儿。
 
-壳固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，其余环境原样继承（`DATABASE_DSN` 等照旧生效）；sidecar 跑在独立进程组里。
+壳固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，不注入数据库连接配置。
 
 关窗与失败行为：
 
 | 场景 | 行为 |
 | --- | --- |
-| 关窗 | 隐藏窗口 → `POST /admin/shutdown`（5s 超时）→ 等 sidecar 退出（≤20s）→ 超时强杀进程组 → 壳退出 |
+| 关窗 | 隐藏窗口 → `POST /admin/shutdown`（5s 超时）→ 等 sidecar 退出（≤30s）→ 超时强制结束 → 壳退出 |
 | 就绪前退出 | 失败页「启动失败（退出码 N）」；二进制找不到 / 起不来时提示具体原因 |
-| 60s 未就绪 | 强杀进程组，失败页「启动超时」 |
+| 60s 无启动事件，或启动满 180s 仍未就绪 | 强制结束 sidecar；失败页标明最后收到的阶段或事件，以及已知的日志路径 |
 | 就绪后退出 | 失败页「本地服务已退出」，点「重试」重新拉起（新随机端口） |
 | 壳被强杀 | sidecar 靠 `SYNTOPICA_PARENT_PID` 自行退出（Unix）；Windows 这条未做 |
 
 已知限制：
 
 - **窗口等 ready 才出现**：树莓派上 ready 约 4~5 秒（`automigrate` ≈4s 是大头），这段时间屏幕上什么都没；进度页属 S1。
-- 数据库仍是外部 PG（`docker-compose.pg.yml` 或既有 DSN）；embedded PG 属 S1。
 - 失败页「修改地址」在本地模式被拒绝——本地模式不写 `shell.json`，模式切换界面属首启页切片。
 - 不自动重启 sidecar（防崩循环），只能手动点「重试」。
 - Windows 上壳被强杀会留 sidecar 残留（Job Object 归打包片）。
-- 启动超时写死 60s，embedded PG 首启可能不够；S1 再改成按阶段续期。
 
-### 在 Windows 上试本地模式（S0 冒烟）
+### 在 Windows 上试本地模式
 
-S0 对 Windows 只承诺「Rust / Go 可编译 + 正常关窗走 HTTP 关停」（change `add-desktop-sidecar-bootstrap` design D10）；壳被强杀后的孤儿防护（Job Object）归打包片，本节不是安装包，是第一次 Windows 实测的步骤。
+这是解压即用的测试包，不是安装程序。
 
-**不用在 Windows 上装编译工具**。仓库的 GitHub Actions 工作流 `desktop-shell-windows` 在 Windows 机器上编好壳、服务端和前端静态产物，打成一个包：打开仓库的 Actions 页面 → 最新一次 `desktop-shell-windows` → 页面底部 Artifacts 下载 `syntopica-desktop-s0-windows-x64`（约 70MB）。公开仓库的产物任何登录 GitHub 的人都能下载，所以包里只有公开源码的构建结果和仓库默认配置。
+**不用在 Windows 上装编译工具**。仓库的 GitHub Actions 工作流 `desktop-shell-windows` 在 Windows 机器上编好壳、服务端和前端静态产物，打成一个包：打开仓库的 Actions 页面 → 最新一次 `desktop-shell-windows` → 页面底部 Artifacts 下载 `syntopica-desktop-s0-windows-x64`。公开仓库的产物任何登录 GitHub 的人都能下载，所以包里只有公开源码的构建结果和仓库默认配置。
 
-解压后是一个目录：`syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置）、`frontend\`（`NUXT_PUBLIC_API_BASE=/api` 的静态产物，与 `deploy-frontend.sh` 同参数）、`start.cmd` + `start-local.ps1`（一键启动）。
+解压后是一个目录：`syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置）、`frontend\`（同源静态页面）、`pgsql\`（包内数据库运行时）、`start.cmd` + `start-local.ps1`（一键启动）。
 
 工作流在改到 `desktop/shell/**`、`desktop/launcher/**`、`backend-go/**/*.go`、`backend-go/configs/**` 或手动 Run workflow 时运行；只改了前端想刷新包，手动跑一次。
 
-**一键启动**：把包解压到一个纯英文、无空格的目录（下文以 `C:\syntopica-lab\` 为例）→ 双击 `start.cmd` → 第一次问一次「数据库所在机器的 IP」，输入后记在同目录的 `local.settings.json`，以后双击直接出窗口。脚本先检查包是否完整、数据库端口通不通，不通就直接说原因；启动后这个窗口显示壳和服务端的日志，关掉窗口脚本随之结束（服务端被强杀留下的进程，脚本顺手清掉）。换地址就删掉 `local.settings.json` 重新双击，或 `start.cmd -DbHost <IP>`。
+**一键启动**：完整解压后双击 `start.cmd`。不询问数据库，也不用安装 PostgreSQL；首次启动会初始化本地数据库。关掉应用后，脚本会清理这次启动残留的服务端进程。只想检查包、不启动应用，可运行 `start.cmd -Check`：检查通过返回 `0`，缺少包内运行文件返回 `3`，缺少 `start-local.ps1` 返回 `2`。旧数据库参数（包括 `-SkipDbProbe` 和 `-NoDbProbe`）仍可传入，但会被忽略。
 
 从浏览器下载的压缩包带「来自互联网」标记：**解压前**右键压缩包 → 属性 → 勾「解除锁定」→ 确定，再解压，能免掉后面两个弹窗。没解除的话，首次运行壳会弹 SmartScreen（「更多信息 → 仍要运行」），双击 `start.cmd` 会弹安全警告（点「运行」）。
 
@@ -138,10 +139,11 @@ S0 对 Windows 只承诺「Rust / Go 可编译 + 正常关窗走 HTTP 关停」�
 cd C:\syntopica-lab
 $env:SYNTOPICA_SIDECAR_BIN = "C:\syntopica-lab\syntopica-server.exe"
 $env:SYNTOPICA_SIDECAR_CWD = "C:\syntopica-lab"
-$env:DEMO_READ_ONLY = "1"      # 不起调度器 + 界面只读：与服务器实例共用同一个库时必须
-$env:DATABASE_DSN = "host=<服务器局域网 IP> user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable"
+$env:DEMO_READ_ONLY = "1"      # 不起调度器，界面只读
 .\syntopica-shell.exe --local
 ```
+
+只有服务器装法才需要配置外部数据库连接（如 `DATABASE_DSN`），见[服务端配置说明](../docs/reference/configuration.md)。
 
 没有 GitHub 可用时的本机编法：Rust（rustup 默认 MSVC 目标）+ VS Build Tools「使用 C++ 的桌面开发」→ `cd desktop\shell && cargo build`；服务端可在 Linux 上 `GOOS=windows GOARCH=amd64 go build -o syntopica-server.exe ./cmd/server` 交叉编译。
 
@@ -154,9 +156,9 @@ $env:DATABASE_DSN = "host=<服务器局域网 IP> user=postgres password=postgre
 | 3 | 失败页上快速连点两次「重试」 | 进入应用后 `(Get-Process syntopica-server -ErrorAction SilentlyContinue).Count` 为 `1` |
 | 4 | 关窗 | 几秒内上一条命令为 `0`；控制台有「sidecar 已接受关停请求」，没有强杀日志 |
 | 5 | `$env:SYNTOPICA_SIDECAR_BIN` 改指向一个不存在的路径再启动 | 失败页提示找不到 sidecar 可执行文件 |
-| 6 | 任务管理器结束 `syntopica-shell.exe` | **已知缺口**：sidecar 残留，要 `taskkill /F /IM syntopica-server.exe` 手动清 |
+| 6 | 通过 `start.cmd` 启动后，在任务管理器结束 `syntopica-shell.exe` | 启动脚本清理此次启动残留的 `syntopica-server.exe` |
 
-Windows 上强杀只结束 sidecar 本身（不杀它的子进程；S0 的 sidecar 没有子进程，暂无影响），壳的进程类单测在 Windows 上全部跳过。
+Windows 上强制结束 sidecar 不会同时结束它的 PostgreSQL 子进程；正常关窗由 sidecar 先停库再退出。
 
 协议层细节（事件字段、两态 `/health`、`/admin/shutdown` 的两道闸）见 [`docs/reference/api/system.md`](../docs/reference/api/system.md) 与 [`docs/reference/architecture/runtime.md`](../docs/reference/architecture/runtime.md)；实测脚本见下一节。
 

@@ -215,23 +215,28 @@ jobs:
           mkdir -p ../dist/frontend
           cp -r .output/public/. ../dist/frontend/
 
-      # 启动脚本的三条路径在真 Windows 上实跑（与双击时同一个 Windows PowerShell 5.1）：
-      # 包完整应通过；数据库连不上应明确失败（退出码 4）；没给地址应提示（退出码 2）。
+      # 走与双击相同的入口（Windows PowerShell 5.1），不启动壳或数据库。
       - name: 启动脚本自检
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
-          & ./dist/start.cmd -Check -SkipDbProbe -DbHost 127.0.0.1
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          & ./dist/start.cmd -Check
           $code = $LASTEXITCODE
           if ($code -ne 0) { throw "start.cmd -Check 应通过，实际退出码 $code" }
-          & ./dist/start-local.ps1 -Check -DbHost 127.0.0.1 -DbPort 1
+          & ./dist/start.cmd -Check -NoDbProbe -DbHost 127.0.0.1
           $code = $LASTEXITCODE
-          if ($code -ne 4) { throw "数据库连不上时应返回 4，实际 $code" }
-          & ./dist/start-local.ps1 -Check
-          $code = $LASTEXITCODE
-          if ($code -ne 2) { throw "缺地址时应返回 2，实际 $code" }
+          if ($code -ne 0) { throw "旧参数应被接受并忽略，实际退出码 $code" }
+
+          Rename-Item -LiteralPath './dist/syntopica-server.exe' -NewName 'syntopica-server.exe.bak'
+          try {
+            & ./dist/start.cmd -Check
+            $code = $LASTEXITCODE
+            if ($code -ne 3) { throw "缺少服务端时应返回 3，实际退出码 $code" }
+          } finally {
+            Rename-Item -LiteralPath './dist/syntopica-server.exe.bak' -NewName 'syntopica-server.exe'
+          }
           Write-Host '启动脚本自检通过'
-          # 后两条是故意失败的检查：步骤结果不能跟着它们的退出码走，这里明确成功收尾。
           exit 0
 
       # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面 + 一键启动脚本 + 包内数据库。

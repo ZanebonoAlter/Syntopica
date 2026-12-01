@@ -5,10 +5,10 @@ import VendorIconSprite from '~/features/ai/components/VendorIconSprite.vue'
 // 初始化主题系统
 useTheme()
 
-// 通知中心常驻订阅（client-only：角标对账 + WS notification 事件，不随组件卸载断开）
-useNotifications().ensureStarted()
-
+const nuxtApp = useNuxtApp()
 const apiStore = useApiStore()
+const { stageLabel, waitForStartup } = useDatabaseStartup()
+const startupController = new AbortController()
 const loading = ref(true)
 const error = ref<string | null>(null)
 
@@ -36,8 +36,16 @@ function teardownProgress() {
 onMounted(async () => {
   start()
   try {
-    await apiStore.initialize()
+    await waitForStartup(startupController.signal)
+    if (startupController.signal.aborted) return
+
+    await nuxtApp.runWithContext(() => {
+      // 与首批业务请求一起等到启动闸放行，避免提前触发 /api/poll 和 WS。
+      useNotifications().ensureStarted()
+      return apiStore.initialize()
+    })
   } catch (e) {
+    if (startupController.signal.aborted) return
     error.value = e instanceof Error ? e.message : '加载数据失败'
     console.error('初始化错误:', e)
     // 失败路径：停止进度推进（不假完成 100%），直接切错误屏
@@ -46,10 +54,13 @@ onMounted(async () => {
     return
   }
   // 成功路径：watch(finished) 在 100% 停留 250ms 后卸载加载屏
-  finish()
+  if (!startupController.signal.aborted) finish()
 })
 
-onUnmounted(teardownProgress)
+onUnmounted(() => {
+  startupController.abort()
+  teardownProgress()
+})
 </script>
 
 <template>
@@ -57,32 +68,36 @@ onUnmounted(teardownProgress)
   <VendorIconSprite />
   <!-- 路由切换/页面 chunk 懒加载期间的顶部进度条（spa-loading-ux）
        颜色跟随主题 accent 令牌，双主题均可见 -->
-  <NuxtLoadingIndicator :color="'var(--color-accent)'" :height="2" />
+  <NuxtLoadingIndicator v-if="stageLabel === null" :color="'var(--color-accent)'" :height="2" />
 
   <!-- 路由切换 >250ms 未完成的居中加载反馈（fix-spa-nav-loading-ux D1）：
        状态由 plugins/nav-loading.ts 驱动，空闲时不渲染任何内容 -->
-  <NavLoadingOverlay />
+  <NavLoadingOverlay v-if="stageLabel === null" />
 
   <div v-if="loading" class="h-dvh flex items-center justify-center">
-    <div class="text-center">
-      <Icon icon="mdi:loading" width="48" height="48" class="animate-spin mx-auto mb-4" style="color: var(--color-text-secondary)" />
-      <!-- 游戏风加载短句：随机一条，长加载约 4s 轮换；aria-live 播报首条与轮换 -->
-      <p aria-live="polite" style="color: var(--color-text-secondary)">{{ tip }}</p>
-      <!-- 拟真进度条：爬升≤90%，finish 后 100%；reduced-motion 下宽度跳变直显 -->
-      <div
-        class="mt-4 mx-auto w-[min(280px,60vw)] h-1 rounded-full overflow-hidden"
-        style="background: color-mix(in srgb, var(--color-text-secondary) 20%, transparent)"
-        role="progressbar"
-        :aria-valuenow="Math.round(progress)"
-        aria-valuemin="0"
-        aria-valuemax="100"
-      >
-        <div
-          class="h-full rounded-full transition-[width] duration-200 ease-out motion-reduce:transition-none"
-          :style="{ width: progress + '%', background: 'var(--color-accent)' }"
-        />
+    <div class="text-center max-md:px-6">
+      <Icon icon="mdi:loading" width="48" height="48" class="mx-auto mb-4" :class="{ 'animate-spin': stageLabel === null }" style="color: var(--color-text-secondary)" aria-hidden="true" />
+      <div role="status" style="color: var(--color-text-secondary)">
+        <p>{{ stageLabel === null ? tip : '正在准备本地数据库（首次约 10–30 秒）' }}</p>
+        <p v-if="stageLabel" class="mt-2 text-sm">{{ stageLabel }}</p>
       </div>
-      <p class="mt-2 text-xs tabular-nums" style="color: var(--color-text-secondary)">{{ Math.round(progress) }}%</p>
+      <template v-if="stageLabel === null">
+        <!-- 拟真进度条：爬升≤90%，finish 后 100%；reduced-motion 下宽度跳变直显 -->
+        <div
+          class="mt-4 mx-auto w-[min(280px,60vw)] h-1 rounded-full overflow-hidden"
+          style="background: color-mix(in srgb, var(--color-text-secondary) 20%, transparent)"
+          role="progressbar"
+          :aria-valuenow="Math.round(progress)"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <div
+            class="h-full rounded-full transition-[width] duration-200 ease-out motion-reduce:transition-none"
+            :style="{ width: progress + '%', background: 'var(--color-accent)' }"
+          />
+        </div>
+        <p class="mt-2 text-xs tabular-nums" style="color: var(--color-text-secondary)">{{ Math.round(progress) }}%</p>
+      </template>
     </div>
   </div>
 

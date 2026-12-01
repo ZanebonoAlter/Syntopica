@@ -119,7 +119,7 @@ func (g *ReadinessGate) health() (int, gin.H) {
 		}
 	}
 	body := gin.H{
-		"status": "starting", "state": "degraded", "stage": g.stage,
+		"status": "starting", "state": "degraded", "stage": g.stage, "pg": g.pg,
 		"stage_elapsed_ms": time.Since(g.stageAt).Milliseconds(),
 	}
 	if g.connected {

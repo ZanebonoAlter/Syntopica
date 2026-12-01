@@ -4,9 +4,10 @@
 
 当前 Go 后端真实启动顺序在 `backend-go/cmd/server/main.go`，顺序是「连接 → 监听 → 初始化 → 置 ready」（change add-desktop-sidecar-bootstrap 重排；此前是初始化全部跑完才 `ListenAndServe`）：
 
-1. `config.LoadConfig("./configs")` 读取配置
+1. `config.LoadConfig("./configs")` 读取配置；按 `database.mode` 决定库来源（见下方「包内自带数据库」）
 2. `database.Connect(config.AppConfig)` 只建 PostgreSQL 连接、不跑迁移——连不上直接非零退出，此时**还没开始监听**
-3. `net.Listen` 开始监听（`ResolveListenAddr()`：`SERVER_LISTEN_ADDR` 优先，否则 `:<SERVER_PORT>`），先只挂 **bootstrap 路由**（`/health`、`/admin/shutdown` + 就绪门），并向 stdout 打 `{"event":"listening","port":N}`
+3. `net.Listen` 开始监听（`ResolveListenAddr()`：`SERVER_LISTEN_ADDR` 优先，否则 `:<SERVER_PORT>`），先只挂 **bootstrap 路由**（`/health`、`/admin/shutdown` + 就绪门 + 静态页），并向 stdout 打 `{"event":"listening","port":N}`
+   - 包内库模式下，**起库在建库之前**：`localpg.Ensure`（initdb → 起 postgres → 建库 → `CREATE EXTENSION vector`）会在这条「监听之后、连库之前」执行，阶段通过 `{"event":"stage",...}` 与 `/health` 的 `stage` 字段对外可见。
 4. `database.RunAutoMigrate` + `RunMigrations` 建表与版本化迁移（监听之后才跑；失败语义不变：AutoMigrate 失败只 warn，版本化迁移失败致命）
 5. 各业务域 `InitRepository(database.DB)`：`admin`、`reader`、`taggingdomain`、`topicgraph`
 6. `taggingdomain.EnsureVectorDimensionOnce()` 校正 `semantic_labels.embedding` 向量维度与 embedder 一致
@@ -20,6 +21,21 @@
 14. `app.RunServer(srv, done)` 等关停序列完成；main 正常 return（不再 `os.Exit`，`tracer Shutdown` / `logging.Close` 等 defer 真实执行）
 
 所以 `cmd/server` 现在只是薄入口，真正的运行时装配已经集中在 `internal/app/`。
+
+### 包内自带数据库（桌面端）
+
+`DESIGN` 层面的补充（change `embedded-postgres-runtime`）：桌面分发包带 `pgsql/`（PostgreSQL 18.7 + pgvector 0.8.7），边车自己管它的生老病死：
+
+| 环节 | 做法 |
+| --- | --- |
+| 选源 | `database.mode`：`auto` 看 `DATABASE_DSN` 是否非空 / 二进制是否可定位；`external` 只用 DSN；`embedded` 必须用包内库 |
+| 首启 | `pgdata/PG_VERSION` 缺失才 `initdb`（UTF-8 / locale C / 随机口令）；之后只复用，不删目录 |
+| 端口 | `49152–65535` 随机候选，让 PostgreSQL 自己 bind，失败换下一个（≤5） |
+| 建库 | 连 `postgres` 库 `CREATE DATABASE syntopica`（42P04 忽略），随后 `CREATE EXTENSION IF NOT EXISTS vector` |
+| 关停 | 既有四步之后第⑤步：关连接池 → `pg_ctl stop -m fast`（12s）→ 超时 `-m immediate`；汇总行 `pg=<ms>` |
+| 残留 | 启动前读 `postmaster.pid`，活着的本项目 postmaster 先 `immediate` 清场 |
+
+`/health` 在未就绪期返回 `503 {"status":"starting","stage":"pg_initdb|pg_start|pg_database|migrate","pg":"embedded","stage_elapsed_ms":N}`；就绪返回 `200 {"status":"ready","database":"connected","pg":"embedded|external"}`。未就绪期**放行页面与静态 GET**（前端据此显示启动屏），`/api` 与写请求仍 503，直到 ready。
 
 ### 两态健康检查与就绪门
 

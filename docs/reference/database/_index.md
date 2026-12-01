@@ -2,6 +2,17 @@
 
 > **真相源 = 代码**（GORM struct + `postgres_migrations.go`），本目录是投影。全局事实（FK 真相 / 向量维度 / 唯一与 CHECK / FK 引用矩阵）唯一权威在 [`tables/_conventions.md`](tables/_conventions.md)。
 
+## 库从哪来（两种装法）
+
+| 装法 | 库在哪 | 谁负责初始化 |
+| --- | --- | --- |
+| 服务器 / 开发机 | Docker `pgvector/pgvector:pg18-trixie`（`docker-compose.pg.yml`），或既有外部 PG | `docker/postgres/init/01-enable-pgvector.sql` + 进程启动时的版本化迁移 |
+| 桌面端（change `embedded-postgres-runtime`） | 包内 `pgsql/`（PostgreSQL 18.7 + pgvector 0.8.7），数据在 `SYNTOPICA_DATA_DIR/pgdata` | 边车 `localpg`：首启 initdb → 起库 → 建库 → `CREATE EXTENSION vector` → 迁移 |
+
+- 桌面端数据目录**不在程序目录里**（Windows `%LOCALAPPDATA%\Syntopica`，其他 `~/.syntopica`）：覆盖升级不会连数据一起丢，但**卸载/换机前要自己备份** `pgdata/`。
+- 包内库只监听环回、不注册系统服务；备份/恢复仍可沿用 `pg_dump`/`pg_restore`（见 [RESTORE.md](RESTORE.md)），只是默认口令是首启随机生成的（存在同目录 `pgpass`，仅当前用户可读）。
+- 两种装法的表结构与迁移完全一致（同一个 Go 二进制跑同一套迁移），差别只在谁提供 `postgres` 进程与 `vector` 扩展文件。
+
 ## 域文档导航
 
 | 域文档 | 覆盖 | flow 域对照 |

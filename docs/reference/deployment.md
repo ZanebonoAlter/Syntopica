@@ -186,14 +186,14 @@ deploy/compose/docker-compose.yml            deploy/compose/docker-compose.firec
 
 ## 桌面壳（远程模式 / 本地模式）
 
-桌面壳是 Tauri 2 应用（`desktop/shell/`），有**远程模式**（默认）与**本地模式**（`--local`）两种。远程模式：窗口装载服务端已托管的 SPA，所有请求走同一 origin 的 `/api`，**不启动本地后端、不需要本地数据库**。本地模式：壳自己拉起一个 Go sidecar，等它就绪再导航到本机随机端口（见下方「本地模式」），目前**只用于开发验证、不出安装包**。
+桌面壳是 Tauri 2 应用（`desktop/shell/`），有**远程模式**（默认）与**本地模式**（`--local`）两种。远程模式：窗口装载服务端已托管的 SPA，所有请求走同一 origin 的 `/api`，**不启动本地后端、不需要本地数据库**。本地模式：壳自己拉起一个 Go sidecar，等它就绪再导航到本机随机端口（见下方「本地模式」），目前**只用于开发验证、不出安装包**。自 change `embedded-postgres-runtime` 起，本地模式默认**自带数据库**（`pgsql/`）：首启 initdb、建库、建 `vector` 扩展、迁移全在边车里完成，用户不用提供 `DATABASE_DSN`；服务器装法不受影响。
 
 下表是**远程模式**的配置，本地模式见下方「本地模式」。
 
 | 项 | 说明 |
 |------|------|
 | 适用场景 | 已有可访问的 Syntopica 服务端（本机或局域网），想要一个「双击即用」的窗口而不是浏览器 tab |
-| 不适用场景 | 完全离线使用——本地模式能拉起 Go sidecar，但数据库仍是**外部 PG**（自带 embedded PG 属后续切片 `embedded-postgres-runtime`） |
+| 不适用场景 | 需要多台机器共享同一份数据——远程模式就是「共用同一台服务端」的形态；本地模式的数据在本机 |
 | 地址配置 | 启动参数 `--server-url` > 环境变量 `SYNTOPICA_SERVER_URL` > 本地配置 > 默认 `http://127.0.0.1:5100/`；失败页可改地址并持久化。详见[配置指南](configuration.md)「桌面壳」 |
 | 服务端要求 | 无额外要求——沿用现有静态托管与 `/api`；同源访问不涉及 CORS 白名单 |
 | 安全边界 | 仅支持 `http://` / `https://`；明文 HTTP 只应用在可信网络（本机 / 家庭局域网） |
@@ -216,7 +216,9 @@ cargo tauri build        # 产出 target/release/bundle/nsis/*-setup.exe（per-u
 
 ### 本地模式（`--local`，开发验证用）
 
-壳 spawn 一个 Go 服务端二进制（sidecar）：固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，按行读它的 stdout 事件，收到 `ready` 才显示窗口并导航到 `http://127.0.0.1:<port>/`；关窗时先隐藏窗口、`POST /admin/shutdown`、等它退出，超时强杀进程组。数据库仍是**外部 PG**（开发库 `docker-compose.pg.yml` 或既有 DSN），本机得先有可连的库。
+壳 spawn 一个 Go 服务端二进制（sidecar）：固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，按行读它的 stdout 事件，收到 `ready` 才显示窗口并导航到 `http://127.0.0.1:<port>/`；关窗时先隐藏窗口、`POST /admin/shutdown`、等它退出（30s 无事件即强杀进程组）。数据库默认用**包内 PG**（`database.mode=auto` 且能找到 `<exe目录>/pgsql/bin/postgres`）：首启 initdb 到 `SYNTOPICA_DATA_DIR`、随机环回端口、建库并 `CREATE EXTENSION vector`，之后复用。开发机上没有包内二进制时回落外部 DSN（`docker-compose.pg.yml` 或既有 DSN），行为与以前一致。
+
+包内库的实测（树莓派 5 / SD 卡 / 2026-12-01）：首启 initdb 28.8s、到 ready 32.1s、日常复启 8.5s、数据目录 48MiB、关停 5.6s 无残留。Windows 包（`syntopica-desktop-s0-windows-x64`）已含 `pgsql/`，整包 129.0MB。
 
 1. 现编服务端二进制（别覆盖既有基线，另存一个名字）：
 

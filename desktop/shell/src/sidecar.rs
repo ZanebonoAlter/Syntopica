@@ -25,16 +25,16 @@ const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// 强杀后给进程收尸的宽限（SIGKILL 后通常毫秒级退出）。
 const KILL_REAP_GRACE: Duration = Duration::from_secs(1);
 
-/// stdout 生命周期事件。`Other` = 可解析且带 `event` 字段、但壳不消费（如 shutdown）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// stdout 生命周期事件。`Other` 不触发导航，仍提供启动进度与诊断信息。
+#[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     Listening { port: u16 },
     Ready { port: u16 },
-    Other,
+    Other { label: String, log_path: Option<String> },
 }
 
 /// 事件循环的输入：一行事件、进程退出，或就绪等待到期。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
     Event(Event),
     Exited(Option<i32>),
@@ -66,7 +66,19 @@ pub fn parse_event(line: &str) -> Option<Event> {
     match event {
         "listening" => Some(Event::Listening { port: port_of(&value)? }),
         "ready" => Some(Event::Ready { port: port_of(&value)? }),
-        _ => Some(Event::Other),
+        _ => Some(Event::Other {
+            label: value
+                .get("stage")
+                .and_then(serde_json::Value::as_str)
+                .filter(|stage| !stage.is_empty())
+                .unwrap_or(event)
+                .to_owned(),
+            log_path: value
+                .get("log_path")
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned),
+        }),
     }
 }
 
@@ -110,7 +122,7 @@ pub fn transition(state: &mut LoopState, signal: Signal) -> Decision {
             state.ready = true;
             Decision::Navigate(app_url(port))
         }
-        Signal::Event(Event::Other) => Decision::None,
+        Signal::Event(Event::Other { .. }) => Decision::None,
         Signal::Timeout => {
             if state.ready || state.timed_out {
                 Decision::None
@@ -528,10 +540,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_other_event_name_is_recognized_but_ignored() {
+    fn parse_stage_and_fallback_event_name() {
+        assert_eq!(
+            parse_event(r#"{"event":"stage","stage":"pg_initdb","log_path":"logs/sidecar.log"}"#),
+            Some(Event::Other { label: "pg_initdb".into(), log_path: Some("logs/sidecar.log".into()) })
+        );
         assert_eq!(
             parse_event(r#"{"event":"shutdown","reason":"signal"}"#),
-            Some(Event::Other)
+            Some(Event::Other { label: "shutdown".into(), log_path: None })
         );
     }
 
@@ -621,7 +637,10 @@ mod tests {
     #[test]
     fn other_event_is_a_no_op() {
         assert_eq!(
-            transition(&mut LoopState::default(), Signal::Event(Event::Other)),
+            transition(
+                &mut LoopState::default(),
+                Signal::Event(Event::Other { label: "stage".into(), log_path: None }),
+            ),
             Decision::None
         );
     }
