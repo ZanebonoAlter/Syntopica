@@ -8,9 +8,9 @@
 
 ### Requirement: 脚本基准根与解析顺序
 
-`.pi/project.json` 的 `harness.scripts` SHALL 接受 `{root, from: "repo" | "package", overrides?}`，缺省为 `{root: "scripts/harness", from: "repo"}`，无覆盖项。引擎 SHALL 按以下顺序解析名为 `name` 的钩子：
+`.pi/project.json` 的 `harness.scripts` SHALL 接受 `{root, from: "repo" | "package", overrides?}`，缺省为 `{root: "scripts/harness", from: "repo"}`，无覆盖项。包内布局 SHALL 为 `extensions/` 与 `scripts/harness/`。引擎 SHALL 按以下顺序解析名为 `name` 的钩子：
 
-1. 按配置的 `from` 选择默认基准根：`repo` 为调用所在仓库的根，`package` 为从扩展自身位置推导的包根。包根 MUST NOT 从调用 cwd 推导。
+1. 按配置的 `from` 选择默认基准根：`repo` 为调用所在仓库的根，`package` 为从扩展自身位置推导的仓库根，即 `<pkg>/extensions/lib/` 上两级。包根 MUST NOT 从调用 cwd 推导，也 MUST NOT 解析为 `extensions/`。
 2. 查找 `overrides[name]`。无覆盖时使用 `{script: name, from: cfg.from}`，相对路径为 `root/name`；有覆盖时使用其 `{script, from}`，`from` 决定该脚本的实际基准根，`script` 是相对于该根的完整路径，不再追加默认 `root`。消费方专有脚本可用 `from: "repo"` 覆盖。
 3. 拼合并规范化路径。用于拼合的相对路径 MUST NOT 是绝对路径，也不得含 `..` 路径段、空白或 shell 元字符；MUST NOT 通过规范化把非法输入变成合法输入。
 4. 实际来源为 `package` 时，解析出的脚本路径 MUST 位于包根目录内。同名前缀的相邻目录不算包根内。
@@ -24,8 +24,8 @@
 
 #### Scenario: 包来源解析到包根
 
-- **WHEN** `harness.scripts` 为 `{root: "hooks", from: "package"}`，且包内存在 `hooks/x.sh`
-- **THEN** 路径解析为 `<packageRoot>/hooks/x.sh`，执行 cwd 仍为仓库根
+- **WHEN** `harness.scripts` 为 `{root: "scripts/harness", from: "package"}`，且包内存在 `scripts/harness/x.sh`
+- **THEN** 路径解析为 `<pkg>/scripts/harness/x.sh`，执行 cwd 仍为仓库根
 
 #### Scenario: 单脚本覆盖改用消费方根
 

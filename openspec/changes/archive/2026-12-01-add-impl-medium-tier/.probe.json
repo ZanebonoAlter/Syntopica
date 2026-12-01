@@ -1,0 +1,1 @@
+{"model_self_report":"你被派发时 brief 里没有写模型，凭你的判断不知道","description":"中等复杂度实现（多文件联动改动 / 按 spec 逐条落地 / 按 review 意见批量修）；错了 lint 或测试立刻红，不会静默错数据。事务并发状态机请用 impl-heavy，单点机械改请用 impl-light。","thinking":"high","ok":true}
