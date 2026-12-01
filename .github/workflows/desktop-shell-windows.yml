@@ -253,8 +253,11 @@ jobs:
           $p = $null
           function Report([string]$msg) {
             $o = (Get-Content $out -Raw -ErrorAction Ignore); $e = (Get-Content $err -Raw -ErrorAction Ignore)
-            $detail = "err=[$e] out=[$o]" -replace "`r?`n", ' | '
-            if ($detail.Length -gt 1200) { $detail = $detail.Substring($detail.Length - 1200) }
+            $log = ''
+            Get-ChildItem (Join-Path $env:SYNTOPICA_DATA_DIR 'logs') -Filter 'sidecar-*.log' -ErrorAction Ignore |
+              ForEach-Object { $log += (Get-Content $_.FullName -Raw -ErrorAction Ignore) }
+            $detail = "err=[$e] out=[$o] sidecar=[$log]" -replace "`r?`n", ' | '
+            if ($detail.Length -gt 2000) { $detail = $detail.Substring($detail.Length - 2000) }
             Write-Output "::error title=$msg::$detail"
           }
           try {
