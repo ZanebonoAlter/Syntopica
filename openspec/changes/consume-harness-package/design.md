@@ -39,3 +39,40 @@ hook 解析: from==="package" ? packageRoot(= <pkg>) + harness.scripts.root : re
             overrides[name] 覆盖单个脚本（消费方专有脚本指回 repo）
 切换: install → 验证 → 删副本 → 改 from → 全量 smoke
 ```
+
+## D4 补：切换后的回退阶梯
+
+D4 原本只约束「切换过程可回退」。切换完成后要能退，按代价从低到高三级：
+
+1. **包侧回滚（秒级）**：`git -C ~/software/pi-harness checkout <旧tag> -- .` + `/reload`。不动消费方配置，适合「新版本行为不对」。
+2. **换版本安装**：`pi install git:<repo>@<tag>`（或本地目录），装完 `/reload`。适合「要长期停在某个版本」。
+3. **全量回仓库**：`git revert <切换提交>` 把实现搬回 `.pi/extensions` 与 `scripts/harness`，并把 `harness.scripts.from` 改回 `repo`。代价最大，但恢复「不依赖外部包」的形态。
+
+注意：只把 `from` 改回 `repo` **不是**回退手段——转发桩让两条路都进包，改回 repo 会静默继续用包。
+
+## D7. 转发桩（shell 入口的稳定路径）
+
+扩展调用脚本走绝对路径（`{scripts}` 渲染成包内目录），**不需要桩**。桩只服务一件事：人照着文档敲 `bash scripts/harness/<name>.sh`。
+
+- 每个桩 3 行：`source lib/pkg.sh` → 解析包目录 → `exec` 包内同名脚本，不承载任何实现
+- 解析优先级：`$PI_HARNESS_PKG` → `~/.pi/agent/settings.json` 的 packages 条目 → `~/software/pi-harness`
+- 解析失败不得静默：显式路径无效即报错、git/npm 源回落前告警、兜底不存在即 die 并给修复路径
+- 为什么不改文档：60 余处引用分散在 AGENTS/标准/flow 文档里，改一遍的收益低于维护 3 行桩；桩的测试见 `scripts/harness/stub.smoke.sh`
+
+## D8. 包只放机制，不放内容
+
+一句话：**包里的东西必须对任何项目成立**。
+
+推论：
+1. 单项目的一次性脚本/文案不属包——`merge-spec-family.sh` 的 18 条业务族 Purpose、`browser-leak-guard` 的单元名这类，回消费方走 `overrides`；
+2. 包内缺省值一律中性（`docs.*`=null、`patterns`=[]、`startCommand`=null、schema=null、domains=[]），消费方事实只能经 `.pi/project.json` / `openspec/config.yaml` 进来；
+3. 完备性靠两条可判定性质，**不靠枚举专名**：
+   - 缺省中性：`resolveProfile({})` 的消费方字段必须全空，且**字段清单必须登记**（新增未登记字段即失败）
+   - 金丝雀项目：用名字全陌生的假项目（`acme-workflow` / `srv-java` / `web-ui` / `tools/ci`）跑包内脚本，断言它读金丝雀配置、且输出不出现旧项目缺省
+   枚举专名是无界的——换个项目就漏，且只能证明「我想到的名字没出现」。
+
+## D9. 缺配置的正确降级
+
+「读不到配置」不得产出结论：要么 `[跳过]` 并说明缺什么，要么报错指向配置文件。
+
+反例（本 change 实际踩过）：`cfg_flow_packages` 从「flow 文档推导」改成「列后端目录减排除表」，排除表未配时空着，于是 `platform`/`datasources` 被当成业务域，报「缺 handler/ 子包」——**把「不知道」当成了「没有」**，比用旧缺省值更坏。

@@ -12,7 +12,7 @@
 - [x] 2.2 `.pi/project.json`：`harness.scripts` 改 `{root:"scripts/harness", from:"package"}`；新增 `overrides`（`doc-impact.sh` / `check-standards.sh` / `test-patrol.sh` / `constraint-coverage.sh` → `from:"repo"`）
 - [x] 2.3 删除 `.pi/extensions/**` 与随包脚本副本（21 个 `.sh` + 16 个 smoke），保留消费方专有脚本
 - [x] 2.4 Syntopica 侧回归入口：改为「跑包的测试」的说明（`bash <pkg>/tests/run-smoke.sh` 或 `pi` 无关的等价命令），不再持有副本
-- [ ] 2.5 真实验证：改一个 `.go` 文件触发门禁、跑一次归档门禁（用一个已归档 change 的目录做 `archive-readiness`）、确认 `doc-impact` / `check-standards` 仍从 repo 解析
+- [x] 2.5 真实验证：改一个 `.go` 文件触发门禁、跑一次归档门禁（用一个已归档 change 的目录做 `archive-readiness`）、确认 `doc-impact` / `check-standards` 仍从 repo 解析
 
 ## 3. 文档与 specs
 
@@ -22,8 +22,8 @@
 
 ## 4. Review
 
-- [ ] 4.1 派 `change-review`（重点：包内是否真无消费方事实、切换次序可回退、测试解耦是否真的用夹具而非跳过、`overrides` 解析、删副本后失败是否显式）
-- [ ] 4.2 处置 findings 并写入 `review.md`
+- [x] 4.1 派 `change-review`（重点：包内是否真无消费方事实、切换次序可回退、测试解耦是否真的用夹具而非跳过、`overrides` 解析、删副本后失败是否显式）
+- [x] 4.2 处置 findings 并写入 `review.md`
 
 ## 5. 测试
 
@@ -32,14 +32,15 @@
 | 包独立可用 | 干净 clone + `bash tests/run-smoke.sh`（无消费方配置） | 全绿，输出标 `consumer-config: absent` |
 | 包内零消费方事实 | 1.3 的不变量 smoke | 通过 |
 | 切换后门禁 | 改 `.go` → turn_end | `gate.check` 三件套按配置跑，label 不变 |
-| 脚本解析 | `harness.scripts.from:"package"` + overrides | 包内脚本走包根，四个专有脚本走 repo |
+| 脚本解析 | `harness.scripts.from:"package"` + overrides | 通用脚本走包根，五个专有脚本走 repo；`domain-test` 的 selector 直接从包根解析 |
 | 归档门禁 | `archive-readiness`（对 active change）+ 一次真归档 | 九项全绿 |
-| 回退 | 撤掉 `from:"package"` 临时改回 `repo` | 仍能跑（包内副本已删 → 应显式报缺失，不是静默） |
+
+- [x] 本地包回退：在包的临时 clone 中，从 `v0.1.1` 执行 `git checkout v0.1.0 -- .`；核对 `change-scope.sh` 的工作树和暂存区 blob 均等于 `v0.1.0`，HEAD 不变。不修改实际安装目录，不在真实会话执行 `/reload`。
 
 ## 6. 验证
 
 - [x] 5.1 包内 `bash tests/run-smoke.sh` → exit 0
-- [x] 5.2 Syntopica 全量（包的 smoke + 脚本 smoke）→ 除既有两人债外全绿
+- [x] 5.2 Syntopica 侧 review 回归：`stub.smoke.sh`、`doc-impact.smoke.sh` 和 `check-standards.smoke.sh` 全绿；`test-patrol.smoke.sh` 的两条 TC-V04 转绿，仅剩既有的两条 TC-B12。
 - [x] 5.3 `openspec validate --specs` → 全过
 - [x] 5.4 真实账本 `policy='project-profile'` / `'gate-command-config'` 不因切换新增（跑前后各数）
 
