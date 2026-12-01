@@ -189,7 +189,7 @@ func (r *Runtime) startManaged(ctx context.Context, connect connectFunc) (mainte
 		}
 		used[port], r.port = true, port
 		opts := fmt.Sprintf("-p %d -c listen_addresses=127.0.0.1", port)
-		err := r.runTool(ctx, "pg_ctl", "start", "-D", r.pgdata, "-l", logPath, "-w", "-t", "30", "-o", opts)
+		err := r.runDetached(ctx, "pg_ctl", "start", "-D", r.pgdata, "-l", logPath, "-w", "-t", "30", "-o", opts)
 		if err != nil {
 			lastErr = fmt.Errorf("pg_ctl start on port %d: %w", port, err)
 			if !portConflict(logPath) {

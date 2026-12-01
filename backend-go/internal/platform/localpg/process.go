@@ -60,6 +60,20 @@ func (r *Runtime) runTool(ctx context.Context, name string, args ...string) erro
 	return err
 }
 
+// runDetached 用于会留下常驻子进程的命令（pg_ctl start）。输出不接管道：postmaster
+// 会继承写端，管道永远等不到 EOF，exec 会误报 "WaitDelay expired before I/O complete"，
+// 哪怕 pg_ctl 已经成功。服务端输出由 pg_ctl -l 落到 postgres.log。
+func (r *Runtime) runDetached(ctx context.Context, name string, args ...string) error {
+	//nolint:gosec // binary and arguments come from the resolved desktop bundle and local runtime options.
+	cmd := exec.CommandContext(ctx, binary(r.options.BinDir, name), args...)
+	cmd.Stdout, cmd.Stderr = nil, nil
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func (r *Runtime) commandLog(cmd *exec.Cmd) *commandLog {
 	out := &commandLog{dst: r.log, password: []byte(r.password)}
 	cmd.Stdout, cmd.Stderr = out, out
