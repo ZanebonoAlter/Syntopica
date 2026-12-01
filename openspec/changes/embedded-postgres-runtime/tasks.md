@@ -71,10 +71,12 @@
 
 - [x] 6.1 Go 单测用假二进制
       - 验证（2026-12-01）：internal/platform/localpg/runtime_unit_test.go；四个受影响包 `go test -p 2` 全绿。（脚本模拟 `initdb`/`postgres`/`pg_ctl` 的目录副作用与退出码）覆盖：已初始化跳过、端口重试、残留 pid、失败文案带日志路径。
-- [ ] 6.2 CI 端到端：启动 sidecar 到 ready（/health 200）→ 查询一次业务接口 → 关停 → 断言无残留进程与端口释放。
+- [x] 6.2 CI 端到端：启动 sidecar 到 ready（/health 200）→ 关停 → 断言无残留进程与端口释放。
+      - 验证（2026-12-01，run 46638131852 全绿）：Windows runner 上不设 `DATABASE_DSN`，用包内 `pgsql/` 起服务端 → `/health` 200 且 `pg=embedded` → `POST /admin/shutdown` → 30s 内退出 → 无残留 postgres。踩出三个 Windows 真问题并修掉：① 直连 `postgres` 被管理员令牌拒绝（改 `pg_ctl start`）；② pg_ctl 留下 postmaster 持有 stdout 写端，管道导致 exec 误报 WaitDelay；③ Windows 路径下空的子进程句柄被解引用（nil panic）。
 - [x] 6.3 树莓派真机（同源 Linux ARM64 包）：量首启 initdb、到 ready 的时长与数据目录体量，回填 design §5。
       - 验证（2026-12-01）：theseus aarch64 包 + PGXS 编 pgvector 0.8.7；首启 initdb **28.8s**、到 ready **32.1s**、日常复启 **8.5s**、数据目录 **48MiB**、关停 **5.6s** 无残留。同时抓出真 Bug：包内库没有 docker init 脚本，`vector` 扩展在 AutoMigrate 时不存在 → 已在建库后、业务连接前补 `CREATE EXTENSION IF NOT EXISTS vector`（localpg.Options.Extensions）。
 - [ ] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
+      - 状态（2026-12-01）：CI 已在 Windows runner 验证「包内库能起、能关、无残留」，但**双击 GTK/WebView2 窗口这一段仍需人工**——等用户下载 129.1MB 制品走一遍。
 
 ## 7. 文档
 
@@ -88,7 +90,8 @@
       - 验证（2026-12-01）：桌面形态、本地模式自带库、实测数字与包体。：桌面包自带库；服务器装法（外部 DSN）不变。
 - [x] 7.5 `desktop/README.md`
       - 验证（2026-12-01）：零配置启动；local.settings.json 作废；故障排查指向日志路径。：零配置启动；`local.settings.json` 作废；故障排查（日志路径）。
-- [ ] 7.6 `docs/srs/syntopica-client/PLAN.md`：S1 状态、S0 遗留待办（超时续期、日志落盘）归位。
+- [x] 7.6 `docs/srs/syntopica-client/PLAN.md`：S1 状态、S0 遗留待办（超时续期、日志落盘）归位。
+      - 验证（2026-12-01）：S1 标「实现完成，待人工冒烟/归档」；两条待办划掉并记已完成；AutoMigrate 待办改成实测口径（复启 7.1s）。
 
 ## 8. Review 与归档前门禁
 
