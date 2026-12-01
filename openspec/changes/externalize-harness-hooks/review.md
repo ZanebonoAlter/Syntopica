@@ -109,3 +109,53 @@
 | R-8 | Low | 已修 | delta 场景改为「稳定层仅含索引/路由，红线层进入动态层」，与 Requirement 一致 |
 
 验证：扩展全量 **1579 ✅ / 14 SMOKE OK**（修复前 1571，+8 条）；脚本 smoke 18 ok / 2 既有红（已登记欠账）；`constraint-digest --brief --domains reading` 与 `change-scope.sh --json` 改前改后逐字节相同；`logPolicyDecision(` 仍 8；真实账本 9 / 0 不变；`openspec validate` valid。
+
+## Findings 明细（门禁格式）
+
+### R-1 2026-12-01【High】项目事实没有真正写进配置，仍从包内默认值消费
+- **状态**：已修复
+- **位置**：`.pi/project.json`、`lib/project-profile.ts:257/:267/:1016/:1033`
+- **问题**：`.pi/project.json` 与 3b 前完全一致，`harness` / `devProcess` 均缺省，项目事实（Go/Nuxt 正则、pidfile、三个文档根）仍从包内默认值消费——搬包后非 Syntopica 项目会静默继承。
+- **修法（design D11）**：Syntopica 显式写入两节；包内默认值改中性（`docs.*` → null、`patterns` → `[]`、`pidfiles`/`startCommand` → null，`scripts`/`commands` 保留为仓库约定）。等价性改由「配置 = 旧字面量」保证。
+
+### R-2 2026-12-01【High】实现绕开 D2 的 argv 协议，脚本直接读原始配置
+- **状态**：已修复
+- **位置**：`design.md` D2、`scripts/harness/lib/config.sh:4-17`、`spec-gate.ts:297`
+- **问题**：D2 写「配置只能经 argv 传入」，实现却新增 `cfg_value` 让脚本直读 `project.json`，设计与实现分歧。
+- **修法（design D12）**：明确两条通道——单次参数（schema/tier/change）走 argv；静态项目事实（stack 根/domainDir/ignorePaths/pidfiles）走 `lib/config.sh` 直读（脚本必须能人工直跑）。同一事实只允许一处读法。
+
+### R-3 2026-12-01【Medium】archive-readiness 复制了一份路径解析与包根逃逸逻辑
+- **状态**：已修复
+- **位置**：`scripts/harness/archive-readiness.sh:88-128`
+- **问题**：与 `hook-scripts` 语义不一致；非法 `from` 时扩展回落 `repo` 而脚本判死，八项全红。
+- **修法**：移除重复的 JSON 解析、规范化与包根判断，只对传入 `--script` 路径做存在/可读检查；缺失逐项列红并继续汇总。
+
+### R-4 2026-12-01【Medium】archive-readiness 未把推导的 schema 传给三个 UI 脚本
+- **状态**：已修复
+- **位置**：`scripts/harness/archive-readiness.sh:181/:187/:225`、`spec-gate.ts:258-261`
+- **问题**：自定义 schema 下聚合层用脚本直调缺省 `syntopica-ui`，与 `spec-gate` 判定不一致。
+- **修法**：新增 `--schema`（缺省 `syntopica-ui`），从 `openspec/config.yaml` 推导后透传。
+
+### R-5 2026-12-01【Medium】提交区间夹了无关提交 fb73aad0
+- **状态**：已驳回
+- **位置**：`AGENTS.md:132`、`docs/reference/开发执行规范.md:242,246`
+- **问题**：`511c20a1..HEAD` 有 9 个提交，其中 `fb73aad0` 不是 3b 的八波之一。
+- **驳回理由**：`fb73aad0` 是**另一个 pi 会话并行提交**的「跨 provider 派发钉思考档」文档改动，不属于本 change；无法也不应移除他人提交。本 change 自身的提交为 8 个（带 change 名者）。
+
+### R-6 2026-12-01【Medium】缺省 dev-process 提醒正文非逐字节等价
+- **状态**：已修复
+- **位置**：`dev-process-guard.ts:302/:313`
+- **问题**：旧前缀「cmdline 命中 dev/agent-browser 特征 … 非 start-dev.sh pidfile 接管」被改写。
+- **修法**：缺省文案恢复旧措辞并加逐字节断言；`startCommand=null` 时用不含具体命令的通用说明。
+
+### R-7 2026-12-01【Low】「只提示一次」仅靠进程内 Set/Map，跨 reload 会重复
+- **状态**：已驳回
+- **位置**：`spec-gate.ts:95/:557-559`、`project-profile.ts:332/:356`
+- **问题**：`/reload` 或扩展重启后去重集合清空；selector 去重键不含 target。
+- **驳回理由**：「会话内一次」是 3a 已接受的口径（进程内集合），同一标准适用于本 change；跨 reload 去重需读账本判重，属独立改进项。
+
+### R-8 2026-12-01【Low】delta spec 自相矛盾（稳定层是否含红线层）
+- **状态**：已修复
+- **位置**：`specs/constraint-injection/spec.md:95`
+- **问题**：Requirement 规定稳定层不得内联业务正文，但「实现档注入生效」场景写稳定层含红线层；实现实际走动态层。
+- **修法**：场景改为「稳定层仅含索引/路由，红线层进入动态层」。
