@@ -17,7 +17,7 @@ TBD - created by archiving change add-router-discipline-nudge. Update Purpose af
 | 单次 `read` 的目标行数 | > 200 行（未指定 limit 视作读全文） |
 | 同一文件连续 `edit` 次数 | ≥ 3 次（仅限非制品路径，见「制品路径不计入」） |
 
-提醒 SHALL 说明该派哪类子线程（探索 → `explore`/`plan`；实现与调试 → `impl-light`/`impl-heavy`）以及主线程与子线程的成本差。
+提醒 SHALL 说明该派哪类子线程（探索 → `explore`/`plan`；实现与调试 → `impl-light`/`impl-medium`/`impl-heavy`）以及主线程与子线程的成本差。
 
 提醒 MUST NOT 阻断工具执行，MUST NOT 改变任何门禁裁决。同一会话内每类信号 SHALL 至多提醒一次。
 
@@ -29,7 +29,7 @@ TBD - created by archiving change add-router-discipline-nudge. Update Purpose af
 #### Scenario: 连续 edit 触发提醒
 
 - **WHEN** 主线程对同一源码文件连续第 3 次 `edit`
-- **THEN** 系统 SHALL 投递一条提醒，指出这是调试循环、该派实现子线程
+- **THEN** 系统 SHALL 投递一条提醒，指出这是调试循环、该派实现子线程（点名 `impl-light` / `impl-medium` / `impl-heavy` 三档）
 
 #### Scenario: 换文件重置计数
 

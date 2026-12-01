@@ -67,9 +67,9 @@ const passExec = async (cmd, args) => {
 	return { code: 0, stdout: '', stderr: '' };
 };
 /** 驱动一次归档 tool_call；sessionId 可指定（默认 'sgs1'）以测会话隔离/新会话首见 */
-const runGate = (pi, command, cwd, sessionId) => pi.handlers['tool_call'](
+const runGate = (pi, command, cwd, sessionId, signal) => pi.handlers['tool_call'](
 	{ toolName: 'bash', input: { command }, toolCallId: 'sg1' },
-	{ signal: undefined, cwd, sessionManager: sessionId === null ? {} : { getSessionId: () => sessionId ?? 'sgs1' } },
+	{ signal, cwd, sessionManager: sessionId === null ? {} : { getSessionId: () => sessionId ?? 'sgs1' } },
 );
 
 const checks = [];
@@ -202,6 +202,25 @@ try {
 		require('./.sgate.cjs').default(gE.pi);
 		const rE = await runGate(gE, 'openspec archive ok-change', tE);
 		check('归档检查全过 + ⑤无违例 → 放行 undefined + 零 policy.decision', rE === undefined && policyRows(tE).length === 0);
+
+		// 7e-signal. 外层 tool_call signal 已 aborted 时，归档只读检查仍须执行完；
+		// pi-web 父子会话嵌套调用曾让父信号把九个脚本全杀成 exit 143。
+		const tSignal = mktmp(); tmps.push(tSignal);
+		const controller = new AbortController();
+		controller.abort(new Error('outer tool call aborted'));
+		const signalCalls = [];
+		const gSignal = makeGatePi(async (cmd, args, options) => {
+			signalCalls.push({ cmd, args, options });
+			if (options?.signal?.aborted) return { code: 143, killed: true, stdout: '', stderr: '' };
+			return passExec(cmd, args);
+		});
+		require('./.sgate.cjs').default(gSignal.pi);
+		const rSignal = await runGate(gSignal, 'openspec archive signal-change', tSignal, 'sgs-signal', controller.signal);
+		check('外层 signal 已 aborted → 九项归档检查仍全绿放行（不继承父信号）',
+			rSignal === undefined && signalCalls.filter((c) => c.cmd === 'bash').length === HOOK_SCRIPTS.length
+				&& signalCalls.every((c) => c.options?.signal === undefined));
+		check('归档门禁所有 exec argv 均为字符串（UI schema 不拼成对象）',
+			signalCalls.every((c) => c.args.every((arg) => typeof arg === 'string')));
 
 		// 7e'. 检查⑤'归档并发（coordinate-concurrent-changes）：exit 2 → warn 不 block + 记账
 		const tEm = mktmp(); tmps.push(tEm);

@@ -159,3 +159,10 @@
 - **位置**：`specs/constraint-injection/spec.md:95`
 - **问题**：Requirement 规定稳定层不得内联业务正文，但「实现档注入生效」场景写稳定层含红线层；实现实际走动态层。
 - **修法**：场景改为「稳定层仅含索引/路由，红线层进入动态层」。
+
+### R-9 2026-12-01【High】归档门禁在嵌套 tool_call 上下文里被外层失效 signal 打死
+- **状态**：已修复
+- **位置**：`.pi/extensions/spec-gate.ts`（`runScript` 与措辞扫描的 `cat`）
+- **问题**：`openspec archive` 被阻断，8 项检查统一 `exit 143（无输出）`。根因是 pi-web 父子会话嵌套 `tool_call` 时，**父会话扩展实例的 `ctx.signal` 已失效**；`spec-gate` 把它透传给只读检查脚本，`pi.exec` 立即对子进程 SIGTERM（`128+15`）。
+- **修法**：只读检查不再继承外层 signal（保留 `timeout`、显式 `cwd`、解析与 fail-CLOSED 语义不变）；措辞扫描的 `cat` 同口径；新增回归「外层 signal 已 aborted 时九项检查仍全绿」与「所有 exec argv 均为字符串」。
+- **为什么 3b 之前没暴露**：此前归档都在普通主会话执行，signal 未失效。

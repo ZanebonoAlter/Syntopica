@@ -1,15 +1,15 @@
 ## 1. 地基：配置两节 + 解析器（design D1 / D2 / D3）
 
-- [ ] 1.1 `lib/project-profile.ts`：`TOP_KEYS` 加 `harness` / `devProcess`；`harness` 求值与校验（`scripts.root` / `scripts.from` 枚举 / `scripts.overrides` 逐项 `{script, from}` / `commands` 字符串模板 / `docs.{standardDir,researchDir,constitutionFile}`），非法逐项丢弃 + 提示一次，reasonCode `invalid-harness`；`devProcess` 同形（`patterns` 非空字符串数组、`pidfiles.{dir,names}`、`startCommand`），`invalid-dev-process`
-- [ ] 1.2 新模块 `lib/hook-scripts.ts`：`resolveHookScript(name, {cwd, profile})` 按 D2 固定顺序解析（`from` → 基准根 → `overrides` → `normalizeGateDir` 校验 → 包根逃逸拒绝 → 存在性预检 → 返回 `{path, cwd}`）；失败返回结构化错误（`missing-script` / `escapes-package` / `invalid-script`），**不静默**
-- [ ] 1.3 `spec-gate.ts`：9 个可执行路径（`:230 :236 :242 :251 :275 :294 :317 :345 :512`）改走解析器；`runScript`（`:457-476`）补 `cwd: repoRoot`；解析失败按 **fail-CLOSED** 告警（文案指明「检查 `harness.scripts` 配置或脚本缺失」，不是 `exit 127`）
-- [ ] 1.4 `spec-gate.ts` 4 处运行期文案（`:365 :659 :664 :666`）+ `test-scope-guard.ts:64/:65` + `constraint-injection.ts:1176/:1204` + `lib/stage.ts:324-326` + `router-discipline.ts:211` + `dev-process-guard.ts:297` 改用 `harness.commands` 模板（`{scripts}` 占位），不做事后字符串替换
-- [ ] 1.5 纯注释/文档类字面量（`spec-gate` 文件头 8 处 + 代码注释 2 处、`lib/ui-design-gate.ts:967`、`lib/constraint-redlines.ts:5`、`lib/harness-log.ts:25`、`constraint-injection.ts:837`）改成「`<harness.scripts.root>/x.sh`」措辞
+- [x] 1.1 `lib/project-profile.ts`：`TOP_KEYS` 加 `harness` / `devProcess`；`harness` 求值与校验（`scripts.root` / `scripts.from` 枚举 / `scripts.overrides` 逐项 `{script, from}` / `commands` 字符串模板 / `docs.{standardDir,researchDir,constitutionFile}`），非法逐项丢弃 + 提示一次，reasonCode `invalid-harness`；`devProcess` 同形（`patterns` 非空字符串数组、`pidfiles.{dir,names}`、`startCommand`），`invalid-dev-process`
+- [x] 1.2 新模块 `lib/hook-scripts.ts`：`resolveHookScript(name, {cwd, profile})` 按 D2 固定顺序解析（`from` → 基准根 → `overrides` → `normalizeGateDir` 校验 → 包根逃逸拒绝 → 存在性预检 → 返回 `{path, cwd}`）；失败返回结构化错误（`missing-script` / `escapes-package` / `invalid-script`），**不静默**
+- [x] 1.3 `spec-gate.ts`：9 个可执行路径（`:230 :236 :242 :251 :275 :294 :317 :345 :512`）改走解析器；`runScript`（`:457-476`）补 `cwd: repoRoot`；解析失败按 **fail-CLOSED** 告警（文案指明「检查 `harness.scripts` 配置或脚本缺失」，不是 `exit 127`）
+- [x] 1.4 `spec-gate.ts` 4 处运行期文案（`:365 :659 :664 :666`）+ `test-scope-guard.ts:64/:65` + `constraint-injection.ts:1176/:1204` + `lib/stage.ts:324-326` + `router-discipline.ts:211` + `dev-process-guard.ts:297` 改用 `harness.commands` 模板（`{scripts}` 占位），不做事后字符串替换
+- [x] 1.5 纯注释/文档类字面量（`spec-gate` 文件头 8 处 + 代码注释 2 处、`lib/ui-design-gate.ts:967`、`lib/constraint-redlines.ts:5`、`lib/harness-log.ts:25`、`constraint-injection.ts:837`）改成「`<harness.scripts.root>/x.sh`」措辞
 
 ## 2. selector 复用同一协议（design D2 / D3）
 
-- [ ] 2.1 `lib/gate-commands.ts`：selector `script` 支持 `from`（缺省 `repo`），解析与预检复用 `lib/hook-scripts.ts`；失败保持既有 fail-OPEN 语义（`selector-failed`：跳过该命令、不落 `gate.check`、提示一次）
-- [ ] 2.2 `.pi/project.json` 的 `qualityGate.selector` 不写 `from`（缺省 `repo`），行为与今天一致
+- [x] 2.1 `lib/gate-commands.ts`：selector `script` 支持 `from`（缺省 `repo`），解析与预检复用 `lib/hook-scripts.ts`；失败保持既有 fail-OPEN 语义（`selector-failed`：跳过该命令、不落 `gate.check`、提示一次）
+- [x] 2.2 `.pi/project.json` 的 `qualityGate.selector` 不写 `from`（缺省 `repo`），行为与今天一致
 
 ## 3. 文档布局（design D5）
 
@@ -101,3 +101,5 @@
 > 13.3 实跑：九项判断不因路径改造而变（④ 因缺 `review.md` 暂红，属预期）。
 > 13.4 实跑：只剩注释里的历史说明与「未声明 stack 不再猜 `backend-go`/`front`」这类解释性文字。
 > 13.5 实跑：review 修复前后真实账本均为 `project-profile` 9、`gate-command-config` 0；本轮显式配置未新增提示，亦无 `gate-command-config` 行。
+
+> 归档过程补记（2026-12-01）：首次归档被 spec-gate 阻断，8 项检查报 `exit 143（无输出）`。根因**不是**本 change 的解析/路径/超时，而是 **pi-web 父子会话嵌套 `tool_call` 时父会话扩展实例的 `ctx.signal` 已失效**——`spec-gate` 把它透传给只读检查脚本，`pi.exec` 立刻 SIGTERM（148+15=143）。修法：`spec-gate` 的只读检查不再继承外层 signal（保留 `timeout` / `cwd` / fail-CLOSED），新增回归「外层 signal 已 aborted 时九项检查仍全绿」。3b 之前归档都在主会话跑，所以没暴露。

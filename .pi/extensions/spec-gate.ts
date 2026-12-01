@@ -78,7 +78,6 @@ const TIMEOUT_MS = envNum("SPEC_GATE_TIMEOUT_MS", 60_000);
 
 /** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查，见 quota-gate GateCtx） */
 type GateCtx = {
-	signal?: AbortSignal | undefined;
 	cwd?: string;
 	sessionManager?: { getSessionId?(): string | undefined } | undefined;
 };
@@ -504,6 +503,8 @@ const CODE_UNRESOLVED = -2;
  *     `harness.scripts` 配置，不以 exit 127 的模糊形态出现；附加 steer 提示会话内同指纹只发一次（noticeHookUnresolved）
  *   - 正常执行：code 为真实退出码（异常 -1）；ok = code===0；detail 含退出码 + 输出尾部 20 行；
  *     检查⑤'复用 code 字段区分 exit 2（warn）/ 3（冷启动跳过）
+ *   - 不继承外层 tool_call 的 AbortSignal：pi-web 父子会话嵌套执行时父信号可能已失效，
+ *     会把只读检查误杀成 exit 143；归档完整性由各检查退出码与 TIMEOUT_MS 兜底。
  */
 async function runScript(
 	pi: ExtensionAPI,
@@ -524,7 +525,7 @@ async function runScript(
 		};
 	}
 	try {
-		const r = await pi.exec("bash", [resolved.path, ...args], { signal: ctx.signal, timeout: TIMEOUT_MS, cwd: resolved.cwd });
+		const r = await pi.exec("bash", [resolved.path, ...args], { timeout: TIMEOUT_MS, cwd: resolved.cwd });
 		const out = `${r.stdout}${r.stderr}`;
 		return {
 			ok: r.code === 0,
@@ -651,6 +652,7 @@ function listRegularFiles(changeDir: string): string[] {
 
 /** 检查⑤：读 tasks.md，违例逐条走 spec-gate-warning 留痕（display: true）；
  *  自身异常 fail-open（console.warn + 留痕），绝不影响其它归档检查的 block 裁决。
+ *  与 runScript 同口径：只读检查不继承外层 tool_call signal，避免嵌套执行被误杀。
  *  投递为边沿触发（edge-trigger-archive-gate-warns）：同违例集合（指纹同）会话内至多一轮——
  *  首见/违例集合变化全量投递 + 记账；同指纹重试静默（console 一行留痕）；上次 warn 过本次
  *  零违例发一行「已清零」收尾并清条目。指纹态异常 fail-open 全量投递（D7）。 */
@@ -664,7 +666,6 @@ async function warnAcceptanceWording(
 	const wordingKey = `${changeName ?? ""}:wording`;
 	try {
 		const r = await pi.exec("cat", [`${changeDir}/tasks.md`], {
-			signal: ctx.signal,
 			timeout: 5_000,
 			cwd: repoRoot,
 		});
