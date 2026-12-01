@@ -2,7 +2,7 @@
 # ui-prototype-check.sh — 原型「危险操作必须有二次确认」的机械检查
 #                        （add-ui-prototype-mechanics-gate 引入）
 #
-# 用法：bash scripts/harness/ui-prototype-check.sh <change-dir>
+# 用法：bash scripts/harness/ui-prototype-check.sh <change-dir> [--schema <name>]
 #   <change-dir> 形如 openspec/changes/<name>（仓库根相对或绝对路径均可）
 #
 # 退出码：0 = 通过或不适用（fail-open 放行）；1 = 有违规；2 = 参数/路径错误
@@ -26,19 +26,35 @@
 
 set -uo pipefail
 
-CHANGE_DIR="${1:-}"
-if [ -z "$CHANGE_DIR" ] || [ ! -d "$CHANGE_DIR" ]; then
-	printf '用法: bash scripts/harness/ui-prototype-check.sh <change-dir>\n' >&2
+CHANGE_DIR=""
+WORKFLOW_SCHEMA="syntopica-ui"
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--schema)
+			[ "$#" -ge 2 ] || break
+			WORKFLOW_SCHEMA="$2"
+			shift 2
+			;;
+		-*) break ;;
+		*)
+			[ -z "$CHANGE_DIR" ] || break
+			CHANGE_DIR="$1"
+			shift
+			;;
+	esac
+done
+if [ "$#" -ne 0 ] || [ -z "$CHANGE_DIR" ] || [ ! -d "$CHANGE_DIR" ]; then
+	printf '用法: bash scripts/harness/ui-prototype-check.sh <change-dir> [--schema <name>]\n' >&2
 	exit 2
 fi
 
 PROPOSAL="$CHANGE_DIR/proposal.md"
 PROTO_DIR="$CHANGE_DIR/ui-prototype"
 
-# ── 门户⓪：非 syntopica-ui schema（含缺失）→ legacy 豁免 ────────────────
+# ── 门户⓪：schema 不匹配（含缺失）→ legacy 豁免 ────────────────
 # 与 ui-verification-trace.sh 的 ⓪ 同一口径：旧 change 不因新增检查卡死。
-if [ ! -f "$CHANGE_DIR/.openspec.yaml" ]; then
-	printf '✓ ui-prototype-check: 无 .openspec.yaml（legacy change），放行\n'
+if [[ -z "$WORKFLOW_SCHEMA" || "$(sed -n '/^schema:/ { s/^schema:[[:space:]]*//; s/[[:space:]]*$//; p; q; }' "$CHANGE_DIR/.openspec.yaml" 2>/dev/null)" != "$WORKFLOW_SCHEMA" ]]; then
+	printf '✓ ui-prototype-check: schema 不匹配（或未声明），legacy change 放行\n'
 	exit 0
 fi
 

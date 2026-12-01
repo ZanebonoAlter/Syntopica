@@ -2,7 +2,7 @@
 # check-tasks-tail.sh — tasks.md 尾三节 + doc-impact 声明标记检查（spec-gate 检查③抽出为
 # 独立脚本，harden-archive-readiness：spec-gate 与 archive-readiness.sh 共用同一判定，单一事实源）
 #
-# 用法：bash scripts/harness/check-tasks-tail.sh <change-dir>
+# 用法：bash scripts/harness/check-tasks-tail.sh <change-dir> [--schema <name>]
 #   <change-dir> 形如 openspec/changes/<name>（仓库根相对或绝对路径均可）
 #
 # 判定（1/2 与原 spec-gate.ts checkTasksMd 逐字保真，迁移时勿改文案）：
@@ -15,7 +15,7 @@
 #      时，tasks.md 须存在 `- [ ]`/`- [x]` 开头且含 review/审查（不区分大小写）的任务行，
 #      缺则退出码 1 + 两条修复指引；simple/无声明/proposal 缺席 change 不受影响
 #   4. UI 验收任务行判定（add-ui-verification-trace-gate，三道防线第一道）：proposal 头部
-#      声明 `<!-- ui-impact: major -->` 且 .openspec.yaml schema 为 syntopica-ui 时，
+#      声明 `<!-- ui-impact: major -->` 且 .openspec.yaml 匹配指定 schema 时，
 #      tasks.md 须存在 `- [ ]`/`- [x]` 开头且含 `ui-verification/report.md` 的任务行，
 #      缺则退出码 1 + 修复指引；旧 schema（spec-driven）/非 major 不受影响。
 #      实现期若误报率高可按 design Open Question 降级为归档单防线（不改变 spec 判定）
@@ -23,9 +23,25 @@
 # 退出码：0 通过；1 失败（tasks.md 不存在/不可读或缺项）。POSIX bash，只判不跑。
 set -u
 
-CHANGE_DIR="${1:-}"
-if [ -z "$CHANGE_DIR" ]; then
-	echo "用法: bash scripts/harness/check-tasks-tail.sh <change-dir>  （如 openspec/changes/<name>）"
+CHANGE_DIR=""
+WORKFLOW_SCHEMA="syntopica-ui"
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--schema)
+			[ "$#" -ge 2 ] || break
+			WORKFLOW_SCHEMA="$2"
+			shift 2
+			;;
+		-*) break ;;
+		*)
+			[ -z "$CHANGE_DIR" ] || break
+			CHANGE_DIR="$1"
+			shift
+			;;
+	esac
+done
+if [ "$#" -ne 0 ] || [ -z "$CHANGE_DIR" ]; then
+	echo "用法: bash scripts/harness/check-tasks-tail.sh <change-dir> [--schema <name>]"
 	exit 1
 fi
 
@@ -71,9 +87,9 @@ if [ -r "$PROPOSAL_MD" ]; then
 			review_missing=1
 		fi
 	fi
-	# UI 验收任务行判定：major 且新 schema（syntopica-ui）才启用（旧 schema 零检查不硬阻断）
+	# UI 验收任务行判定：major 且匹配工作流 schema 才启用
 	if printf '%s\n' "$markers" | grep -Eq '^<!--[[:space:]]*ui-impact[[:space:]]*:[[:space:]]*major[[:space:]]*-->$' \
-		&& grep -Eq '^schema:[[:space:]]*syntopica-ui[[:space:]]*$' "$CHANGE_DIR/.openspec.yaml" 2>/dev/null; then
+		&& [[ -n "$WORKFLOW_SCHEMA" && "$(sed -n '/^schema:/ { s/^schema:[[:space:]]*//; s/[[:space:]]*$//; p; q; }' "$CHANGE_DIR/.openspec.yaml" 2>/dev/null)" == "$WORKFLOW_SCHEMA" ]]; then
 		if ! grep -Eiq '^- \[[x ]\].*ui-verification/report\.md' "$TASKS_MD"; then
 			ui_missing=1
 		fi

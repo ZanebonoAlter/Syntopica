@@ -20,10 +20,6 @@ import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PROJECT_PROFILE_DEFAULTS, warnProjectProfileOnce } from "./project-profile";
 
-/** 新 UI 工作流 schema 常量（历史值）：仅在**推导源未接线**的白盒直调语境下兑底，
- *  真实入口必须传 `workflowSchema`（读 openspec/config.yaml）。 */
-export const UI_SCHEMA = "syntopica-ui";
-
 // ---------------------------------------------------------------------------
 // 项目工作流 schema 名（推导，不声明——externalize-project-profile design D4，
 // spec「可推导事实不得声明」）：openspec/config.yaml 顶层 `schema:` 行。
@@ -459,8 +455,7 @@ export interface UiContractInput {
 	/** change 绑定的 schema 名（.openspec.yaml 的 schema:）；null = 读不到 */
 	schema: string | null;
 	/** 本项目的新 UI 工作流 schema 名（openspec/config.yaml 顶层 schema:，
-	 *  经 `resolveWorkflowSchema(repoRoot)` 读）；null = 推导源缺失 → 一律 legacy（不猜）；
-	 *  undefined = 调用方未接线（白盒直调/旧调用方）→ 沿用模块常量。 */
+	 *  经 `resolveWorkflowSchema(repoRoot)` 读）；null 或 undefined → legacy，不猜测。 */
 	workflowSchema?: string | null;
 	/** 前端根（仓库相对，经 `getProjectProfile(repoRoot)` 读）；
 	 *  null = 无前端侧（前端侧路径信号与提醒均跳过）；undefined = 未接线 → 内置缺省。 */
@@ -477,9 +472,9 @@ export interface UiContractInput {
 	changeDirFiles: readonly string[];
 }
 
-/** 入参的推导值 → 判定用值（undefined = 调用方未接线，用内置缺省/历史常量兑底） */
+/** 无推导值时不判 UI。 */
 function workflowSchemaOf(input: { workflowSchema?: string | null }): string | null {
-	return input.workflowSchema === undefined ? UI_SCHEMA : input.workflowSchema;
+	return input.workflowSchema ?? null;
 }
 function frontendRootOf(input: { frontendRoot?: string | null }): string | null {
 	return input.frontendRoot === undefined

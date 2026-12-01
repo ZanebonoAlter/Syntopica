@@ -255,7 +255,10 @@ async function gateArchive(
 		failedChecks.push("standards");
 	}
 
-	const tasks = await runScript(pi, ctx, hook, "check-tasks-tail.sh", [changeDir]);
+	const workflowSchema = resolveWorkflowSchema(repoRoot, ctx.sessionManager?.getSessionId?.());
+	// 显式空值只跳过 UI 判定；不借用脚本为直调保留的缺省 schema。
+	const schemaArgs = [changeDir, "--schema", workflowSchema ?? ""];
+	const tasks = await runScript(pi, ctx, hook, "check-tasks-tail.sh", schemaArgs);
 	if (!tasks.ok) {
 		failures.push(`[tasks.md 尾三节] ${tasks.detail}`);
 		failedChecks.push("tasks");
@@ -271,7 +274,7 @@ async function gateArchive(
 	}
 
 	// 2.5 检查⑥'：UI 验收（规划制品 lib 检查 + 验收实物脚本对账，单一事实源；缺项记 ui-design-gate block 事件）
-	const uiEvidence = await checkUiEvidence(pi, ctx, hook, changeDir);
+	const uiEvidence = await checkUiEvidence(pi, ctx, hook, changeDir, workflowSchema, schemaArgs);
 	if (uiEvidence.missing.length > 0 || uiEvidence.unresolved !== null) {
 		const details = uiEvidence.unresolved === null ? uiEvidence.missing : [...uiEvidence.missing, uiEvidence.unresolved];
 		failures.push(`[UI 验收证据] ${details.join("；")}`);
@@ -335,7 +338,7 @@ async function gateArchive(
 	//     判定逻辑单一事实源在 <harness.scripts.root>/ui-prototype-check.sh（含 legacy 豁免、
 	//     ui-impact 档位、data-ui-mechanics-skip 显式豁免）；扩展内不二次实现。
 	//     只查 major + 有原型目录的 change，其余脚本内 exit 0；spawn 失败沿 fail-open。
-	const mechanicsCheck = await runScript(pi, ctx, hook, "ui-prototype-check.sh", [changeDir]);
+	const mechanicsCheck = await runScript(pi, ctx, hook, "ui-prototype-check.sh", schemaArgs);
 	if (
 		mechanicsCheck.code === -1 ||
 		mechanicsCheck.code === 126 ||
@@ -574,13 +577,14 @@ function noticeHookUnresolved(
  *  脚本 exit 1 → 返回失败文案（上层 block，reasonCode 沿用 ui-verification-missing）；
  *  spawn 失败（code -1）沿既有 fail-open 语义：console.warn 不阻断（沙箱不可用不误伤）；
  *  脚本解析 / 预检失败 = fail-CLOSED（runScript 内处置，externalize-harness-hooks D3）。
- *  项目工作流 schema 名读 openspec/config.yaml（externalize-project-profile 2.7 / D4：不传则 lib 落
- *  模块常量兜底，别的项目的 change 归档检查会被误判 legacy 而零检查）；推导源缺失的提示落本会话账本。 */
+ *  规划快照和脚本共用从 openspec/config.yaml 推导的 schema；推导源缺失时均不判 UI。 */
 async function checkUiEvidence(
 	pi: ExtensionAPI,
 	ctx: GateCtx,
 	hook: HookContext,
 	changeDir: string,
+	workflowSchema: string | null,
+	schemaArgs: string[],
 ): Promise<{ missing: string[]; unresolved: string | null }> {
 	const missing: string[] = [];
 	try {
@@ -588,10 +592,7 @@ async function checkUiEvidence(
 		missing.push(
 			...missingArchiveUiEvidence({
 				schema: readSchemaLine(safeRead(join(absDir, ".openspec.yaml"))),
-				workflowSchema: resolveWorkflowSchema(
-					hook.repoRoot,
-					ctx.sessionManager?.getSessionId?.(),
-				),
+				workflowSchema,
 				proposalText: safeRead(join(absDir, "proposal.md")),
 				uiDesignText: safeRead(join(absDir, "ui-design.md")),
 				changeDirFiles: listRegularFiles(absDir),
@@ -600,7 +601,7 @@ async function checkUiEvidence(
 	} catch {
 		// 快照读取异常：规划制品检查 fail-open（脚本对账照跑）
 	}
-	const trace = await runScript(pi, ctx, hook, "ui-verification-trace.sh", [changeDir]);
+	const trace = await runScript(pi, ctx, hook, "ui-verification-trace.sh", schemaArgs);
 	if (trace.unresolved) return { missing, unresolved: trace.detail };
 	if (trace.code === -1) {
 		console.warn(`[spec-gate] 检查⑥' UI 验收对账脚本执行失败，fail-open 放行该项（不阻断）：${trace.detail}`);

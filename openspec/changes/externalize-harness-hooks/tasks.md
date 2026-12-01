@@ -20,9 +20,9 @@
 
 ## 4. schema 名单源（design D4）
 
-- [ ] 4.1 `lib/ui-design-gate.ts:25` 去掉 `UI_SCHEMA` 兜底常量；`workflowSchema` 缺失 → 不判 UI（不是回落某个名字）
-- [ ] 4.2 `scripts/harness/check-tasks-tail.sh:76`、`ui-prototype-check.sh:38`、`ui-verification-trace.sh:350` 改收 `--schema`（缺省 `syntopica-ui` 保既有 smoke 绿）；`spec-gate` 调用处传推导值
-- [ ] 4.3 确认 `.pi/project.json` **没有** `schema` 字段（可推导事实不声明）
+- [x] 4.1 `lib/ui-design-gate.ts:25` 去掉 `UI_SCHEMA` 兜底常量；`workflowSchema` 缺失 → 不判 UI（不是回落某个名字）
+- [x] 4.2 `scripts/harness/check-tasks-tail.sh:76`、`ui-prototype-check.sh:38`、`ui-verification-trace.sh:350` 改收 `--schema`（缺省 `syntopica-ui` 保既有 smoke 绿）；`spec-gate` 调用处传推导值
+- [x] 4.3 确认 `.pi/project.json` **没有** `schema` 字段（可推导事实不声明）
 
 ## 5. dev-process（design D6）
 

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ui-verification-trace.sh — UI 验收痕迹归档对账门禁（add-ui-verification-trace-gate 引入）
 #
-# 用法：bash scripts/harness/ui-verification-trace.sh <change-dir> [--delivery]
+# 用法：bash scripts/harness/ui-verification-trace.sh <change-dir> [--delivery] [--schema <name>]
 #   <change-dir> 形如 openspec/changes/<name>（仓库根相对或绝对路径均可）；--delivery 为可选交付模式
 #
 # 只读对账（不执行测试/构建、不修改仓库文件），UI 验收证据判定的单一事实源：
 # spec-gate 检查⑥' 与 archive-readiness 聚合自查只认本脚本退出码，判定逻辑不在扩展内二次耦合。
 #
 # 判定优先级（proposal.md 头部机器可读注释区 ui-impact 声明分档）：
-#   ⓪ .openspec.yaml 非 syntopica-ui schema（含缺失）→ 零检查退出码 0（fail-open，旧 change 不卡死）
+#   ⓪ .openspec.yaml schema 不匹配（含缺失）→ 零检查退出码 0（fail-open，旧 change 不卡死）
 #   ⓪' proposal 声明缺失/非法 → 同 fail-open 退出码 0（声明完整性归 ui-design-gate 前置门禁）
 #   ① none 档：ui-design.md 含 `## …N/A`（或「不适用」）记录节；ui-design.md 头部 ui-impact
 #      marker（若有）须与声明一致（none）
@@ -60,22 +60,26 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
 MODE="default"
-CHANGE_DIR="${1:-}"
-if [ -z "$CHANGE_DIR" ]; then
-	echo "用法: bash scripts/harness/ui-verification-trace.sh <change-dir> [--delivery]  （如 openspec/changes/<name>）"
-	exit 1
-fi
-case "${2:-}" in
-	"") ;;
-	--delivery) MODE="delivery" ;;
-	*)
-		echo "用法: 未知参数 ${2}（可选参数仅支持 --delivery）"
-		echo "用法: bash scripts/harness/ui-verification-trace.sh <change-dir> [--delivery]  （如 openspec/changes/<name>）"
-		exit 1
-		;;
-esac
-if [ -n "${3:-}" ]; then
-	echo "用法: 参数过多（仅接受 <change-dir> 与可选 --delivery）"
+CHANGE_DIR=""
+WORKFLOW_SCHEMA="syntopica-ui"
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--schema)
+			[ "$#" -ge 2 ] || break
+			WORKFLOW_SCHEMA="$2"
+			shift 2
+			;;
+		--delivery) MODE="delivery"; shift ;;
+		-*) break ;;
+		*)
+			[ -z "$CHANGE_DIR" ] || break
+			CHANGE_DIR="$1"
+			shift
+			;;
+	esac
+done
+if [ "$#" -ne 0 ] || [ -z "$CHANGE_DIR" ]; then
+	echo "用法: bash scripts/harness/ui-verification-trace.sh <change-dir> [--delivery] [--schema <name>]"
 	exit 1
 fi
 CHANGE_DIR="${CHANGE_DIR%/}"
@@ -347,8 +351,8 @@ FIXEOF
 # ---------- 判定主流程 ----------
 
 # ⓪ 旧 schema / 未声明 schema → 零检查（fail-open，与 spec-gate ⑥' 既有语义对齐）
-if ! grep -Eq '^schema:[[:space:]]*syntopica-ui[[:space:]]*$' "$SCHEMA_YAML" 2>/dev/null; then
-	echo "✓ 通过（fail-open）：非 syntopica-ui schema（或未声明）→ 旧 change 零检查不硬阻断"
+if [[ -z "$WORKFLOW_SCHEMA" || "$(sed -n '/^schema:/ { s/^schema:[[:space:]]*//; s/[[:space:]]*$//; p; q; }' "$SCHEMA_YAML" 2>/dev/null)" != "$WORKFLOW_SCHEMA" ]]; then
+	echo "✓ 通过（fail-open）：schema 不匹配（或未声明）→ 旧 change 零检查不硬阻断"
 	exit 0
 fi
 

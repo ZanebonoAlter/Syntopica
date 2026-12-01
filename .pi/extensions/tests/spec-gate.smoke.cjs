@@ -24,9 +24,7 @@ process.on('warning', (w) => {
 });
 const { DatabaseSync } = require('node:sqlite');
 
-// fixture 前置（externalize-project-profile 2.7）：spec-gate 检查⑥' 现在从仓库根 openspec/config.yaml 推导
-// 项目工作流 schema 名（不再回落模块常量），故每个 fixture 都是「syntopica-ui 项目」；legacy 用例靠
-// change 自身 .openspec.yaml 的 schema 值区分（与真实仓库 openspec/config.yaml 同值，断言不改）
+// fixture 默认使用与真实仓库相同的工作流 schema；D4 用例覆盖或移除推导源。
 /** 九条归档门禁钩子脚本（spec-gate 文件头 ①②③⑤⑤'⑥'⑦'⑧⑨）：fixture 必须真有文件——externalize-harness-hooks 后
  *  runScript 先经 lib/hook-scripts 预检存在性（缺省 harness.scripts = scripts/harness），缺文件 = fail-CLOSED */
 const HOOK_SCRIPTS = ['doc-impact.sh', 'check-standards.sh', 'check-tasks-tail.sh', 'review-trace.sh', 'constraint-read-trace.sh',
@@ -270,7 +268,7 @@ try {
 	/** ui-verification-trace.sh 真跑（绝对路径透传，exit code 直通），其余走 passExec */
 	const uvtRealExec = (t) => async (cmd, args) => {
 		if (cmd === 'bash' && args[0].endsWith('/scripts/harness/ui-verification-trace.sh')) {
-			const r = spawnSyncUvt('bash', [REAL_UVT, path.resolve(t, args[1])], { encoding: 'utf8' });
+			const r = spawnSyncUvt('bash', [REAL_UVT, path.resolve(t, args[1]), ...args.slice(2)], { encoding: 'utf8' });
 			return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
 		}
 		return passExec(cmd, args);
@@ -470,6 +468,62 @@ const majorEvidence = (dir) => {
 	const r8i = await runGate(g8i, 'openspec archive ui-spawn-fail', t8i);
 	check("8i 检查⑥' spawn 失败 → fail-open 放行 + 零 ui-verification-missing 记账（不误伤）",
 		r8i === undefined && !policyRows(t8i).some((r) => r.payload.reasonCode === 'ui-verification-missing'));
+
+	// D4：三个真实脚本收同一推导值；独立调用仍保留历史缺省。
+	const tD4 = mktmp(); tmps.push(tD4);
+	const d4Change = 'schema-d4';
+	writeUiChange(tD4, d4Change, {
+		'.openspec.yaml': YAML_UI,
+		'proposal.md': '<!-- ui-impact: major -->\n',
+		'ui-design.md': majorUi('approved'),
+		'ui-prototype/index.html': '<html><button>删除记录</button></html>',
+		'tasks.md': OK_TASKS,
+	});
+	const d4Dir = path.join(tD4, 'openspec/changes', d4Change);
+	const d4Scripts = ['check-tasks-tail.sh', 'ui-prototype-check.sh', 'ui-verification-trace.sh'];
+	const runD4Script = (name, args = [d4Dir]) => spawnSyncUvt(
+		'bash', [path.resolve(__dirname, '../../../scripts/harness', name), ...args], { encoding: 'utf8' },
+	);
+	const d4Tasks = runD4Script('check-tasks-tail.sh');
+	check('D4a 缺省 syntopica-ui：major 缺 UI 验收任务行 → 失败', d4Tasks.status === 1
+		&& d4Tasks.stdout.includes('缺 UI 验收任务行'));
+	fs.writeFileSync(path.join(d4Dir, 'tasks.md'), OK_TASKS + '\n- [ ] 补 ui-verification/report.md\n');
+	check('D4a 缺省 syntopica-ui：补 UI 验收任务行 → 通过', runD4Script('check-tasks-tail.sh').status === 0);
+	fs.writeFileSync(path.join(d4Dir, 'tasks.md'), OK_TASKS);
+	const d4Yaml = path.join(d4Dir, '.openspec.yaml');
+	fs.writeFileSync(d4Yaml, 'created: 2026-09-03\n');
+	for (const name of d4Scripts) {
+		check(`D4b 无 schema 行：${name} legacy 跳过`, runD4Script(name).status === 0);
+	}
+	const d4Config = path.join(tD4, 'openspec/config.yaml');
+	fs.writeFileSync(d4Config, 'schema: custom-ui\n');
+	fs.writeFileSync(d4Yaml, 'schema: custom-ui\ncreated: 2026-09-03\n');
+	const d4Calls = new Map();
+	const gD4 = makeGatePi(async (cmd, args) => {
+		const name = cmd === 'bash' && path.basename(args[0]);
+		if (!d4Scripts.includes(name)) return passExec(cmd, args);
+		const { status: code, stdout, stderr } = runD4Script(name, [path.resolve(tD4, args[1]), ...args.slice(2)]);
+		d4Calls.set(name, { schemaArgs: args.slice(2), code });
+		return { code, stdout, stderr };
+	});
+	require('./.sgate.cjs').default(gD4.pi);
+	const rD4 = await runGate(gD4, 'openspec archive ' + d4Change, tD4);
+	for (const name of d4Scripts) {
+		const call = d4Calls.get(name);
+		check(`D4c ${name} 实收 --schema custom-ui 并执行 UI 检查`, rD4?.block === true && call?.code === 1
+			&& JSON.stringify(call.schemaArgs) === JSON.stringify(['--schema', 'custom-ui']));
+	}
+	// change 改回缺省名，确保没把缺失的项目 schema 当作「不传 flag」。
+	fs.unlinkSync(d4Config);
+	fs.writeFileSync(d4Yaml, YAML_UI);
+	d4Calls.clear();
+	const rD4NoSchema = await runGate(gD4, 'openspec archive ' + d4Change, tD4);
+	check('D4d 项目 schema 缺失：三脚本均实收空值、跳过 UI 检查', rD4NoSchema === undefined
+		&& d4Scripts.every((name) => {
+			const call = d4Calls.get(name);
+			return call?.code === 0 && JSON.stringify(call.schemaArgs) === JSON.stringify(['--schema', '']);
+		}));
+	check('D4e .pi/project.json 不声明 schema', !Object.hasOwn(require('../../project.json'), 'schema'));
 
 		// ---- 7i/7j. 检查⑤ review-trace 痕迹对账（add-review-trace-gate）：真跑真脚本 + 真 fixture ----
 		const { spawnSync } = require('child_process');
