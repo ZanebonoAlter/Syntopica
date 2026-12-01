@@ -16,20 +16,16 @@
       "root": "scripts/harness",
       "from": "package",
       "overrides": {
-        "doc-impact.sh": {
-          "script": "scripts/harness/doc-impact.sh",
-          "from": "repo"
-        },
-        "check-standards.sh": {
-          "script": "scripts/harness/check-standards.sh",
-          "from": "repo"
-        },
         "test-patrol.sh": {
           "script": "scripts/harness/test-patrol.sh",
           "from": "repo"
         },
         "constraint-coverage.sh": {
           "script": "scripts/harness/constraint-coverage.sh",
+          "from": "repo"
+        },
+        "merge-spec-family.sh": {
+          "script": "scripts/harness/merge-spec-family.sh",
           "from": "repo"
         }
       }
@@ -42,6 +38,96 @@
     "commands": {
       "test-patrol-register": "bash scripts/harness/test-patrol.sh --register {test_id} --context {change}",
       "test-patrol-report": "bash scripts/harness/test-patrol.sh --report"
+    },
+    "checks": {
+      "ignorePaths": [
+        "backend-go/frontend/",
+        "backend-go/.frontend-before-",
+        "front/.output/",
+        "front/.nuxt/",
+        "front/dist/"
+      ],
+      "flowPackageExcludes": [
+        "app",
+        "models",
+        "platform",
+        "datasources"
+      ],
+      "frontendFlowDir": "app/features",
+      "docImpactDocumentRoots": [
+        "docs"
+      ],
+      "docImpactPaths": {
+        "api": [
+          "backend-go/internal/app/router.go"
+        ],
+        "database": [
+          "backend-go/internal/models"
+        ],
+        "architecture": [
+          "backend-go/internal/app",
+          "backend-go/internal/platform/tracing"
+        ],
+        "configuration": [
+          "backend-go/internal/platform/config"
+        ]
+      },
+      "standardDocs": [
+        "docs/reference/standard/README.md",
+        "docs/reference/standard/frontend/theming.md",
+        "docs/reference/standard/frontend/code-style.md",
+        "docs/reference/standard/frontend/lint.md",
+        "docs/reference/standard/frontend/testing.md",
+        "docs/reference/standard/backend/package-layout.md",
+        "docs/reference/standard/backend/code-style.md",
+        "docs/reference/standard/backend/lint.md",
+        "docs/reference/standard/backend/testing.md",
+        "docs/reference/standard/shared/commit-pr.md",
+        "docs/reference/flow/README.md",
+        "docs/reference/flow/reading.md",
+        "docs/reference/flow/content-enrichment.md",
+        "docs/reference/flow/ai-summary.md",
+        "docs/reference/flow/daily-report.md",
+        "docs/reference/flow/topic-graph.md",
+        "docs/reference/flow/semantic-board.md",
+        "docs/reference/flow/scheduler.md",
+        "docs/reference/flow/data-enrichment.md",
+        "docs/reference/architecture/map.md"
+      ],
+      "backendLintFile": "backend-go/.golangci.yml",
+      "frontendLintFile": "front/eslint.config.js",
+      "frontendStyleFiles": [
+        "front/app/assets/css/main.css"
+      ],
+      "frontendThemes": [
+        "editorial",
+        "dark"
+      ],
+      "standardReferenceFiles": [
+        "front/AGENTS.md",
+        "backend-go/AGENTS.md",
+        "AGENTS.md",
+        "docs/reference/standard/README.md",
+        "docs/reference/开发执行规范.md"
+      ],
+      "flowTraceCutoff": "2026-06-29",
+      "flowTraceGraceDays": 3,
+      "navigationFiles": [
+        "docs/README.md",
+        "docs/reference/flow/README.md",
+        "docs/reference/architecture/map.md",
+        "docs/reference/configuration.md",
+        "docs/reference/constraints-index.md",
+        "docs/reference/deployment.md",
+        "docs/reference/development.md",
+        "docs/reference/testing.md",
+        "docs/reference/开发执行规范.md"
+      ],
+      "modelTagFiles": [
+        "backend-go/internal/models/ai_models.go",
+        "backend-go/internal/models/topic_graph.go",
+        "backend-go/internal/models/semantic_label.go"
+      ]
     }
   },
   "devProcess": {
@@ -126,6 +212,7 @@
             "selector": {
               "adapter": "json-script",
               "script": "scripts/harness/change-scope.sh",
+              "from": "package",
               "args": [
                 "--json"
               ],

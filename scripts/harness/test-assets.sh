@@ -4,4 +4,5 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "$DIR/lib/pkg.sh"
-exec bash "$(pi_harness_pkg)/scripts/harness/test-assets.sh" "$@"
+PKG_ROOT="$(pi_harness_pkg)" || exit $?
+exec bash "$PKG_ROOT/scripts/harness/test-assets.sh" "$@"

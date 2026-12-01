@@ -12,6 +12,9 @@ set -u
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 SOURCE="$REPO_ROOT/scripts/harness/test-patrol.sh"
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/harness/lib/pkg.sh"
+PKG_ROOT="$(pi_harness_pkg)" || exit 1
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/test-patrol-smoke.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -622,11 +625,11 @@ group_V() {
 	assert_eq "TC-V03 全绿 payload.ok=true / fails=[]（空数组非 null）" "1|0|1" \
 		"$(q "SELECT json_extract(payload,'\$.ok'), json_array_length(payload,'\$.fails'), json_type(payload,'\$.fails')='array' FROM events WHERE kind='patrol.check' ORDER BY id DESC LIMIT 1;")"
 
-	# TC-V04 保留期 30 天（静态断言；行为断言在 .pi/extensions/tests/harness-log.smoke.cjs）
-	retention="$(grep -c '"patrol.check": 30' "$REPO_ROOT/.pi/extensions/lib/harness-log.ts" || true)"
+	# TC-V04 保留期 30 天（静态断言；行为断言在包内 tests/harness-log.smoke.cjs）
+	retention="$(grep -c '"patrol.check": 30' "$PKG_ROOT/extensions/lib/harness-log.ts" || true)"
 	assert_eq "TC-V04 harness-log RETENTION_DAYS 含 patrol.check:30" "1" "$retention"
 	assert_eq "TC-V04 扩展侧行为 smoke 已覆盖 patrol.check" "1" \
-		"$(grep -c 'patrol.check' "$REPO_ROOT/.pi/extensions/tests/harness-log.smoke.cjs" | awk '{print ($1 >= 1)}')"
+		"$(grep -c 'patrol.check' "$PKG_ROOT/tests/harness-log.smoke.cjs" | awk '{print ($1 >= 1)}')"
 
 	# TC-V05 事件删除不影响台账（不双写）
 	ledger_before="$(qr 'SELECT test_id,status,fixed_by,first_seen,last_seen FROM test_debt;')"
