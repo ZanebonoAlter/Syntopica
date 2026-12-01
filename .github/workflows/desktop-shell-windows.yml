@@ -73,11 +73,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          $src = Join-Path $crt.FullName 'x64\Microsoft.VC143.CRT'
-          if (-not (Test-Path $src)) { throw "找不到 VC 运行库：$src" }
-          Copy-Item "$src\*.dll" pgsql\bin\
-          Write-Host (Get-ChildItem pgsql\bin\VCRUNTIME*.dll, pgsql\bin\MSVCP*.dll | Select-Object -ExpandProperty Name)
+          if (-not $vs) { throw '找不到 Visual Studio' }
+          Write-Host "VS: $vs"
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Recurse -Filter VCRUNTIME140.dll |
+            Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          if (-not $crt) { throw "VC Redist 里找不到 x64 的 VCRUNTIME140.dll（$vs\VC\Redist\MSVC）" }
+          Write-Host "CRT 目录：$($crt.Directory.FullName)"
+          Copy-Item "$($crt.Directory.FullName)\*.dll" pgsql\bin\
+          Get-ChildItem pgsql\bin\*.dll | Where-Object { $_.Name -match '^(VCRUNTIME|MSVCP|CONCRT)' } | Select-Object -ExpandProperty Name
 
       - name: 冒烟（initdb → 起库 → vector 扩展 → 向量查询 → 停库）
         shell: pwsh
