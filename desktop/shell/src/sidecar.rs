@@ -97,6 +97,8 @@ pub struct LoopState {
     pub port: Option<u16>,
     pub ready: bool,
     pub timed_out: bool,
+    /// 是否已经导航过（listening / ready 只导航一次，避免重载已显示的启动屏）。
+    pub navigated: bool,
 }
 
 /// 单步迁移后壳要执行的动作。
@@ -115,12 +117,16 @@ pub fn transition(state: &mut LoopState, signal: Signal) -> Decision {
     match signal {
         Signal::Event(Event::Listening { port }) => {
             state.port = Some(port);
-            Decision::None
+            // 一拿到端口就导航：首启时边车还要 initdb（几十秒），页面与静态资源在未就绪期
+            // 是放行的，前端会显示「正在准备本地数据库」启动屏；等 ready 再导航会让窗口
+            // 空白几十秒。ready 仍用于超时判定与状态收敛。
+            navigate_once(state, port)
         }
         Signal::Event(Event::Ready { port }) => {
             state.port = Some(port);
             state.ready = true;
-            Decision::Navigate(app_url(port))
+            // 正常情况 listening 已导航过；只有直接收到 ready（没有 listening）时才补一次。
+            navigate_once(state, port)
         }
         Signal::Event(Event::Other { .. }) => Decision::None,
         Signal::Timeout => {
@@ -513,6 +519,15 @@ pub struct ShutdownFollowup {
     pub wait: Duration,
 }
 
+/// 同一端口只导航一次，避免 ready 把已加载的启动屏重新加载。
+fn navigate_once(state: &mut LoopState, port: u16) -> Decision {
+    if state.navigated {
+        return Decision::None;
+    }
+    state.navigated = true;
+    Decision::Navigate(app_url(port))
+}
+
 pub fn shutdown_followup(
     reply: &ShutdownReply,
     post_to: Option<u16>,
@@ -572,13 +587,15 @@ mod tests {
         let mut st = LoopState::default();
         assert_eq!(
             transition(&mut st, Signal::Event(Event::Listening { port: 5101 })),
-            Decision::None
+            Decision::Navigate("http://127.0.0.1:5101/".into()),
+            "拿到端口就导航，让前端显示启动屏"
         );
         assert_eq!(st.port, Some(5101));
         assert!(!st.ready);
         assert_eq!(
             transition(&mut st, Signal::Event(Event::Ready { port: 5101 })),
-            Decision::Navigate("http://127.0.0.1:5101/".into())
+            Decision::None,
+            "已经导航过，ready 不重载页面"
         );
         assert!(st.ready);
         // 就绪后不再有启动超时

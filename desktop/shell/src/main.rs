@@ -702,13 +702,19 @@ mod tests {
             (120, r#"{"event":"stage","stage":"pg_initdb"}"#),
         ] {
             let signal = startup.receive(start + Duration::from_secs(at), stdout_event(line));
-            assert_eq!(sidecar::transition(&mut state, signal), Decision::None);
+            let decision = sidecar::transition(&mut state, signal);
+            if line.contains(r#""event":"listening""#) {
+                // 拿到端口就导航（前端显示启动屏），后续事件不再改变结论。
+                assert_eq!(decision, Decision::Navigate(sidecar::app_url(5100)));
+            } else {
+                assert_eq!(decision, Decision::None);
+            }
         }
         let ready = startup.receive(
             start + Duration::from_secs(170),
             stdout_event(r#"{"event":"ready","port":5100}"#),
         );
-        assert_eq!(sidecar::transition(&mut state, ready), Decision::Navigate(sidecar::app_url(5100)));
+        assert_eq!(sidecar::transition(&mut state, ready), Decision::None, "已导航过，ready 不重载页面");
     }
 
     #[test]
@@ -827,10 +833,11 @@ mod tests {
     fn listening_syncs_port_into_handle_before_ready() {
         let slot = slot_with_sleeping_child();
         let mut state = LoopState::default();
-        // listening 后、ready 前：迁移是 None，但每步都同步句柄 → 端口立刻可被关停序列取用
+        // listening 后、ready 前：先导航到本机页面（前端显示启动屏），同时句柄已同步 →
+        // 端口立刻可被关停序列取用。
         assert_eq!(
             advance(&mut state, &slot, Signal::Event(Event::Listening { port: 5105 })),
-            Decision::None
+            Decision::Navigate("http://127.0.0.1:5105/".into())
         );
         assert!(!state.ready);
         assert_eq!(lock(&slot).as_ref().and_then(|h| h.port), Some(5105));

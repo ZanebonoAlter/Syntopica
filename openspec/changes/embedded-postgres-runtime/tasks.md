@@ -62,6 +62,7 @@
 
 ## 5. 前端启动屏（minor UI）
 
+- [x] 5.0（实现期补）壳改为 `listening` 即导航揭窗（原来等 `ready`），否则首启几十秒窗口空白、启动屏看不到；`ready` 不重载页面，单测覆盖。
 - [x] 5.1 首屏在 `/health` 返回 `status=starting` 时显示
       - 验证（2026-12-01）：`front/app/composables/useDatabaseStartup.ts` + `app.vue`：仅 `pg=embedded` 且 `status=starting` 触发，1.5s 轮询，ready 自动进入。「正在准备本地数据库（首次约 10–30 秒）」+ 阶段文案，`ready` 后自动进入应用。
 - [x] 5.2 503 启动态不得走既有错误页

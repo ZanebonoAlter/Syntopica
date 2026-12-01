@@ -81,6 +81,7 @@
 ### D13 壳与启动脚本
 
 - `--local` 不再需要/不再注入 `DATABASE_DSN`；`start-local.ps1` 删掉地址询问、端口探测与 `local.settings.json`（保留包完整性检查与「服务端残留清理」）。
+- **揭窗时机前移**：S0 是「收到 `ready` 才导航并揭窗」，首启 initdb 要几十秒，窗口会一直隐着——前端启动屏根本没机会显示。改为 `listening` 就导航（未就绪期页面与静态资源已放行），`ready` 只收敛状态、不重载页面。`LoopState` 加 `navigated` 保证只导航一次。
 
 ### D14 测试与验收
 
