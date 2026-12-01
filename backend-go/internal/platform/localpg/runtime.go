@@ -162,7 +162,7 @@ func ensure(ctx context.Context, o Options, connect connectFunc) (_ *Runtime, re
 	if err := r.ensureExtensions(dbCtx, connect); err != nil {
 		return nil, err
 	}
-	if err := r.proc.check(); err != nil {
+	if err := r.checkAlive(); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -247,6 +247,19 @@ func portConflict(logPath string) bool {
 		}
 	}
 	return false
+}
+
+// checkAlive：有子进程句柄时看句柄；Windows 由 pg_ctl 托管，用 status 判活。
+func (r *Runtime) checkAlive() error {
+	if r.proc != nil {
+		return r.proc.check()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !r.running(ctx) {
+		return errors.New("postgres is not running")
+	}
+	return nil
 }
 
 // running 用 pg_ctl status 判活（0=运行，3=未运行）。
