@@ -170,6 +170,12 @@ jobs:
         working-directory: desktop/shell
         run: cargo build --locked
 
+      # Unix 专属用例在 Windows 上自动跳过；这里跑的是跨平台部分（事件解析、超时续期、
+      # 关停计划、揭窗门）。
+      - name: 壳单测
+        working-directory: desktop/shell
+        run: cargo test --locked -j 2
+
       - name: 装 Go
         uses: actions/setup-go@v5
         with:
