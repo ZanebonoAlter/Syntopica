@@ -36,6 +36,8 @@ mkdir -p "$TMP/scripts/harness" "$TMP/openspec/changes" \
 	"$TMP/docs/reference/flow" "$TMP/docs/reference/architecture" \
 	"$TMP/backend-go/internal/models" "$TMP/front/app/assets/css"
 cp "$SOURCE" "$TMP/scripts/harness/check-standards.sh"
+mkdir -p "$TMP/scripts/harness/lib"
+cp "$REPO_ROOT/scripts/harness/lib/config.sh" "$TMP/scripts/harness/lib/"
 chmod +x "$TMP/scripts/harness/check-standards.sh"
 
 # A/D/G 所需最小文档结构；AGENTS.md 聚合文件名，避免 fixture 受真实仓库状态影响。
@@ -77,6 +79,15 @@ printf '%s\n' 'theming.md code-style.md lint.md testing.md package-layout.md com
 for domain in admin dataenrichment reader tagmanagement topicgraph discovery; do
 	mkdir -p "$TMP/backend-go/internal/$domain/handler"
 done
+# Flow slugs differ from Go package names; keep the mapping explicit in fixture docs.
+for mapping in ai-summary:admin data-enrichment:dataenrichment reading:reader semantic-board:tagmanagement topic-graph:topicgraph; do
+	printf '<!-- doc-impact-applies: backend-go/internal/%s/ -->\n' "${mapping#*:}" >>"$TMP/docs/reference/flow/${mapping%%:*}.md"
+done
+printf '<!-- doc-impact-applies: backend-go/internal/discovery/ -->\n' >"$TMP/docs/reference/flow/discovery.md"
+for d in "$TMP/docs/reference/flow"/{content-enrichment,daily-report,scheduler}.md; do
+	printf '%s\n' '<!-- doc-impact-applies: backend-go/internal/admin/ -->' >>"$d"
+done
+printf '%s\n' '## 需求说明' '## 链路设计' '## 业务约束与不变量' '## 代码入口' '## 变更溯源' >>"$TMP/docs/reference/flow/discovery.md"
 for model in ai_models.go topic_graph.go semantic_label.go; do
 	: >"$TMP/backend-go/internal/models/$model"
 done
@@ -181,6 +192,32 @@ run_capture 'E 段宽限：超期未溯源仍 FAIL' nonzero bash scripts/harness
 [[ "$RUN_OUTPUT" == *"未溯源 ${overdue}-overdue-legacy"* ]] \
 	&& ok 'E 段超期未溯源输出包含该 change 名' \
 	|| bad 'E 段超期未溯源 FAIL 缺失该 change 名'
+
+rm -rf "$ARCHIVE/${overdue}-overdue-legacy"
+git -C "$TMP" init -q
+mkdir -p "$TMP/.pi" "$TMP/handbook/flow" "$TMP/backend-go/internal/novel/handler"
+printf '%s\n' '{"domainDir":"handbook/flow"}' >"$TMP/.pi/constraint-injection.json"
+printf '<!-- doc-impact-applies: backend-go/internal/discovery/, backend-go/internal/novel/ -->\n' >"$TMP/handbook/flow/business-slug.md"
+: >"$TMP/handbook/flow/README.md"
+run_capture 'B 段使用配置目录和文档映射' zero bash scripts/harness/check-standards.sh --change target-pass
+standards_pkgs="$(printf '%s\n' "$RUN_OUTPUT" | sed -nE 's/.*\[OK\] +([^/]+)\/handler\/ 存在$/\1/p' | sort)"
+impact_pkgs="$(
+	cd "$TMP"
+	for pkg in discovery novel reader; do
+		mkdir -p "backend-go/internal/$pkg/service"
+		file="backend-go/internal/$pkg/service/x.go"
+		: >"$file"
+		impact_out="$(bash "$REPO_ROOT/scripts/harness/doc-impact.sh" suggest --change target-pass)"
+		if [[ "$impact_out" == *'[x] flow'*"$file"* ]]; then printf '%s\n' "$pkg"; fi
+		rm "$file"
+	done
+)"
+[ "$standards_pkgs" = $'discovery\nnovel' ] && [ "$impact_pkgs" = "$standards_pkgs" ] \
+	&& ok '同仓 check-standards 和 doc-impact 命中同一 Go 域集合' \
+	|| bad "域列表不一致：B=[$standards_pkgs] flow=[$impact_pkgs]"
+rm -r "$TMP/backend-go/internal/novel"
+run_capture '文档仍登记 novel 时删除 Go 包仍失败' nonzero bash scripts/harness/check-standards.sh --change target-pass
+[[ "$RUN_OUTPUT" == *'白名单 domain novel 目录不存在'* ]] || bad 'B 段漏报已删除的文档注册包'
 
 printf '\ncheck-standards smoke：通过 %d / 失败 %d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && printf 'SMOKE OK\n'

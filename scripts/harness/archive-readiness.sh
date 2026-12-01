@@ -3,6 +3,9 @@
 #
 # 用法：bash scripts/harness/archive-readiness.sh <change>
 #   <change> 为 change 名（kebab-case）；容忍 openspec/changes/<name> 前缀路径（剥离）
+#   --script <name.sh> <已解析路径> 可重复，优先于 --scripts-dir <dir> 和 harness.scripts。
+#   --package-root <dir> 指定包根（入口在 repo 而其他钩子来自包时使用）。
+# 缺省 = 外置前的字面量 scripts/harness，来源 repo。
 #
 # 与 spec-gate 归档门禁同口径的七项 block 检查聚合自查——七项各自调用门禁同一批
 # 脚本（单一事实源，不另立判定）：
@@ -26,11 +29,35 @@
 # 替换 changes 目录位置（smoke fixture 注入用，缺省 openspec/changes）。
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-HARNESS_DIR="$REPO_ROOT/scripts/harness"
-BIN_DIR="${ARCHIVE_READINESS_BIN_DIR:-$HARNESS_DIR}"
-
-name="${1:-}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root "$SCRIPT_DIR")"
+cd "$REPO_ROOT" || exit 2
+SELF="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
+DEFAULT_SCRIPTS_DIR=scripts/harness
+BIN_DIR="${ARCHIVE_READINESS_BIN_DIR:-}"
+PACKAGE_ROOT=""
+name=""
+declare -A script_argv=()
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--script)
+		if [ "$#" -lt 3 ] || ! [[ "$2" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*\.sh$ ]] || [ -z "$3" ]; then
+			echo '用法: --script <name.sh> <已解析路径>' >&2
+			exit 2
+		fi
+		script_argv["$2"]="$3"
+		shift 3 ;;
+	--scripts-dir | --package-root)
+		[ "$#" -ge 2 ] && [ -n "$2" ] || { echo "$1 需要一个目录参数" >&2; exit 2; }
+		if [ "$1" = --scripts-dir ]; then BIN_DIR="$2"; else PACKAGE_ROOT="$2"; fi
+		shift 2 ;;
+	*)
+		if [ -n "$name" ] || [[ "$1" = --* ]]; then echo "未知参数: $1" >&2; exit 2; fi
+		name="$1"
+		shift ;;
+	esac
+done
 if [ -z "$name" ]; then
 	echo "用法: bash scripts/harness/archive-readiness.sh <change>  （如 my-change）"
 	echo "在 openspec archive 之前先跑本脚本自查，全绿（退出码 0）再归档。"
@@ -53,16 +80,81 @@ if [ ! -d "$CHANGE_ABS" ]; then
 	exit 2
 fi
 
+SCRIPTS_CONFIG="$(cfg_value .pi/project.json harness.scripts '{}')"
+
+resolve_script() {
+	local script="$1" path
+	if [ -n "${script_argv[$script]:-}" ]; then
+		path="${script_argv[$script]}"
+	elif [ -n "$BIN_DIR" ]; then
+		path="$BIN_DIR/$script"
+	elif [ "$SCRIPTS_CONFIG" = '{}' ]; then
+		path="$DEFAULT_SCRIPTS_DIR/$script"
+	else
+		path="$(node -e '
+			const [name, raw, repo, self, explicitPackage, defaultRoot] = process.argv.slice(1);
+			const fs = require("node:fs"), p = require("node:path");
+			const obj = v => v != null && typeof v === "object" && !Array.isArray(v);
+			const fail = message => { console.log(message); process.exit(1); };
+			const config = JSON.parse(raw);
+			function rel(v) {
+				if (typeof v !== "string" || !v || /[^\p{L}\p{M}\p{N}_.\/-]/u.test(v) ||
+					v.startsWith("/") || v.split("/").includes("..")) return null;
+				return v.split("/").filter(s => s && s !== ".").join("/");
+			}
+			function entry(hook) {
+				if (!obj(config) || (config.overrides !== undefined && !obj(config.overrides))) return null;
+				if (config.overrides && Object.hasOwn(config.overrides, hook)) {
+					const v = config.overrides[hook];
+					return obj(v) ? { from: v.from, path: rel(v.script) } : null;
+				}
+				const root = rel(Object.hasOwn(config, "root") ? config.root : defaultRoot);
+				return { from: Object.hasOwn(config, "from") ? config.from : "repo",
+					path: root === null ? null : p.join(root, hook) };
+			}
+			const e = entry(name);
+			if (!e?.path || !["repo", "package"].includes(e.from)) fail(`脚本路径非法：${name}`);
+			if (e.from === "repo") { console.log(p.join(repo, e.path)); process.exit(0); }
+			const own = entry("archive-readiness.sh");
+			const suffix = `/${own?.path}`;
+			const inferred = own?.from === "package" && self.endsWith(suffix) ? self.slice(0, -suffix.length) : "";
+			const pkg = explicitPackage ? p.resolve(repo, explicitPackage) : inferred !== repo ? inferred : "";
+			if (!pkg) fail(`无法确定扩展包根：${name}（可传 --package-root 或 --script）`);
+			const candidate = p.join(pkg, e.path);
+			let real, base;
+			try { base = fs.realpathSync(pkg); real = fs.realpathSync(candidate); }
+			catch { fail(`脚本缺失：${candidate}`); }
+			const r = p.relative(base, real);
+			if (!r || p.isAbsolute(r) || r === ".." || r.startsWith(`..${p.sep}`)) fail(`脚本逃出扩展包根：${candidate}`);
+			console.log(real);
+		' -- "$script" "$SCRIPTS_CONFIG" "$REPO_ROOT" "$SELF" "$PACKAGE_ROOT" "$DEFAULT_SCRIPTS_DIR" 2>/dev/null)" || {
+			printf '%s\n' "${path:-脚本路径非法：$script}"
+			return 1
+		}
+	fi
+	[[ "$path" = /* ]] || path="$REPO_ROOT/$path"
+	if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+		printf '脚本缺失或不可读：%s\n' "$path"
+		return 1
+	fi
+	printf '%s\n' "$path"
+}
+
 # ---------- 七项聚合（标题|脚本|参数…）。编号映射：本脚本 ⑤ = spec-gate 归档门禁检查⑥'
 # ⑥ = 门禁检查⑦'（两套编号并存：本脚本 ⑦ 留给 human-feedback 提醒项并最后输出，
 # UI 项与约束读取对账项依次为 ⑤⑥；spec-gate 侧 ⑥' 为 UI 验收 block 检查、⑦' 为
 # 约束读取对账，⑤/⑤' 为 warn 级）----------
 
-run_item() { # $1=检查名 剩余=命令；输出 ✓/✗ + 红项尾部 20 行，rc 进 item_rc
-	local label="$1"
-	shift
-	local out rc
-	out="$("$@" 2>&1)"
+run_item() { # $1=检查名 $2=脚本名；余下为调用参数
+	local label="$1" script="$2" path out rc
+	shift 2
+	if ! path="$(resolve_script "$script")"; then
+		echo "✗ ${label}（$script）"
+		echo "    $path；请检查 harness.scripts 配置或脚本是否缺失"
+		item_rc=1
+		return
+	fi
+	out="$(bash "$path" "$@" 2>&1)"
 	rc=$?
 	item_rc=$rc
 	if [ "$rc" -eq 0 ]; then
@@ -80,22 +172,22 @@ fails=0
 echo "归档就绪自查：$CHANGE_DIR（与 spec-gate 归档门禁同口径九项）"
 echo ""
 
-run_item "① doc-impact verify" bash "$BIN_DIR/doc-impact.sh" verify "$CHANGE_DIR" || true
+run_item "① doc-impact verify" doc-impact.sh verify "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
-run_item "② check-standards" bash "$BIN_DIR/check-standards.sh" --change "$name" || true
+run_item "② check-standards" check-standards.sh --change "$name"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
-run_item "③ tasks.md 尾三节 + doc-impact 声明" bash "$BIN_DIR/check-tasks-tail.sh" "$CHANGE_DIR" || true
+run_item "③ tasks.md 尾三节 + doc-impact 声明" check-tasks-tail.sh "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
-run_item "④ review-trace 痕迹对账" bash "$BIN_DIR/review-trace.sh" "$CHANGE_DIR" || true
+run_item "④ review-trace 痕迹对账" review-trace.sh "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
-run_item "⑤ UI 验收痕迹对账" bash "$BIN_DIR/ui-verification-trace.sh" "$CHANGE_DIR" || true
+run_item "⑤ UI 验收痕迹对账" ui-verification-trace.sh "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
-run_item "⑥ 约束文档读取对账" bash "$BIN_DIR/constraint-read-trace.sh" "$CHANGE_DIR" || true
+run_item "⑥ 约束文档读取对账" constraint-read-trace.sh "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
 # ---------- ⑦ human-feedback 处置对账（add-change-lifecycle-retro 8.4：提醒不阻断） ----------
@@ -103,8 +195,9 @@ run_item "⑥ 约束文档读取对账" bash "$BIN_DIR/constraint-read-trace.sh"
 # ⚠ 提醒 + 透传输出尾部 10 行；不计入 fails、不影响退出码（轻量对账，与 test-patrol
 # 登记、doc-impact verify 同层的脚本级对账，不进 spec-gate 硬门禁）。
 fb_remind=0
-if [ -f "$BIN_DIR/feedback.sh" ]; then
-	fb_out="$(bash "$BIN_DIR/feedback.sh" verify "$CHANGE_DIR" 2>&1)"
+fb_skipped=0
+if fb_path="$(resolve_script feedback.sh)"; then
+	fb_out="$(bash "$fb_path" verify "$CHANGE_DIR" 2>&1)"
 	fb_rc=$?
 	if [ "$fb_rc" -eq 0 ]; then
 		echo "✓ ⑦ human-feedback 处置对账"
@@ -116,24 +209,29 @@ if [ -f "$BIN_DIR/feedback.sh" ]; then
 		fi
 	fi
 else
-	echo "— ⑦ human-feedback 处置对账跳过（feedback.sh 缺席）"
+	fb_skipped=1
+	echo "— ⑦ human-feedback 处置对账跳过（feedback.sh 未就绪：$fb_path；请检查 harness.scripts）"
 fi
 
 #   ⑨ 原型可操作性下限（ui-prototype-mechanics：EC-1–EC-4，major 档 + 有原型才查）
 # ---------- ⑧ diagrams marker 与图/理由一致性（change-diagram-convention） ----------
 # 编号 ⑧ 但放在 ⑦ 之后输出，保证终端顺序为 ①②③④⑤⑥⑦⑧ 连续；本项是 block 级。
-run_item "⑧ diagrams marker 与图/理由一致性" bash "$BIN_DIR/diagrams-trace.sh" "$CHANGE_DIR" || true
+run_item "⑧ diagrams marker 与图/理由一致性" diagrams-trace.sh "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
 # ---------- ⑨ 原型可操作性下限（ui-prototype-mechanics） ----------
 # 只对 major 档 + 有 ui-prototype/ + 新 schema 的 change 生效；判定逻辑在脚本里，
 # 与 spec-gate 检查⑨ 共用同一份（ISS-01 教训：判定分散必然漂）。
-run_item "⑨ 原型危险操作二次确认" bash "$BIN_DIR/ui-prototype-check.sh" "$CHANGE_DIR" || true
+run_item "⑨ 原型危险操作二次确认" ui-prototype-check.sh "$CHANGE_DIR"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
 echo ""
 if [ "$fails" -eq 0 ]; then
-	echo "✓ 九项全绿，可以 openspec archive $name（树上并发脏文件时门禁还会 warn 提醒，不阻断）"
+	if [ "$fb_skipped" -eq 1 ]; then
+		echo "✓ 八项硬检查全绿，⑦ 未对账；可以 openspec archive $name"
+	else
+		echo "✓ 九项全绿，可以 openspec archive $name（树上并发脏文件时门禁还会 warn 提醒，不阻断）"
+	fi
 	if [ "$fb_remind" -eq 1 ]; then
 		echo "⚠ 反馈对账提醒见上——转新 change 或更新条目状态后再归档更干净（不阻断）"
 	fi

@@ -4,6 +4,7 @@
 # 用法：
 #   bash scripts/harness/domain-history.sh <域名>       # 反查该域
 #   bash scripts/harness/domain-history.sh --list       # 列出可用域名
+# 缺省 = 外置前的字面量 docs/reference/flow；目录无法扫描时沿用旧词表。
 #
 # 数据来源（两跳推导，不回填历史 change）：
 #   openspec/specs/*/spec.md 头部 <!-- domain: a, b -->  → capability 的域归属
@@ -19,13 +20,21 @@
 # 只打印用法——本脚本定位是「查得到就查，查不到不挡路」。
 set -u
 
-ROOT="${DOMAIN_HISTORY_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+ROOT="${DOMAIN_HISTORY_ROOT:-$(cfg_repo_root "$SCRIPT_DIR")}"
 SPECS_DIR="$ROOT/openspec/specs"
 ARCHIVE_DIR="$ROOT/openspec/changes/archive"
-DIGEST="$ROOT/scripts/harness/constraint-digest.sh"
+DIGEST="$SCRIPT_DIR/constraint-digest.sh"
+[ -z "${DOMAIN_HISTORY_ROOT:-}" ] || DIGEST="$ROOT/scripts/harness/constraint-digest.sh"
 
-# 词表单点：加域名只改这一行（值来源 docs/reference/flow/*.md basename + 5 个工具域）
-BUSINESS_DOMAINS="semantic-board topic-graph daily-report content-enrichment data-enrichment ai-summary discovery reading scheduler research-data-sources"
+DOMAIN_DIR="$(cfg_value "$ROOT/.pi/constraint-injection.json" domainDir docs/reference/flow)"
+DOMAIN_DIR="$(cfg_repo_dir "$DOMAIN_DIR" || printf '%s' docs/reference/flow)"
+if BUSINESS_DOMAINS="$(cfg_domains "$ROOT/$DOMAIN_DIR")"; then
+	BUSINESS_DOMAINS="${BUSINESS_DOMAINS//$'\n'/ }"
+else
+	BUSINESS_DOMAINS="semantic-board topic-graph daily-report content-enrichment data-enrichment ai-summary discovery reading scheduler research-data-sources"
+fi
 TOOL_DOMAINS="harness ui dev api db"
 ALL_DOMAINS="$BUSINESS_DOMAINS $TOOL_DOMAINS"
 
@@ -38,7 +47,7 @@ EOF
 }
 
 list_domains() {
-	echo "业务域（= docs/reference/flow/*.md basename）："
+	echo "业务域（= $DOMAIN_DIR/*.md basename）："
 	for d in $BUSINESS_DOMAINS; do echo "  $d"; done
 	echo "工具域："
 	for d in $TOOL_DOMAINS; do echo "  $d"; done
@@ -203,7 +212,7 @@ echo
 # ── 第 3 段：flow 红线 ────────────────────────────────────
 echo "## 3. flow 红线"
 if in_list "$DOMAIN" "$BUSINESS_DOMAINS" && [ -x "$DIGEST" ]; then
-	bash "$DIGEST" --brief --domains "$DOMAIN" 2>/dev/null | sed 's/^/  /' || echo "  （constraint-digest 调用失败）"
+	(cd "$ROOT" && bash "$DIGEST" --brief --domains "$DOMAIN") 2>/dev/null | sed 's/^/  /' || echo "  （constraint-digest 调用失败）"
 else
 	echo "  （工具域无 flow 红线；业务域才会输出）"
 fi

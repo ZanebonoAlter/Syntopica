@@ -1766,6 +1766,10 @@ try {
 			const scriptSrc = fs.readFileSync(path.resolve(REAL_REPO, scriptRel), 'utf8'); // 只读真脚本，拷进临时仓跑（脚本以自身位置定仓库根）
 			const root = mkrepo('qgc-scope-');
 			write(root, scriptRel, scriptSrc, 0o755);
+			write(root, 'scripts/harness/lib/config.sh', fs.readFileSync(path.resolve(REAL_REPO, 'scripts/harness/lib/config.sh'), 'utf8'), 0o755); // 脚本读配置的依赖，必须一并拷
+			// 脚本现在按 stack 根判定 tier→cwd（externalize-harness-hooks 6.1：缺侧不猜目录），
+			// 所以临时仓必须像真实仓一样声明 stack。
+			write(root, '.pi/project.json', J({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } } }));
 			write(root, 'backend-go/internal/topicgraph/x.go', 'package topicgraph\n');
 			write(root, 'backend-go/internal/platform/p/y.go', 'package p\n');
 			write(root, 'front/app/Foo.vue', '<template/>\n');
@@ -1773,7 +1777,8 @@ try {
 			const run = spawnSync('bash', [path.join(root, scriptRel), '--json'], { cwd: root, encoding: 'utf8' });
 			const parsed = JSON.parse(run.stdout);
 			check('change-scope.sh --json：真实脚本在临时仓输出合法 JSON，键恰为 base / paths / targets / notices（无 testTargets 别名）；targets 每项带 cwd（domain/platform/skeleton → backend-go，frontend → front）；.md / scripts / .pi 不产生目标',
-				run.status === 0 && parsed.base === 'HEAD' && parsed.paths.length === 5
+				run.status === 0 && parsed.base === 'HEAD'
+				&& ['backend-go/internal/topicgraph/x.go', 'backend-go/internal/platform/p/y.go', 'front/app/Foo.vue'].every((f) => parsed.paths.includes(f))
 				&& J(parsed.targets.map((t) => [t.cmd, t.tier, t.cwd])) === J([
 					['go test -short ./internal/topicgraph/...', 'domain', 'backend-go'],
 					['go vet ./...', 'platform', 'backend-go'],
@@ -1795,6 +1800,7 @@ try {
 				{ id: 'domain-test', kind: 'test', selector: { adapter: 'json-script', script: scriptRel, args: ['--json'], tier: 'domain' } },
 			] } } } }));
 			write(repo, scriptRel, scriptSrc, 0o755);
+			write(repo, 'scripts/harness/lib/config.sh', fs.readFileSync(path.resolve(REAL_REPO, 'scripts/harness/lib/config.sh'), 'utf8'), 0o755);
 			write(repo, 'backend-go/internal/topicgraph/x.go', 'package topicgraph\n');
 			const files = { v: '' };
 			const s = setupQg(async (cmd, args, opts) => {

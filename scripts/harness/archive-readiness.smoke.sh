@@ -71,6 +71,7 @@ mkstub "$S2" review-trace.sh 1 "MISS trace1"
 mkstub "$S2" ui-verification-trace.sh 0
 mkstub "$S2" constraint-read-trace.sh 0
 mkstub "$S2" diagrams-trace.sh 0
+mkstub "$S2" ui-prototype-check.sh 0
 out="$(ARCHIVE_READINESS_BIN_DIR="$S2" ARCHIVE_READINESS_CHANGES_DIR="$FIXC" "$READY" live-stub 2>&1)"
 rc=$?
 [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -Fq '✗ ① doc-impact verify' && printf '%s\n' "$out" | grep -Fq 'MISS doc1' && printf '%s\n' "$out" | grep -Fq '✗ ④ review-trace' && printf '%s\n' "$out" | grep -Fq 'MISS trace1' && printf '%s\n' "$out" | grep -Fq '✓ ② check-standards'; check "② 两红两绿 → exit 1，红项与各自输出一次列全" $?
@@ -128,7 +129,7 @@ rc=$?
 # ⑧ review 痕迹红项聚合（add-review-trace-gate）：仅 review-trace 红 → exit 1，
 # 透传真实 review-trace.sh 的失败原因与修复路径，其余项绿（真跑真判定，不 stub）
 S4="$TMP/bin-rt"
-for s in doc-impact.sh check-standards.sh check-tasks-tail.sh feedback.sh constraint-read-trace.sh ui-prototype-check.sh; do mkstub "$S4" "$s" 0; done
+for s in doc-impact.sh check-standards.sh check-tasks-tail.sh feedback.sh constraint-read-trace.sh diagrams-trace.sh ui-prototype-check.sh; do mkstub "$S4" "$s" 0; done
 ln -s "$SCRIPT_DIR/review-trace.sh" "$S4/review-trace.sh"
 ln -s "$SCRIPT_DIR/ui-verification-trace.sh" "$S4/ui-verification-trace.sh"
 RTC="$TMP/rtchanges"
@@ -141,7 +142,7 @@ rc=$?
 # ⑨ ⑤ UI 验收痕迹对账参与汇总（add-ui-verification-trace-gate 2.4）：真脚本红项
 # （major 零痕迹 fixture）→ ✗ ⑤ 透传修复路径；旧 schema fixture 走 fail-open 绿
 S5="$TMP/bin-uiv"
-for s in doc-impact.sh check-standards.sh check-tasks-tail.sh review-trace.sh feedback.sh constraint-read-trace.sh ui-prototype-check.sh; do mkstub "$S5" "$s" 0; done
+for s in doc-impact.sh check-standards.sh check-tasks-tail.sh review-trace.sh feedback.sh constraint-read-trace.sh diagrams-trace.sh ui-prototype-check.sh; do mkstub "$S5" "$s" 0; done
 ln -s "$SCRIPT_DIR/ui-verification-trace.sh" "$S5/ui-verification-trace.sh"
 UIC="$TMP/uichanges"
 mkdir -p "$UIC/ui-zero"
@@ -205,6 +206,40 @@ ins "$T1" s-p constraint.read crt-plan '{"path":"docs/reference/flow/daily-repor
 out="$(CONSTRAINT_READ_TRACE_DB="$CRDB" bash "$CRT" "$CRC/crt-plan" 2>&1)"
 rc=$?
 [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -Fq 'daily-report'; check "⑩e 规划期读取不算实现期证据 → ✗ + exit 1（R-2 窗口）" $?
+
+R="$TMP/config-repo"
+mkdir -p "$R/.pi" "$R/openspec/changes/wave-six"
+git -C "$R" init -q
+for s in check-standards.sh check-tasks-tail.sh review-trace.sh ui-verification-trace.sh constraint-read-trace.sh diagrams-trace.sh ui-prototype-check.sh feedback.sh; do mkstub "$R/tools/hooks" "$s" 0; done
+mkstub "$R/tools/hooks" doc-impact.sh 1 'wrong hook'
+mkstub "$R/tools/repo" doc-override.sh 0
+printf '%s\n' '{"harness":{"scripts":{"root":"tools/hooks","from":"repo","overrides":{"doc-impact.sh":{"script":"tools/repo/doc-override.sh","from":"repo"}}}}}' >"$R/.pi/project.json"
+ready_in_fixture() { (cd "$R" && bash "$READY" wave-six "$@"); }
+out="$(ready_in_fixture 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" == *'✓ 九项全绿'* ]]; check '配置自定义 root 和单脚本覆盖从调用仓库解析' $?
+mkstub "$R/tools/repo" argv-override.sh 1 'only argv hook'
+out="$(ready_in_fixture --script doc-impact.sh tools/repo/argv-override.sh 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" == *'✗ ① doc-impact verify'*'only argv hook'* ]]; check '调用方已解析的单脚本路径优先于配置' $?
+rm "$R/tools/hooks/review-trace.sh"
+mkstub "$R/scripts/harness" review-trace.sh 0
+out="$(ready_in_fixture 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" == *'✗ ④ review-trace'*'脚本缺失'*'tools/hooks/review-trace.sh'*'harness.scripts'*'✓ ⑨'*'✗ 1 项红'* && "$out" != *'exit 127'* ]]; check '单硬检查缺失：点名列红、不猜位置、汇总继续' $?
+mkstub "$R/tools/hooks" review-trace.sh 0
+rm "$R/tools/hooks/feedback.sh"
+out="$(ready_in_fixture 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" == *'feedback.sh 未就绪'*'八项硬检查全绿，⑦ 未对账'* && "$out" != *'九项全绿'* ]]; check '反馈缺席保持不阻断且不算通过' $?
+
+P="$TMP/package"
+mv "$R/tools" "$P"
+mkstub "$P/hooks" feedback.sh 0
+mkstub "$R/consumer" doc-override.sh 0
+printf '%s\n' '{"harness":{"scripts":{"root":"hooks","from":"package","overrides":{"doc-impact.sh":{"script":"consumer/doc-override.sh","from":"repo"}}}}}' >"$R/.pi/project.json"
+out="$(ready_in_fixture --package-root "$P" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" == *'✓ 九项全绿'* ]]; check '包基准根与消费方覆盖可同时使用' $?
+rm "$P/hooks/review-trace.sh"
+ln -s "$R/scripts/harness/review-trace.sh" "$P/hooks/review-trace.sh"
+out="$(ready_in_fixture --package-root "$P" 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" == *'脚本逃出扩展包根'*'✓ ⑨'* ]]; check '包脚本链接逃逸列红，其他项继续' $?
 
 echo ""
 if [ "$failn" -eq 0 ]; then

@@ -46,6 +46,8 @@ new_fixture() {
 	# 复制被测脚本进 fixture：doc-impact.sh 开头 cd 到自身 REPO_ROOT，
 	# 必须让 REPO_ROOT=fixture 根（git/events.db/tasks.md 才是 fixture 的）
 	cp "$TARGET" "$d/scripts/harness/doc-impact.sh"
+	mkdir -p "$d/scripts/harness/lib"
+	cp "$HERE/lib/config.sh" "$d/scripts/harness/lib/"
 	# 他人 change 的 handler 脏文件（api 域启发式必命中）
 	echo x > "$d/backend-go/internal/reader/handler/foreign.go"
 	# tasks.md：声明行 + 尾三节骨架
@@ -317,6 +319,22 @@ seed_edit_map "$D" "o'brien" '{"paths":["backend-go/internal/reader/service/ob.g
 suggest_run "$D" "" --change "o'brien"; ec=$?
 expect "suggest-D8 单引号 change 名转义安全（归属轨正常输出）" 0 "$ec" \
 	"grep -qF \"归属轨（change=o'brien）\" '$D/suggest.out' && grep -qF '[x] flow' '$D/suggest.out'"
+rm -rf "$D"
+
+D=$(mktemp -d); new_fixture "$D" "$NONE_DECL"
+rm -f "$D/backend-go/internal/reader/handler/foreign.go"
+printf '%s\n' '{"stack":{"backend":{"root":"server"},"frontend":{"root":"web"}},"ignorePaths":["./server/custom-ignore/"]}' >"$D/.pi/project.json"
+printf '/web/generated/\n' >>"$D/.gitignore"
+seed_edit_map "$D" foo '{"paths":["server/custom-ignore/config.yml","web/generated/config.yml","docs/research/retained.md"]}'
+out="$(verify "$D" 2>&1)"; ec=$?
+expect '配置前缀与 gitignore 同时过滤归属记录中的构建路径' 0 "$ec" \
+	"printf '%s' '$out' | grep -q '启发式:ownership'"
+out="$(cd "$D" && bash scripts/harness/doc-impact.sh --ignore-paths '[]' verify openspec/changes/foo 2>&1)"; ec=$?
+expect 'argv 空数组替换 ignorePaths，不禁用 gitignore' 1 "$ec" \
+	"printf '%s' '$out' | grep -q '声明 none 但启发式命中 configuration'"
+out="$(cd "$D" && bash scripts/harness/doc-impact.sh --ignore-paths '[]' suggest --change foo 2>&1)"; ec=$?
+expect '过滤后预勾选只列出未被 gitignore 排除的路径' 0 "$ec" \
+	"printf '%s' '$out' | grep -q 'server/custom-ignore/config.yml' && ! printf '%s' '$out' | grep -q 'web/generated/config.yml'"
 rm -rf "$D"
 
 echo

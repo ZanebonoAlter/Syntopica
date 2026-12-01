@@ -28,7 +28,8 @@
 #
 # 测试缝（仅 smoke 用，判定逻辑与真实运行零差异）：
 #   CONSTRAINT_READ_TRACE_DB       事实库路径（缺省 <repo>/.pi/harness/events.db）
-#   CONSTRAINT_READ_TRACE_FLOW_DIR 业务域目录（缺省 <repo>/docs/reference/flow）
+#   CONSTRAINT_READ_TRACE_FLOW_DIR 业务域目录（优先于 --flow-dir <dir> 和配置）
+# 缺省 = 外置前的字面量 <repo>/docs/reference/flow 与 <repo>/.pi/harness/events.db。
 set -u
 
 # 自身路径（解符号链接——smoke 用 symlink 旁置被测脚本时仓库根仍解析到真仓库）
@@ -40,10 +41,26 @@ while [ -L "$SELF" ]; do
 		*) SELF="$(dirname "$SELF")/$link" ;;
 	esac
 done
-REPO_ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root "$SCRIPT_DIR")"
+cd "$REPO_ROOT" || exit 1
 
-FLOW_DIR="${CONSTRAINT_READ_TRACE_FLOW_DIR:-$REPO_ROOT/docs/reference/flow}"
+if [ "${1:-}" = --flow-dir ]; then
+	[ "$#" -ge 2 ] && [ -n "$2" ] || { echo "$1 需要一个目录参数" >&2; exit 2; }
+	flow_arg="$2"
+	shift 2
+fi
+FLOW_REL="$(cfg_value .pi/constraint-injection.json domainDir docs/reference/flow)"
+FLOW_REL="$(cfg_repo_dir "$FLOW_REL" || printf '%s' docs/reference/flow)"
+FLOW_DIR="${CONSTRAINT_READ_TRACE_FLOW_DIR:-${flow_arg:-$REPO_ROOT/$FLOW_REL}}"
+# The ledger stores repo-relative paths. An external fixture changes the scan directory only.
+case "$FLOW_DIR" in
+"$REPO_ROOT"/*) FLOW_REL="${FLOW_DIR#"$REPO_ROOT"/}" ;;
+/*) ;;
+*) FLOW_REL="$FLOW_DIR" ;;
+esac
+FLOW_REL="$(cfg_repo_dir "$FLOW_REL" || printf '%s' docs/reference/flow)"
 DB_PATH="${CONSTRAINT_READ_TRACE_DB:-$REPO_ROOT/.pi/harness/events.db}"
 
 CHANGE_DIR="${1:-}"
@@ -176,13 +193,7 @@ extract_domains() {
 }
 
 # 合法业务域名（唯一真相源 = docs/reference/flow/*.md basename，README 除外）
-VALID_DOMAINS=" "
-for f in "$FLOW_DIR"/*.md; do
-	[ -e "$f" ] || continue
-	b="${f##*/}"
-	[ "$b" = "README.md" ] && continue
-	VALID_DOMAINS="$VALID_DOMAINS${b%.md} "
-done
+VALID_DOMAINS=" $(cfg_domains "$FLOW_DIR" | paste -sd ' ' -) "
 
 DOMAINS=""
 UNKNOWN_DOMAINS=""
@@ -297,7 +308,7 @@ unread_count=0
 total_count=0
 for d in $DOMAIN_LIST; do
 	total_count=$((total_count + 1))
-	doc="docs/reference/flow/$d.md"
+	doc="$FLOW_REL/$d.md"
 	case "$READ_PATHS" in
 		*"|$doc|"*) : ;; # 读过
 		*)
@@ -314,7 +325,7 @@ fi
 
 echo "✗ 未通过：$unread_count/$total_count 个声明域的约束文档未在该 change（stage=$stage_value）的实现期窗内被读过："
 for d in $unread; do
-	echo "  - 域 $d：未读到 docs/reference/flow/$d.md（归属本 change 的成功 read）"
+	echo "  - 域 $d：未读到 $FLOW_REL/$d.md（归属本 change 的成功 read）"
 	echo "    取数指引：bash scripts/harness/constraint-digest.sh --brief --domains $d"
 	echo "    读对应 flow 文档后重跑本脚本（成功整档/局部 read 均算读）"
 done

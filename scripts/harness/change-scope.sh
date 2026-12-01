@@ -5,7 +5,8 @@
 # 按目录自动发现的三档映射输出建议命令。只输出命令文本，不代替执行。
 #
 # 用法：
-#   bash scripts/harness/change-scope.sh [--base <ref>] [--json]
+#   bash scripts/harness/change-scope.sh [--base <ref>] [--json] [--backend-root <dir>] [--frontend-root <dir>]
+#   缺省 = 外置前的字面量 pnpm lint；stack 缺侧不猜项目旧根。
 #     --base   base ref，默认 HEAD（工作区视角，匹配 turn_end「本轮编辑未提交」场景）
 #     --json   机器可读输出 {base, paths[], targets[{cmd,tier,cwd}], notices[]}（配置化 quality-gate 消费；
 #              targets 每项带显式 cwd，引擎不再依赖「声明 selector 的侧根恰等于目标 cwd」）
@@ -28,8 +29,11 @@
 
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root "$SCRIPT_DIR")"
+cd "$REPO_ROOT" || exit 1
+PROJECT_FILE=.pi/project.json
 
 # ---------------------------------------------------------------------------
 # 参数解析
@@ -46,12 +50,19 @@ while [ $# -gt 0 ]; do
 		JSON_MODE=1
 		shift
 		;;
+	--backend-root | --frontend-root)
+		[ "$#" -ge 2 ] || { echo "$1 需要一个根目录参数" >&2; exit 1; }
+		if [ "$1" = --backend-root ]; then backend_arg="$2"; else frontend_arg="$2"; fi
+		shift 2
+		;;
 	*)
 		echo "未知参数: $1（支持 --base <ref> / --json）" >&2
 		exit 1
 		;;
 	esac
 done
+BACKEND_ROOT="$(cfg_repo_dir "${backend_arg-$(cfg_value "$PROJECT_FILE" stack.backend.root '')}" stack || :)"
+FRONTEND_ROOT="$(cfg_repo_dir "${frontend_arg-$(cfg_value "$PROJECT_FILE" stack.frontend.root '')}" stack || :)"
 
 # ---------------------------------------------------------------------------
 # 改动文件集合（复制自 doc-impact.sh changed_files，DrvFS/quotepath 处理同源）
@@ -74,7 +85,7 @@ mapfile -t PATHS < <(collect_changed_files | awk '!seen[$0]++')
 declare -a DOMAIN_DIRS=()
 while IFS= read -r d; do
 	DOMAIN_DIRS+=("$d")
-done < <(ls backend-go/internal 2>/dev/null | grep -vE '^(app|models|platform)$')
+done < <(if [ -n "$BACKEND_ROOT" ]; then ls "$BACKEND_ROOT/internal" 2>/dev/null | grep -vE '^(app|models|platform)$'; fi)
 
 # ---------------------------------------------------------------------------
 # 逐文件分类 → 聚合 targets / notices
@@ -89,8 +100,8 @@ SEEN_DEPMOD=0
 # design D5：引擎按 target 显式 cwd 执行，不再依赖「声明 selector 的侧根恰等于目标 cwd」）
 tier_cwd() {
 	case "$1" in
-	domain | platform | skeleton) echo "backend-go" ;;
-	frontend) echo "front" ;;
+	domain | platform | skeleton) printf '%s\n' "$BACKEND_ROOT" ;;
+	frontend) printf '%s\n' "$FRONTEND_ROOT" ;;
 	*) echo "" ;;
 	esac
 }
@@ -110,6 +121,9 @@ add_notice() {
 	NOTICES+=("$1")
 }
 
+[ -n "$BACKEND_ROOT" ] || add_notice '未配置 stack.backend.root，跳过该侧'
+[ -n "$FRONTEND_ROOT" ] || add_notice '未配置 stack.frontend.root，跳过该侧'
+
 for p in "${PATHS[@]}"; do
 	# --- 非代码：产物目录、二进制/日志后缀，不产生测试命令也不告警 ---
 	# （「无法判定」是防代码路径漏判的，不拿给二进制产物刷屏）
@@ -121,13 +135,13 @@ for p in "${PATHS[@]}"; do
 	esac
 
 	# --- 后端 ---
-	if [[ "$p" == backend-go/go.mod || "$p" == backend-go/go.sum ]]; then
+	if [[ "$p" == "$BACKEND_ROOT"/go.mod || "$p" == "$BACKEND_ROOT"/go.sum ]]; then
 		SEEN_DEPMOD=1
 		continue
 	fi
 	matched=0
 	for d in "${DOMAIN_DIRS[@]}"; do
-		if [[ "$p" == backend-go/internal/$d/* ]]; then
+		if [[ "$p" == "$BACKEND_ROOT/internal/$d/"* ]]; then
 			add_target "go test -short ./internal/$d/..." "domain"
 			matched=1
 			break
@@ -135,26 +149,30 @@ for p in "${PATHS[@]}"; do
 	done
 	[ "$matched" = 1 ] && continue
 	case "$p" in
-	backend-go/internal/platform/*)
+	"$BACKEND_ROOT"/internal/platform/*)
 		SEEN_PLATFORM=1
 		;;
-	backend-go/internal/app/* | backend-go/internal/models/* | backend-go/cmd/*)
+	"$BACKEND_ROOT"/internal/app/* | "$BACKEND_ROOT"/internal/models/* | "$BACKEND_ROOT"/cmd/*)
 		SEEN_SKELETON=1
 		;;
-	backend-go/*)
-		# internal/ 下新建目录（非已知 domain）也按 domain 档处理——零维护设计的自然延伸
-		if [[ "$p" =~ ^backend-go/internal/([^/]+)/ ]]; then
-			add_target "go test -short ./internal/${BASH_REMATCH[1]}/..." "domain"
+	"$BACKEND_ROOT"/*)
+		# internal/ 下已删除、不再能自动发现的目录仍按 domain 档处理。
+		if [[ "$p" == "$BACKEND_ROOT"/internal/*/* ]]; then
+			d="${p#"$BACKEND_ROOT"/internal/}"
+			add_target "go test -short ./internal/${d%%/*}/..." "domain"
 		else
 			add_notice "无法判定（后端非映射路径）: $p — 请手动选择验证命令"
 		fi
 		;;
 	# --- 前端 ---
-	front/*)
+	"$FRONTEND_ROOT"/*)
 		if [[ "$p" != *.md ]]; then SEEN_FRONTEND=1; fi
 		;;
 	*)
-		add_notice "无法判定（未知路径）: $p — 请手动选择验证命令"
+		# 布局不全时无法区分未知路径与未配置一侧；用缺侧说明代替逐路径告警。
+		if [ -n "$BACKEND_ROOT" ] && [ -n "$FRONTEND_ROOT" ]; then
+			add_notice "无法判定（未知路径）: $p — 请手动选择验证命令"
+		fi
 		;;
 	esac
 done
@@ -165,7 +183,15 @@ done
 	add_target "go build ./..." "skeleton"
 	add_target "go vet ./..." "skeleton"
 }
-[ "$SEEN_FRONTEND" = 1 ] && add_target "pnpm lint" "frontend"
+if [ "$SEEN_FRONTEND" = 1 ]; then
+	commands="$(cfg_value "$PROJECT_FILE" qualityGate.sides.frontend.commands '[]')"
+	label="$(node -p '
+		const commands = JSON.parse(process.argv[1]);
+		commands.find(c => c?.kind === "lint" && typeof c.label === "string" &&
+			c.label && !/[\u0000-\u001f]/.test(c.label))?.label ?? "";
+	' -- "$commands" 2>/dev/null)" || label=""
+	add_target "${label:-pnpm lint}" "frontend"
+fi
 [ "$SEEN_DEPMOD" = 1 ] && add_notice "依赖变更（go.mod/go.sum）：建议全量 go test ./...（不自动执行）"
 [ "$SEEN_FRONTEND" = 1 ] && add_notice "前端 typecheck/test:unit/build 不属本条门禁范围，留给人工与归档门禁"
 

@@ -18,14 +18,44 @@
 #
 # 详见 openspec/changes/docs-harness-consolidation/design.md §1。
 # POSIX bash（Linux / macOS / WSL）可跑。退出码：0 过；1 有失败（仅 verify 会非零）。
+# 缺省 = 外置前的字面量：docs/reference/flow、backend-go/front 与旧产物前缀。
+# 可在子命令前传 --ignore-paths '<JSON 数组>' 覆盖 .pi/project.json 的 ignorePaths。
 
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root "$SCRIPT_DIR")"
+cd "$REPO_ROOT" || exit 1
 
-# backend domain 白名单（与 check-standards.sh B 段一致，权威：standard/backend/package-layout.md）
-DOMAIN_WHITELIST="admin dataenrichment reader tagmanagement topicgraph"
+DOMAIN_DIR="$(cfg_value .pi/constraint-injection.json domainDir docs/reference/flow)"
+DOMAIN_DIR="$(cfg_repo_dir "$DOMAIN_DIR" || printf '%s' docs/reference/flow)"
+DOMAIN_WHITELIST="$(cfg_flow_packages "$DOMAIN_DIR" backend-go)"
+BACKEND_ROOT="$(cfg_repo_dir "$(cfg_value .pi/project.json stack.backend.root backend-go)" stack || :)"
+FRONTEND_ROOT="$(cfg_repo_dir "$(cfg_value .pi/project.json stack.frontend.root front)" stack || :)"
+if [ "${1:-}" = --ignore-paths ]; then
+	ignore_json="${2:?--ignore-paths 需要 JSON 数组}"
+	shift 2
+else
+	ignore_json="$(cfg_value .pi/project.json ignorePaths '')"
+fi
+IGNORE_PATHS=()
+if prefixes="$(node -p '
+	const paths = JSON.parse(process.argv[1]);
+	if (!Array.isArray(paths)) throw new Error("expected ignorePaths array");
+	paths.flatMap(item => {
+		if (typeof item !== "string") return [];
+		const raw = item.trim();
+		const parts = raw.split("/");
+		if (/^(\/|[a-z]:)|[\\\x00\n\r]/i.test(raw) || parts.includes("..")) return [];
+		return parts.filter(s => s && s !== ".").join("/") || [];
+	}).join("\n");
+' -- "$ignore_json" 2>/dev/null)"; then
+	[ -z "$prefixes" ] || mapfile -t IGNORE_PATHS <<<"$prefixes"
+else
+	[ -z "$BACKEND_ROOT" ] || IGNORE_PATHS+=("$BACKEND_ROOT/frontend/" "$BACKEND_ROOT/.frontend-before-")
+	[ -z "$FRONTEND_ROOT" ] || IGNORE_PATHS+=("$FRONTEND_ROOT/.output/" "$FRONTEND_ROOT/.nuxt/" "$FRONTEND_ROOT/dist/")
+fi
 
 # ---------------------------------------------------------------------------
 # 公共：取本 change 的改动文件集合（已跟踪改动 + 未跟踪新文件）
@@ -120,19 +150,23 @@ all_ownership() {
 # 保留在归属地图供并发冲突感知），smoke 同 fixture 断言两侧一致（防漂移）。
 # ---------------------------------------------------------------------------
 filter_blacklist() {
-	# 与 .pi/extensions/lib/edit-map.ts 的 isExcludedPath 同口径（修 change：
-	# fix-editmap-deploy-artifact-pollution）——采集侧止增，读取侧同源过滤。
-	grep -vE \
-		-e '^openspec/changes/archive/' \
-		-e '^openspec/changes/[^/]+/\.openspec\.yaml$' \
-		-e '^(AGENTS\.md|front/AGENTS\.md|backend-go/AGENTS\.md|docs/reference/constraints-index\.md)$' \
-		-e '^backend-go/frontend/' \
-		-e '^backend-go/\.frontend-before-' \
-		-e '^front/\.output/' \
-		-e '^front/\.nuxt/' \
-		-e '^front/dist/' \
-		-e '^-' \
-		|| true
+	local files path prefix ignored rc=0
+	files="$(grep -vE '^openspec/changes/archive/|^openspec/changes/[^/]+/\.openspec\.yaml$|^-' || :)"
+	[ -n "$files" ] || return 0
+	# --no-index also checks tracked paths. A stale path under a symlink or submodule
+	# can abort the batch; in that case check the remaining candidates individually.
+	ignored="$(git -c core.quotepath=false check-ignore --no-index --stdin 2>/dev/null <<<"$files")" || rc=$?
+	while IFS= read -r path; do
+		case "$path" in
+		'' | AGENTS.md | "$FRONTEND_ROOT"/AGENTS.md | "$BACKEND_ROOT"/AGENTS.md | docs/reference/constraints-index.md) continue ;;
+		esac
+		[[ $'\n'"$ignored"$'\n' == *$'\n'"$path"$'\n'* ]] && continue
+		for prefix in "${IGNORE_PATHS[@]}"; do
+			[[ "$path" == "$prefix"* ]] && continue 2
+		done
+		if [ "$rc" -gt 1 ] && git check-ignore -q --no-index -- "$path" 2>/dev/null; then continue; fi
+		printf '%s\n' "$path"
+	done <<<"$files"
 }
 
 # ---------------------------------------------------------------------------
@@ -146,7 +180,8 @@ heuristic_hit() {
 	local domain="$1" files="$2"
 	case "$domain" in
 	flow)
-		echo "$files" | grep -E 'backend-go/internal/(admin|reader|tagmanagement|topicgraph|dataenrichment)/service/' ||
+		{ [ -n "$DOMAIN_WHITELIST" ] &&
+			echo "$files" | grep -E "backend-go/internal/(${DOMAIN_WHITELIST// /|})/service/"; } ||
 			echo "$files" | grep -E '^front/app/features/'
 		;;
 	api)

@@ -32,15 +32,15 @@
 
 ## 6. 脚本内部配置化（design D8 的可配置 6 个）
 
-- [ ] 6.1 `change-scope.sh`：`tier_cwd()`（`:90-95`）与排除/触发映射（`:77 :124 :153`）改读 `stack` 根（通过 argv 传入，`pi.exec` 无 env）；输出契约 `targets[{cmd,tier,cwd}]` 不变
-- [ ] 6.2 `domain-history.sh:28` 的业务域列表改为从 `domainDir/*.md` basename 派生（零新配置）
-- [ ] 6.3 `constraint-digest.sh:41-42`、`constraint-read-trace.sh:46-47` 的文档根与 `harness.docs` 同源（已有 env 接缝补 argv 等价物）
-- [ ] 6.4 `archive-readiness.sh` 的聚合脚本路径改为入参（不再拼 `scripts/harness/` 字面量）
+- [x] 6.1 `change-scope.sh`：`tier_cwd()`（`:90-95`）与排除/触发映射（`:77 :124 :153`）改读 `stack` 根（通过 argv 传入，`pi.exec` 无 env）；输出契约 `targets[{cmd,tier,cwd}]` 不变
+- [x] 6.2 `domain-history.sh:28` 的业务域列表改为从 `domainDir/*.md` basename 派生（零新配置）
+- [x] 6.3 `constraint-digest.sh:41-42`、`constraint-read-trace.sh:46-47` 的文档根与 `harness.docs` 同源（已有 env 接缝补 argv 等价物）
+- [x] 6.4 `archive-readiness.sh` 的聚合脚本路径改为入参（不再拼 `scripts/harness/` 字面量）
 
 ## 7. 收口三处漂移（design D9）
 
-- [ ] 7.1 域白名单：`check-standards.sh:122` 与 `doc-impact.sh:28` 统一从 `domainDir` 派生（判定内容不变）
-- [ ] 7.2 黑名单：`doc-impact.sh:122-135` 改读 `ignorePaths`（argv 传入），删「与 `edit-map` 同口径」的错误注释
+- [x] 7.1 域白名单：`check-standards.sh:122` 与 `doc-impact.sh:28` 统一从 `domainDir` 派生（判定内容不变）
+- [x] 7.2 黑名单：`doc-impact.sh:122-135` 改读 `ignorePaths`（argv 传入），删「与 `edit-map` 同口径」的错误注释
 - [x] 7.3 pidfile 同源（已在 5.2）
 
 ## 8. `stack` 缺省改「无」（design D7，本 change 唯一语义变更，最后做）

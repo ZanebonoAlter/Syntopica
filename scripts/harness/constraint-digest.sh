@@ -32,21 +32,35 @@
 #   > 目标路径与本清单冲突时以 `--paths <你的目标>` 输出为准
 #   不带 --brief 时输出人读形态（每域一个「### <域>（源 …）」块 + 命中来源 / 未命中说明）。
 #
+# 缺省 = 外置前的字面量 docs/reference/{flow,standard} 与「业务约束与不变量」。
+# 可在其他参数前传 --flow-dir <dir> / --standard-dir <dir>；既有 env 覆盖优先。
 # 退出码：0 成功；2 参数错误 / 未知域名 / 无输入；1 取数失败（bundle 失败等）
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root "$SCRIPT_DIR")"
+cd "$REPO_ROOT" || exit 1
 
-FLOW_DIR="docs/reference/flow"
-STD_DIR="docs/reference/standard"
+while [[ "${1:-}" = --flow-dir || "${1:-}" = --standard-dir ]]; do
+	[ "$#" -ge 2 ] && [ -n "$2" ] || { echo "$1 需要一个目录参数" >&2; exit 2; }
+	if [ "$1" = --flow-dir ]; then flow_arg="$2"; else standard_arg="$2"; fi
+	shift 2
+done
+FLOW_DIR="$(cfg_value .pi/constraint-injection.json domainDir docs/reference/flow)"
+STD_DIR="$(cfg_value .pi/project.json harness.docs.standardDir docs/reference/standard)"
+FLOW_DIR="${flow_arg:-$(cfg_repo_dir "$FLOW_DIR" || printf '%s' docs/reference/flow)}"
+STD_DIR="${standard_arg:-$(cfg_repo_dir "$STD_DIR" || printf '%s' docs/reference/standard)}"
 # 测试夹具接缝（仅 smoke 用）：把两个文档根指向临时目录，便于在仓库外验证 design D3 的
 # 两个边界（标签在 15 行外不命中 / 一文档仅首条标签生效）。默认走仓库真实路径。
 if [ -n "${CONSTRAINT_DIGEST_DOC_ROOT:-}" ]; then
 	FLOW_DIR="$CONSTRAINT_DIGEST_DOC_ROOT/flow"
 	STD_DIR="$CONSTRAINT_DIGEST_DOC_ROOT/standard"
 fi
-SECTION_NAME="业务约束与不变量"
+FLOW_DIR="${FLOW_DIR%/}"
+STD_DIR="${STD_DIR%/}"
+SECTION_NAME="$(cfg_value .pi/constraint-injection.json redlineSection '业务约束与不变量')"
+SECTION_NAME="${SECTION_NAME:-业务约束与不变量}"
 MAX_REDLINES=8          # 单域红线最多输出行数（超出截断 + 附总条数）
 TAG_HEAD_LINES=15       # doc-impact-applies 标签只读文档头部 15 行
 
@@ -114,13 +128,7 @@ EOF
 # 业务域清单（唯一真相源 = docs/reference/flow/*.md basename，排除 README）
 # ---------------------------------------------------------------------------
 flow_domains() {
-	local f b
-	for f in "$FLOW_DIR"/*.md; do
-		[ -e "$f" ] || continue
-		b="${f##*/}"
-		[ "$b" = "README.md" ] && continue
-		printf '%s\n' "${b%.md}"
-	done | LC_ALL=C sort
+	cfg_domains "$FLOW_DIR" || :
 }
 
 domains_csv() {

@@ -180,12 +180,23 @@ check 0 "⑨ 第 6 段计数" "个 archived change 含孤儿 delta"
 # ── ⑪ 节头大小写不敏感（R-8）──
 check 0 "⑪ Modified（大写 M）也被扫到" "大小写变体的节头"
 
-# ── ⑨ orphan delta ───────────────────────────────────────
-# （旧的全输出 grep 断言已由上方按行版本取代 —— R-1：全输出 grep 会被其他行巧合通过）
-
 # ── ⑩ 精确匹配 ───────────────────────────────────────────
 run topic-graph
 check_absent "⑩ topic-graph 不误命中 semantic-board 的 alpha" "alpha"
+
+# 配置目录改名后按文件名取域，不把 README 或旧词表混入。
+mkdir -p "$R/.pi" "$R/handbook/flows"
+printf '%s\n' '{"domainDir":"handbook/flows"}' >"$R/.pi/constraint-injection.json"
+for name in zeta alpha README; do : >"$R/handbook/flows/$name.md"; done
+run --list
+check 0 '配置域根：标题指向改名目录' 'handbook/flows/*.md'
+actual="$(printf '%s\n' "$out" | awk '/^工具域/{exit} /^  /{print $1}')"
+[ "$actual" = $'alpha\nzeta' ] && check 0 '配置域根：按 basename 排序且忽略 README' || { echo "✗ 配置域列表不符：$actual"; failn=$((failn + 1)); }
+: >"$R/handbook/flows/beta.md"
+run --list
+check 0 '加文件后列表即时更新' '  beta'
+run alpha
+check_absent '派生的域可作为查询参数' '未知域名'
 
 echo
 if [ "$failn" -gt 0 ]; then

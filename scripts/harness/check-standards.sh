@@ -14,11 +14,14 @@
 #
 # 用法： bash scripts/harness/check-standards.sh [--change <changeName>]
 # 退出码：0 全过；1 有失败或参数非法。
+# 域文档根缺省 = 外置前的字面量 docs/reference/flow。
 
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root "$SCRIPT_DIR")"
+cd "$REPO_ROOT" || exit 1
 
 # --change 仅收窄 F 段（active change 的 doc-impact 对账）；其余 A-E/G-H 仍全仓运行。
 # 无参保留人工全仓巡检语义。拒绝路径、未知参数及缺参，不能静默退回全仓。
@@ -119,8 +122,10 @@ echo "== B. 后端结构 =="
 # golangci 配置
 check_file backend-go/.golangci.yml
 
-# domain 白名单（权威：standard/backend/package-layout.md）
-WHITELIST="admin dataenrichment reader tagmanagement topicgraph discovery" # datasources 非 handler/ 目录结构（handler.go 文件+wiring/），文档登记见 package-layout.md 但不进三层签名校验
+# 由 flow 文档投影出 Go 包名；datasources 是 handler.go + wiring/，不属三层结构。
+DOMAIN_DIR="$(cfg_value .pi/constraint-injection.json domainDir docs/reference/flow)"
+DOMAIN_DIR="$(cfg_repo_dir "$DOMAIN_DIR" || printf '%s' docs/reference/flow)"
+WHITELIST="$(cfg_flow_packages "$DOMAIN_DIR" backend-go)"
 
 # 1) 每个"业务 domain 签名"（同时有 routes.go + handler/）必须在白名单内
 for d in backend-go/internal/*/; do

@@ -483,9 +483,36 @@ check "H2 仓内覆盖盘点退出码 0（未覆盖 0 + 期望不符 0）" "$([ 
 check "H2 仓内覆盖盘点输出覆盖率汇总行" \
 	"$(printf '%s' "$out" | grep -q '覆盖率：' && echo 0 || echo 1)" "实际：$(printf '%s' "$out" | tail -n 3)"
 
-# ---------------------------------------------------------------------------
+R="$TMP/config-repo"
+mkdir -p "$R"/{.pi,handbook/flows,handbook/standards,env/flow,env/standard,cli/flows}
+git -C "$R" init -q
+ln -s "$REPO_ROOT/.pi/extensions" "$R/.pi/extensions"
+if [ -d "$REPO_ROOT/node_modules" ]; then ln -s "$REPO_ROOT/node_modules" "$R/node_modules"; fi
+printf '%s\n' '{"domainDir":"handbook/flows","redlineSection":"Fixture policies"}' >"$R/.pi/constraint-injection.json"
+printf '%s\n' '{"harness":{"docs":{"standardDir":"handbook/standards"}}}' >"$R/.pi/project.json"
+{
+	printf '# Fixture\n\n## Fixture policies\n\n'
+	for i in {1..12}; do printf '%s. **Keep configured evidence %s when a policy fixture is read.**\n' "$i" "$i"; done
+} >"$R/handbook/flows/fixture.md"
+printf '<!-- doc-impact-applies: marker-standard/ -->\n# Fixture standard\n' >"$R/handbook/standards/rule.md"
+cp "$R/handbook/flows/fixture.md" "$R/env/flow/fixture.md"
+cp "$R/handbook/flows/fixture.md" "$R/cli/flows/fixture.md"
+configured_digest() { (cd "$R" && bash "$DIGEST" "$@"); }
+out="$(configured_digest --brief --domains fixture)"
+rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" == *'handbook/flows/fixture.md'* && "$out" == *'Keep configured evidence 1'* && "$out" == *'Fixture policies'* ]]
+check '配置 domainDir + redlineSection 生效' "$?" "$out"
+out="$(configured_digest --paths marker-standard/example)"
+[[ "$out" == *'handbook/standards/rule.md'* && "$out" == *'该文档不属业务域'* ]]
+check 'harness.docs.standardDir 生效' "$?" "$out"
+out="$(configured_digest --flow-dir cli/flows --brief --domains fixture)"
+[[ "$out" == *'cli/flows/fixture.md'* ]]
+check 'argv flow root 覆盖配置' "$?" "$out"
+out="$(CONSTRAINT_DIGEST_DOC_ROOT="$R/env" configured_digest --flow-dir cli/flows --brief --domains fixture)"
+[[ "$out" == *"$R/env/flow/fixture.md"* && "$out" != *'cli/flows/fixture.md'* ]]
+check '原有 env 接缝优先于 argv 和配置' "$?" "$out"
+
 # 汇总
-# ---------------------------------------------------------------------------
 echo
 echo "constraint-digest smoke：$pass 通过 / $failn 失败"
 [ "$failn" -eq 0 ] || exit 1
