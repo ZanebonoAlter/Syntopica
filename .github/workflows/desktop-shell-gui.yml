@@ -1,5 +1,7 @@
 # GUI 冒烟的快调入口：复用 desktop-shell-windows.yml 最近一次产出的包（不重新构建），
-# 只跑 desktop/lab/gui-smoke.ps1。改 gui-smoke.ps1 / cdp-smoke.mjs 时自动触发，也可手动指定 run_id。
+# 只跑 desktop/lab/gui-smoke.ps1。只手动触发——2026-12-01 实测 GitHub 托管 Windows 机上
+# WebView2 能起浏览器进程但壳卡在建控制器（无显示/GPU），60s 不返回，调试口从不开；
+# 真窗口只能靠人工（F12 看 DevTools）。换自托管 Windows runner 时再把它接回 push。
 name: desktop-shell-gui
 on:
   workflow_dispatch:
@@ -8,12 +10,6 @@ on:
         description: 取哪个 desktop-shell-windows run 的包（留空 = 最新产物）
         required: false
         type: string
-  push:
-    branches: [develop]
-    paths:
-      - desktop/lab/gui-smoke.ps1
-      - desktop/lab/cdp-smoke.mjs
-      - .github/workflows/desktop-shell-gui.yml
 jobs:
   gui:
     name: GUI 冒烟（复用已构建的包）
