@@ -1,0 +1,50 @@
+# GUI 冒烟的快调入口：复用 desktop-shell-windows.yml 最近一次产出的包（不重新构建），
+# 只跑 desktop/lab/gui-smoke.ps1。改 gui-smoke.ps1 / cdp-smoke.mjs 时自动触发，也可手动指定 run_id。
+name: desktop-shell-gui
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 取哪个 desktop-shell-windows run 的包（留空 = 最新产物）
+        required: false
+        type: string
+  push:
+    branches: [develop]
+    paths:
+      - desktop/lab/gui-smoke.ps1
+      - desktop/lab/cdp-smoke.mjs
+      - .github/workflows/desktop-shell-gui.yml
+jobs:
+  gui:
+    name: GUI 冒烟（复用已构建的包）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 找最新的包
+        id: find
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = '${{ inputs.run_id }}'
+          if (-not $run) {
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+            $list = Invoke-RestMethod -Headers $headers -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts?name=syntopica-desktop-s0-windows-x64&per_page=5"
+            $usable = $list.artifacts | Where-Object { -not $_.expired } | Select-Object -First 1
+            if (-not $usable) { throw '没有未过期的 syntopica-desktop-s0-windows-x64 产物' }
+            $run = $usable.workflow_run.id
+            Write-Output "产物创建于 $($usable.created_at)，来自 run $run"
+          }
+          "run_id=$run" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v4
+        with:
+          name: syntopica-desktop-s0-windows-x64
+          path: pkg
+          run-id: ${{ steps.find.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 起壳 → 等就绪 → 页面内同源打接口 → 关窗
+        shell: pwsh
+        run: ./desktop/lab/gui-smoke.ps1 -PkgDir pkg -RepoRoot .

@@ -308,9 +308,10 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # 真窗口冒烟：服务端冒烟用 Invoke-WebRequest 打后端，绕过了 WebView2。这里用 WebView2 的远程调试口
+  # 真窗口冒烟：服务端冒烟用 Invoke-WebRequest 打后端，绕过了 WebView2；这里用 WebView2 的远程调试口
   # （CDP）看浏览器网络层——「页面能出、碰后端全 Failed to fetch」只有这一层能看到原因
-  # （2026-12-01 用户真机踩到，而服务端冒烟全绿）。脚本：desktop/lab/cdp-smoke.mjs。
+  # （2026-12-01 用户真机踩到，而服务端冒烟全绿）。逻辑在 desktop/lab/gui-smoke.ps1，
+  # 调试时用 desktop-shell-gui.yml 复用这里的包，不必每次等完整构建。
   gui-smoke:
     name: GUI 冒烟（WebView2 真窗口）
     needs: build
@@ -324,54 +325,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: WebView2 运行时版本
+      - name: 起壳 → 等就绪 → 页面内同源打接口 → 关窗
         shell: pwsh
-        run: |
-          $keys = @(
-            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-            'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          )
-          $found = foreach ($k in $keys) {
-            if (Test-Path $k) { (Get-ItemProperty $k).pv }
-          }
-          if ($found) { Write-Output "WebView2 Runtime: $($found -join ', ')" }
-          else { Write-Output 'WebView2 Runtime: 未在注册表登记（可能由 Edge 自带）' }
-          Write-Output "会话: $((Get-Process -Id $PID).SessionId)，交互: $([Environment]::UserInteractive)"
-
-      - name: 起壳 → 等就绪 → 页面内同源打接口
-        shell: pwsh
-        working-directory: pkg
-        run: |
-          $env:SYNTOPICA_DATA_DIR = Join-Path $env:RUNNER_TEMP 'gui-data'
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
-          $shell = Start-Process -FilePath (Join-Path $PWD 'syntopica-shell.exe') -ArgumentList '--local' -PassThru
-          Push-Location (Join-Path $PWD '..')
-          try {
-            node desktop/lab/cdp-smoke.mjs 9333 240 /api/feeds
-            $code = $LASTEXITCODE
-          } finally {
-            Pop-Location
-          }
-          $logDir = Join-Path $env:SYNTOPICA_DATA_DIR 'logs'
-          $log = Get-ChildItem $logDir -Filter 'sidecar-*.log' -ErrorAction Ignore | Select-Object -First 1
-          if ($log) {
-            Write-Output '--- sidecar 日志尾部 ---'
-            Get-Content $log.FullName -Tail 25 | ForEach-Object { Write-Output "  $_" }
-          }
-          if ($code -ne 0) {
-            if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force }
-            throw "GUI 冒烟失败（退出码 $code）"
-          }
-          # 优雅关窗走壳自己的关停序列（POST /admin/shutdown → 等退出）；强杀兜底
-          if (-not $shell.CloseMainWindow()) { Write-Output 'CloseMainWindow 返回 false（没有主窗口句柄）' }
-          if (-not $shell.WaitForExit(60000)) {
-            Stop-Process -Id $shell.Id -Force
-            throw '关窗后壳 60s 没退出'
-          }
-          $left = @(Get-CimInstance Win32_Process -Filter "Name='syntopica-server.exe'" -ErrorAction Ignore)
-          if ($left.Count -gt 0) {
-            $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-            throw "关窗后残留服务端 $($left.Count) 个"
-          }
-          Write-Output 'GUI 冒烟通过：真窗口里同源 fetch 正常、关窗无残留'
+        run: ./desktop/lab/gui-smoke.ps1 -PkgDir pkg -RepoRoot .
