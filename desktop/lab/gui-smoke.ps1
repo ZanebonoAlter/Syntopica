@@ -64,6 +64,9 @@ $nodeTail = if (Test-Path -LiteralPath $nodeOut) { (Get-Content -LiteralPath $no
 $log = Get-ChildItem (Join-Path $dataDir 'logs') -Filter 'sidecar-*.log' -ErrorAction Ignore | Select-Object -First 1
 $logTail = if ($log) { (Get-Content -LiteralPath $log.FullName -Tail 15) -join ' | ' } else { '(无 sidecar 日志)' }
 
+$errTail = if (Test-Path -LiteralPath $shellErr) { ((Get-Content -LiteralPath $shellErr -Tail 12) -join ' | ') } else { '' }
+$outTail = if (Test-Path -LiteralPath $shellOut) { ((Get-Content -LiteralPath $shellOut -Tail 8) -join ' | ') } else { '' }
+
 if ($code -ne 0) {
     # 失败现场先留证再杀：WebView2 浏览器进程起没起、带不带调试口参数、端口有没有在听、服务端在不在
     $wv = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -ErrorAction Ignore)
@@ -76,18 +79,10 @@ if ($code -ne 0) {
     $server = @(Get-Process -Name 'syntopica-server' -ErrorAction Ignore).Count
     $alive = -not $shell.HasExited
     if ($alive) { Stop-Process -Id $shell.Id -Force }
-    $exit = if ($alive) { '被我杀(卡住)' } else { $shell.ExitCode }
-    Write-Output "现场: 壳=$exit | $wvInfo | 监听=$($listen -join ';') | 服务端进程=$server"
+    $exit = if ($alive) { '卡住，被我杀' } else { $shell.ExitCode }
     Report "node 退出码 $code，壳=$exit | 现场: $wvInfo | 端口监听=$($listen -join ';') | 服务端进程=$server | 壳stdout=[$outTail] | 壳stderr=[$errTail] | node尾=[$nodeTail] | sidecar尾=[$logTail]"
     exit 1
 }
-if ($false) {
-    $errTail = if (Test-Path -LiteralPath $shellErr) { ((Get-Content -LiteralPath $shellErr -Tail 12) -join ' | ') } else { '' }
-    $outTail = if (Test-Path -LiteralPath $shellOut) { ((Get-Content -LiteralPath $shellOut -Tail 8) -join ' | ') } else { '' }
-    Report "node 退出码 $code，壳退出码 $exit | 壳stdout=[$outTail] | 壳stderr=[$errTail] | node尾=[$nodeTail] | sidecar尾=[$logTail]"
-    exit 1
-}
-$outTail = ''; $errTail = 
 
 # 优雅关窗走壳自己的关停序列（POST /admin/shutdown → 等退出）；强杀兜底
 if (-not $shell.CloseMainWindow()) { Write-Output 'CloseMainWindow 返回 false（没有主窗口句柄）' }
