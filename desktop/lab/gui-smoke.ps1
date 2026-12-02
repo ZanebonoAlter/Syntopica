@@ -65,13 +65,29 @@ $log = Get-ChildItem (Join-Path $dataDir 'logs') -Filter 'sidecar-*.log' -ErrorA
 $logTail = if ($log) { (Get-Content -LiteralPath $log.FullName -Tail 15) -join ' | ' } else { '(无 sidecar 日志)' }
 
 if ($code -ne 0) {
-    if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force }
-    $exit = if ($shell.HasExited) { $shell.ExitCode } else { 'alive' }
+    # 失败现场先留证再杀：WebView2 浏览器进程起没起、带不带调试口参数、端口有没有在听、服务端在不在
+    $wv = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -ErrorAction Ignore)
+    $wvArgs = ($wv | ForEach-Object { $_.CommandLine } | Select-Object -First 1)
+    $wvInfo = if ($wv.Count -eq 0) { '无 msedgewebview2 进程' } else {
+        $dbg = if ($wvArgs -match '--remote-debugging-port=(\d+)') { $Matches[1] } else { '未带调试口参数' }
+        "$($wv.Count) 个 msedgewebview2，调试口参数=$dbg，父进程=$(($wv | ForEach-Object { $_.ParentProcessId } | Select-Object -Unique) -join ',')"
+    }
+    $listen = @(netstat -ano | Select-String ":$Port\s" | ForEach-Object { $_.Line.Trim() })
+    $server = @(Get-Process -Name 'syntopica-server' -ErrorAction Ignore).Count
+    $alive = -not $shell.HasExited
+    if ($alive) { Stop-Process -Id $shell.Id -Force }
+    $exit = if ($alive) { '被我杀(卡住)' } else { $shell.ExitCode }
+    Write-Output "现场: 壳=$exit | $wvInfo | 监听=$($listen -join ';') | 服务端进程=$server"
+    Report "node 退出码 $code，壳=$exit | 现场: $wvInfo | 端口监听=$($listen -join ';') | 服务端进程=$server | 壳stdout=[$outTail] | 壳stderr=[$errTail] | node尾=[$nodeTail] | sidecar尾=[$logTail]"
+    exit 1
+}
+if ($false) {
     $errTail = if (Test-Path -LiteralPath $shellErr) { ((Get-Content -LiteralPath $shellErr -Tail 12) -join ' | ') } else { '' }
     $outTail = if (Test-Path -LiteralPath $shellOut) { ((Get-Content -LiteralPath $shellOut -Tail 8) -join ' | ') } else { '' }
     Report "node 退出码 $code，壳退出码 $exit | 壳stdout=[$outTail] | 壳stderr=[$errTail] | node尾=[$nodeTail] | sidecar尾=[$logTail]"
     exit 1
 }
+$outTail = ''; $errTail = 
 
 # 优雅关窗走壳自己的关停序列（POST /admin/shutdown → 等退出）；强杀兜底
 if (-not $shell.CloseMainWindow()) { Write-Output 'CloseMainWindow 返回 false（没有主窗口句柄）' }

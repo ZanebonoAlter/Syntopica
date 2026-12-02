@@ -308,23 +308,5 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # 真窗口冒烟：服务端冒烟用 Invoke-WebRequest 打后端，绕过了 WebView2；这里用 WebView2 的远程调试口
-  # （CDP）看浏览器网络层——「页面能出、碰后端全 Failed to fetch」只有这一层能看到原因
-  # （2026-12-01 用户真机踩到，而服务端冒烟全绿）。逻辑在 desktop/lab/gui-smoke.ps1，
-  # 调试时用 desktop-shell-gui.yml 复用这里的包，不必每次等完整构建。
-  gui-smoke:
-    name: GUI 冒烟（WebView2 真窗口）
-    needs: build
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: syntopica-desktop-s0-windows-x64
-          path: pkg
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: 起壳 → 等就绪 → 页面内同源打接口 → 关窗
-        shell: pwsh
-        run: ./desktop/lab/gui-smoke.ps1 -PkgDir pkg -RepoRoot .
+  # 真窗口冒烟暂不挂在这里：GitHub runner 上 WebView2 起不来（壳卡在建窗口，调试口从不开），
+  # 每次 push 都会误红。逻辑在 desktop/lab/gui-smoke.ps1，用 desktop-shell-gui.yml 单跑排查。
