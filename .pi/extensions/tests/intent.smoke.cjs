@@ -112,8 +112,11 @@ try {
 	T = require(path.join(TMP, "tel.cjs"));
 
 	/* ================= 1.1 纯函数 ================= */
-	ok("真实制品：add-intent-pin-checkpoints/intent.md 解析出 U1–U5 / G1–G3 / N1–N2，来源「无」", () => {
-		const dir = path.join(REPO, "openspec/changes/add-intent-pin-checkpoints");
+	ok("真实制品：归档的 add-intent-pin-checkpoints/intent.md 解析出 U1–U5 / G1–G3 / N1–N2，来源「无」", () => {
+		// 走归档目录而不是活跃目录：活跃目录会被 archive 移走，硬编码活跃路径会随归档随机变红。
+		// 归档目录是 openspec 的永久家（archive 不清理），故不再加兜底复杂度；
+		// 若将来真要清理归档，这条断言应改为自建 fixture。
+		const dir = path.join(REPO, "openspec/changes/archive/2026-12-02-add-intent-pin-checkpoints");
 		const doc = I.parseIntent(read(path.join(dir, "intent.md")));
 		assert.deepEqual(doc.sections, ["原话", "目标", "不做", "来源"]);
 		assert.deepEqual(doc.quotes.map((q) => q.id), ["U1", "U2", "U3", "U4", "U5"]);

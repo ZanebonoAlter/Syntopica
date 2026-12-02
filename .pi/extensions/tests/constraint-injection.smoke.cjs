@@ -856,6 +856,21 @@ const present = (sp, marker, heading) =>
 				return sp.stable.length === 2 && sp.dynamic.length === 2;
 			})(),
 		);
+		check(
+			'D1: 意图项算动态项——有意图与无意图的稳定集合完全相同（system prompt 零新增字节）',
+			(() => {
+				// 稳定块只由 stable 集合渲染，因此 stable 深度相等 ⇔ system prompt 字节相等
+				const base = [{ key: 'a', reason: 'index' }, { key: 'b', reason: 'routing' }];
+				const withIntent = ext.splitPlanItems([...base, { key: 'i', reason: 'intent' }]);
+				const without = ext.splitPlanItems(base);
+				return (
+					withIntent.stable.length === without.stable.length &&
+					JSON.stringify(withIntent.stable) === JSON.stringify(without.stable) &&
+					withIntent.dynamic.length === 1 &&
+					withIntent.dynamic[0].reason === 'intent'
+				);
+			})(),
+		);
 
 		// 17.2 行为：混合通道（tmp 场景，预算充足 + 声明域红线层）
 		const tmpCfgPath = path.join(tmp, '.pi', 'constraint-injection.json');
@@ -2202,8 +2217,9 @@ const present = (sp, marker, heading) =>
 		await emit('session_start', { reason: 'new' }, intentCtx);
 		await emit('input', { text: `/opsx-propose ${INTENT_CHANGE}` }, intentCtx);
 		const intentProposeSp = await systemPromptOnly(intentCtx);
-		const intentProposeBlock = intentBlockOf(intentProposeSp);
-		check('intent: planning（propose）阶段稳定层含意图块', intentProposeSp.includes(INTENT_HEADING));
+		const intentProposeBlock = intentBlockOf(dynamicText());
+		check('intent: planning（propose）阶段稳定层不含意图块、动态层含', !intentProposeSp.includes(INTENT_HEADING) && dynamicText().includes(INTENT_HEADING));
+		check('intent: 稳定块字节不含意图标题与目标文字', !intentProposeSp.includes(INTENT_HEADING) && !intentProposeSp.includes('INTENT-GOAL-ONE') && !intentProposeSp.includes('INTENT-GOAL-TWO') && !intentProposeSp.includes('INTENT-GOAL-THREE'));
 		check('intent: 意图块含三条目标与两条不做', intentProposeBlock.includes('INTENT-GOAL-ONE') && intentProposeBlock.includes('INTENT-GOAL-TWO') && intentProposeBlock.includes('INTENT-GOAL-THREE') && intentProposeBlock.includes('INTENT-NONGOAL-ONE') && intentProposeBlock.includes('INTENT-NONGOAL-TWO'));
 		check('intent: 原话与来源不入块', !intentProposeBlock.includes(INTENT_QUOTES) && !intentProposeBlock.includes(INTENT_SOURCE) && !intentProposeBlock.includes('## 原话') && !intentProposeBlock.includes('## 来源'));
 		check('intent: 意图块正文 ≤ 6 行', intentProposeBlock.trim().split('\n').length <= 6 && intentProposeBlock.trim().length > 0);
@@ -2213,7 +2229,7 @@ const present = (sp, marker, heading) =>
 			return rows.length === 1 && p.path === `${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md` && p.goalCount === 3 && p.nonGoalCount === 2 &&
 				Object.keys(p).sort().join(',') === 'goalCount,nonGoalCount,path';
 		})());
-		// 同快照内编辑：只补原话 → 零投递；修订目标 → 只走稳定层差异（不重建稳定块、不重记）
+		// 同快照内编辑：只补原话 → 零投递；修订目标 → 只走动态层差异（不重建稳定块、不重记）
 		const stableBefore = await systemPromptOnly(intentCtx);
 		markMessages();
 		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md`, intentMd(
@@ -2230,27 +2246,30 @@ const present = (sp, marker, heading) =>
 		const afterRevise = await systemPromptOnly(intentCtx);
 		const reviseDiff = dynamicText();
 		check('intent: 修订目标 → 稳定层快照不重建（system prompt 字节不变）', afterRevise === stableBefore);
-		check('intent: 修订目标经稳定层差异消息送达一次（含修订后内容，不含原话）', reviseDiff.includes('稳定层差异') && reviseDiff.includes(INTENT_HEADING) && reviseDiff.includes('INTENT-GOAL-ONE-REVISED') && !reviseDiff.includes(INTENT_QUOTES));
+		check('intent: 修订目标经动态层送达一次（含修订后内容，不含原话）', reviseDiff.includes(INTENT_HEADING) && reviseDiff.includes('INTENT-GOAL-ONE-REVISED') && !reviseDiff.includes(INTENT_QUOTES));
 		check('intent: 差异重送不重复记 intent.read', intentReadRows().length === 1);
 		markMessages();
 		await emit('session_compact', {}, intentCtx);
 		const afterCompactSp = await systemPromptOnly(intentCtx);
-		check('intent: compact 后稳定层不重发（system prompt 不变），动态层补偿重送', afterCompactSp === stableBefore && dynamicText().includes(INTENT_HEADING));
+		check('intent: compact 后稳定层不重发（system prompt 不变），动态层补偿重送目标内容', afterCompactSp === stableBefore && dynamicText().includes(INTENT_HEADING) && dynamicText().includes('INTENT-GOAL-ONE-REVISED') && !dynamicText().includes(INTENT_QUOTES));
 		markMessages();
-		// implement / verify（implementation 族）：意图块仍在稳定层；explore-findings 标签送达；不重记 intent.read
+		// implement / verify（implementation 族）：阶段族切换动态层补投意图块；explore-findings 标签送达；不重记 intent.read
 		setStage(INTENT_CHANGE, 'implement');
 		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
-		const intentImplSp = await systemPrompt(intentCtx);
-		check('intent: implement 阶段稳定层含意图块', intentImplSp.includes(INTENT_HEADING) && intentImplSp.includes('阶段：implement（族：implementation）'));
+		const intentImplSpOnly = await systemPromptOnly(intentCtx);
+		const intentImplDyn = dynamicText();
+		const intentImplSp = intentImplDyn ? `${intentImplSpOnly}\n\n${intentImplDyn}` : intentImplSpOnly;
+		check('intent: implement 阶段稳定层不含意图块、动态层含', !intentImplSpOnly.includes(INTENT_HEADING) && intentImplDyn.includes(INTENT_HEADING) && intentImplSp.includes('阶段：implement（族：implementation）'));
+		check('intent: planning → implementation 阶段族切换后动态层补投意图块', intentImplDyn.includes(INTENT_HEADING) && intentImplDyn.includes('INTENT-GOAL-ONE-REVISED'));
 		check('intent: 旧 pin（无标记）与 none 都显示「未标目标 · 不进 tasks」', (intentImplSp.match(/> 未标目标 · 不进 tasks/g) ?? []).length === 2);
 		check('intent: 标 G1 的 pin 显示目标编号且注明不自动进 tasks', intentImplSp.includes('> 目标：G1（不自动进 tasks）'));
-		check('intent: implementation 族意图块仍不含原话', !intentImplSp.includes(INTENT_QUOTES));
+		check('intent: implementation 族意图块仍不含原话', !intentBlockOf(intentImplDyn).includes(INTENT_QUOTES));
 		setStage(INTENT_CHANGE, 'verify');
 		markMessages();
 		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
 		const intentVerifySp = await systemPromptOnly(intentCtx);
-		// 同族内阶段切换：快照不重建（既有设计），意图块常驻冻结快照；目标未变 → 零差异重送
-		check('intent: review（verify）阶段意图块仍常驻稳定层，目标未变零重送', intentVerifySp.includes(INTENT_HEADING) && !dynamicText().includes(INTENT_HEADING));
+		// 同族内阶段切换：快照不重建（既有设计），意图块不在稳定层；目标未变 → 零动态重投
+		check('intent: review（verify）阶段意图块不在稳定层；目标未变不重投动态层', !intentVerifySp.includes(INTENT_HEADING) && !dynamicText().includes(INTENT_HEADING));
 		check('intent: 同会话同 change 不重复记 intent.read', intentReadRows().length === 1);
 		markMessages();
 		// digest 路径：超阈值 → 摘要里同样带标签

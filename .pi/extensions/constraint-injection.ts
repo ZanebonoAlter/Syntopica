@@ -1392,7 +1392,8 @@ function planInjection(
 		docList.push(`路由清单(${stage})`);
 	}
 
-	// ③ 用户意图（稳定层）：只渲染目标与不做；所有阶段可见，原话与来源不入块。
+	// ③ 用户意图（动态层）：只渲染目标与不做；所有阶段可见，原话与来源不入块。
+	// MUST NOT 进稳定层——system prompt 任何新增字节都会进前缀缓存重建基数（move-intent-block-to-dynamic-layer）。
 	// 仅当前显式绑定 change 才读取，避免 implementation 的 mtime 兜底把无关 intent 带进来。
 	if (bound) {
 		const intent = readIntentDoc(bound.dir);
@@ -1989,7 +1990,7 @@ export function splitPlanItems(items: PlanItem[]): {
 	stable: PlanItem[];
 	dynamic: PlanItem[];
 } {
-	const stableReasons = new Set(["index", "routing", "intent"]);
+	const stableReasons = new Set(["index", "routing"]);
 	const stable: PlanItem[] = [];
 	const dynamic: PlanItem[] = [];
 	for (const it of items) {
@@ -2242,7 +2243,7 @@ function deliverChildInitStable(
 		tierOf(state.stageFamily),
 		"child-init",
 	);
-	if (stable.some((it) => it.reason === "intent")) {
+	if (dynamic.some((it) => it.reason === "intent")) {
 		logIntentReadOnce(ctx, realSessionId(state), plan.changeName, plan.intentRead);
 	}
 	// 动态层同批送达（红线层 + change 级文件）：pi-web 子会话**无 before_agent_start**，
@@ -2656,9 +2657,6 @@ export default function (pi: ExtensionAPI) {
 				stable.map(itemToDocEntry),
 				tierOf(state.stageFamily),
 			);
-			if (stable.some((it) => it.reason === "intent")) {
-				logIntentReadOnce(ctx, sessionId, plan.changeName, plan.intentRead);
-			}
 		} else {
 			// 快照冻结（字节恒定）；稳定层内容后来的变化（如 proposal 新增声明域、
 			// 编辑路径新增命中 → 路由清单变化）作为动态层差异条目送达，不改写 system prompt（D2）
