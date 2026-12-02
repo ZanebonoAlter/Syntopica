@@ -11,7 +11,7 @@ TBD - created by archiving change port-constraint-injection. Update Purpose afte
 
 约束注入 SHALL 按内容变化频率分两层通道送达（替代原「每 turn 全量重建 system prompt 注入块」——实测 system prompt 任何字节变化（含尾部追加）均使其后全部对话历史的前缀缓存失效）：
 
-**稳定层（system prompt，`before_agent_start` 追加）**：仅含变化频率与阶段生命周期对齐的内容——索引文档（constraints-index）+ 阶段路由清单（文档路径与节名，不含正文）+ 当前绑定 change 的「🎯 用户意图（intent.md）」块。稳定层在阶段生命周期内（同一阶段族且绑定 change 不变）SHALL 字节恒定：内容不随对话输入、编辑路径、findings 文件更新而变化；仅在阶段切换/绑定修正时整体变化一次（一次性缓存成本）。**稳定层 SHALL NOT 内联任何业务域约束正文**——正文一律由模型按需自主 read（见 Requirement「阶段驱动的约束路由与自主导入」）。
+**稳定层（system prompt，`before_agent_start` 追加）**：仅含变化频率与阶段生命周期对齐的内容——索引文档（constraints-index）+ 阶段路由清单（文档路径与节名，不含正文）。稳定层在阶段生命周期内（同一阶段族且绑定 change 不变）SHALL 字节恒定：内容不随对话输入、编辑路径、findings 文件更新而变化；仅在阶段切换/绑定修正时整体变化一次（一次性缓存成本）。**稳定层 SHALL NOT 内联任何业务域约束正文**——正文一律由模型按需自主 read（见 Requirement「阶段驱动的约束路由与自主导入」）。
 
 **动态层（steer 消息，`pi.sendMessage` + `deliverAs:"steer"`）**：阶段首推的红线层、change 级文件（explore-findings / 词汇表）、稳定层差异通知。**动态层 SHALL NOT 注入业务域约束的整节正文**——原关键词命中全节与 JIT 路径命中全节两条通道 SHALL 退役（见 Requirement「阶段驱动的约束路由与自主导入」）。动态层 SHALL 事件驱动发送：维护已发送内容指纹，仅当指纹变化（阶段切换、新命中、文件更新导致内容变化）时发送增量消息，相同指纹零发送（MUST NOT 每 turn 重发）。消息 SHALL 标注类型与来源（customType），display 渲染 SHALL 受控（默认折叠/精简展示，不整块刷屏）。steer 消息参与 LLM 上下文；阶段切换时动态层全量集合重置（新 change 的命中文档与旧 change 无关）。
 
@@ -31,17 +31,17 @@ JIT pathSignals SHALL 复用文档既有 `doc-impact-applies` frontmatter 标签
 
 注入块（含 steer 消息正文）SHALL 在优先级说明中引用 `.pi/project.json` 的 `harness.docs.constitutionFile` 指定的宪法文件。该路径缺省为 `AGENTS.md`，缺省说明保持「与 AGENTS.md 优先级宪法冲突时，以宪法为准。」。
 
-有当前绑定 change 且 `intent.md` 已有可注入内容时，用户意图块 SHALL 在所有阶段加入稳定层；只含目标表和不做，正文合计最多六行，不含原话、来源或其他会话内容。稳定层首次装配及阶段族／绑定切换时读取当前内容；同一快照内如意图变更，SHALL 走既有稳定层差异投递机制，使用同一指纹去重，不因原话或来源变动而重投。内容未变时不额外投递；压缩不另重发稳定层。缺文件或暂无目标和不做时不凭空拼装意图，也不改变约束路由与探索发现的送达范围。
+有当前绑定 change 且 `intent.md` 已有可注入内容时，用户意图块 SHALL 在所有阶段经**动态层**投递，MUST NOT 加入稳定层（system prompt）——稳定层任何新增字节都会进入前缀缓存的每次重建基数，意图块信息密度不足以承担该成本。意图块只含目标表和不做，正文合计最多六行，不含原话、来源或其他会话内容。投递 SHALL 事件驱动：会话内首次送达一次，之后目标与不做未变不重投；阶段族切换与 `session_compact` 后 SHALL 补投一次当前有效内容（同族内换阶段不重投），保证规划到归档每段都能重新看见。缺文件或暂无目标和不做时不凭空拼装意图，也不改变约束路由与探索发现的送达范围。
 
 #### Scenario: 规划到归档都看得到用户意图
 
 - **WHEN** 已绑定的 change 有目标和不做，会话经历规划、实现、验收和归档（包括中途压缩）
-- **THEN** 每个阶段都可见稳定层意图，不带原话、不带来源；目标和不做未变时没有额外投递，规划阶段仍不提前投递探索发现
+- **THEN** 每个阶段都能收到动态层意图（首次送达 + 阶段族切换/压缩后补投），且 system prompt 里不含意图内容；不带原话、不带来源；目标和不做未变时不重复投递，规划阶段仍不提前投递探索发现
 
 #### Scenario: 同一快照内只送新的目标和不做
 
 - **WHEN** 会话先收到当前 change 的稳定层块，之后只补了一条原话，再修订目标
-- **THEN** 只补原话不投递；目标修订按指纹走稳定层差异送达一次，不重写该快照；换绑时按新 change 装配，不沿用旧目标
+- **THEN** 只补原话不投递；目标修订走动态层差异送达一次；换绑时按新 change 装配，不沿用旧目标
 
 #### Scenario: 稳定层档位生命周期内恒定
 
