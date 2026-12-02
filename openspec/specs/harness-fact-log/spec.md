@@ -29,7 +29,7 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 ### Requirement: 事件类型词汇与保留期
 
-事实库 SHALL 支持十六类事件：`session.start`（90 天）、`session.rollup`（90 天）、`constraint.inject`（30 天）、`constraint.read`（30 天）、`pin.write`（永久）、`pin.read`（30 天）、`gate.check`（30 天）、`subagent.dispatch`（30 天）、`stage.set`（30 天）、`spill.write`（30 天）、`policy.decision`（30 天）、`edit.map`（30 天）、`change.archive`（30 天）、`change.abandon`（30 天）、`mode.set`（legacy 已停写，30 天保留期自然消退）、`patrol.check`（30 天，测试欠账巡检）。每条事件 MUST 携带单调递增 id、ISO 8601 UTC 时间戳、session_id、kind，change 列可空。开库时 MUST 按 kind 分保留期清扫过期行；库文件超过 100MB 时 MUST 触发删最老一半的保险丝。除 TTL 清扫与保险丝外 MUST NOT 修改或删除既有事件。
+事实库 SHALL 支持十七类事件：`session.start`（90 天）、`session.rollup`（90 天）、`constraint.inject`（30 天）、`constraint.read`（30 天）、`pin.write`（永久）、`pin.read`（30 天）、`intent.read`（30 天）、`gate.check`（30 天）、`subagent.dispatch`（30 天）、`stage.set`（30 天）、`spill.write`（30 天）、`policy.decision`（30 天）、`edit.map`（30 天）、`change.archive`（30 天）、`change.abandon`（30 天）、`mode.set`（legacy 已停写，30 天保留期自然消退）、`patrol.check`（30 天，测试欠账巡检）。每条事件 MUST 携带单调递增 id、ISO 8601 UTC 时间戳、session_id、kind，change 列可空。开库时 MUST 按 kind 分保留期清扫过期行；库文件超过 100MB 时 MUST 触发删最老一半的保险丝。除 TTL 清扫与保险丝外 MUST NOT 修改或删除既有事件。
 
 `stage.set` 事件取代原 `mode.set` 事件（档位机制退役，见 `constraint-injection` capability 的 REMOVED Requirements）。payload 含 `stage`（`explore` / `propose` / `design` / `implement` / `verify` / `archive`）、`stageFamily`（`planning` / `implementation`，派生值）、`boundChange`（可空）与 `source`（归因来源，与原 `mode.set` 同枚举：`command` / `skill` / `edit-dir` / `recover` / `inherit` / `fallback`）。既有 `mode.set` 行 MUST NOT 改写或删除——读方 SHALL 在过渡期双读（先查 `stage.set`，无结果时查 `mode.set` 并按 `requirements`→`planning`、`implementation`→`implementation` 映射回族），30 天保留期自然消退后双读可移除。
 
@@ -110,6 +110,11 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 - **WHEN** agent 成功读取 `docs/reference/flow/daily-report.md`（read 成功回执）
 - **THEN** 事实库追加一条 `constraint.read`，payload 含该路径，change 列为会话绑定的 change（可空）；发起但失败的读取不追加
+
+#### Scenario: intent.read 随词汇扩展落库
+
+- **WHEN** 当前绑定 change 的用户意图块实际送达，事实库已有旧事件
+- **THEN** 可追加并查询 `intent.read`；31 天后该行按保留期清扫，既有数据库无需 schema 迁移
 
 ### Requirement: session 效能汇总记账（session.rollup）
 
@@ -456,3 +461,26 @@ dev-process-guard 的孤儿 dev 进程治理事件是上述 payload 形状的**�
 
 - **WHEN** events.db 不可写且策略本应阻断、提醒、豁免或 fail-open
 - **THEN** 策略仍执行原裁决，记账仅走既有 fail-loud/fail-safe 错误路径
+
+### Requirement: 用户意图送达记账
+
+constraint-injection SHALL 在用户意图块实际送达模型后追加 `intent.read`。change 列 SHALL 为被送达意图所属的绑定 change；payload SHALL 含该 change 的 `intent.md` 仓库根相对路径 `path`、实际送达的目标条数 `goalCount` 和不做条数 `nonGoalCount`。原话、摘要正文和来源 MUST NOT 入账。与 `pin.read` 同口径，同一会话的同一 change 路径只记首次送达，不为读盘、仅产出计划、指引占位或同会话重送记账。
+
+#### Scenario: 只记看到的内容和条数
+
+- **WHEN** 文件被读入但尚未投递，随后两条目标与一条不做实际送达，下一回合块仍常驻
+- **THEN** 只追加一条 `intent.read`，含路径和 `goalCount=2`、`nonGoalCount=1`，不含原话或目标内容
+
+### Requirement: 意图检查裁决记账
+
+四道检查的正式调用方 SHALL 用 `policy.decision` 记录显著裁决，`policy=intent-gate`；拦截用 `action=block`，legacy 提醒用 `action=warn`。`reasonCode` SHALL 取 `intent-missing`、`intent-marker-missing`、`intent-quote-missing`、`intent-goal-unanchored`、`intent-verify-not-user-side`、`intent-goal-missing`、`intent-orphan-task`、`intent-chain-unlinked`、`intent-unmet` 或 `intent-legacy`。正常通过不记，脚本无法判定不伪装成意图违规；手动自查仅输出判定，不写账。事件 SHALL 归受检 change，同会话同 `(change, reasonCode)` 至多一条；`target` 仅放短摘要，不含原话、命令或密钥。记账失败不改变裁决；不再为同一裁决重复写通用归档失败事件。
+
+#### Scenario: 重查同一个缺项不重复记账
+
+- **WHEN** 某新 change 在 apply 与归档复查均因同一原因被拦，另一个 change 后来也有相同缺项
+- **THEN** 各对应一条 `intent-gate` block 记录；重复检查仍报告缺项，不因记账去重而变成通过
+
+#### Scenario: legacy 提醒及账本故障不影响检查
+
+- **WHEN** 同一旧 change 在①④均需降级，或账本不可写
+- **THEN** 可写时至多一条 `intent-legacy` warn；不能写时仍按原判定提醒或拦截

@@ -11,7 +11,7 @@ TBD - created by archiving change port-constraint-injection. Update Purpose afte
 
 约束注入 SHALL 按内容变化频率分两层通道送达（替代原「每 turn 全量重建 system prompt 注入块」——实测 system prompt 任何字节变化（含尾部追加）均使其后全部对话历史的前缀缓存失效）：
 
-**稳定层（system prompt，`before_agent_start` 追加）**：仅含变化频率与阶段生命周期对齐的内容——索引文档（constraints-index）+ 阶段路由清单（文档路径与节名，不含正文）。稳定层在阶段生命周期内（同一阶段族且绑定 change 不变）SHALL 字节恒定：内容不随对话输入、编辑路径、findings 文件更新而变化；仅在阶段切换/绑定修正时整体变化一次（一次性缓存成本）。**稳定层 SHALL NOT 内联任何业务域约束正文**——正文一律由模型按需自主 read（见 Requirement「阶段驱动的约束路由与自主导入」）。
+**稳定层（system prompt，`before_agent_start` 追加）**：仅含变化频率与阶段生命周期对齐的内容——索引文档（constraints-index）+ 阶段路由清单（文档路径与节名，不含正文）+ 当前绑定 change 的「🎯 用户意图（intent.md）」块。稳定层在阶段生命周期内（同一阶段族且绑定 change 不变）SHALL 字节恒定：内容不随对话输入、编辑路径、findings 文件更新而变化；仅在阶段切换/绑定修正时整体变化一次（一次性缓存成本）。**稳定层 SHALL NOT 内联任何业务域约束正文**——正文一律由模型按需自主 read（见 Requirement「阶段驱动的约束路由与自主导入」）。
 
 **动态层（steer 消息，`pi.sendMessage` + `deliverAs:"steer"`）**：阶段首推的红线层、change 级文件（explore-findings / 词汇表）、稳定层差异通知。**动态层 SHALL NOT 注入业务域约束的整节正文**——原关键词命中全节与 JIT 路径命中全节两条通道 SHALL 退役（见 Requirement「阶段驱动的约束路由与自主导入」）。动态层 SHALL 事件驱动发送：维护已发送内容指纹，仅当指纹变化（阶段切换、新命中、文件更新导致内容变化）时发送增量消息，相同指纹零发送（MUST NOT 每 turn 重发）。消息 SHALL 标注类型与来源（customType），display 渲染 SHALL 受控（默认折叠/精简展示，不整块刷屏）。steer 消息参与 LLM 上下文；阶段切换时动态层全量集合重置（新 change 的命中文档与旧 change 无关）。
 
@@ -30,6 +30,18 @@ JIT pathSignals SHALL 复用文档既有 `doc-impact-applies` frontmatter 标签
 节级注入 SHALL 设最小字节下限：提取的节内容低于下限时 SHALL 回退为取数指引行（零正文，不注入残缺内容）。注入内容（稳定层 + 动态层单条消息）总量 SHALL 受 `budgetBytes` 预算限制（配置缺省 32768 字节），超预算时 SHALL 按命中信号强度分层降级（关键词命中节 → JIT 命中节 → change 级文件 digest 收紧 → 域声明节 → change 级文件降占位；baseDocs 与 header SHALL NOT 降级），降级 MUST NOT 真丢文档（至少保留标题 + read 路径占位），降级决策 SHALL 确定性（相同命中集合 + 相同文档内容 + 相同预算 → 相同结果）。超预算时 SHALL 在注入块头部或消息头部列出已降级路径。
 
 注入块（含 steer 消息正文）SHALL 在优先级说明中引用 `.pi/project.json` 的 `harness.docs.constitutionFile` 指定的宪法文件。该路径缺省为 `AGENTS.md`，缺省说明保持「与 AGENTS.md 优先级宪法冲突时，以宪法为准。」。
+
+有当前绑定 change 且 `intent.md` 已有可注入内容时，用户意图块 SHALL 在所有阶段加入稳定层；只含目标表和不做，正文合计最多六行，不含原话、来源或其他会话内容。稳定层首次装配及阶段族／绑定切换时读取当前内容；同一快照内如意图变更，SHALL 走既有稳定层差异投递机制，使用同一指纹去重，不因原话或来源变动而重投。内容未变时不额外投递；压缩不另重发稳定层。缺文件或暂无目标和不做时不凭空拼装意图，也不改变约束路由与探索发现的送达范围。
+
+#### Scenario: 规划到归档都看得到用户意图
+
+- **WHEN** 已绑定的 change 有目标和不做，会话经历规划、实现、验收和归档（包括中途压缩）
+- **THEN** 每个阶段都可见稳定层意图，不带原话、不带来源；目标和不做未变时没有额外投递，规划阶段仍不提前投递探索发现
+
+#### Scenario: 同一快照内只送新的目标和不做
+
+- **WHEN** 会话先收到当前 change 的稳定层块，之后只补了一条原话，再修订目标
+- **THEN** 只补原话不投递；目标修订按指纹走稳定层差异送达一次，不重写该快照；换绑时按新 change 装配，不沿用旧目标
 
 #### Scenario: 稳定层档位生命周期内恒定
 
@@ -591,3 +603,17 @@ legacy change（无 `stage.md`）SHALL 豁免本对账，MUST NOT 因此阻断�
 
 - **WHEN** 有效 `domainDir` 为 `docs/rules`，该 change 声明域 `billing`，并在实现期读过 `docs/rules/billing.md` 且事件归属该 change
 - **THEN** 对账识别该事件为有效证据；复用旧域目录下的读取记录不能替代对新路径的读取
+
+### Requirement: 探索 pin 标注目标与任务边界
+
+`pin_finding` SHALL 接受可选 `goal`，合法值为 `G1` 至 `G9` 或 `none`；省略按 `none`，其他值不写入。在原有落点不变的前提下，每条新 pin 的标题行下 SHALL 紧跟 `<!-- goal: G1 -->` 等有效注释，或 `<!-- goal: none -->`。既有研究锚点不变。注入探索发现时，`none`（含历史无标记项）SHALL 显示「未标目标 · 不进 tasks」，不能把这类发现本身当作纳入任务的依据；有编号的发现只提供追溯关系，不自动生成任务。研究落点和探索发现的注入阶段保持不变。
+
+#### Scenario: 回头能看出哪条发现服务哪个目标
+
+- **WHEN** agent 调用 `pin_finding` 指定 `goal: G2`，又写一条未提供 `goal` 的探索发现
+- **THEN** 原落点的两个标题行下分别写入 `<!-- goal: G2 -->`、`<!-- goal: none -->`；在发现实际注入时后者显示「未标目标 · 不进 tasks」
+
+#### Scenario: 旧 pin 不改盘也不默认进任务
+
+- **WHEN** 某条旧 pin 没有目标标记，当前进入允许注入发现的阶段
+- **THEN** 注入展示「未标目标 · 不进 tasks」，不回写旧文件，不影响已存在的研究锚点
