@@ -318,12 +318,25 @@
   font-size: 0.7rem;
   color: var(--color-text-muted);
 }
-.ar-day-weak {
+.ar-day-weak,
+.ar-day-tentative {
   font-size: 0.7rem;
   color: var(--color-warning);
 }
 .ar-day-sort {
   margin-left: auto;
+}
+
+/* 待确认折叠组（confirm-board-mount-by-corroboration）：沿用弱证据同色阶，不新造颜色 */
+.ar-tentative-summary {
+  padding: 0.4rem 0.75rem;
+  font-size: 0.7rem;
+  color: var(--color-warning);
+  cursor: pointer;
+  user-select: none;
+}
+.ar-tentative[open] .ar-tentative-summary {
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 /* 文章行：四列 */
@@ -510,7 +523,8 @@
 .ar-row-status .is-out {
   color: var(--color-text-muted);
 }
-.ar-row-status .is-weak-flag {
+.ar-row-status .is-weak-flag,
+.ar-row-status .is-tentative-flag {
   color: var(--color-warning);
   font-size: 0.66rem;
 }

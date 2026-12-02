@@ -10,6 +10,7 @@ import {
   normalizeArchiveRange,
   ruleMeta,
   sortArchiveArticles,
+  splitTentativeRows,
   useBoardArchive,
   type ArchiveArticle,
 } from './useBoardArchive'
@@ -140,6 +141,50 @@ describe('筛选、统计与弱证据', () => {
   })
 })
 
+describe('待确认行拆分（confirm-board-mount-by-corroboration）', () => {
+  interface RowFixture {
+    id: number
+    tentative: boolean
+  }
+
+  it('拆出待确认行：普通行保持原序，tentativeCount 等于待确认条数', () => {
+    const rows: RowFixture[] = [
+      { id: 1, tentative: false },
+      { id: 2, tentative: true },
+      { id: 3, tentative: false },
+      { id: 4, tentative: true },
+    ]
+    const split = splitTentativeRows(rows)
+    expect(split.rows.map((row) => row.id)).toEqual([1, 3])
+    expect(split.tentativeRows?.map((row) => row.id)).toEqual([2, 4])
+    expect(split.tentativeCount).toBe(2)
+    // 拆分不是复制：普通行里不再出现待确认行
+    expect(split.rows).toHaveLength(rows.length - (split.tentativeRows?.length ?? 0))
+  })
+
+  it('无待确认行时派生结果与改动前逐字一致（不新增恒为 0 的字段）', () => {
+    const rows: RowFixture[] = [
+      { id: 1, tentative: false },
+      { id: 2, tentative: false },
+    ]
+    const split = splitTentativeRows(rows)
+    expect(split).toEqual({ rows })
+    expect(Object.keys(split)).toEqual(['rows'])
+    expect(split.rows.map((row) => row.id)).toEqual([1, 2])
+  })
+
+  it('字段缺失 / 非布尔容错：按 false（普通行）处理', () => {
+    const rows = [
+      { id: 1, tentative: undefined as unknown as boolean },
+      { id: 2, tentative: 'true' as unknown as boolean },
+      { id: 3, tentative: 1 as unknown as boolean },
+    ]
+    const split = splitTentativeRows(rows)
+    expect(Object.keys(split)).toEqual(['rows'])
+    expect(split.rows.map((row) => row.id)).toEqual([1, 2, 3])
+  })
+})
+
 describe('useBoardArchive — 按日期取数', () => {
   beforeEach(() => {
     apiMock.getBoardArticles.mockReset()
@@ -166,6 +211,8 @@ describe('useBoardArchive — 按日期取数', () => {
     expect(apiMock.getBoardArticles).toHaveBeenNthCalledWith(1, 1974, {
       start_date: '2026-10-23',
       end_date: '2026-10-23',
+      // 固定 include：待确认文章照常下发，由归档视图自己折叠
+      tentative: 'include',
       page: 1,
       per_page: 100,
       sort: 'quality',

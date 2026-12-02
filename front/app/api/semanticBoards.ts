@@ -358,6 +358,16 @@ export interface BoardArticleTag {
   match_reason: string
   score: number
   direction_mismatch: boolean
+  /**
+   * 该标签命中的辅助词个数（confirm-board-mount-by-corroboration）。
+   * 后端回填的只读证据；缺字段 = 旧响应（按 0 处理，前端不据此判定确认状态）。
+   */
+  aux_hits?: number
+  /**
+   * 这对（标签 × 本版块）是否待确认：后端 DeriveConfirmed 三条件派生，前端只读。
+   * 非布尔 / 缺字段按 false 处理（见 useBoardArchive 的行视图归一）。
+   */
+  tentative?: boolean
 }
 
 export interface MatchDetailConfig {
@@ -436,9 +446,25 @@ export interface BoardArticle extends ArticleDetection {
   filtered_tags: BoardArticleTag[]
   /** 归档口径（D5）：是否出现在查询窗口内任一分区线索的 related_article_ids。 */
   in_report?: boolean
-  /** 弱证据：无强匹配（无标签 / max_sim），后端统一判定。 */
+  /** 弱证据：无强匹配（无标签 / max_sim / 文章级 tentative），后端统一判定。 */
   weak_evidence?: boolean
+  /**
+   * 文章级待确认（confirm-board-mount-by-corroboration）：本版块所有可见对均为 tentative
+   * 时为 true，存在任一 confirmed 对时为 false。后端派生，前端只读、不重算。
+   */
+  tentative?: boolean
   [key: string]: unknown
+}
+
+/**
+ * `GET /semantic-boards/:id/articles` 响应。
+ *
+ * `tentative` 参数缺省时后端只返回非 tentative 文章并给出被折叠条数
+ * （`tentative_count`）；`tentative=include` 时返回全部可见对文章且
+ * `tentative_count=0`（归档视图固定用这一档，自己按行折叠）。
+ */
+export interface BoardArticleListResponse extends ApiResponse<BoardArticle[]> {
+  tentative_count?: number
 }
 
 /**
@@ -601,7 +627,7 @@ export function useSemanticBoardsApi() {
     return apiClient.get<BoardHealthCheckupResponse>(`/semantic-boards/${id}/health-checkup?trend=${trend}`)
   }
 
-  async function getBoardArticles(id: number, params?: Record<string, unknown>): Promise<ApiResponse<BoardArticle[]>> {
+  async function getBoardArticles(id: number, params?: Record<string, unknown>): Promise<BoardArticleListResponse> {
     const query = params ? apiClient.buildQueryParams(params) : ''
     const response = await apiClient.get<BoardArticlePayload[]>(`/semantic-boards/${id}/articles${query ? `?${query}` : ''}`)
     // 判定字段的 snake_case → camelCase 映射只在 API 模块发生（reading.md 红线 1）

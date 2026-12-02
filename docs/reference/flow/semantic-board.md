@@ -162,6 +162,36 @@ semantic_board_matching.go
 - **direct_hit 降级**：单 aux 重叠是「话题域相同」的弱证据，score 从 1.0 降为 `semantic_board_match_direct_hit_score_factor`（默认 0.7，可配 1.0 恢复旧分数），且与间接规则一样强制方向校验（全库 gap 豁免+绝对+相对三层，见下方红线 4，前端默认隐藏）。0.7 让 direct_hit 仍强于典型 weighted 但弱于组合命中与高质量 hit_rate。
 - 只挂组合（无 aux）的 board 不被 aux 数量预过滤拦下，仍可被 composite_hit 命中；board 组合数据进 board match cache（与 auxiliaries/embeddings 同失效语义，composition 变更即失效）。
 
+##### 文章级确认状态（confirmed / tentative）
+
+版块匹配一直是**标签级**判定——只要文章有一个标签挂在本版块，文章就算进了版块。可「这个标签和版块沾边」不等于「这篇文章确实属于版块」：单 keyword 标签、或单 event 标签只命中 1 个辅助词，都是单点巧合。2026-12-01 的存量快照里，约 4848 个可见 (article, board) 对**近半**只有这种单点支撑。所以文章进版块多了一道「有没有第二个独立证据」的确认，过不了的叫 `tentative`（待确认）——**照常显示、默认折叠、不进日报**；不删数据、不引状态机。
+
+派生口径 = `archive.go:DeriveConfirmed`（纯函数）与 `ConfirmedPairsSubquery`（SQL 版，供 handler / 日报 JOIN）两份**逐条件等价**实现，只读 `topic_tag_board_labels` 已有字段 + `aux_hits`，不调模型、不新增阈值。满足任一条件即 `confirmed`：
+
+| # | 条件 | 为什么算独立证据 |
+| --- | --- | --- |
+| ① | event 与 keyword 标签同指 | 同一篇文章在本版块既挂 ≥1 个 event 标签、又挂 ≥1 个 keyword 标签——两个不同类别各自指向同一版块 |
+| ② | 任一标签以**多锚点规则**挂载（`composite_hit` / `direct_hit` / `hit_rate`） | 这三个规则的触发条件本身就要求 ≥2 个辅助词在版块内：组合交集 / 与 composition 同记录 ≥2 且占比 ≥0.5 / 调整命中率 >0.5——不是单个词的巧合。不限 event / keyword |
+| ③ | 独立标签数 ≥ 2 | 文章在本版块挂的标签（去重）≥2 个，任意类别组合 |
+
+> ① 在标签数上与 ③ 重叠（event+keyword 两个标签本身就满足 ③），保留为显式契约——判定顺序不影响结果；真正起区分作用的是 ② 与 ③。
+
+- **条件 ② 以 `match_reason` 为准，不以 `aux_hits` 数值判定**（design D3）：`max_sim` 在标签只有 2 个辅助词时两个全中即挂，「aux_hits=2」不是互证——目标案例 189386 的「AI 生成」正是这个形态（2 个辅助词 `AI生成` / `AI 生成代码` 本质是同一个词）；`weighted` 是加权拼分，单 event 的 1602 对几乎全是擦线。`hit_rate` 的「2」则是分母 3–5 中 2 个过线，`direct_hit` 是 ≥2 个辅助词与版块 composition 精确同记录——比 hit_rate 还强，豁免它们没有道理。实测单标签对：三个多锚点规则 445 对，max_sim / weighted 2852 对，分界干净。**不按类别限定**：keyword 经 L1/L2 去重可累积多个辅助词（「人工智能」走 hit_rate 的 122 对是真命中）。
+- `direction_mismatch=true` 的挂载按既有口径不进可见对，派生时同样不计；person 类标签只计入条件 ③，不参与 ①（① 只认 event+keyword；② 不限类别但 person 标签不走多锚点规则）。
+- 没有任何可见标签的文章**不算 tentative**（它落在「弱证据」而非「待确认」）。
+
+**`aux_hits` 列**（`topic_tag_board_labels.aux_hits INTEGER NOT NULL DEFAULT 0`，迁移 `20261201_0001`）：该 tag 在该版块**辅助词余弦 ≥ `semantic_board_match_sim_threshold`（默认 0.8）的个数**，与 `scoreSemanticBoardSimilarity` 返回的 hits 同源。写入时机与 score / match_reason 一致（`replaceTopicTagBoardLabels`）；live 写入与回填统一口径——`max_sim` / `weighted` / `hit_rate` / `direct_hit` 都记余弦 hits（`direct_hit` 也现场跑一次余弦，不记 aux ID 交集数），`composite_hit` 恒 0（组合命中不走辅助词余弦）。派生只读这个整数，列表查询因此不必现场拉 tag-aux × board-aux 向量对。
+
+**tentative 的消费面**：
+
+- **归档视图**：照常显示（不隐藏），日分组内默认折叠成「待确认 K」组、行内标「待确认」；同时显示「弱证据」是刻意并存（见下方弱证据口径）。
+- **日报**：board 通道只收 confirmed 对（见 `flow/daily-report.md` 约束 73）；lane 召回通道不走 `topic_tag_board_labels`，口径不变。
+- **转正**：没有状态列、没有状态迁移入口——文章重打标新增第二个标签后**重跑匹配即自然转正**（`aux_hits` 与标签集合都是查询时现场派生）。
+
+**弱证据口径扩展**（design D6 并集，不新增并列概念）：弱证据 = **无强匹配（该文章在本版块没有任何 `match_reason ≠ max_sim` 的可见对）∪ 文章级 tentative**。两者并存不互斥——一篇文章可以既是 confirmed（多标签互证）又被判弱证据（挂载全是 max_sim）。归档页既有的「弱证据」过滤器、计数、行标记三处因此原样复用，`待确认` 只出现在折叠组标题与行标记。
+
+**存量回填**：`POST /api/semantic-boards/backfill-aux-hits`（无请求体）重算存量行 `aux_hits`，响应 `{updated, remaining}`；handler 循环调用至 `remaining=0` 才返回，幂等。行上 `aux_hits_backfilled` 标记保证「真实 hits=0」的行只处理一次、不会被反复选中。回填只写 `aux_hits`，不碰 score / match_reason / direction_mismatch。
+
 #### 决策记录
 
 （暂无）
@@ -599,6 +629,8 @@ flowchart LR
 37. **关键事件视图 MUST 只读；行集合 = 持久化话题行 + 一个「其他」兜底行：注记写动作唯一归属日报阅读台，候选话题不单独占行、其确认事件 MUST 收进「其他」行（MUST NOT 丢弃或并入正式话题行）**（add-key-event-matrix-view / add-key-event-other-lane）：版块态势页「关键事件」视图是矩阵骨架的第二个读数（行 = 持久化话题 active + 末尾「其他」兜底行，列 = 同一 `visibleAxis`），时间视窗、行序与选中态 MUST 与矩阵共用同一份（MUST NOT 维护第二套跨度、切换 MUST NOT 重置 `selectedLane` / `selectedDate` / 观察窗）；本视图 MUST NOT 提供注记确认 / 取消 / 编辑入口（唯一归属日报阅读台 `KeyEventMarkerActions.vue`）、MUST NOT 呈现 `suggested` / `dismissed` 注记、MUST NOT 把候选话题渲染成行；未归属任何持久化话题行的事件（未关注 candidate / archived / 话题删除后 `persistent_topic_id` 为空 / 窗口内无分区）MUST 全部收进休眠组之后的唯一「其他」兜底行——该行独立常显（有事件才渲染）、不参与休眠折叠、行头 MUST NOT 写 `selectedLane`（不可选中）、无事件时 MUST NOT 占位「0 条」，视图头当日条数与行头读数 MUST 计入该行；无事件日 MUST NOT 落节点、MUST NOT 伪造 0；读端失败 MUST 显示错误与重试、MUST NOT 冒称「0 条事件」，刷新失败 MUST 保留上次内容并标陈旧；列宽 MUST 取 `max(64px, 可用宽 / 可见日数)`，总宽超出舞台 MUST 由舞台容器内部横向滚动承接（行头 sticky、选中日滚入视口），MUST NOT 压缩列宽塞进一屏；标签 MUST 完整显示标题（MUST NOT 用省略号截断）；标签收起 MUST 按堆叠层数上限（4 层 / 行高封顶 246px）逐行判定、MUST NOT 按观察窗天数一刀切（长窗层数 ≤ 4 仍 MUST 显示事件名称）；从右轨发起的话题选中 MUST 先切回矩阵 / 追踪视图再落点（本视图内部选中仍留在本视图）。
 38. **辅助标签 L2 语义去重 MUST 通过 `semantic_labels.merge_embedding` 的 halfvec HNSW（ANN）索引召回候选，并以原列精确（float32）余弦距离做阈值裁决，进程 SHALL NOT 再持有全量辅助标签向量副本**（fix-aux-label-dedup-ann）：召回 SQL 的 WHERE MUST 与部分索引谓词逐字一致（`label_type='auxiliary' AND status='active' AND merge_embedding IS NOT NULL`）、`halfvec(<dim>)` typmod MUST 带运行时维度，`hnsw.ef_search` MUST 不小于本次候选上限（兜底重查取 128 候选时同步提高）；裁决口径不变（cosine ≥ `auxiliary_label_dedupe_sim`、RefCount 大者优先、同 RefCount 取 ID 小者），MUST NOT 用 halfvec 近似距离判阈值；召回查询所在事务 MUST NOT 包含 embedder 调用（慢 I/O 仍在事务外）；归并结果 MUST 与旧的全量余弦实现逐条一致（对账 `cmd/aux-label-dedup-parity` 差异逐条归因），且 L2 命中仍只 addAlias、不改 Label、不重算/不触碰 `embedding` 与 `merge_embedding` 列。
 39. **打标提取类别 SHALL 收敛为 event 与 keyword：单篇合并提取与聚合栏目片提取两条 prompt 都 MUST NOT 再要求提取 person（人物），schema 的类别描述 MUST 与之保持一致（merged 的 event_person_tags 只说 event、section 的单数组说 event 或 keyword）；`event_person_tags` 字段名 SHALL 保留，解析层 SHALL 继续兼容模型偶发的 person 条目，存量 person 标签与事件指纹 `person:` subject_key 前缀不受影响**
+40. **文章进版块 SHALL 以 confirmed 对为准：event+keyword 同指、任一标签以多锚点规则（composite_hit / direct_hit / hit_rate）挂载、或独立标签 ≥2 三者任一成立才算确认；条件 2 以 match_reason 为准，max_sim / weighted 的 aux_hits 数值 SHALL NOT 单独作确认依据；tentative 对 SHALL NOT 计入日报 board 通道与 `article_count`，归档视图 SHALL 照常显示并默认折叠，重打标后重跑匹配 SHALL 自然转正不设状态机**（confirm-board-mount-by-corroboration）：派生唯一实现于 `archive.go:DeriveConfirmed` + `ConfirmedPairsSubquery`，只读 `topic_tag_board_labels` 与 `aux_hits`，MUST NOT 调模型、MUST NOT 新增阈值；`direction_mismatch=true` 挂载不进可见对、派生同样不计；person 类标签只计入「独立标签数 ≥ 2」。
+41. **弱证据口径 = 无强匹配（任一可见对非 max_sim）∪ tentative，MUST NOT 收敛为 `!confirmed`（confirmed 的 max_sim 文章仍是弱证据）**（confirm-board-mount-by-corroboration，design D6）：`ApplyWeakEvidenceFilter` 第一子句恒为 `NOT EXISTS(可见对 AND match_reason <> 'max_sim')`，再 OR 文章级 tentative；两者并存不互斥，归档「弱证据」过滤器 / 计数 / 行标记复用既有 UI 位。
 
 ## 代码入口
 

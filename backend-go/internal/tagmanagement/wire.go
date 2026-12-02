@@ -153,6 +153,8 @@ type TagJobRequest = repository.TagJobRequest
 var (
 	NewAuxiliaryLabelService        = service.NewAuxiliaryLabelService
 	NewSemanticBoardMatchingService = service.NewSemanticBoardMatchingService
+	ConfirmedPairsSubquery          = service.ConfirmedPairsSubquery
+	ConfirmedBoardPairsSubquery     = service.ConfirmedBoardPairsSubquery
 	MatchTier                       = handler.MatchTier
 )
 

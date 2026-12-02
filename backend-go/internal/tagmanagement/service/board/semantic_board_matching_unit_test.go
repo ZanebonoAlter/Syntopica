@@ -1119,3 +1119,33 @@ func TestGapExemption(t *testing.T) {
 		require.False(t, mismatch[10], "gap 0.12 < custom margin 0.15: exempt (would be flagged at default 0.10)")
 	})
 }
+
+func TestEvaluateSemanticBoardMatchesDirectHitUsesCosineHits(t *testing.T) {
+	config := SemanticBoardMatchConfig{SimThreshold: 0.8, DirectHitMinOverlap: 2, DirectHitMinRatio: 0.5, MinEffectiveSample: 3}
+	tagAux := []models.SemanticLabel{
+		{ID: 1, Embedding: ptrStr(core.FloatsToPgVector([]float64{1, 0, 0}))},
+		{ID: 2, Embedding: ptrStr(core.FloatsToPgVector([]float64{1, 0, 0}))},
+		{ID: 3, Embedding: ptrStr(core.FloatsToPgVector([]float64{0.9, 0.435889894354067, 0}))},
+	}
+	boardAux := []BoardAuxiliaryLabel{
+		{BoardID: 10, AuxiliaryLabelID: 1, Embedding: ptrStr(core.FloatsToPgVector([]float64{1, 0, 0}))},
+		{BoardID: 10, AuxiliaryLabelID: 2, Embedding: ptrStr(core.FloatsToPgVector([]float64{1, 0, 0}))},
+	}
+	results := evaluateSemanticBoardMatches(tagAux, boardAux, nil, nil, config, nil, nil)
+	require.Len(t, results, 1)
+	require.Equal(t, "direct_hit", results[0].MatchReason)
+	require.Equal(t, 3, results[0].AuxHits, "direct_hit must count all cosine hits, not only ID overlaps")
+}
+
+func TestEvaluateSemanticBoardMatchesPersistsAuxHits(t *testing.T) {
+	config := SemanticBoardMatchConfig{SimThreshold: 0.8, DirectHitRate: 1.0, DirectHitMinOverlap: 2, MinEffectiveSample: 3}
+	tagAux := []models.SemanticLabel{
+		{ID: 1, Embedding: ptrStr(core.FloatsToPgVector([]float64{1, 0, 0}))},
+		{ID: 2, Embedding: ptrStr(core.FloatsToPgVector([]float64{1, 0, 0}))},
+		{ID: 3, Embedding: ptrStr(core.FloatsToPgVector([]float64{0, 1, 0}))},
+	}
+	boardAux := []BoardAuxiliaryLabel{{BoardID: 10, AuxiliaryLabelID: 20, Embedding: ptrStr(core.FloatsToPgVector([]float64{1, 0, 0}))}}
+	results := evaluateSemanticBoardMatches(tagAux, boardAux, nil, nil, config, nil, nil)
+	require.Len(t, results, 1)
+	require.Equal(t, 2, results[0].AuxHits)
+}

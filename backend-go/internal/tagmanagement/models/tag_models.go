@@ -76,6 +76,8 @@ type TopicTagBoardLabel struct {
 	Score             float64   `json:"score"`
 	MatchReason       string    `gorm:"type:text" json:"match_reason"`
 	DirectionMismatch bool      `json:"direction_mismatch"`
+	AuxHits           int       `gorm:"column:aux_hits;not null;default:0" json:"aux_hits"`
+	AuxHitsBackfilled bool      `gorm:"column:aux_hits_backfilled;not null;default:false" json:"aux_hits_backfilled"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 

@@ -485,7 +485,7 @@ const (
 // daily report LLM prompts in actual event content. Summary precedence mirrors article_tagger's
 // buildArticleSummary (AIContentSummary > FirecrawlContent > Content > Description) but is
 // reimplemented here because buildArticleSummary is unexported in tagmanagement/service/core.
-func buildArticleContextForTag(tagID uint, start, end time.Time) string {
+func buildArticleContextForTag(tagID uint, start, end time.Time, boardID ...uint) string {
 	type articleRow struct {
 		Title            string
 		AIContentSummary string
@@ -494,9 +494,14 @@ func buildArticleContextForTag(tagID uint, start, end time.Time) string {
 		Description      string
 	}
 	var rows []articleRow
-	err := repository.Repo.DB().Model(&models.Article{}).
+	query := repository.Repo.DB().Model(&models.Article{}).
 		Joins("JOIN article_topic_tags ON article_topic_tags.article_id = articles.id").
-		Where("article_topic_tags.topic_tag_id = ? AND articles.pub_date >= ? AND articles.pub_date < ?", tagID, start, end).
+		Where("article_topic_tags.topic_tag_id = ? AND articles.pub_date >= ? AND articles.pub_date < ?", tagID, start, end)
+	if len(boardID) > 0 {
+		confirmedSQL, confirmedArgs := tagging.ConfirmedPairsSubquery(boardID[0], false)
+		query = query.Joins("JOIN ("+confirmedSQL+") confirmed ON confirmed.article_id = articles.id AND confirmed.confirmed", confirmedArgs...)
+	}
+	err := query.
 		Order("articles.pub_date DESC").
 		Limit(maxContextArticles).
 		Find(&rows).Error
@@ -625,6 +630,8 @@ func collectBoardTags(boardID uint, date time.Time) ([]repository.TagInput, [][]
 		Where("NOT COALESCE(topic_tag_board_labels.direction_mismatch, false)").
 		Where("topic_tags.status = ? AND topic_tags.category = ?", "active", models.TagCategoryEvent).
 		Where("articles.pub_date >= ? AND articles.pub_date < ?", startOfDay, endOfDay)
+	confirmedSQL, confirmedArgs := tagging.ConfirmedPairsSubquery(boardID, false)
+	boardTagsQuery = boardTagsQuery.Joins("JOIN ("+confirmedSQL+") confirmed ON confirmed.article_id = articles.id AND confirmed.confirmed", confirmedArgs...)
 	// Cross-board exclusivity (fix-board-match-cross-domain): skip tags whose
 	// mount here is outsold by another board by >= ExclusiveGap — e.g. a 0.7
 	// borrowed-word attachment next to a 1.0 true home. The kill switch is a
@@ -670,7 +677,7 @@ func collectBoardTags(boardID uint, date time.Time) ([]repository.TagInput, [][]
 			Source:         row.Source,
 			MatchReason:    row.MatchReason,
 			Score:          row.Score,
-			ArticleContext: buildArticleContextForTag(row.ID, startOfDay, endOfDay),
+			ArticleContext: buildArticleContextForTag(row.ID, startOfDay, endOfDay, boardID),
 		})
 
 		// Get article IDs for this tag on this date
@@ -678,6 +685,7 @@ func collectBoardTags(boardID uint, date time.Time) ([]repository.TagInput, [][]
 		repository.Repo.DB().Model(&models.ArticleTopicTag{}).
 			Select("DISTINCT article_topic_tags.article_id").
 			Joins("JOIN articles ON articles.id = article_topic_tags.article_id").
+			Joins("JOIN ("+confirmedSQL+") confirmed ON confirmed.article_id = articles.id AND confirmed.confirmed", confirmedArgs...).
 			Where("article_topic_tags.topic_tag_id = ? AND articles.pub_date >= ? AND articles.pub_date < ?",
 				row.ID, startOfDay, endOfDay).
 			Pluck("article_topic_tags.article_id", &artIDs)
@@ -731,7 +739,10 @@ func collectBoardTags(boardID uint, date time.Time) ([]repository.TagInput, [][]
 			repository.Repo.DB().Model(&models.ArticleTopicTag{}).
 				Select("DISTINCT article_topic_tags.article_id").
 				Joins("JOIN articles ON articles.id = article_topic_tags.article_id").
+				Joins("JOIN ("+confirmedSQL+") confirmed ON confirmed.article_id = articles.id AND confirmed.confirmed", confirmedArgs...).
 				Where("article_topic_tags.topic_tag_id = ? AND articles.pub_date >= ? AND articles.pub_date < ?", tid, startOfDay, endOfDay).
+				Where("NOT COALESCE(topic_tag_board_labels.direction_mismatch, false)").
+				Joins("JOIN topic_tag_board_labels ON topic_tag_board_labels.topic_tag_id = article_topic_tags.topic_tag_id AND topic_tag_board_labels.semantic_board_id = ?", boardID).
 				Pluck("article_topic_tags.article_id", &artIDs)
 
 			tags = append(tags, repository.TagInput{
@@ -743,7 +754,7 @@ func collectBoardTags(boardID uint, date time.Time) ([]repository.TagInput, [][]
 				ArticleCount:   len(artIDs),
 				MatchReason:    boardMatch.MatchReason,
 				Score:          boardMatch.Score,
-				ArticleContext: buildArticleContextForTag(t.ID, startOfDay, endOfDay),
+				ArticleContext: buildArticleContextForTag(t.ID, startOfDay, endOfDay, boardID),
 			})
 			articleIDSets = append(articleIDSets, artIDs)
 		}

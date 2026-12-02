@@ -29,6 +29,8 @@ type boardArticleTagDTO struct {
 	MatchReason       string  `json:"match_reason"`
 	Score             float64 `json:"score"`
 	DirectionMismatch bool    `json:"direction_mismatch"`
+	AuxHits           int     `json:"aux_hits"`
+	Tentative         bool    `json:"tentative"`
 }
 type matchDetailConfigDTO struct {
 	SimThreshold           float64 `json:"sim_threshold"`
@@ -112,6 +114,7 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 	startDate := strings.TrimSpace(c.Query("start_date"))
 	endDate := strings.TrimSpace(c.Query("end_date"))
 	showDirectionMismatch := c.Query("show_direction_mismatch") == "true"
+	includeTentative := c.Query("tentative") == "include"
 	sortMode := c.DefaultQuery("sort", "quality") // "quality" | "time"
 	reportStatus, ok := parseReportStatusFilter(c)
 	if !ok {
@@ -134,9 +137,10 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 	}
 	if len(boardTagIDs) == 0 {
 		c.JSON(http.StatusOK, gin.H{
-			"success":    true,
-			"data":       []any{},
-			"pagination": gin.H{"page": page, "per_page": perPage, "total": 0, "pages": 0},
+			"success":         true,
+			"data":            []any{},
+			"pagination":      gin.H{"page": page, "per_page": perPage, "total": 0, "pages": 0},
+			"tentative_count": 0,
 		})
 		return
 	}
@@ -177,6 +181,7 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 		query = query.Where("articles.id IN (SELECT att_aux.article_id FROM article_topic_tags att_aux WHERE att_aux.topic_tag_id IN (SELECT topic_tag_id FROM topic_tag_semantic_labels WHERE semantic_label_id = ?))", auxiliaryLabelID)
 	}
 	query = applyReportStatusFilter(query, reportStatus, reportedIDs, boardID, showDirectionMismatch)
+	query = applyTentativeFilter(query, boardID, showDirectionMismatch, includeTentative)
 
 	// Count
 	var total int64
@@ -192,7 +197,21 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 		countQuery = countQuery.Where("articles.id IN (SELECT att_aux.article_id FROM article_topic_tags att_aux WHERE att_aux.topic_tag_id IN (SELECT topic_tag_id FROM topic_tag_semantic_labels WHERE semantic_label_id = ?))", auxiliaryLabelID)
 	}
 	countQuery = applyReportStatusFilter(countQuery, reportStatus, reportedIDs, boardID, showDirectionMismatch)
-	countQuery.Select("COUNT(DISTINCT articles.id)").Scan(&total)
+	tentativeCount := int64(0)
+	if !includeTentative {
+		confirmedSQL, confirmedArgs := service.ConfirmedPairsSubquery(boardID, showDirectionMismatch)
+		tentativeQuery := countQuery.Session(&gorm.Session{Context: ctx})
+		tentativeQuery = tentativeQuery.Where("articles.id IN (SELECT article_id FROM ("+confirmedSQL+") cp WHERE NOT cp.confirmed)", confirmedArgs...)
+		if err := tentativeQuery.Select("COUNT(DISTINCT articles.id)").Scan(&tentativeCount).Error; err != nil {
+			respondError(c, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	countQuery = applyTentativeFilter(countQuery, boardID, showDirectionMismatch, includeTentative)
+	if err := countQuery.Select("COUNT(DISTINCT articles.id)").Scan(&total).Error; err != nil {
+		respondError(c, http.StatusInternalServerError, err)
+		return
+	}
 
 	// Fetch page
 	offset := (page - 1) * perPage
@@ -221,9 +240,10 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 
 	if len(articles) == 0 {
 		c.JSON(http.StatusOK, gin.H{
-			"success":    true,
-			"data":       []any{},
-			"pagination": gin.H{"page": page, "per_page": perPage, "total": total, "pages": 0},
+			"success":         true,
+			"data":            []any{},
+			"pagination":      gin.H{"page": page, "per_page": perPage, "total": total, "pages": 0},
+			"tentative_count": tentativeCount,
 		})
 		return
 	}
@@ -243,10 +263,11 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 		MatchReason       string  `gorm:"column:match_reason"`
 		Score             float64 `gorm:"column:score"`
 		DirectionMismatch bool    `gorm:"column:direction_mismatch"`
+		AuxHits           int     `gorm:"column:aux_hits"`
 	}
 	var tagRows []filteredTagRow
 	tagQuery := h.db.WithContext(ctx).Table("article_topic_tags att").
-		Select("att.article_id, tt.id, tt.label, tt.category, tt.description, tbl.match_reason, tbl.score, tbl.direction_mismatch").
+		Select("att.article_id, tt.id, tt.label, tt.category, tt.description, tbl.match_reason, tbl.score, tbl.direction_mismatch, tbl.aux_hits").
 		Joins("JOIN topic_tags tt ON tt.id = att.topic_tag_id").
 		Joins("JOIN topic_tag_board_labels tbl ON tbl.topic_tag_id = tt.id AND tbl.semantic_board_id = ?", boardID).
 		Where("att.article_id IN ?", articleIDs).
@@ -271,6 +292,7 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 			MatchReason:       tr.MatchReason,
 			Score:             tr.Score,
 			DirectionMismatch: tr.DirectionMismatch,
+			AuxHits:           tr.AuxHits,
 		})
 	}
 	for id := range tagMap {
@@ -287,17 +309,6 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 			return tags[i].ID < tags[j].ID
 		})
 	}
-	strongEvidence := make(map[uint]bool, len(tagRows))
-	for _, tr := range tagRows {
-		if service.IsWeakEvidence(tr.MatchReason) {
-			continue
-		}
-		if !showDirectionMismatch && tr.DirectionMismatch {
-			continue
-		}
-		strongEvidence[tr.ArticleID] = true
-	}
-
 	// 排序不再在 Go 内存里做：quality 序的排序键（文章级 best_tier /
 	// best_score）已在 SQL 层聚合并参与 ORDER BY，分页发生在排序之后，返回
 	// 序列即全局质量序（页内序遗留已下线，见 boardArticleQualitySortJoin）。
@@ -305,6 +316,15 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 
 	// Step 4: Assemble response
 	data := make([]gin.H, len(articles))
+	tentativeByArticle := make(map[uint]bool, len(articles))
+	for _, a := range articles {
+		tentativeByArticle[a.ID] = len(tagMap[a.ID]) > 0 && !service.DeriveConfirmed(mountLinksFromDTO(tagMap[a.ID]))
+	}
+	for id, tags := range tagMap {
+		for i := range tags {
+			tags[i].Tentative = tentativeByArticle[id]
+		}
+	}
 	for i, a := range articles {
 		articleData := a.ToDict()
 		articleData["feed_name"] = a.FeedName
@@ -320,7 +340,15 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 		} else {
 			articleData["in_report"] = false
 		}
-		articleData["weak_evidence"] = !strongEvidence[a.ID]
+		hasStrong := false
+		for _, t := range tags {
+			if t.MatchReason != "max_sim" && !t.DirectionMismatch {
+				hasStrong = true
+				break
+			}
+		}
+		articleData["weak_evidence"] = !hasStrong || tentativeByArticle[a.ID]
+		articleData["tentative"] = tentativeByArticle[a.ID]
 		data[i] = articleData
 	}
 
@@ -330,8 +358,9 @@ func (h *semanticBoardHandler) getBoardArticles(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data":    data,
+		"success":         true,
+		"data":            data,
+		"tentative_count": tentativeCount,
 		"pagination": gin.H{
 			"page":     page,
 			"per_page": perPage,
@@ -528,6 +557,22 @@ func applyReportStatusFilter(q *gorm.DB, status string, reportedIDs []uint, boar
 	default:
 		return q
 	}
+}
+
+func applyTentativeFilter(q *gorm.DB, boardID uint, showDirectionMismatch, includeTentative bool) *gorm.DB {
+	if includeTentative {
+		return q
+	}
+	confirmedSQL, args := service.ConfirmedPairsSubquery(boardID, showDirectionMismatch)
+	return q.Where("articles.id NOT IN (SELECT article_id FROM ("+confirmedSQL+") cp WHERE NOT cp.confirmed)", args...)
+}
+
+func mountLinksFromDTO(tags []boardArticleTagDTO) []service.MountLink {
+	links := make([]service.MountLink, 0, len(tags))
+	for _, tag := range tags {
+		links = append(links, service.MountLink{Category: tag.Category, MatchReason: tag.MatchReason, AuxHits: tag.AuxHits})
+	}
+	return links
 }
 
 // boardArticleNoSortTier 是「拿不到文章级排序键」文章的哨兵 tier：比

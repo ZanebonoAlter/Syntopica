@@ -85,6 +85,7 @@ type SemanticBoardMatchResult struct {
 	Score             float64
 	MatchReason       string
 	DirectionMismatch bool
+	AuxHits           int
 }
 
 // BoardCompositeLabel is one composite-label row mounted on a board via
@@ -445,7 +446,9 @@ func evaluateSemanticBoardMatches(tagAuxiliaries []models.SemanticLabel, boardAu
 		var blockedOverlapIDs map[uint]struct{}
 		if overlap >= config.DirectHitMinOverlap {
 			if directHitRatioSatisfied(overlap, len(tagAuxiliaryIDs), config.DirectHitMinRatio) {
-				matches = append(matches, SemanticBoardMatchResult{SemanticBoardID: boardID, Score: config.DirectHitScoreFactor, MatchReason: "direct_hit", DirectionMismatch: directionMismatch(boardID)})
+				hitRate, _ := scoreSemanticBoardSimilarity(tagVectors, parseBoardAuxiliaryVectors(auxiliaries), len(tagAuxiliaries), config.SimThreshold, config.MinEffectiveSample)
+				hits := int(math.Round(hitRate * float64(max(len(tagAuxiliaries), config.MinEffectiveSample))))
+				matches = append(matches, SemanticBoardMatchResult{SemanticBoardID: boardID, Score: config.DirectHitScoreFactor, MatchReason: "direct_hit", DirectionMismatch: directionMismatch(boardID), AuxHits: hits})
 				continue
 			}
 			blockedOverlapIDs = boardOverlapIDs(tagAuxiliaryIDs, auxiliaries)
@@ -486,7 +489,7 @@ func evaluateSemanticBoardMatches(tagAuxiliaries []models.SemanticLabel, boardAu
 		}
 
 		if matchReason != "" {
-			matches = append(matches, SemanticBoardMatchResult{SemanticBoardID: boardID, Score: score, MatchReason: matchReason, DirectionMismatch: directionMismatch(boardID)})
+			matches = append(matches, SemanticBoardMatchResult{SemanticBoardID: boardID, Score: score, MatchReason: matchReason, DirectionMismatch: directionMismatch(boardID), AuxHits: hits})
 		}
 	}
 
@@ -837,13 +840,96 @@ func (s *SemanticBoardMatchingService) replaceTopicTagBoardLabels(ctx context.Co
 			return err
 		}
 		for _, match := range matches {
-			row := tagmodels.TopicTagBoardLabel{TopicTagID: topicTagID, SemanticBoardID: match.SemanticBoardID, Score: match.Score, MatchReason: match.MatchReason, DirectionMismatch: match.DirectionMismatch}
+			row := tagmodels.TopicTagBoardLabel{TopicTagID: topicTagID, SemanticBoardID: match.SemanticBoardID, Score: match.Score, MatchReason: match.MatchReason, DirectionMismatch: match.DirectionMismatch, AuxHits: match.AuxHits, AuxHitsBackfilled: true}
 			if err := tx.Create(&row).Error; err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+type BackfillAuxHitsResult struct {
+	Updated   int `json:"updated"`
+	Remaining int `json:"remaining"`
+}
+
+// BackfillAuxHits recomputes persisted auxiliary hit counts without changing
+// match decisions. limit caps the rows scanned per call. A separate marker
+// keeps true-zero results from being selected again on later calls.
+func (s *SemanticBoardMatchingService) BackfillAuxHits(ctx context.Context, limit int) (BackfillAuxHitsResult, error) {
+	result := BackfillAuxHitsResult{}
+	if limit <= 0 {
+		limit = 1000
+	}
+	var rows []tagmodels.TopicTagBoardLabel
+	if err := s.db.WithContext(ctx).
+		Where("NOT aux_hits_backfilled").
+		Order("topic_tag_id, semantic_board_id").Limit(limit).Find(&rows).Error; err != nil {
+		return result, err
+	}
+	config := s.LoadConfig(ctx)
+	grouped := make(map[uint][]BoardAuxiliaryLabel)
+	for _, row := range rows {
+		if _, ok := grouped[row.SemanticBoardID]; ok {
+			continue
+		}
+		auxiliaries, err := s.LoadBoardAuxiliariesByBoardID(ctx, row.SemanticBoardID)
+		if err != nil {
+			return result, err
+		}
+		grouped[row.SemanticBoardID] = auxiliaries
+	}
+	byTag := make(map[uint][]tagmodels.TopicTagBoardLabel)
+	for _, row := range rows {
+		byTag[row.TopicTagID] = append(byTag[row.TopicTagID], row)
+	}
+	for tagID, tagRows := range byTag {
+		tagAuxiliaries, err := s.LoadTagAuxiliaries(ctx, tagID)
+		if err != nil {
+			return result, err
+		}
+		tagged := taggedVectors(tagAuxiliaries)
+		vectors := make([][]float64, 0, len(tagged))
+		for _, auxiliary := range tagged {
+			vectors = append(vectors, auxiliary.vector)
+		}
+		for _, row := range tagRows {
+			hits := 0
+			if row.MatchReason != "composite_hit" {
+				hitRate, _ := scoreSemanticBoardSimilarity(vectors, parseBoardAuxiliaryVectors(grouped[row.SemanticBoardID]), len(tagAuxiliaries), config.SimThreshold, config.MinEffectiveSample)
+				hits = int(math.Round(hitRate * float64(max(len(tagAuxiliaries), config.MinEffectiveSample))))
+			}
+			updated := s.db.WithContext(ctx).Model(&tagmodels.TopicTagBoardLabel{}).
+				Where("topic_tag_id = ? AND semantic_board_id = ? AND NOT aux_hits_backfilled", tagID, row.SemanticBoardID).
+				Updates(map[string]any{"aux_hits": hits, "aux_hits_backfilled": true})
+			if updated.Error != nil {
+				return result, updated.Error
+			}
+			result.Updated += int(updated.RowsAffected)
+		}
+	}
+	var remaining int64
+	if err := s.db.WithContext(ctx).Model(&tagmodels.TopicTagBoardLabel{}).
+		Where("NOT aux_hits_backfilled").Count(&remaining).Error; err != nil {
+		return result, err
+	}
+	result.Remaining = int(remaining)
+	return result, nil
+}
+
+func taggedVectors(labels []models.SemanticLabel) []taggedAuxVector {
+	vectors := make([]taggedAuxVector, 0, len(labels))
+	for _, label := range labels {
+		if label.Embedding == nil {
+			continue
+		}
+		vector, err := auxlabel.ParsePgVector(*label.Embedding)
+		if err == nil {
+			vectors = append(vectors, taggedAuxVector{labelID: label.ID, vector: vector})
+		}
+	}
+	return vectors
 }
 
 func (s *SemanticBoardMatchingService) LoadConfig(ctx context.Context) SemanticBoardMatchConfig {

@@ -49,6 +49,7 @@ import {
 import {
   isWeakArticle,
   ruleMeta,
+  splitTentativeRows,
   useBoardArchive,
   type ArchiveArticle,
   type ArchiveFilter,
@@ -357,6 +358,8 @@ interface RowView {
   strongest: StrongestView | null
   inReport: boolean
   weak: boolean
+  /** 文章级待确认（后端只读字段；归档只做分组，不在此重算确认状态）。 */
+  tentative: boolean
   /** 疑似 AI 生成（add-ai-generated-article-detection）：仅 suspect 挂标记，未判定/非 AI 不占位。 */
   suspect: boolean
 }
@@ -366,6 +369,10 @@ interface GroupView {
   count: number
   weakCount: number
   rows: RowView[]
+  /** 待确认行（拆出放在日分组末尾的折叠组）；无待确认行时字段不存在。 */
+  tentativeRows?: RowView[]
+  /** 待确认条数；无待确认行时字段不存在（K=0 不渲染）。 */
+  tentativeCount?: number
 }
 
 function articleTags(article: ArchiveArticle): BoardArticleTag[] {
@@ -439,6 +446,8 @@ function toggleTags(articleId: number): void {
  * 分组行视图（模板只读派生结果，避免模板里重复算同一份东西）。
  *
  * 组内顺序沿用后端 quality 原序（前端不重排）；未展开时只露前 3 个标签，其余折叠「+N」。
+ * 待确认行（`article.tentative`）拆到日分组末尾的折叠组，普通行保持原序；
+ * `count` / `weakCount` 仍是当天全量口径（与改动前一致），待确认条数单列。
  */
 const groupViews = computed<GroupView[]>(() => groupedArticles.value.map(group => {
   const rows = group.articles.map((article): RowView => {
@@ -454,6 +463,7 @@ const groupViews = computed<GroupView[]>(() => groupedArticles.value.map(group =
       strongest: strongestView(article),
       inReport: !!article.in_report,
       weak: isWeakArticle(article),
+      tentative: article.tentative === true,
       suspect: isAiSuspect(article.aiDetectionStatus),
     }
   })
@@ -461,7 +471,7 @@ const groupViews = computed<GroupView[]>(() => groupedArticles.value.map(group =
     date: group.date,
     count: rows.length,
     weakCount: rows.filter(row => row.weak).length,
-    rows,
+    ...splitTentativeRows(rows),
   }
 }))
 
@@ -745,6 +755,7 @@ const listCount = computed(() => {
           <h3 class="ar-day-date">{{ group.date }}</h3>
           <span class="ar-day-count">{{ group.count }} 篇</span>
           <span v-if="group.weakCount" class="ar-day-weak">弱证据 {{ group.weakCount }}</span>
+          <span v-if="group.tentativeCount" class="ar-day-tentative" data-testid="archive-day-tentative">待确认 {{ group.tentativeCount }}</span>
         </header>
 
         <div
@@ -825,8 +836,102 @@ const listCount = computed(() => {
             <span v-if="row.inReport" class="is-in">已入</span>
             <span v-else class="is-out">未入日报</span>
             <span v-if="row.weak" class="is-weak-flag">弱证据</span>
+            <span v-if="row.tentative" class="is-tentative-flag" data-testid="archive-tentative-flag">待确认</span>
           </div>
         </div>
+
+        <!--
+          待确认行：默认折叠在日分组末尾（原生 details，无 JS 状态）。
+          行结构与上面的普通行同构（同一套 ar-row 类 + 行内派生），仅位置在 details 内。
+        -->
+        <details
+          v-if="group.tentativeRows?.length"
+          class="ar-tentative"
+          :data-testid="`archive-tentative-${group.date}`"
+        >
+          <summary class="ar-tentative-summary">待确认 {{ group.tentativeCount }} 篇</summary>
+
+          <div
+            v-for="row in group.tentativeRows"
+            :key="row.id"
+            class="ar-row"
+            :data-testid="`archive-row-${row.id}`"
+            @click="emit('open-article', row.id)"
+          >
+            <time class="ar-row-time">{{ row.time }}</time>
+
+            <div class="ar-row-main">
+              <button type="button" class="ar-row-title" :title="row.article.title">
+                {{ row.article.title }}
+              </button>
+              <div class="ar-row-sub">
+                <span class="ar-row-feed">{{ row.article.feed_name }}</span>
+                <span class="ar-row-tags">
+                  <button
+                    v-for="tag in row.tags"
+                    :key="tag.id"
+                    type="button"
+                    class="ar-tag"
+                    :class="{ 'is-mismatch': tag.mismatch }"
+                    :style="{ borderColor: tag.color }"
+                    :title="tag.title"
+                    :data-testid="`archive-tag-${row.id}-${tag.id}`"
+                    @click.stop="openTagPopover(row.article, tag.raw, $event)"
+                  >
+                    <span class="ar-tag-label">{{ tag.label }}</span>
+                    <span class="ar-tag-score" :style="{ color: tag.color }">{{ tag.score }}</span>
+                    <span v-if="tag.mismatch" class="ar-tag-mark">⊘</span>
+                  </button>
+                  <button
+                    v-if="row.hiddenTags > 0"
+                    type="button"
+                    class="ar-tag-more"
+                    :data-testid="`archive-tag-more-${row.id}`"
+                    @click.stop="toggleTags(row.id)"
+                  >
+                    +{{ row.hiddenTags }}
+                  </button>
+                  <span v-if="!row.hasTags" class="ar-tag is-empty" title="无命中标签的文章不会进入日报">无标签</span>
+                  <button
+                    v-if="row.strongest"
+                    type="button"
+                    class="ar-flow-chip"
+                    :style="{ borderColor: row.strongest.color }"
+                    :title="`本文靠第 ${row.strongest.stepNo} 步进入版块；点击看本文在各阶段的得分`"
+                    :data-testid="`archive-flow-chip-${row.id}`"
+                    @click.stop="openFlowPopover(row.article, $event)"
+                  >
+                    <span class="ar-flow-label">入板</span>
+                    <span class="ar-flow-no" :style="{ color: row.strongest.color }">{{ row.strongest.stepNo }}</span>
+                    <span class="ar-flow-label">{{ row.strongest.stepShort }}</span>
+                  </button>
+                  <span
+                    v-if="row.suspect"
+                    class="ar-suspect-chip"
+                    title="判定为疑似 AI 生成；可在文章详情的手动操作里纠正"
+                    :data-testid="`archive-suspect-chip-${row.id}`"
+                  >{{ AI_SUSPECT_LABEL }}</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="ar-row-strongest" data-testid="archive-strongest">
+              <template v-if="row.strongest">
+                <span class="ar-strongest-rule">最强匹配</span>
+                <span class="ar-strongest-value" :style="{ color: row.strongest.color }">
+                  {{ row.strongest.ruleLabel }} {{ row.strongest.score }}
+                </span>
+              </template>
+            </div>
+
+            <div class="ar-row-status" :class="{ 'is-weak': row.weak }" data-testid="archive-status">
+              <span v-if="row.inReport" class="is-in">已入</span>
+              <span v-else class="is-out">未入日报</span>
+              <span v-if="row.weak" class="is-weak-flag">弱证据</span>
+              <span v-if="row.tentative" class="is-tentative-flag" data-testid="archive-tentative-flag">待确认</span>
+            </div>
+          </div>
+        </details>
       </section>
     </div>
 

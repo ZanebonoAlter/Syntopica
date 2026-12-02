@@ -34,12 +34,21 @@ func seedGapTag(t *testing.T, db *gorm.DB, label, category, status string) uint 
 // seedGapMount 把标签挂到板块上（score 决定跨板排他，mismatch 决定方向不符剔除）。
 func seedGapMount(t *testing.T, db *gorm.DB, tagID, boardID uint, score float64, mismatch bool) {
 	t.Helper()
+	seedGapMountReason(t, db, tagID, boardID, score, mismatch, "hit_rate")
+}
+
+// seedGapMountReason 同 seedGapMount，但显式指定 match_reason：多锚点规则（hit_rate
+// 等）单标签即 confirmed；max_sim / weighted 单标签为 tentative（confirm-board-mount-
+// by-corroboration），用例 ⑧ 需要这个形态。
+func seedGapMountReason(t *testing.T, db *gorm.DB, tagID, boardID uint, score float64, mismatch bool, reason string) {
+	t.Helper()
 	mount := tagmodels.TopicTagBoardLabel{
 		TopicTagID:        tagID,
 		SemanticBoardID:   boardID,
 		Score:             score,
-		MatchReason:       "test",
+		MatchReason:       reason,
 		DirectionMismatch: mismatch,
+		AuxHits:           2,
 	}
 	require.NoError(t, db.Create(&mount).Error)
 }
@@ -77,6 +86,7 @@ func TestListDailyReportGaps_DetectsOnlyMissingReports(t *testing.T) {
 	boardHome := seedTestBoardNamed(t, db, "gap-board-home")
 	boardNoContent := seedTestBoardNamed(t, db, "gap-board-no-content")
 	boardOutOfWindow := seedTestBoardNamed(t, db, "gap-board-out-of-window")
+	boardTentative := seedTestBoardNamed(t, db, "gap-board-tentative")
 
 	// 扫描窗口是 [今天-7, 今天-1]（不含今天）——缺口样本落在窗口内的昨天。
 	today := time.Now().In(time.Local)
@@ -124,6 +134,12 @@ func TestListDailyReportGaps_DetectsOnlyMissingReports(t *testing.T) {
 	seedGapMount(t, db, tagPerson, boardNoContent, 0.9, false)
 	seedGapArticle(t, db, tagPerson, day.Add(12*time.Hour))
 
+	// ⑧ 单 event 仅 1 个辅助词命中：tentative，不构成缺口。
+	tagTentative := seedGapTag(t, db, "待确认标签", models.TagCategoryEvent, "active")
+	seedGapMountReason(t, db, tagTentative, boardTentative, 0.9, false, "weighted")
+	require.NoError(t, db.Model(&tagmodels.TopicTagBoardLabel{}).Where("topic_tag_id = ?", tagTentative).Update("aux_hits", 1).Error)
+	seedGapArticle(t, db, tagTentative, day.Add(12*time.Hour))
+
 	// 单日窗口：逐类判定都发生在「目标日」这一天（缺口是按日按格子的）。
 	windowStart := day
 	windowEnd := day
@@ -138,6 +154,7 @@ func TestListDailyReportGaps_DetectsOnlyMissingReports(t *testing.T) {
 	require.False(t, keys[dateKey+"|"+fmt.Sprintf("%d", boardOutsold)], "跨板排他被剔 → 不是缺口")
 	require.True(t, keys[dateKey+"|"+fmt.Sprintf("%d", boardHome)], "排他胜出方 → 是缺口")
 	require.False(t, keys[dateKey+"|"+fmt.Sprintf("%d", boardNoContent)], "当天无候选内容 → 不是缺口")
+	require.False(t, keys[dateKey+"|"+fmt.Sprintf("%d", boardTentative)], "tentative 对 → 不是缺口")
 	require.Len(t, gaps, 2, "只有两个板块是真缺口：%v", gaps)
 
 	// 缺口带板块名（semantic_labels 回填）。

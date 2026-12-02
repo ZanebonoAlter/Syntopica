@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
+	tagging "syntopica-backend/internal/tagmanagement"
 )
 
 // 日报缺档补填（add-daily-report-gap-backfill design D1/D4）的数据访问层：
@@ -87,8 +88,8 @@ const crossBoardExclusivePredicate = `NOT EXISTS (
 // ListDailyReportGaps returns every (board, date) cell inside the window that
 // has candidate content but no report — the read side of the gap contract.
 //
-// 谓词与生成 Step1 一致（active + event + NOT direction_mismatch + 跨板排他
-// NOT EXISTS），不使用宽松的 CollectBoardIDsForDate（后者不看 direction_mismatch
+// 谓词与生成 Step1 一致（active + event + NOT direction_mismatch + confirmed
+// 对 + 跨板排他 NOT EXISTS），不使用宽松的 CollectBoardIDsForDate（后者不看 direction_mismatch
 // 与排他分差，会把生成时必然被剔的板块算成缺口）。
 //
 // exclusiveGap <= 0 时排他子句整体关闭（与 collectBoardTags 的 Go 侧开关
@@ -161,7 +162,12 @@ func (r *TopicGraphRepository) candidateBoardIDsForDate(startOfDay, endOfDay tim
 			AND topic_tags.category = ?
 			AND NOT COALESCE(topic_tag_board_labels.direction_mismatch, false)
 			AND articles.pub_date >= ? AND articles.pub_date < ?`
+	confirmedSQL, confirmedArgs := tagging.ConfirmedBoardPairsSubquery(false)
+	sql += ` AND EXISTS (SELECT 1 FROM (` + confirmedSQL + `) confirmed
+		WHERE confirmed.semantic_board_id = topic_tag_board_labels.semantic_board_id
+			AND confirmed.article_id = articles.id AND confirmed.confirmed)`
 	args := []interface{}{"active", models.TagCategoryEvent, startOfDay, endOfDay}
+	args = append(args, confirmedArgs...)
 	if exclusiveGap > 0 {
 		sql += " AND " + crossBoardExclusivePredicate
 		args = append(args, exclusiveGap)

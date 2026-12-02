@@ -3,15 +3,19 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/testutil"
+	tagmodels "syntopica-backend/internal/tagmanagement/models"
 	"syntopica-backend/internal/topicgraph/repository"
 )
 
@@ -304,4 +308,46 @@ func TestResolveHighlightsPayload_EmptyButLegalIsNotDegraded(t *testing.T) {
 
 	assert.False(t, degraded)
 	assert.Equal(t, []byte("[]"), payload)
+}
+
+func TestCollectBoardTagsOnlyConfirmed(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		auxHits      int
+		extraKeyword bool
+		wantCount    int
+	}{
+		{"tentative event excluded", 1, false, 0},
+		{"mixed articles count confirmed only", 1, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:collect-%s-%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())), &gorm.Config{})
+			require.NoError(t, err)
+			require.NoError(t, db.AutoMigrate(&models.TopicTag{}, &models.Article{}, &models.ArticleTopicTag{}, &tagmodels.TopicTagBoardLabel{}))
+			oldRepo := repository.Repo
+			repository.InitRepository(db)
+			t.Cleanup(func() { repository.Repo = oldRepo })
+			day := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+			require.NoError(t, db.Create(&models.TopicTag{ID: 1, Label: "event", Category: models.TagCategoryEvent, Status: "active"}).Error)
+			require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{TopicTagID: 1, SemanticBoardID: 10, MatchReason: "max_sim", AuxHits: tc.auxHits}).Error)
+			for id := uint(1); id <= 3; id++ {
+				require.NoError(t, db.Create(&models.Article{ID: id, FeedID: 1, PubDate: &day}).Error)
+				require.NoError(t, db.Create(&models.ArticleTopicTag{ArticleID: id, TopicTagID: 1}).Error)
+			}
+			if tc.extraKeyword {
+				require.NoError(t, db.Create(&models.TopicTag{ID: 2, Label: "keyword", Category: models.TagCategoryKeyword, Status: "active"}).Error)
+				require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{TopicTagID: 2, SemanticBoardID: 10, MatchReason: "direct_hit", AuxHits: 1}).Error)
+				require.NoError(t, db.Create(&models.ArticleTopicTag{ArticleID: 1, TopicTagID: 2}).Error)
+			}
+			tags, sets, _, err := collectBoardTags(10, day)
+			require.NoError(t, err)
+			if tc.wantCount == 0 {
+				require.Empty(t, tags)
+				return
+			}
+			require.Len(t, tags, 1)
+			require.Equal(t, tc.wantCount, tags[0].ArticleCount)
+			require.Equal(t, []uint{1}, sets[0])
+		})
+	}
 }

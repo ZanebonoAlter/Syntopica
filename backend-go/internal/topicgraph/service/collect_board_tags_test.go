@@ -54,11 +54,11 @@ func TestCollectBoardTags_PGHonorsGroupBy(t *testing.T) {
 	// Board labels carry the per-tag match quality we assert on later.
 	require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{
 		TopicTagID: tagDirect.ID, SemanticBoardID: board.ID,
-		MatchReason: "direct_hit", Score: 1.0,
+		MatchReason: "direct_hit", Score: 1.0, AuxHits: 2,
 	}).Error)
 	require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{
 		TopicTagID: tagDowngraded.ID, SemanticBoardID: board.ID,
-		MatchReason: "max_sim", Score: 0.7,
+		MatchReason: "max_sim", Score: 0.7, AuxHits: 2,
 	}).Error)
 
 	// Article published "today" (inside collectBoardTags' [startOfDay, endOfDay)).
@@ -71,6 +71,9 @@ func TestCollectBoardTags_PGHonorsGroupBy(t *testing.T) {
 
 	require.NoError(t, db.Create(&models.ArticleTopicTag{ArticleID: art1.ID, TopicTagID: tagDirect.ID}).Error)
 	require.NoError(t, db.Create(&models.ArticleTopicTag{ArticleID: art2.ID, TopicTagID: tagDowngraded.ID}).Error)
+	// art2 同时挂两个标签：confirm-board-mount-by-corroboration 后单标签 max_sim
+	// 是 tentative 不进日报，本测试验的是 GROUP BY 往返，不是确认状态。
+	require.NoError(t, db.Create(&models.ArticleTopicTag{ArticleID: art2.ID, TopicTagID: tagDirect.ID}).Error)
 
 	// --- act: run the real query. Pre-fix this returned SQLSTATE 42803.
 	tags, articleIDSets, _, err := collectBoardTags(board.ID, now)
@@ -109,7 +112,7 @@ func TestCollectBoardTags_PopulatesArticleContext(t *testing.T) {
 	require.NoError(t, db.Create(&tag).Error)
 	require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{
 		TopicTagID: tag.ID, SemanticBoardID: board.ID,
-		MatchReason: "direct_hit", Score: 1.0,
+		MatchReason: "direct_hit", Score: 1.0, AuxHits: 2,
 	}).Error)
 
 	now := time.Now()

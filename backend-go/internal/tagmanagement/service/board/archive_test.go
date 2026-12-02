@@ -69,10 +69,27 @@ func TestArchiveEvidenceRank(t *testing.T) {
 	require.Equal(t, 5, ArchiveEvidenceRank("unknown"))
 }
 
-func TestIsWeakEvidence(t *testing.T) {
-	require.True(t, IsWeakEvidence("max_sim"))
-	require.False(t, IsWeakEvidence("direct_hit"))
-	require.False(t, IsWeakEvidence("hit_rate"))
+func TestDeriveConfirmed(t *testing.T) {
+	cases := []struct {
+		name  string
+		links []MountLink
+		want  bool
+	}{
+		{"single keyword max_sim aux_hits=2 is not corroboration", []MountLink{{Category: "keyword", MatchReason: "max_sim", AuxHits: 2}}, false},
+		{"single keyword hit_rate", []MountLink{{Category: "keyword", MatchReason: "hit_rate", AuxHits: 2}}, true},
+		{"single event weighted one aux hit", []MountLink{{Category: "event", MatchReason: "weighted", AuxHits: 1}}, false},
+		{"single event weighted two aux hits still tentative", []MountLink{{Category: "event", MatchReason: "weighted", AuxHits: 2}}, false},
+		{"single event hit_rate", []MountLink{{Category: "event", MatchReason: "hit_rate", AuxHits: 2}}, true},
+		{"single event direct_hit is multi-anchor", []MountLink{{Category: "event", MatchReason: "direct_hit", AuxHits: 2}}, true},
+		{"single event composite_hit is multi-anchor", []MountLink{{Category: "event", MatchReason: "composite_hit"}}, true},
+		{"event and keyword", []MountLink{{Category: "event", MatchReason: "max_sim"}, {Category: "keyword", MatchReason: "max_sim"}}, true},
+		{"two keywords", []MountLink{{Category: "keyword", MatchReason: "max_sim"}, {Category: "keyword", MatchReason: "max_sim"}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, DeriveConfirmed(tc.links))
+		})
+	}
 }
 
 func TestSortArticleIDs(t *testing.T) {

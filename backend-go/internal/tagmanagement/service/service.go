@@ -119,6 +119,7 @@ type (
 	MatchDetailPair                    = board.MatchDetailPair
 	ReportWindow                       = board.ReportWindow
 	ReportMembership                   = board.ReportMembership
+	MountLink                          = board.MountLink
 )
 
 var (
@@ -130,7 +131,9 @@ var (
 	CosineSimilarity                      = board.CosineSimilarity
 	LoadReportMembership                  = board.LoadReportMembership
 	ApplyWeakEvidenceFilter               = board.ApplyWeakEvidenceFilter
-	IsWeakEvidence                        = board.IsWeakEvidence
+	ConfirmedPairsSubquery                = board.ConfirmedPairsSubquery
+	ConfirmedBoardPairsSubquery           = board.ConfirmedBoardPairsSubquery
+	DeriveConfirmed                       = board.DeriveConfirmed
 	ArchiveEvidenceRank                   = board.ArchiveEvidenceRank
 	SortArticleIDs                        = board.SortArticleIDs
 	BuildSemanticBoardUpgradeSystemPrompt = board.BuildSemanticBoardUpgradeSystemPrompt
