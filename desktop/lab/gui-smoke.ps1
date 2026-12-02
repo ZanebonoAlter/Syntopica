@@ -49,7 +49,10 @@ $env:SYNTOPICA_DATA_DIR = $dataDir
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
 $nodeOut = Join-Path $env:RUNNER_TEMP "gui-node-$Port.log"
 
-$shell = Start-Process -FilePath $shellExe -ArgumentList '--local' -WorkingDirectory $pkg -PassThru
+$shellOut = Join-Path $env:RUNNER_TEMP "gui-shell-$Port.out.log"
+$shellErr = Join-Path $env:RUNNER_TEMP "gui-shell-$Port.err.log"
+$shell = Start-Process -FilePath $shellExe -ArgumentList '--local' -WorkingDirectory $pkg -PassThru `
+    -RedirectStandardOutput $shellOut -RedirectStandardError $shellErr
 Push-Location $repo
 try {
     & node $script $Port $WaitSec $ApiPath 2>&1 | Tee-Object -FilePath $nodeOut | ForEach-Object { Write-Output "  $_" }
@@ -64,7 +67,8 @@ $logTail = if ($log) { (Get-Content -LiteralPath $log.FullName -Tail 15) -join '
 if ($code -ne 0) {
     if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force }
     $exit = if ($shell.HasExited) { $shell.ExitCode } else { 'alive' }
-    Report "node 退出码 $code，壳退出码 $exit | node尾=[$nodeTail] | sidecar尾=[$logTail]"
+    $errTail = if (Test-Path -LiteralPath $shellErr) { ((Get-Content -LiteralPath $shellErr -Tail 12) -join ' | ') } else { '' }
+    Report "node 退出码 $code，壳退出码 $exit | 壳stderr=[$errTail] | node尾=[$nodeTail] | sidecar尾=[$logTail]"
     exit 1
 }
 
