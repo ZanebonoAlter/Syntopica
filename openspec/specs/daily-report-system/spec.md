@@ -235,7 +235,10 @@ promptVersion SHALL 从当前 6.0 升级未使用版本，以区分旧并行与�
 - **THEN** Call A 的"昨日日报"输入 SHALL 为空，Call C 不传入任何历史线索上下文（已移除 getPrevThreadSummaries 调用）
 
 ### Requirement: 日报生成编排流水线
+
 系统 SHALL 提供 `GenerateDailyReport(ctx, boardID, date)` 编排函数，按顺序执行：收集板内事件标签 → 质量筛选 → 去重 → LLM 分组(带组数限制) → 查询昨日日报 → 并行生成(Call C×K) → **泳道内主题分桶**（见「泳道内主题分桶」需求；未达阈值或分桶失败时保持单 section） → section 内容化 embedding 生成（文本来源见 section-content-embedding 能力，基于该 section 所聚 tag 的 label/description/代表文章摘录，而非 cluster_label 标题文本；分桶产出的每条 section 以其自身桶内 tag 计算 embedding） → 同日 section 两阶段合并（分桶产出的兄弟 section 之间 SHALL NOT 合并） → **Watch 物化追加**（keyword_topic / sentence_topic 物化轨按 watch-materialized-topic 能力产出追加 section；任一关注的物化失败 SHALL 降级跳过，SHALL NOT 阻断流水线） → section embedding 匹配写入关系表 → 组装 BoardDailyReport + DailyReportSection(含 best_tier/avg_score) → SaveReport → 有界尽力归属 → 跨期去重 → 热度候选 → highlights → 同步写入 title/summary。生成 SHALL 通过 goroutine 异步执行。
+
+Step1 `collectBoardTags` 的 board 通道（`topic_tag_board_labels ⋈ article_topic_tags ⋈ articles`，category=event）SHALL 只计入**confirmed** 对的文章（确认状态口径见 tag-matching「文章级确认状态派生」）：即该 event 标签以多锚点规则（`composite_hit` / `direct_hit` / `hit_rate`）挂载到该版块，**或**该文章另有 ≥1 个标签（任意类别）挂载到同一版块。tentative 对的文章 SHALL NOT 计入 `article_count`。lane 召回通道（不走 `topic_tag_board_labels`）口径不变。
 
 物化追加的 section SHALL NOT 参与同日合并，SHALL NOT 参与 section 关系计算。
 
@@ -263,8 +266,6 @@ promptVersion SHALL 从当前 6.0 升级未使用版本，以区分旧并行与�
 - **WHEN** 分桶的两个 LLM 阶段任一失败或返回非法 JSON
 - **THEN** 系统 SHALL 记录 warn 日志并保持该聚类为单 section（`bucket_index=0`、`bucket_title=NULL`），日报 SHALL 正常完成，status SHALL NOT 为 failed
 
-归属预算 SHALL 为每份报告 60s，超时/错误即停止该同步阶段；取消 SHALL 传入外部调用与写库，SHALL NOT 留下迟到归属写入。归属失败、去重失败、候选读取失败或无可定位事件线时 SHALL 走标签重点回退，SHALL NOT 阻断报告。LLM SHALL NOT 在 DB 事务中执行，生成终态 SHALL 在重点最终写入后发出。SHALL 移除重复 detached 归属派发，不改变 watch 命中独立失败边界。
-
 #### Scenario: 归属失败标签回退仍出报告
 - **WHEN** 归属报错，且本期有标签事实、标签模式 LLM 返回合法非空重点
 - **THEN** 报告 SHALL 正常完成并保存非空重点，story_id SHALL 为空，title/summary SHALL 取首条重点，SHALL NOT 额外调用故事模式
@@ -276,6 +277,26 @@ promptVersion SHALL 从当前 6.0 升级未使用版本，以区分旧并行与�
 #### Scenario: 同板同日重建可重算
 - **WHEN** 相同证据、截止时刻与固定模型响应下同板同日重建两次
 - **THEN** SHALL 仅保留一份报告、本轮线程及同一候选/重点结果，无累计 signals/旧 highlights，迟到上一轮最终写入 SHALL 被修订条件拒绝
+
+#### Scenario: tentative 文章不进日报
+
+- **WHEN** 版块 B 当日有 event 标签 X 以 max_sim 挂载（aux_hits=1），其 3 篇文章都只有 X 一个标签挂到 B
+- **THEN** Step1 board 通道 SHALL 不收 X，`article_count` 不计这 3 篇
+
+#### Scenario: confirmed 文章照常进日报
+
+- **WHEN** event 标签 Y 以 hit_rate 挂载到 B，文章有 5 篇
+- **THEN** Step1 board 通道 SHALL 收 Y，`article_count`=5
+
+#### Scenario: 混合文章集
+
+- **WHEN** event 标签 Z 以 max_sim 挂载到 B（aux_hits=1），5 篇文章中 2 篇另有 keyword 标签挂到 B
+- **THEN** Step1 SHALL 按 confirmed 对收 Z，`article_count`=2
+
+#### Scenario: lane 召回不受影响
+
+- **WHEN** 标签 W 仅由 lane 召回通道进入 Step1
+- **THEN** W 的收录与 `article_count` SHALL 与改动前一致
 
 ### Requirement: 日报存储
 系统 SHALL 提供 `SaveReport`（创建或更新日报+关联 sections）、`GetReport(boardID, date)`（查询单篇）、`ListReports(boardID, days)`（查询列表）三个存储接口。

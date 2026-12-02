@@ -77,3 +77,5 @@
 - [x] B 快照重置 81 次 ¥370 有披露；首条 turns>20 判重读后 ¥44 单会话消失
 - [x] C per-session / per-change / 窗口内合计三行都有三分；缓存占 97%
 - [x] D 旧 smoke 114 条一条不掉，新增 R1–R9 共 19 条 → 133/133
+
+> 补档声明（2026-12-02，confirm-board-mount-by-corroboration 归档时顺带）：本 change 无 flow 影响——doc-impact 域为 harness（harness/pi-extensions.md），不触及 docs/reference/flow/ 任何业务域文档。E 段溯源检查只认 flow / none 两档，此声明使其按「无 flow 影响」豁免，语义与原 doc-impact 声明一致，不改任何原制品内容。

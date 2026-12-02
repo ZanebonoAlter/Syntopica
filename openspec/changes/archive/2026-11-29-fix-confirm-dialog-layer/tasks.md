@@ -43,3 +43,5 @@
 - `bash scripts/harness/doc-impact.sh verify openspec/changes/fix-confirm-dialog-layer` → PASS
 - `bash scripts/harness/check-standards.sh --change fix-confirm-dialog-layer` → PASS
 - `bash scripts/harness/check-tasks-tail.sh openspec/changes/fix-confirm-dialog-layer` → PASS
+
+> 补档声明（2026-12-02，confirm-board-mount-by-corroboration 归档时顺带）：本 change 无 flow 影响——doc-impact 域为 frontend（标准/组件层），不触及 docs/reference/flow/ 任何业务域文档。E 段溯源检查只认 flow / none 两档，此声明使其按「无 flow 影响」豁免，语义与原 doc-impact 声明一致，不改任何原制品内容。

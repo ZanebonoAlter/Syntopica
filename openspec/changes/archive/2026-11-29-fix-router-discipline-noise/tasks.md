@@ -59,3 +59,5 @@
 - [x] B 主线程写制品不再被提醒（tasks.md ×5 / docs ×3 / AGENTS.md ×3 / settings.json ×3 / 绝对路径 ×4 / ./ 与 ../ 归一化 全部 0 提醒）
 - [x] C 真正的调试循环仍被提醒（原型 html / 原型 md / main spec / 子目录 AGENTS.md / 扩展源码 / 后端源码 各 ×3 → 1 提醒）
 - [x] D ISS-06 的 6 条验收首次有了永久 smoke（32 条断言，注册进 run-harness-smoke.sh）
+
+> 补档声明（2026-12-02，confirm-board-mount-by-corroboration 归档时顺带）：本 change 无 flow 影响——doc-impact 域为 harness（harness/pi-extensions.md），不触及 docs/reference/flow/ 任何业务域文档。E 段溯源检查只认 flow / none 两档，此声明使其按「无 flow 影响」豁免，语义与原 doc-impact 声明一致，不改任何原制品内容。
