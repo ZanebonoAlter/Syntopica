@@ -2,7 +2,7 @@
 .SYNOPSIS
     启动 Syntopica 桌面版（本地模式）。双击 start.cmd 即可。
 .DESCRIPTION
-    检查包内文件并启动壳。sidecar 自行管理包内数据库，不需要输入地址。
+    检查包内文件并启动壳。sidecar 自行管理包内数据库，不需要输入地址；完整功能（可写、有调度器）。
     退出码：0 = 检查通过或启动脚本完成；3 = 包不完整。
     start.cmd 找不到本脚本时返回 2。
 .PARAMETER Check
@@ -60,7 +60,7 @@ if ($missing.Count -gt 0) {
 Write-Host '启动计划：' -ForegroundColor Cyan
 Write-Host "  壳        $shellExe --local"
 Write-Host "  服务端    $serverExe（工作目录 $root）"
-Write-Host '  模式      只读（不起调度器，界面里不能写）'
+Write-Host '  模式      完整功能（包内库，可写）'
 if ($Check) {
     Write-Host '检查通过（-Check：没有启动）。'
     exit 0
@@ -68,7 +68,11 @@ if ($Check) {
 
 $env:SYNTOPICA_SIDECAR_BIN = $serverExe
 $env:SYNTOPICA_SIDECAR_CWD = $root
-$env:DEMO_READ_ONLY = '1'
+# 桌面包就是完整客户端：包内库可写、调度器照常跑。只读模式是 S0 对着线上库快照演示时的遗留，
+# 这里显式清掉，免得用户环境里恰好有 DEMO_READ_ONLY=1 把桌面版变成只读。
+Remove-Item Env:DEMO_READ_ONLY -ErrorAction Ignore
+# 用户没显式指定就用包内库：开发机上常见的 DATABASE_DSN 不会把桌面版悄悄带到外部库去。
+if (-not $env:DATABASE_MODE) { $env:DATABASE_MODE = 'embedded' }
 
 Write-Host ''
 Write-Host '启动中……首次启动会初始化本地数据库，请稍候。关掉应用窗口即可退出。' -ForegroundColor Cyan

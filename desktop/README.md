@@ -139,7 +139,7 @@ cargo run -j 2 -- --local
 cd C:\syntopica-lab
 $env:SYNTOPICA_SIDECAR_BIN = "C:\syntopica-lab\syntopica-server.exe"
 $env:SYNTOPICA_SIDECAR_CWD = "C:\syntopica-lab"
-$env:DEMO_READ_ONLY = "1"      # 不起调度器，界面只读
+$env:DATABASE_MODE = "embedded"   # 包内库、完整功能（start.cmd 缺省就是它；不要再设 DEMO_READ_ONLY）
 .\syntopica-shell.exe --local
 ```
 

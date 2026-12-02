@@ -68,7 +68,8 @@ if ($code -ne 0) {
     if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force }
     $exit = if ($shell.HasExited) { $shell.ExitCode } else { 'alive' }
     $errTail = if (Test-Path -LiteralPath $shellErr) { ((Get-Content -LiteralPath $shellErr -Tail 12) -join ' | ') } else { '' }
-    Report "node 退出码 $code，壳退出码 $exit | 壳stderr=[$errTail] | node尾=[$nodeTail] | sidecar尾=[$logTail]"
+    $outTail = if (Test-Path -LiteralPath $shellOut) { ((Get-Content -LiteralPath $shellOut -Tail 8) -join ' | ') } else { '' }
+    Report "node 退出码 $code，壳退出码 $exit | 壳stdout=[$outTail] | 壳stderr=[$errTail] | node尾=[$nodeTail] | sidecar尾=[$logTail]"
     exit 1
 }
 
