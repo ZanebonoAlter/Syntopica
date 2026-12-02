@@ -1,6 +1,7 @@
 <!-- complexity: complex -->
 <!-- ui-impact: minor -->
 <!-- constraint-domains: semantic-board, daily-report -->
+<!-- diagrams: none(改动是单表加列 + 查询时派生 + 一处前端折叠，无跨模块数据流变化；核心口径以 proposal 三条件表 + design D1–D6 文字说明为准，已在对话中用 mermaid flowchart 贴出) -->
 
 ## Why
 

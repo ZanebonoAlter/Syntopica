@@ -41,6 +41,7 @@
 
 | 契约 | 验收 |
 | --- | --- |
-| tentative 行默认折叠、头部计数 | `BoardArchiveView` 单测：含 tentative 行的 fixture → `tentativeRows` 长度 + 头部文本含 `待确认 K`；K=0 fixture → 不渲染 `待确认` |
-| 行标记文案 | 快照/单测断言 `待确认` 字样，且不含「弱证据」误标 |
-| 前端不重算 | grep `useBoardArchive.ts` 无 `aux_hits` / `match_reason` 组合判定逻辑 |
+| tentative 行默认折叠、头部计数 | 组件测试 `front/app/features/tags/components/console/BoardArchiveView.test.ts`：含 tentative 行的 fixture → `tentativeRows` 长度 + 头部文本含 `待确认 K`；K=0 fixture → 不渲染 `待确认` |
+| 行标记文案 | 组件测试 `front/app/features/tags/components/console/BoardArchiveView.test.ts` 断言 `待确认` 字样，且不含「弱证据」误标 |
+| 前端不重算 | 单测 `front/app/features/tags/composables/useBoardArchive.test.ts`（`splitTentativeRows` 只读 `row.tentative`）；grep `useBoardArchive.ts` 无 `aux_hits` / `match_reason` 组合判定逻辑 |
+| 真实页面折叠展示 | agent-browser 验证：`openspec/changes/confirm-board-mount-by-corroboration/ui-verification/report.md`（6 条判定 + 截图 `archive-tentative-expanded.png`） |
