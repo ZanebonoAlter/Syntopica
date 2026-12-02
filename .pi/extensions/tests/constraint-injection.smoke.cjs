@@ -2143,6 +2143,194 @@ const present = (sp, marker, heading) =>
 			neutralStable.includes('> 与项目优先级宪法冲突时，以宪法为准。') &&
 			neutralPin.startsWith('⚠️') && !fs.existsSync(path.join(d5, 'docs/research')) && neutralWarnings.length === 0);
 
+		// 23. 用户意图稳定块（add-intent-pin-checkpoints 2.1）+ pin goal 标签（2.2）+ intent.read 记账（2.3）
+		//     夹具：独立临时仓 intent-repo，真实形状的 intent.md（含原话 / 来源 / 3 目标 / 2 不做）
+		const intentRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-intent-'));
+		const writeIntentRepo = (rel, text) => {
+			const abs = path.join(intentRepo, rel);
+			fs.mkdirSync(path.dirname(abs), { recursive: true });
+			fs.writeFileSync(abs, text);
+		};
+		writeIntentRepo('.pi/project.json', JSON.stringify({
+			stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+			qualityGate: { sides: {} },
+			harness: { docs: { standardDir: 'docs/reference/standard', researchDir: 'docs/research', constitutionFile: 'AGENTS.md' } },
+		}));
+		writeIntentRepo('.pi/constraint-injection.json', JSON.stringify({
+			indexDoc: 'docs/reference/constraints-index.md', findingsFile: 'explore-findings.md', findingsDigestThreshold: 6144,
+			keywordDocs: [], stackSignals: { frontend: [], backend: [] }, skillSignals: { implementation: [], requirements: [] },
+			stages: { explore: { docs: { required: [] } }, propose: { docs: { required: [] } }, design: { docs: { required: [] } }, implement: { docs: { required: [] } }, verify: { docs: { required: [] } }, archive: { docs: { required: [] } } },
+		}));
+		writeIntentRepo('docs/reference/constraints-index.md', '# 约束索引\n');
+		const INTENT_CHANGE = 'smoke-fixture-intent';
+		// 名字不得是 INTENT_CHANGE 的超串（detectMentionedChange 按目录名子串匹配，取首个命中）
+		const INTENT_NOFILE_CHANGE = 'smoke-fx-nointent';
+		const intentDir = (name) => path.join(intentRepo, OPENSPEC_CHANGES_DIR_REL, name);
+		const setStage = (name, stage) => writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${name}/stage.md`, `<!-- stage: ${stage} -->\n`);
+		const INTENT_QUOTES = 'QUOTE-ONLY-原话-不得进块';
+		const INTENT_SOURCE = 'SOURCE-ONLY-来源-不得进块';
+		const intentMd = (goals, nonGoals) =>
+			`<!-- intent: pinned -->\n\n# 意图\n\n## 原话\n\n- U1 「${INTENT_QUOTES}」（2026-12-01，本会话）\n\n## 目标\n\n| 编号 | 目标 | 你怎么复核 | 原话 |\n| --- | --- | --- | --- |\n${goals}\n\n## 不做\n\n${nonGoals}\n\n## 来源\n\n${INTENT_SOURCE}\n`;
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md`, intentMd(
+			'| G1 | 目标一：INTENT-GOAL-ONE | 看文件一 | U1 |\n| G2 | 目标二：INTENT-GOAL-TWO | 数次数 ≤1 | U1 |\n| G3 | 目标三：INTENT-GOAL-THREE | 看第一屏 | U1 |',
+			'- N1 不做 INTENT-NONGOAL-ONE（U1）\n- N2 不做 INTENT-NONGOAL-TWO（U1）',
+		));
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/explore-findings.md`,
+			'## 旧 pin 无标记\n\n旧内容。\n\n## 新 pin 标 G1\n<!-- goal: G1 -->\n\n新内容 G1。\n\n## 新 pin 标 none\n<!-- goal: none -->\n\n新内容 none。\n');
+		setStage(INTENT_CHANGE, 'propose');
+		setStage(INTENT_NOFILE_CHANGE, 'implement');
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_NOFILE_CHANGE}/proposal.md`, '# 无意图文件\n');
+		const intentCtx = { cwd: intentRepo, hasUI: false, sessionManager: { getSessionId: () => 'ci-smoke-intent' } };
+		const intentEventsDb = path.join(intentRepo, '.pi', 'harness', 'events.db');
+		const intentReadRows = () => {
+			if (!fs.existsSync(intentEventsDb)) return [];
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT payload FROM events WHERE kind='intent.read' AND session_id='ci-smoke-intent'").all().map((r) => JSON.parse(r.payload));
+			} finally {
+				db.close();
+			}
+		};
+		const INTENT_HEADING = '### 🎯 用户意图（intent.md）';
+		const intentBlockOf = (text) => {
+			const i = text.indexOf(INTENT_HEADING);
+			if (i === -1) return '';
+			const rest = text.slice(i + INTENT_HEADING.length);
+			const m = rest.match(/^\n\n([\s\S]*?)(?:\n\n---\n|\n$|$)/);
+			return m ? m[1] : '';
+		};
+		await emit('session_start', { reason: 'new' }, intentCtx);
+		await emit('input', { text: `/opsx-propose ${INTENT_CHANGE}` }, intentCtx);
+		const intentProposeSp = await systemPromptOnly(intentCtx);
+		const intentProposeBlock = intentBlockOf(intentProposeSp);
+		check('intent: planning（propose）阶段稳定层含意图块', intentProposeSp.includes(INTENT_HEADING));
+		check('intent: 意图块含三条目标与两条不做', intentProposeBlock.includes('INTENT-GOAL-ONE') && intentProposeBlock.includes('INTENT-GOAL-TWO') && intentProposeBlock.includes('INTENT-GOAL-THREE') && intentProposeBlock.includes('INTENT-NONGOAL-ONE') && intentProposeBlock.includes('INTENT-NONGOAL-TWO'));
+		check('intent: 原话与来源不入块', !intentProposeBlock.includes(INTENT_QUOTES) && !intentProposeBlock.includes(INTENT_SOURCE) && !intentProposeBlock.includes('## 原话') && !intentProposeBlock.includes('## 来源'));
+		check('intent: 意图块正文 ≤ 6 行', intentProposeBlock.trim().split('\n').length <= 6 && intentProposeBlock.trim().length > 0);
+		check('intent: 首次实际送达记一条 intent.read（路径 + 两类条数，不含正文）', (() => {
+			const rows = intentReadRows();
+			const p = rows[0];
+			return rows.length === 1 && p.path === `${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md` && p.goalCount === 3 && p.nonGoalCount === 2 &&
+				Object.keys(p).sort().join(',') === 'goalCount,nonGoalCount,path';
+		})());
+		// 同快照内编辑：只补原话 → 零投递；修订目标 → 只走稳定层差异（不重建稳定块、不重记）
+		const stableBefore = await systemPromptOnly(intentCtx);
+		markMessages();
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md`, intentMd(
+			'| G1 | 目标一：INTENT-GOAL-ONE | 看文件一 | U1 |\n| G2 | 目标二：INTENT-GOAL-TWO | 数次数 ≤1 | U1 |\n| G3 | 目标三：INTENT-GOAL-THREE | 看第一屏 | U1 |',
+			'- N1 不做 INTENT-NONGOAL-ONE（U1）\n- N2 不做 INTENT-NONGOAL-TWO（U1）',
+		).replace('## 原话\n\n- U1 「', `## 原话\n\n- U2 「另一句 ${INTENT_QUOTES}」\n- U1 「`));
+		const afterQuote = await systemPromptOnly(intentCtx);
+		check('intent: 只补原话 → 零投递、稳定层不变', dynamicText().trim() === '' && afterQuote === stableBefore);
+		markMessages();
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md`, intentMd(
+			'| G1 | 目标一：INTENT-GOAL-ONE-REVISED | 看文件一 | U1 |\n| G2 | 目标二：INTENT-GOAL-TWO | 数次数 ≤1 | U1 |\n| G3 | 目标三：INTENT-GOAL-THREE | 看第一屏 | U1 |',
+			'- N1 不做 INTENT-NONGOAL-ONE（U1）\n- N2 不做 INTENT-NONGOAL-TWO（U1）',
+		));
+		const afterRevise = await systemPromptOnly(intentCtx);
+		const reviseDiff = dynamicText();
+		check('intent: 修订目标 → 稳定层快照不重建（system prompt 字节不变）', afterRevise === stableBefore);
+		check('intent: 修订目标经稳定层差异消息送达一次（含修订后内容，不含原话）', reviseDiff.includes('稳定层差异') && reviseDiff.includes(INTENT_HEADING) && reviseDiff.includes('INTENT-GOAL-ONE-REVISED') && !reviseDiff.includes(INTENT_QUOTES));
+		check('intent: 差异重送不重复记 intent.read', intentReadRows().length === 1);
+		markMessages();
+		await emit('session_compact', {}, intentCtx);
+		const afterCompactSp = await systemPromptOnly(intentCtx);
+		check('intent: compact 后稳定层不重发（system prompt 不变），动态层补偿重送', afterCompactSp === stableBefore && dynamicText().includes(INTENT_HEADING));
+		markMessages();
+		// implement / verify（implementation 族）：意图块仍在稳定层；explore-findings 标签送达；不重记 intent.read
+		setStage(INTENT_CHANGE, 'implement');
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
+		const intentImplSp = await systemPrompt(intentCtx);
+		check('intent: implement 阶段稳定层含意图块', intentImplSp.includes(INTENT_HEADING) && intentImplSp.includes('阶段：implement（族：implementation）'));
+		check('intent: 旧 pin（无标记）与 none 都显示「未标目标 · 不进 tasks」', (intentImplSp.match(/> 未标目标 · 不进 tasks/g) ?? []).length === 2);
+		check('intent: 标 G1 的 pin 显示目标编号且注明不自动进 tasks', intentImplSp.includes('> 目标：G1（不自动进 tasks）'));
+		check('intent: implementation 族意图块仍不含原话', !intentImplSp.includes(INTENT_QUOTES));
+		setStage(INTENT_CHANGE, 'verify');
+		markMessages();
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
+		const intentVerifySp = await systemPromptOnly(intentCtx);
+		// 同族内阶段切换：快照不重建（既有设计），意图块常驻冻结快照；目标未变 → 零差异重送
+		check('intent: review（verify）阶段意图块仍常驻稳定层，目标未变零重送', intentVerifySp.includes(INTENT_HEADING) && !dynamicText().includes(INTENT_HEADING));
+		check('intent: 同会话同 change 不重复记 intent.read', intentReadRows().length === 1);
+		markMessages();
+		// digest 路径：超阈值 → 摘要里同样带标签
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/explore-findings.md`,
+		// 阈值按字符数比较（buildChangeFileItem：raw.length > threshold），填充需 > 6144 字符
+			'## 旧 pin 无标记\n\n旧内容。\n\n## 新 pin 标 G1\n<!-- goal: G1 -->\n\n新内容 G1。\n\n## 新 pin 标 none\n<!-- goal: none -->\n\n新内容 none。\n' + '## 填充\n\n' + '填充正文。'.repeat(2000) + '\n');
+		const digestCtx = { ...intentCtx, sessionManager: { getSessionId: () => 'ci-smoke-intent-digest' } };
+		await emit('session_start', { reason: 'new' }, digestCtx);
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, digestCtx);
+		const digestSp = await systemPrompt(digestCtx);
+		check('intent: 超阈值 → digest 摘要同样带目标标签（旧 pin 与 none 均标未标目标）', (() => {
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT payload FROM events WHERE kind='constraint.inject' AND session_id='ci-smoke-intent-digest' AND json_extract(payload, '$.path') LIKE '%explore-findings.md'").all()
+					.some((r) => JSON.parse(r.payload).mode === 'digest');
+			} finally {
+				db.close();
+			}
+		})() && (digestSp.match(/> 未标目标 · 不进 tasks/g) ?? []).length === 3 /* 旧 pin + none + 填充节 */ && digestSp.includes('> 目标：G1（不自动进 tasks）'));
+		// 无 intent.md 的 change：不渲染该条目（不报错 / 不占位）
+		const noFileCtx = { ...intentCtx, sessionManager: { getSessionId: () => 'ci-smoke-intent-none' } };
+		await emit('session_start', { reason: 'new' }, noFileCtx);
+		await emit('input', { text: `/opsx-apply ${INTENT_NOFILE_CHANGE}` }, noFileCtx);
+		const noFileSp = await systemPromptOnly(noFileCtx);
+		check('intent: 无 intent.md 的 change 不渲染意图条目', noFileSp.includes(`活跃变更：${INTENT_NOFILE_CHANGE}`) && !noFileSp.includes('用户意图'));
+		check('intent: 无 intent.md 不记 intent.read', !fs.existsSync(intentEventsDb) || (() => {
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='intent.read' AND session_id='ci-smoke-intent-none'").get().n === 0;
+			} finally {
+				db.close();
+			}
+		})());
+		// pin_finding goal 参数：合法（G1 / none / 省略）落盘标记；非法报错不落盘
+		await emit('session_start', { reason: 'new' }, intentCtx);
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
+		const pinGoalA = await invokePin({ title: 'pin-goal-g1', finding: '服务 G1。', goal: 'G1', change: INTENT_CHANGE }, intentCtx);
+		const pinGoalB = await invokePin({ title: 'pin-goal-none', finding: '未标目标。', goal: 'none', change: INTENT_CHANGE }, intentCtx);
+		const pinGoalC = await invokePin({ title: 'pin-goal-omit', finding: '省略按 none。', change: INTENT_CHANGE }, intentCtx);
+		const findingsNow = fs.readFileSync(path.join(intentDir(INTENT_CHANGE), 'explore-findings.md'), 'utf8');
+		check('pin goal: 合法 G1 / none 落盘标题紧下一行写标记', pinGoalA.startsWith('✅') && pinGoalB.startsWith('✅') &&
+			findingsNow.includes('## pin-goal-g1\n<!-- goal: G1 -->\n') && findingsNow.includes('## pin-goal-none\n<!-- goal: none -->\n'));
+		check('pin goal: 省略按 none 落盘', pinGoalC.startsWith('✅') && findingsNow.includes('## pin-goal-omit\n<!-- goal: none -->\n'));
+		const findingsBeforeBad = fs.readFileSync(path.join(intentDir(INTENT_CHANGE), 'explore-findings.md'), 'utf8');
+		const pinGoalBad = await invokePin({ title: 'pin-goal-bad', finding: '非法。', goal: 'G10', change: INTENT_CHANGE }, intentCtx);
+		check('pin goal: 非法值明确报错且不落盘', pinGoalBad.includes('⚠️') && pinGoalBad.includes('G1–G9') &&
+			fs.readFileSync(path.join(intentDir(INTENT_CHANGE), 'explore-findings.md'), 'utf8') === findingsBeforeBad);
+		const pinDb = new EvDb(intentEventsDb, { readOnly: true });
+		const pinGoalPayloads = pinDb.prepare("SELECT payload FROM events WHERE kind='pin.write' AND session_id='ci-smoke-intent' AND json_extract(payload, '$.title') LIKE 'pin-goal-%'").all().map((r) => JSON.parse(r.payload));
+		pinDb.close();
+		check('pin goal: pin.write payload 带 goal（G1 / none / none）',
+			pinGoalPayloads.find((p) => p.title === 'pin-goal-g1')?.goal === 'G1' &&
+			pinGoalPayloads.find((p) => p.title === 'pin-goal-none')?.goal === 'none' &&
+			pinGoalPayloads.find((p) => p.title === 'pin-goal-omit')?.goal === 'none');
+		// 子线程通道：session_start 投递稳定层（含意图块）→ 只记首次；before_agent_start 不重投不重记
+		const intentChild = {
+			cwd: intentRepo, hasUI: false,
+			sessionManager: {
+				getSessionId: () => 'ci-smoke-intent-child',
+				getHeader: () => ({ parentSession: '/home/x/.pi/agent/sessions/dir/2026-12-01T00-00-00-000Z_ci-smoke-intent.jsonl' }),
+			},
+		};
+		markMessages();
+		await emit('session_start', { reason: 'startup' }, intentChild);
+		const childInit = dynamicText();
+		check('intent: 子线程 session_start 稳定层投递含意图块', childInit.includes(INTENT_HEADING) && !childInit.includes(INTENT_QUOTES));
+		check('intent: 子线程渠道不重复投递、不重复记', (() => {
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='intent.read' AND session_id='ci-smoke-intent-child'").get().n === 1 &&
+					db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='intent.read'").get().n === 3;
+			} finally {
+				db.close();
+			}
+		})());
+		markMessages();
+		await systemPromptOnly(intentChild);
+		check('intent: 子线程 before_agent_start 不重投稳定层（防双投）', !dynamicText().includes(INTENT_HEADING));
+		fs.rmSync(intentRepo, { recursive: true, force: true });
+
 		let fail = 0;
 		for (const [name, ok] of checks) {
 			console.log(`${ok ? '✅' : '❌'} ${name}`);

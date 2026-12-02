@@ -8,8 +8,8 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 ## 扩展与脚本的位置（本仓）
 
-- `.pi/extensions/`：12 个 pi 扩展，另有 `lib/` 下的 18 个共享模块。
-- `scripts/harness/`：43 个 shell 脚本，含各自的 `*.smoke.sh`。
+- `.pi/extensions/`：12 个 pi 扩展，另有 `lib/` 下的 19 个共享模块。
+- `scripts/harness/`：44 个 shell 脚本，含各自的 `*.smoke.sh`。
 - `.pi/extensions/tests/`：回归测试，不由 pi 加载；总入口 `run-smoke.sh` 委托 `run-harness-smoke.sh`。
 
 改动直接在本仓做。先跑 `bash .pi/extensions/tests/run-smoke.sh` 和对应的 `*.smoke.sh`，再在 pi 中执行 `/reload` 让扩展改动生效。
@@ -71,11 +71,11 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 | 扩展 | 挂点 | 触发 | 软硬 | fail 策略 | 事件库记账 |
 | --- | --- | --- | --- | --- | --- |
-| constraint-injection | `before_agent_start`（稳定层）+ `input`/`tool_execution_start`/`session_compact`（动态层） | 混合通道注入：稳定层 system prompt（**索引 + 阶段路由清单**，阶段族生命周期内字节恒定）/ 动态层 steer 消息（**阶段首推红线层** + change 级文件；指纹 diff，稳态零投递） | 软（不干预工具） | fail-open（注入失败不阻断） | constraint.inject / pin.* / stage.set（含 source；读方双读 legacy mode.set）/ constraint.read |
+| constraint-injection | `before_agent_start`（稳定层）+ `input`/`tool_execution_start`/`session_compact`（动态层） | 混合通道注入：稳定层 system prompt（**索引 + 阶段路由清单**，阶段族生命周期内字节恒定）/ 动态层 steer 消息（**阶段首推红线层** + change 级文件；指纹 diff，稳态零投递） | 软（不干预工具） | fail-open（注入失败不阻断） | constraint.inject / pin.* / stage.set（含 source；读方双读 legacy mode.set）/ constraint.read |；**意图块**（add-intent-pin-checkpoints）：稳定层「🎯 用户意图（intent.md）」≤6 行、全阶段可见，`intent.read` 按会话+路径去重
 | quality-gate | `turn_end` | 执行链路平台判定（`process.platform` = win32 → 原生；非 win32 且 `cmd.exe` 可达 → WSL interop；否则 native；不做预探）→ 按 `.pi/project.json` 的 `qualityGate` 配置逐条执行（节缺失 / 整节非法 = 本仓无自动门禁：零命令零探测零记账 + 提示一次）；工具链可达性探测，缺失侧短路（harden-gate-native-toolchain）；interop 故障由执行输出的环境特征识别（记 `gate.check` 不计粘性，harden-gate-interop-health）；另落 `edit.map` 归属地图（增量路径 × boundChange 聚合，coordinate-concurrent-changes）；失败报告边沿触发注入（首现/指纹变化全块、同指纹持续零注入、转绿收尾，aggregate-concurrent-gate-warns；指纹=归一化失败特征行（剥时间戳/端口/耗时/数字序列/仓库根前缀，add-foreign-gate-steer-attribution），展示与记账 diag 保留原文；包锚点目录∩已知归属展开 + 绝对路径剥根）+ 并发外部归因三态（[外部]/[并发]/本会话，attribute-concurrent-gate-noise + tune-quality-gate-concurrency；其他 change 的 edit.map 归属不依赖本会话绑定，add-foreign-gate-steer-attribution Fix C）；门禁互斥锁 + 限核（gate.lock 抢不到整轮跳过；GOMAXPROCS=2 / lint --concurrency=2 / vet-build 串行，tune-quality-gate-concurrency） | 软 steer 催修（interop 模式失败标（wsl环境），native 模式标本机；环境故障不计粘性；[外部] 失败不催修不进粘性；[并发] 混合归属进粘性不催修分级；同指纹持续零注入，红态可查 `scripts/harness/gate-status.sh`） | fail-open（门禁故障/锁被持放行） | gate.check（ok=false 附 ownership 四态）/ edit.map / policy.decision(toolchain-down / foreign-breakage / gate-lock-held / concurrent-mixed / attribution-degraded) |
 | quota-gate | Agent 派发前 | 子线程派发前查额度 | 硬 block（低额度阻断派发） | fail-open（查询失败放行） | policy.decision（quota-low/exhausted=block、quota-query-failed=fail-open、fuzzy-model-resolve=warn） |
-| spec-gate | `tool_call` | bash 命中 `openspec archive` | 硬 block（归档门禁：doc-impact/standards/尾三节 + complex 档 review 任务行 + major 档 UI 验收任务行（`check-tasks-tail.sh`，harden-archive-readiness 抽出为独立脚本，review-task-frontload 扩展 review 任务行判定：proposal 头部 complex 且未 waived 时 tasks 须含 review 任务行；add-ui-verification-trace-gate 扩展第三道防线：proposal 头部 major 且新 schema 时 tasks 须含指向 `ui-verification/report.md` 的任务行）/review-trace 痕迹对账（add-review-trace-gate：review.md 建账或 proposal 头部 `<!-- review: waived -->` 豁免，皆无则 block）/UI 验收痕迹对账（add-ui-verification-trace-gate：spawn `scripts/harness/ui-verification-trace.sh` 取退出码，判定单一事实源在脚本——major report.md 建账+点名截图实物/minor 指名道姓映射/none N/A 一致/旧 schema fail-open；规划制品 approval+原型存在仍由 lib 校验；spawn 失败 warn 不阻断）；另检查⑤'归档并发 warn 不 block：树上存在归属其他 active change 的未 commit 文件 → steer 提醒 + concurrent-dirty-tree 记账，冷启动零输出；⑤/⑤' warn 边沿触发：同指纹会话内至多一条、转绿一行收尾、compact 重发，edge-trigger-archive-gate-warns） | `--force` / `SPEC_GATE_BYPASS=1` 逃生口留痕 | policy.decision（archive-check-failed=block、explicit-bypass=bypass、acceptance-wording=warn、concurrent-dirty-tree=warn；UI 缺证据另记 ui-design-gate block ui-verification-missing，此前有未解除同码 block 而本次证据齐备 → 归档放行时刻记 pass ui-design-satisfied，add-change-lifecycle-retro） |
-| （非门禁）archive-readiness | 手动（归档前） | `bash scripts/harness/archive-readiness.sh <change>` | 聚合现有文档、任务结构、review、UI 和约束读取检查；不查逐 Scenario 映射，也不执行测试。 | 无 | 无 |
+| spec-gate | `tool_call` | bash 命中 `openspec archive` | 硬 block（归档门禁：doc-impact/standards/尾三节 + complex 档 review 任务行 + major 档 UI 验收任务行（`check-tasks-tail.sh`，harden-archive-readiness 抽出为独立脚本，review-task-frontload 扩展 review 任务行判定：proposal 头部 complex 且未 waived 时 tasks 须含 review 任务行；add-ui-verification-trace-gate 扩展第三道防线：proposal 头部 major 且新 schema 时 tasks 须含指向 `ui-verification/report.md` 的任务行）/review-trace 痕迹对账（add-review-trace-gate：review.md 建账或 proposal 头部 `<!-- review: waived -->` 豁免，皆无则 block）/UI 验收痕迹对账（add-ui-verification-trace-gate：spawn `scripts/harness/ui-verification-trace.sh` 取退出码，判定单一事实源在脚本——major report.md 建账+点名截图实物/minor 指名道姓映射/none N/A 一致/旧 schema fail-open；规划制品 approval+原型存在仍由 lib 校验；spawn 失败 warn 不阻断）；另检查⑤'归档并发 warn 不 block：树上存在归属其他 active change 的未 commit 文件 → steer 提醒 + concurrent-dirty-tree 记账，冷启动零输出；⑤/⑤' warn 边沿触发：同指纹会话内至多一条、转绿一行收尾、compact 重发，edge-trigger-archive-gate-warns） | `--force` / `SPEC_GATE_BYPASS=1` 逃生口留痕 | policy.decision（archive-check-failed=block、explicit-bypass=bypass、acceptance-wording=warn、concurrent-dirty-tree=warn；UI 缺证据另记 ui-design-gate block ui-verification-missing，此前有未解除同码 block 而本次证据齐备 → 归档放行时刻记 pass ui-design-satisfied，add-change-lifecycle-retro） |；**intent-gate**（add-intent-pin-checkpoints）：接续/apply 跑 `propose→chain→apply`，归档跑 `propose+archive`，`policy=intent-gate`、按 `(change, reasonCode)` 每会话去重、脚本缺失 fail-closed
+| （非门禁）archive-readiness | 手动（归档前） | `bash scripts/harness/archive-readiness.sh <change>` | 聚合现有文档、任务结构、review、UI 和约束读取检查；不查逐 Scenario 映射，也不执行测试。 | 无 | 无 |；**目标对账**（add-intent-pin-checkpoints）：复用 `intent-check.sh` 的同一份①④，与其他红项同时列出，legacy 只提醒
 | ui-design-gate | `tool_call` | implementation 族阶段（stageFamily==implementation）绑定 syntopica-ui schema change：**具备写能力的** Agent 派发与 edit/write 项目代码，major 原型未批准（合同 block）时拦截；只读档（explore/plan/change-review）与原型编辑档（ui-design）派发放行并留痕（写侧边界不放宽——子线程经 `edit`/`write` 工具的每次写入仍逐个过门禁，shell 类通道不在本门禁覆盖范围——既有边界）；当前 change 的 ui-design.md/ui-prototype/** 修复不受限 | 硬 block（legacy schema 仅 front mutation 每会话/change warn 一次） | fail-open（检查异常放行+告警+记账）；`UI_DESIGN_GATE_BYPASS=1` 显式旁路留痕 | policy.decision（ui-impact-missing/ui-impact-mismatch/ui-design-missing/ui-prototype-missing/ui-approval-pending=block、explicit-bypass=bypass、ui-gate-check-failed=fail-open、**ui-dispatch-allowed=warn**（合同未就绪时放行只读档/原型编辑档派发，add-ui-prototype-editor-agent）；放行侧 pass 两码：ui-approval-approved（审批通过时刻）/ ui-design-satisfied（block 后补齐放行）——账本上有未解除 block 才记，健康放行仍零记录，add-change-lifecycle-retro；归档侧 ui-verification-missing 的解除由 spec-gate 记）；**按路径触发的 stage 记账通道**（add-ui-stage-accounting）：写入目标落在 `openspec/changes/<name>/` 下即触发，change 名由路径解析、**不依赖 mode 与 boundChange**，因此能看见 planning 族/未绑定阶段发生的原型生产（ui-approval 只在 implementation 族生效，实测看不见 34/34 次 ui-design 派发）；读 `ui-design.md` 的 `<!-- ui-stage: l0\|skeleton\|interaction\|data\|approved -->`，`l0` 禁写 `ui-prototype/`、`skeleton` 只许 `ui-prototype/skeleton/`，越域/缺失/非法各记一条 warn，**只记账、不改任何 block/pass 裁决**（去重键 session×change×码） |
 | test-scope-guard | `tool_call` | bash + `ctx_execute`(仅 shell) + `ctx_batch_execute` 命中真·全量 `go test`（判定纯函数：裸 `./...` + 生效 cwd = 仓库根/backend-go；掩蔽引号/#注释/heredoc/`cat` 目标；影响包/子树/单包/写文档放行） | 软提醒（日常只跑影响包；文案列归档与依赖变更两条合法路径） | fail-open | policy.decision（full-go-test：soft=warn / hard=block；归档/依赖变更语境与 `# archive-gate`/`# allow-full-test` 逃生注释放行零记账） |
 | sql-safety-guard | `tool_call` | bash + `ctx_execute`(仅 shell) + `ctx_batch_execute` 命中 psql 入口 ∧ TRUNCATE/DROP（判定基于命令原文、不掩蔽引号，`-f`/`--file` 形态读文件扫两词、不可读保守拦） | 硬 block（`SQL_SAFETY_GUARD` hard 默认 / soft 提醒 / off 关；逃生口：`# allow-truncate-drop` 注释、BEGIN+ROLLBACK 事务包裹、一次性容器放行；仅拦 TRUNCATE/DROP，DELETE/UPDATE/ALTER/INSERT 不拦） | fail-open（判定异常放行） | policy.decision（sql-safety：block/warn、逃生=bypass；off/未命中、事务与容器放行零记录） |
@@ -84,7 +84,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 | tool-output-spill | `tool_result` | 工具输出 >32KB（`.pi/harness.json`） | 落盘替换+有界预览 | fail-open（spill 失败原样通过） | spill.write |
 | dev-process-guard | `session_start`/`turn_end`/`session_shutdown` | 会话结束扫描仓库内泄漏类 dev 进程（go run/pnpm dev/nuxt dev 等且无终端、非 pidfile 白名单）：窗口内自动清；turn_end 只提醒**本会话制造**的泄漏（`kills>0`），纯历史残留静默（slim-harness-ledger D5） | 自动清（仅 session_shutdown，组杀 TERM→2s→KILL）+ 软 steer 提醒（每会话至多一次 + 同 pgid 跨会话至多一次，只覆盖本会话制造） | fail-open（扫描/杀/记账异常逐目标跳过）；非 Linux no-op | policy.decision（orphan-killed / orphan-warn；orphan-warn payload 含 `inWindow` 与 `historicalOnly`（本轮静默的历史残留条数）；健康路径零记录） |
 | （非门禁）browser-leak-guard | 用户级 systemd timer（10 分钟） | `bash scripts/harness/browser-leak-guard.sh --apply --quiet`：回收窗口外无主 agent-browser 栈（跨轮次冻结 × 无客户端 × 年龄 ≥1800s × 组首自证） | 自动回收（优雅 close 优先，失败降级组杀）；手动跑默认 dry-run | fail-open（状态目录不可写/单目标异常 → 只跳过不回收） | journal（不写 events.db，D7） |
-| harness-telemetry | `session_start`/`turn_end`/`tool_call`/`tool_result` | 通用事实采集（不干预）；turn_end 节流写 session.rollup 效能快照（轮次/token/成本/时长/**逐模型 models map**/**子会话 parentSessionId**，每 20 turn 或 token 增量>50%，slim-harness-ledger D3；同 session 取最新一条即终值）；session_start 回填 prev 终值（**自扫 sessions 目录**定位 prev——pi 事件从不携带 previousSessionFile，task-cost-metrics）；tool_result 配对 bash 归档命令成功 → `change.archive`（归档成功锚点，成功侧记账例外之一）；tool_result(Agent) → `subagent.dispatch` **携带 change 归属**（与 session.rollup 快照同源 detectActiveChange 判定，add-review-trace-gate；历史无归属行不回填——事件追加不可变约束）；`status` 为**派发时刻快照**（后台派发恒 `running`，不承诺终态），子线程终态与成本以子会话 `session.rollup` 终值经 `parentSessionId` 归父为准——`subagent.complete` 已于 slim-harness-ledger D4 退役（全库 0 条，锚点从未命中） | — | fail-safe（断链不伪造，jsonl 缺失/坏行零写入；归档提取不到名零记录；change 解析不到记 null 不阻断派发） | session.start / session.rollup / subagent.dispatch / change.archive |
+| harness-telemetry | `session_start`/`turn_end`/`tool_call`/`tool_result` | 通用事实采集（不干预）；turn_end 节流写 session.rollup 效能快照（轮次/token/成本/时长/**逐模型 models map**/**子会话 parentSessionId**，每 20 turn 或 token 增量>50%，slim-harness-ledger D3；同 session 取最新一条即终值）；session_start 回填 prev 终值（**自扫 sessions 目录**定位 prev——pi 事件从不携带 previousSessionFile，task-cost-metrics）；tool_result 配对 bash 归档命令成功 → `change.archive`（归档成功锚点，成功侧记账例外之一）；tool_result(Agent) → `subagent.dispatch` **携带 change 归属**（与 session.rollup 快照同源 detectActiveChange 判定，add-review-trace-gate；历史无归属行不回填——事件追加不可变约束）；`status` 为**派发时刻快照**（后台派发恒 `running`，不承诺终态），子线程终态与成本以子会话 `session.rollup` 终值经 `parentSessionId` 归父为准——`subagent.complete` 已于 slim-harness-ledger D4 退役（全库 0 条，锚点从未命中） | — | fail-safe（断链不伪造，jsonl 缺失/坏行零写入；归档提取不到名零记录；change 解析不到记 null 不阻断派发） | session.start / session.rollup / subagent.dispatch / change.archive |；`openspec new change` 成功回执 → 摘当前会话最近 20 条用户原话写 `intent.md` 模板（子线程回读父会话、已存在不覆盖）
 
 ## 项目布局配置（project-profile，自动，管"项目长什么样"）
 
@@ -331,7 +331,34 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 - **记账（三本账）**：`constraint.inject`（送达时记，payload 含 `reason`：`index` / `routing` / `declaration` / `change-file` 与 `mode`（**文档形态** `section`/`digest`/`full`，MUST NOT 当档位用））；**`stage.set`**（payload `stage` / `stageFamily` / `boundChange` / `source`：`command`/`skill`/`edit-dir`/`recover`/`inherit`/`fallback`，隐性绑定不存在）；**`constraint.read`**（`read` 工具**成功完成**（tool_execution_end 且非 error）且命中约束文档白名单——flow 顶层 `.md` 与 `standard/**/*.md`——时记，payload 仓库根相对路径 + 当时 `boundChange`；失败/未回执的读取不记；写入失败 MUST NOT 阻断 agent 动作）。`mode.set` **已停写**，读方过渡期**双读**（先查 `stage.set`，无则查 `mode.set` 并按 `requirements`→planning、`implementation`→implementation 映射回族；既有行不改写，30 天保留期自然消退，D7）。观测入口 `bash scripts/harness/harness-retro.sh`；事件考古 skill `harness-facts`。
 - **读取对账（归档兜底，D6）**：`bash scripts/harness/constraint-read-trace.sh <change-dir>` 逐声明域检查 flow 文档是否被**归属本 change 的成功 read**读过（证据双条件：change 列 = 本 change + 落在实现期窗——首条 implementation 族 `stage.set` 之后；他会话/规划期的读取不算证据）——未读 → 退出码 1 并给 `constraint-digest.sh --brief --domains <域>` 取数指引；legacy change（无 `stage.md`）豁免。已接入归档门禁 `spec-gate` 与 `archive-readiness.sh`。已知边界：只认 `read` 工具事件，用 bash `cat` 读不计（无法可靠归因路径），误报成本 = 补一次 read。
 - **生命周期边界**：主会话 `session_compact` → 下一注入时机重发索引 + 路由清单（`pendingSnapshot` 机制）；**无 `before_agent_start` 的子线程 compact 不重发**（该事件在子线程 SDK 不存在，不伪造通道），同文档重复编辑也不重投（去重语义）；同进程 fork / 子线程继承时 `jitDocHits`/`keywordDocHits` 与指纹随 channel 拷贝（用于清单标注，不再携带正文）；reload / resume 会话状态重建 → 阶段从事实库 `stage.set` 恢复（双读 `mode.set`），命中集清零。跨进程子线程靠 `boundChange`+stage 通道继承（D8）。
-- **回滚**：本改造无环境变量开关；要回到「推正文」形态需回退 `.pi/extensions/constraint-injection.ts` 与 `.pi/extensions/lib/stage.ts` 的对应版本（历史注入消息不受影响，重载会话后按旧行为走）。`channel:"legacy"` 仍只切通道形态（每 turn 全量进 system prompt），不改内容来源。
+- **回滚**：本改造无环境变量开关；要回到「推正文」形态需回退 `.pi/extensions/constraint-injection.ts` 与 `.pi/extensions/lib/stage.ts` 的对应版本（历史注入消息不受影响，重载会话后按旧行为走）。`channel:"legacy"` 仍只切通道形态（每 tur
+
+## 用户意图锚定（intent.md + 四道检查，add-intent-pin-checkpoints）
+
+**问题**：计划由 agent 写，用户开工时那句话只留在聊天里；跨会话/压缩后，agent 容易把「探索到的相关面」当成「用户要的范围」。本机制把原话钉进 change 目录，全程可见、可对账。
+
+**制品**：`openspec/changes/<name>/intent.md`（**非 schema 制品**，与 `stage.md` 同性质）四段——`## 原话`（`U<n>` 逐字，机器写）/ `## 目标`（≤3 条 `G<n>`，含「用户复核」列，不放命令与路径）/ `## 不做`（`N<n>`）/ `## 来源`（根因写「无」，接续写「来自 `<change>` 的 `G<n>`」）。`proposal.md` **头部注释区**（与 `ui-impact` 同层）写 `<!-- intent: pinned -->`；正文里的同名注释不算。
+
+**建档摘抄**（`harness-telemetry.ts`）：`openspec new change <name>` **成功回执**配对后，读当前会话 jsonl，取「最后一次成功 `change.archive` 之后」的最近 20 条用户文本（每条前 300 字 + 时间）写模板；会话头有 `parentSessionId`（子线程建档）时回读父会话；`intent.md` 已存在不覆盖，无可读文本写空区 + 原因（给手贴指引，不生成替代原话）。
+
+**全阶段注入**：`constraint-injection.ts` 稳定层条目「🎯 用户意图（intent.md）」，正文只含目标与不做（**≤6 行，不含原话正文**），复用既有快照与差异指纹；同快照内编辑走「稳定层差异」消息，不重建 system prompt；压缩不重发。
+
+**`pin_finding` 的 `goal`**：可选 `G1`–`G9` / `none`（省略=`none`），落盘为标题下一行 `<!-- goal: G1 -->`；全文与 digest 展示里，`none` 与**无标记旧 pin** 都标「未标目标 · 不进 tasks」，不回写历史文件。
+
+**四道检查**（唯一实现 `.pi/extensions/lib/intent.ts`，薄入口 `scripts/harness/intent-check.sh <changeDir> --phase propose|apply|chain|archive [--strict]`，脚本内不写第二套正则）：
+
+| phase | 查什么 | 谁调用 |
+| --- | --- | --- |
+| `propose` | 文件 / 头部标记 / 至少一条真实 `U<n>` / 1–3 个目标 / 每目标引 U 且复核列是用户能做的动作 | apply 入口、归档（建档时无机检：模板由摘抄生成，整理后由 apply 入口兜底） |
+| `apply` | 所有 `## <n>.` 任务节标题带 `→ G<n>`（尾三节也要），一次列全漏标节 | apply 入口 |
+| `chain` | 「来源」指向上游 change 时，按名在活跃/归档目录解析并查该 `G<n>` 存在 | 接续入口、apply 入口 |
+| `archive` | 一份完整目标对账（`review.md` 的 `## 目标对账` 或 tasks 的 `### 目标对账`，任一份自成完整、不拼两份），逐 G 查「到了/没到」与紧随理由行 | 归档门禁、`archive-readiness.sh` |
+
+**裁决与记账**：`policy.decision`，`policy = "intent-gate"`；原因码 `intent-missing` / `intent-marker-missing` / `intent-quote-missing` / `intent-goal-missing` / `intent-goal-unanchored` / `intent-verify-not-user-side` / `intent-orphan-task` / `intent-chain-unlinked` / `intent-unmet` / `intent-legacy`；检查故障单列 `check-error`（**不伪装成 intent 原因码**）。同会话按 `(change, reasonCode)` 去重提示。退出码：`0` 通过 / `1` 违规 / `2` 无法判定（后者不得当通过或 legacy）。
+
+**legacy 边界**：建档日期**不晚于** `.pi/project.json` 的 `intentGate.cutoverDate`（含当天）时，`propose` / `archive` 的缺项降级为 `intent-legacy` 提醒（退出 0）；`apply` / `chain` 照常判；`--strict` 忽略降级。建档日期三层回退：`.openspec.yaml` 的 `created` → change 目录首个 git 提交日期 → 目录内最早文件 mtime。
+
+**`intent.read`**：意图块**实际送达**某会话时按 `(会话, change 路径)` 去重记一次，payload 只 `path` / `goalCount` / `nonGoalCount`（**不记正文**），保留 30 天。n 全量进 system prompt），不改内容来源。
 
 ## 增量质量门禁（quality-gate，自动，管"做到"）
 
@@ -461,6 +488,13 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 
 `.pi/extensions/quota-gate.ts` 在每次 Agent 派发前自动查目标 provider 剩余额度：GLM/Kimi 查 5h/周窗口（GLM 老套餐仅 5h 窗口，MCP 的 TIME_LIMIT 不参与判定）；DeepSeek 查余额；opencode-go 无 API 直接放行。窗口剩余 <10% 或余额 <¥1 时派发被 **block**。阈值可用环境变量 `QUOTA_GATE_WINDOW_PCT` / `QUOTA_GATE_MIN_BALANCE` 调整；查询失败一律 fail-open 放行。收到 block 后的操作纪律（换 provider 全称重试）见开发执行规范 §0.6「子线程并行派发」。
 
+**已知缺口（2026-12-02 记账，待开 change）**：
+
+1. **派发记账缺降级维度**：`subagent.dispatch` 只记显式传入的 `model`，无 `chainIndex` / 降级触发原因；quota-gate 的 block 只写 `policy.decision{action:block,reasonCode,target}`，**不记窗口重置时间（`resetAt`）**，也不进派发失败视图——结果 retro 算不出「显式指定模型里有多少是真降级」。
+2. **降级无 TTL**：一次 block 后主线程会在会话里长期绕开该 provider（实测 2026-12-01 一次 GLM 限额导致连续 13 小时绕开链头，而窗口 222 分钟就重置）。建议拦时落 `provider + resetAt`，重置后在注入/清单里提示「可回链头」，不做自动换回。
+
+根因取证与回检指标见本地研究档 `docs/research/agent-dispatch-model-routing/`（gitignore，仅本机）。
+
 ## 测试欠账巡检（test-patrol.sh，脚本 + 事实库记账）
 
 `bash scripts/harness/test-patrol.sh`（change: test-debt-patrol）把全量测试拆成静态分片滚动巡检，堵住「增量门禁只保局部绿、存量红无人记账」的缺口（不跑扩展，按纪律/归档流程调用）：
@@ -507,6 +541,7 @@ Syntopica 自己迁过来后就是这么写的（`.pi/project.json`）——`lab
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 | --- | --- | --- | --- |
+| 2026-12-02 | add-intent-pin-checkpoints | 用户意图锚定：`intent.md` 四段制品 + 建档自动摘原话 + 全阶段稳定块 + `pin_finding` 目标标记 + `intent-check.sh` 四道检查（propose/apply/chain/archive）+ `intent-gate` 裁决 + `intent.read` 记账 | `openspec/changes/archive/2026-12-02-add-intent-pin-checkpoints/` |
 | 2026-12-01 | migrate-syntopica-gate-to-config | 门禁剩一条路径：删 legacy 命令集、`cmd.exe /C echo ok` 预探与 `interop-down` 记账（interop 故障改由执行输出的环境特征识别，`isInteropFailure` 保留）；`qualityGate` 节缺失 / 整节非法 = 本仓无自动门禁（零命令零探测零记账 + 提示一次 `missing-quality-gate` / `invalid-quality-gate`）；新增命令级 `shortCircuit`（命中后同侧后续命令本回合跳过、不记账不提示）；`parser` 取值 `legacy-gate` → `go-toolchain`（规则不变）；`change-scope.sh --json` 输出键 `testTargets` → `targets` 且每个 target 带显式 `cwd`；Syntopica 自身迁到配置化门禁（`eslint --cache` 替代会话级去缓存）；审查后续（同一 change）：环境故障按**每命令实际路由**判定（`direct`/`cmd` × `native`/`interop`，只有跨 WSL 的 `cmd.exe` 标 `（wsl环境）`）、工具缺失识别补 coreutils `env` 文案、`edit.map` 归属独立于自动门禁、selector target 超时属 warn 不属失败 | ../../../openspec/changes/archive/2026-12-01-migrate-syntopica-gate-to-config/ |
 | 2026-11-30 | externalize-toolchain-commands | 门禁命令集外置：`.pi/project.json` 新增可选节 `qualityGate`（两侧 `commands[]` / `trigger` / `requires` / `env` / `parser`）+ `testScopeGuard.adapter`；绞杀者路线——无该节走 legacy 代码路径一行不动，有则按配置执行（命令身份四分离：`id` / 侧 / `label`（账本 `$.cmd`）/ `argv`；执行方式按「文件类型 × 平台」自动选，Windows `.cmd` 垫片经 cmd.exe 独立参数 + 元字符拒绝；选择器 JSON 协议 `{targets:[{cmd,tier,cwd?}]}`；新增 `lib/gate-commands.ts`，`failure-classify` 加 `generic-path` 解析器）。Syntopica 本 change 不迁移。补「工具链命令集配置」节 | ../../../openspec/changes/archive/2026-11-30-externalize-toolchain-commands/ |
 | 2026-11-29 | externalize-project-profile | 项目布局配置外置：新增 `.pi/project.json`（stack 根 / ignorePaths）+ `constraint-injection.json` 加 `domainDir` / `redlineSection`；loader `lib/project-profile.ts`；六处门禁改读配置（quality-gate / test-scope-guard / ui-design-gate / failure-classify / edit-map / constraint-injection）；可推导事实（go.mod / repoRoot / openspec schema）不声明；edit-map 忽略判定改 gitignore 为主。行为零变化（现有 smoke 不改断言全绿）。补「项目布局配置」节 | ../../../openspec/changes/externalize-project-profile（待归档） |

@@ -136,6 +136,9 @@
     },
     "startCommand": "bash scripts/dev/start-dev.sh"
   },
+  "intentGate": {
+    "cutoverDate": "2026-12-01"
+  },
   "qualityGate": {
     "sides": {
       "backend": {

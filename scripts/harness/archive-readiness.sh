@@ -8,7 +8,7 @@
 # 缺省脚本目录 = lib/config.sh 读取 harness.scripts.root，读不到时回落 scripts/harness。
 # 本脚本不重复规范化/包根逃逸判断；扩展应先传 --script。
 #
-# 与 spec-gate 归档门禁同口径的七项 block 检查聚合自查——七项各自调用门禁同一批
+# 与 spec-gate 归档门禁同口径的聚合自查——硬检查各自调用门禁同一批
 # 脚本（单一事实源，不另立判定）：
 #   ① doc-impact verify   ② check-standards   ③ check-tasks-tail
 #   ④ review-trace（add-review-trace-gate：review.md 建账或 proposal 头部 waived 声明）
@@ -18,14 +18,16 @@
 #      + full 需 design-diagram.md 且含 mermaid 块；不判图类型/语法/理由成立性；legacy 不追溯）
 #   ⑥ 约束文档读取对账（stage-driven-constraint-injection D6：声明域的 flow 文档是否在
 #      实现期内被 read 过，判定单一事实源 constraint-read-trace.sh，与门禁检查⑦' 同源）
-# 逐项输出 ✓/✗，红项透传该脚本输出尾部 20 行（与门禁 runScript 的 tail 口径一致）。
+#   ⑩ 目标对账（intent-check.sh 的 propose 与 archive；legacy 只提醒）
+# 逐项输出 ✓/✗，旧检查红项透传输出尾部 20 行；目标对账保留两个 phase 的诊断与修法。
 # 另顺带 ⑦ human-feedback 处置对账（add-change-lifecycle-retro 8.4）：调用
 # feedback.sh verify 透传结果语义——未处置/状态不明反馈条目 → ⚠ 提醒行，
-# 不计入 fails、不影响退出码（提醒层，区别于七项硬检查，不进 spec-gate 硬门禁）。
-# 只读判定：不修改仓库文件、不执行测试或编译命令。
+# 不计入 fails、不影响退出码（提醒层，不进 spec-gate 硬门禁）。
+# 只读判定：不修改仓库文件、不执行测试。
 #
-# 退出码：0 九项全绿；1 存在红项；2 用法错误或 change 目录不存在（⑦ 恒不影响）。
-# 测试缝：ARCHIVE_READINESS_BIN_DIR 指向含同名脚本的目录时从该目录解析（七项硬检查 + feedback.sh）
+# 退出码：0 无红项；1 存在红项（含⑩脚本不可用或无法判定）；2 用法错误、change 目录或 schema 不可用。
+# ⑦反馈提醒与⑩的 legacy 提醒均不计入红项。
+# 测试缝：ARCHIVE_READINESS_BIN_DIR 指向含同名脚本的目录时从该目录解析
 # （仅 smoke 注入用，判定逻辑与真实脚本零差异）；ARCHIVE_READINESS_CHANGES_DIR
 # 替换 changes 目录位置（smoke fixture 注入用，缺省 openspec/changes）。
 set -u
@@ -138,7 +140,7 @@ run_item() { # $1=检查名 $2=脚本名；余下为调用参数
 
 fails=0
 
-echo "归档就绪自查：$CHANGE_DIR（与 spec-gate 归档门禁同口径九项）"
+echo "归档就绪自查：$CHANGE_DIR（与 spec-gate 归档门禁同口径）"
 echo ""
 
 run_item "① doc-impact verify" doc-impact.sh verify "$CHANGE_DIR"
@@ -194,9 +196,96 @@ run_item "⑧ diagrams marker 与图/理由一致性" diagrams-trace.sh "$CHANGE
 run_item "⑨ 原型危险操作二次确认" ui-prototype-check.sh "$CHANGE_DIR" --schema "$SCHEMA"
 [ "$item_rc" -ne 0 ] && fails=$((fails + 1))
 
+# 有调用方传入的绝对路径时沿用 resolve_script；直接自查时由同一 hook resolver 读取仓库配置。
+resolve_intent_hook() {
+	[ -f "$REPO_ROOT/.pi/project.json" ] || return 3
+	node --experimental-strip-types --disable-warning=ExperimentalWarning --input-type=module -e '
+		import { readFileSync } from "node:fs";
+		import { pathToFileURL } from "node:url";
+		import { resolve } from "node:path";
+		const [scriptDir, repoRoot, supplied] = process.argv.slice(1);
+		let config;
+		try { config = JSON.parse(readFileSync(resolve(repoRoot, ".pi/project.json"), "utf8")); }
+		catch { console.error("无法读取 .pi/project.json"); process.exit(2); }
+		if (config && typeof config === "object" && !Object.hasOwn(config, "intentGate")) process.exit(3);
+		if (config?.intentGate && typeof config.intentGate === "object" && !Array.isArray(config.intentGate)
+			&& !Object.hasOwn(config.intentGate, "cutoverDate")) process.exit(3);
+		if (supplied) process.exit(0);
+		const lib = (name) => pathToFileURL(resolve(scriptDir, "../../.pi/extensions/lib", name));
+		const { getProjectProfile } = await import(lib("project-profile.ts"));
+		const { resolveHookScript, describeHookScriptError } = await import(lib("hook-scripts.ts"));
+		const result = resolveHookScript("intent-check.sh", { repoRoot, profile: getProjectProfile(repoRoot) });
+		if (!result.ok) {
+			console.error(describeHookScriptError(result));
+			process.exit(1);
+		}
+		console.log(result.path);
+	' -- "$SCRIPT_DIR" "$REPO_ROOT" "${script_argv[intent-check.sh]:-$BIN_DIR}" 2>&1
+}
+
+run_intent_item() {
+	local label="⑩ 目标对账" hook rc phase out red=0 reminder=0
+	local -a details=()
+	hook="$(resolve_intent_hook)"
+	rc=$?
+	if [ "$rc" -eq 3 ]; then
+		echo "— $label（未启用：未配置 intentGate.cutoverDate）"
+		return 0
+	fi
+	intent_enabled=1
+	if [ "$rc" -eq 0 ] && [ -z "$hook" ]; then
+		hook="$(resolve_script intent-check.sh)"
+		rc=$?
+	fi
+	if [ "$rc" -ne 0 ]; then
+		if [ "$rc" -eq 2 ]; then
+			echo "✗ $label：意图检查无法判定"
+		else
+			echo "✗ $label：intent 脚本不可用（intent-check.sh）"
+		fi
+		printf '%s\n' "$hook" | sed 's/^/    /'
+		return 1
+	fi
+
+	for phase in propose archive; do
+		out="$(bash "$hook" "$CHANGE_DIR" --phase "$phase" 2>&1)"
+		rc=$?
+		case "$rc" in
+		0)
+			if printf '%s\n' "$out" | grep -Eq "^\[$phase\] intent-legacy[:：]"; then
+				reminder=1
+				details+=("$out")
+			fi ;;
+		1) red=1; details+=("[$phase] 拦截（exit 1）" "$out") ;;
+		126|127) red=1; details+=("[$phase] intent 脚本不可用（exit $rc）" "$out") ;;
+		*) red=1; details+=("[$phase] 意图检查无法判定（exit $rc）" "$out") ;;
+		esac
+	done
+	if [ "$red" -eq 1 ]; then
+		echo "✗ $label"
+	elif [ "$reminder" -eq 1 ]; then
+		echo "⚠ $label：legacy 提醒（不阻断）"
+	else
+		echo "✓ $label"
+	fi
+	if [ "${#details[@]}" -gt 0 ]; then
+		printf '%s\n' "${details[@]}" | sed 's/^/    /'
+	fi
+	return "$red"
+}
+
+intent_enabled=0
+run_intent_item || fails=$((fails + 1))
+
 echo ""
 if [ "$fails" -eq 0 ]; then
-	if [ "$fb_skipped" -eq 1 ]; then
+	if [ "$intent_enabled" -eq 1 ]; then
+		if [ "$fb_skipped" -eq 1 ]; then
+			echo "✓ 无红项，⑦ 未对账；可以 openspec archive $name"
+		else
+			echo "✓ 无红项，可以 openspec archive $name（树上并发脏文件时门禁还会 warn 提醒，不阻断）"
+		fi
+	elif [ "$fb_skipped" -eq 1 ]; then
 		echo "✓ 八项硬检查全绿，⑦ 未对账；可以 openspec archive $name"
 	else
 		echo "✓ 九项全绿，可以 openspec archive $name（树上并发脏文件时门禁还会 warn 提醒，不阻断）"

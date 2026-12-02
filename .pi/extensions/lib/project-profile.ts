@@ -26,9 +26,9 @@
  *     （resolveHarnessDevProcess）；文档根 / dev 进程规则缺省中性，由消费方配置显式启用（D11）。
  *     路径解析与预检在 lib/hook-scripts（纯函数，不碰进程）。
  */
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve, win32 } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 
 /**
  * policy-decision 延迟加载：jiti（pi 扩展加载器）与 esbuild bundle 下 require 可用，行为
@@ -167,7 +167,25 @@ export interface ProjectProfile {
 	devProcess: DevProcessSpec;
 }
 
+export interface IntentGateSpec {
+	cutoverDate: string | null;
+	invalid: boolean;
+}
+
+export type CreatedDateSource = "openspec-yaml" | "git-first-commit" | "dir-mtime" | "unknown";
+
+export interface IntentGateDates {
+	cutoverDate: string | null;
+	createdDate: string | null;
+	createdSource: CreatedDateSource;
+	invalidIntentGate: boolean;
+}
+
 const PROFILE_REL = ".pi/project.json";
+
+/** intentGate 不扩既有 profile 枚举形状；随 clone 复制，非法值与未配置可区分。 */
+const intentGateSpecs = new WeakMap<ProjectProfile, IntentGateSpec>();
+const intentGateOf = (profile: ProjectProfile): IntentGateSpec => intentGateSpecs.get(profile) ?? { cutoverDate: null, invalid: false };
 
 /* 未声明 stack = 无项目布局；不再用 backend-go / front 猜消费方目录 */
 
@@ -1140,8 +1158,84 @@ export function resolveHarnessDevProcess(harnessRaw: unknown, devRaw: unknown): 
 
 /* ---------- 解析 ---------- */
 
-function defaultProfile(): ProjectProfile {
+/** 配置层的日期形状校验；拒绝日历上不存在的日期。 */
+function normalizeIntentDate(raw: unknown): string | null {
+	if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+	const time = Date.parse(raw);
+	return Number.isNaN(time) || new Date(time).toISOString().slice(0, 10) !== raw ? null : raw;
+}
+
+function resolveIntentGate(raw: unknown): IntentGateSpec {
+	if (raw === undefined) return { cutoverDate: null, invalid: false };
+	if (!isPlainObject(raw)) return { cutoverDate: null, invalid: true };
+	if (raw.cutoverDate === undefined) return { cutoverDate: null, invalid: false };
+	const cutoverDate = normalizeIntentDate(raw.cutoverDate);
+	return { cutoverDate, invalid: cutoverDate === null };
+}
+
+/** 消费仓根由 change 目录向上找，不使用脚本所在的 pi-harness 包根。 */
+function consumerRootOf(changeDir: string): string | null {
+	let dir = resolve(changeDir);
+	while (true) {
+		if (existsSync(join(dir, ".git")) || existsSync(join(dir, ".pi/project.json"))) return dir;
+		const parent = dirname(dir);
+		if (parent === dir) return null;
+		dir = parent;
+	}
+}
+
+function createdDateOf(repoRoot: string, changeDir: string): { createdDate: string | null; createdSource: CreatedDateSource } {
+	try {
+		const yaml = readFileSync(join(changeDir, ".openspec.yaml"), "utf8");
+		const raw = yaml.match(/^created:[ \t]*["']?(\d{4}-\d{2}-\d{2})["']?[ \t]*(?:#.*)?$/m)?.[1];
+		const createdDate = normalizeIntentDate(raw);
+		if (createdDate) return { createdDate, createdSource: "openspec-yaml" };
+	} catch { /* 缺文件 / 不可读：继续回退 */ }
+	try {
+		const rel = relative(repoRoot, changeDir).split(sep).join("/");
+		const out = execFileSync("git", ["log", "--diff-filter=A", "--reverse", "--format=%cs", "--", rel], {
+			cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000,
+		});
+		const createdDate = normalizeIntentDate(out.split(/\r?\n/).find((line) => line.trim() !== ""));
+		if (createdDate) return { createdDate, createdSource: "git-first-commit" };
+	} catch { /* 非 git 仓 / 无提交：继续回退 */ }
+	let min: number | null = null;
+	const walk = (dir: string): void => {
+		let entries;
+		try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+		for (const entry of entries) {
+			if (entry.name === ".git") continue;
+			const file = join(dir, entry.name);
+			if (entry.isDirectory()) walk(file);
+			else if (entry.isFile()) {
+				try { const mtime = statSync(file).mtimeMs; if (min === null || mtime < min) min = mtime; } catch { /* 文件消失：跳过 */ }
+			}
+		}
+	};
+	walk(changeDir);
+	if (min === null) return { createdDate: null, createdSource: "unknown" };
+	const d = new Date(min);
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return { createdDate: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, createdSource: "dir-mtime" };
+}
+
+/** D6 日期判档：切换日与建档日只在这里解析，脚本不复制规则。 */
+export function resolveIntentGateDates(changeDir: string): IntentGateDates & { repoRoot: string | null } {
+	const dir = resolve(changeDir);
+	const repoRoot = consumerRootOf(dir);
+	const profile = repoRoot ? getProjectProfile(repoRoot) : null;
+	const created = createdDateOf(repoRoot ?? dir, dir);
+	const gate = profile ? intentGateOf(profile) : { cutoverDate: null, invalid: false };
 	return {
+		repoRoot,
+		cutoverDate: gate.cutoverDate,
+		...created,
+		invalidIntentGate: gate.invalid,
+	};
+}
+
+function defaultProfile(): ProjectProfile {
+	const profile: ProjectProfile = {
 		backendRoot: PROJECT_PROFILE_DEFAULTS.backendRoot,
 		frontendRoot: PROJECT_PROFILE_DEFAULTS.frontendRoot,
 		ignorePaths: [],
@@ -1152,6 +1246,8 @@ function defaultProfile(): ProjectProfile {
 		harness: cloneHarness(DEFAULT_HARNESS),
 		devProcess: cloneDevProcess(DEFAULT_DEV_PROCESS),
 	};
+	intentGateSpecs.set(profile, { cutoverDate: null, invalid: false });
+	return profile;
 }
 
 function buildProfile(obj: Record<string, unknown>): {
@@ -1170,6 +1266,7 @@ function buildProfile(obj: Record<string, unknown>): {
 		harness: cloneHarness(DEFAULT_HARNESS),
 		devProcess: cloneDevProcess(DEFAULT_DEV_PROCESS),
 	};
+	intentGateSpecs.set(profile, resolveIntentGate(obj.intentGate));
 
 	const stackRaw = obj.stack;
 	if (stackRaw === undefined) warnings.push({ reasonCode: "missing-stack" });
@@ -1270,6 +1367,12 @@ function buildProfile(obj: Record<string, unknown>): {
 	return { profile, warnings };
 }
 
+function invalidJsonProfile(): ProjectProfile {
+	const profile = defaultProfile();
+	intentGateSpecs.set(profile, { cutoverDate: null, invalid: true });
+	return profile;
+}
+
 function readProfile(repoRoot: string): {
 	profile: ProjectProfile;
 	warnings: ProfileWarning[];
@@ -1281,10 +1384,10 @@ function readProfile(repoRoot: string): {
 		// 读失败 / JSON 非法：整份配置视同缺失（逐字段抢救只会得到半套真相）。
 		// 只报 invalid-json：qualityGate 是否存在无法判定，「无法判定」≠「没有节」
 		// （migrate-gate-to-config D13），因此不再附 missing-quality-gate。
-		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }] };
+		return { profile: invalidJsonProfile(), warnings: [{ reasonCode: "invalid-json" }] };
 	}
 	if (!isPlainObject(raw)) {
-		return { profile: defaultProfile(), warnings: [{ reasonCode: "invalid-json" }] };
+		return { profile: invalidJsonProfile(), warnings: [{ reasonCode: "invalid-json" }] };
 	}
 	return buildProfile(raw);
 }
@@ -1313,7 +1416,7 @@ function statProfileFile(file: string): { mtimeMs: number; size: number } | null
 
 /** 返回值与缓存隔离：调用方改 ignorePaths / 命令集不会污染后续会话 */
 function cloneProfile(p: ProjectProfile): ProjectProfile {
-	return {
+	const clone: ProjectProfile = {
 		backendRoot: p.backendRoot,
 		frontendRoot: p.frontendRoot,
 		ignorePaths: [...p.ignorePaths],
@@ -1324,6 +1427,8 @@ function cloneProfile(p: ProjectProfile): ProjectProfile {
 		harness: cloneHarness(p.harness),
 		devProcess: cloneDevProcess(p.devProcess),
 	};
+	intentGateSpecs.set(clone, { ...intentGateOf(p) });
+	return clone;
 }
 
 function cloneGateCommand(c: GateCommandSpec): GateCommandSpec {

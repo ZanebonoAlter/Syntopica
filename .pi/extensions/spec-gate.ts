@@ -57,9 +57,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import type { IntentPhase, IntentReasonCode } from "./lib/intent";
 import { logPolicyDecision, type PolicyDecisionInput } from "./lib/policy-decision";
-import { getProjectProfile, PROJECT_PROFILE_DEFAULTS, resolveRepoRoot, type ProjectProfile } from "./lib/project-profile";
+import { getProjectProfile, PROJECT_PROFILE_DEFAULTS, resolveIntentGateDates, resolveRepoRoot, type ProjectProfile } from "./lib/project-profile";
 import { describeHookScriptError, renderCommand, resolveHookScript, type HookScriptErr } from "./lib/hook-scripts";
 import {
 	missingArchiveUiEvidence,
@@ -75,6 +76,12 @@ const ENABLED = !["0", "false", "off"].includes(
 );
 /** 两项脚本检查（doc-impact verify / check-standards --change）共用的超时预算（毫秒） */
 const TIMEOUT_MS = envNum("SPEC_GATE_TIMEOUT_MS", 60_000);
+const INTENT_SCRIPT = "intent-check.sh";
+const INTENT_REASONS = new Set<string>([
+	"intent-missing", "intent-marker-missing", "intent-quote-missing", "intent-goal-missing",
+	"intent-goal-unanchored", "intent-verify-not-user-side", "intent-orphan-task", "intent-chain-unlinked",
+	"intent-unmet", "intent-legacy",
+] satisfies IntentReasonCode[]);
 
 /** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查，见 quota-gate GateCtx） */
 type GateCtx = {
@@ -89,7 +96,7 @@ const FALLBACK_SESSION_KEY = "__no-session__";
 /** 会话条目上限（超限淘汰最久未写会话；对齐 constraint-injection sessionStateLimit 先例；触发频率低，不设环境变量） */
 const WARN_STATE_LIMIT = 32;
 /** 单会话 warn 指纹条目：cacheKey（`<change名>:<kind>`，kind ∈ "wording"|"concurrent"）→ 指纹 */
-type WarnEntry = { at: number; items: Map<string, string>; hookIssues: Set<string> };
+type WarnEntry = { at: number; items: Map<string, string>; hookIssues: Set<string>; intentIssues: Set<string> };
 /** per-sessionId 指纹态（会话内存态：会话边界由键隔离、进程重启全清，不跨会话不落盘） */
 const warnStates = new Map<string, WarnEntry>();
 
@@ -102,7 +109,7 @@ function warnSessionKey(ctx: GateCtx | undefined): string {
 function warnStateFor(sKey: string): WarnEntry {
 	let entry = warnStates.get(sKey);
 	if (!entry) {
-		entry = { at: 0, items: new Map(), hookIssues: new Set() };
+		entry = { at: 0, items: new Map(), hookIssues: new Set(), intentIssues: new Set() };
 		warnStates.set(sKey, entry);
 		while (warnStates.size > WARN_STATE_LIMIT) {
 			let oldestKey: string | null = null;
@@ -159,22 +166,51 @@ export function decideWarnEdge(
 // ---------- 主入口 ----------
 
 export default function (pi: ExtensionAPI) {
+	const pendingIntent = new Map<string, { change: string; phase: IntentPhase }>();
 	pi.on("tool_call", async (event, ctx) => {
-		// 1. 非归档命令零开销放行（先于一切检查）
-		if (event.toolName !== "bash") return;
+		if (!ENABLED || event.toolName !== "bash") return;
 		const input = (event.input ?? {}) as Record<string, unknown>;
 		const command = typeof input.command === "string" ? input.command : "";
-		if (!/openspec\s+archive/.test(command)) return;
-		if (!ENABLED) return;
+		if (/openspec\s+archive/.test(command)) {
+			try {
+				return await gateArchive(pi, command, ctx);
+			} catch (err) {
+				console.warn(`[spec-gate] 未预期异常，放行：${String(err)}`);
+				warn(pi, `⚠️ [spec-gate] 归档门禁内部异常，本次放行（fail-open）：${String(err)}`);
+				return;
+			}
+		}
 
-		try {
-			return await gateArchive(pi, command, ctx);
-		} catch (err) {
-			// 门禁自身异常绝不阻断归档（fail-open），但留痕不静默
-			console.warn(`[spec-gate] 未预期异常，放行：${String(err)}`);
-			warn(pi, `⚠️ [spec-gate] 归档门禁内部异常，本次放行（fail-open）：${String(err)}`);
+		const apply = /^\s*openspec[ \t]+instructions[ \t]+apply[ \t]+[^\n]*?--change[ \t]+(?:"([\w.-]+)"|'([\w.-]+)'|([\w.-]+))(?=[ \t;\n]|$)/.exec(command);
+		const change = apply?.[1] ?? apply?.[2] ?? apply?.[3];
+		if (change && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(change)) {
+			const hook = getHookContext(ctx, change);
+			if (!intentGateEnabled(hook)) return;
+			const failures = await runIntentChecks(pi, ctx, hook, ["propose", "chain", "apply"]);
+			if (failures.length) return { block: true, reason: failures.join("\n") };
 			return;
 		}
+
+		// Skill 独立调用的 phase 走真实回执；--strict 与 archive-readiness 自查不入账。
+		const receipt = formalIntentCall(command, ctx);
+		if (!receipt) return;
+		const { hook, phase } = receipt;
+		if (phase === "chain") {
+			const failures = await runIntentChecks(pi, ctx, hook, ["propose"]);
+			if (failures.length) return { block: true, reason: failures.join("\n") };
+		}
+		pendingIntent.set(event.toolCallId, { change: hook.change, phase });
+	});
+
+	pi.on("tool_result", async (event, ctx) => {
+		const pending = pendingIntent.get(event.toolCallId);
+		if (!pending || event.toolName !== "bash") return;
+		pendingIntent.delete(event.toolCallId);
+		const receipt = event.structuredContent as { exit_code?: number; output?: string } | undefined;
+		const output = receipt?.output ?? event.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
+		const footer = /\n?Command exited with code (\d+)\s*$/.exec(output);
+		const code = receipt?.exit_code ?? (event.isError ? (footer ? Number(footer[1]) : -1) : 0);
+		consumeIntentResult(pi, ctx, pending.change, pending.phase, code, output);
 	});
 
 	// session_compact（D4/D7）：清本会话指纹条目 → 下一次归档尝试 warn 重发一次（compact 会把
@@ -186,6 +222,85 @@ export default function (pi: ExtensionAPI) {
 			console.warn(`[spec-gate] session_compact 清指纹条目异常（忽略）：${String(err)}`);
 		}
 	});
+}
+
+function getHookContext(ctx: GateCtx, change: string): HookContext {
+	const repoRoot = resolveRepoRoot(ctx.cwd ?? process.cwd());
+	return { repoRoot, profile: getProjectProfile(repoRoot), change };
+}
+
+function intentGateEnabled(hook: HookContext): boolean {
+	const { cutoverDate, invalidIntentGate } = resolveIntentGateDates(join(hook.repoRoot, "openspec/changes", hook.change));
+	return cutoverDate !== null || invalidIntentGate;
+}
+
+function formalIntentCall(command: string, ctx: GateCtx): { hook: HookContext; phase: IntentPhase } | null {
+	const match = /^[ \t]*bash[ \t]+("[^"\r\n]+"|'[^'\r\n]+'|[\w./-]+)[ \t]+("[^"\r\n]+"|'[^'\r\n]+'|[\w./-]+)[ \t]+--phase[ \t]+(propose|chain|apply)[ \t]*$/.exec(command.trim());
+	if (!match) return null;
+	const cwd = ctx.cwd ?? process.cwd();
+	const unquote = (token: string) => /^['"]/.test(token) ? token.slice(1, -1) : token;
+	const changeDir = resolve(cwd, unquote(match[2]));
+	const change = basename(changeDir);
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(change)) return null;
+	const hook = getHookContext(ctx, change);
+	if (dirname(changeDir) !== join(hook.repoRoot, "openspec/changes") || !intentGateEnabled(hook)) return null;
+	const script = resolveHookScript(INTENT_SCRIPT, hook);
+	if (resolve(cwd, unquote(match[1])) !== script.path) return null;
+	return { hook, phase: match[3] as IntentPhase };
+}
+
+async function runIntentChecks(
+	pi: ExtensionAPI, ctx: GateCtx, hook: HookContext, phases: readonly IntentPhase[],
+): Promise<string[]> {
+	const failures: string[] = [];
+	for (const phase of phases) {
+		const result = await runScript(pi, ctx, hook, INTENT_SCRIPT, [`openspec/changes/${hook.change}`, "--phase", phase]);
+		const detail = consumeIntentResult(pi, ctx, hook.change, phase, result.code, result.output, result.detail);
+		if (detail) failures.push(detail);
+		if (intentUnavailable(result.code)) break;
+	}
+	return failures;
+}
+
+function intentUnavailable(code: number): boolean {
+	return code === CODE_UNRESOLVED || code === -1 || code === 126 || code === 127;
+}
+
+function consumeIntentResult(
+	pi: ExtensionAPI, ctx: GateCtx, change: string, phase: IntentPhase, code: number, output: string, detail?: string,
+): string | null {
+	const body = output.trim() || detail || `exit ${code}（无输出）`;
+	const label = `[目标对账 ${phase}]`;
+	const byCode = new Map<string, string>();
+	for (const line of output.split("\n")) {
+		const diag = /^\[(\w+)\] (intent-[a-z-]+)[:：]/.exec(line);
+		if (diag?.[1] === phase && INTENT_REASONS.has(diag[2]) && !byCode.has(diag[2])) byCode.set(diag[2], line);
+	}
+	for (const reason of byCode.keys()) {
+		if ((code === 0 && reason === "intent-legacy") || (code === 1 && reason !== "intent-legacy")) {
+			const message = code === 0 ? body : byCode.get(reason);
+			recordIntentDecision(pi, ctx, change, phase, code === 0 ? "warn" : "block", reason, `${label} ${message}`);
+		}
+	}
+	if (code === 0) return null;
+	if (code === 1 && [...byCode.keys()].some((reason) => reason !== "intent-legacy")) return `${label} ${body}`;
+
+	const fault = intentUnavailable(code) ? "intent 脚本不可用" : `意图检查无法判定（exit ${code}）`;
+	const message = `${label} ${fault}：${body}`;
+	recordIntentDecision(pi, ctx, change, phase, "block", "check-error", message);
+	return message;
+}
+
+function recordIntentDecision(
+	pi: ExtensionAPI, ctx: GateCtx, change: string, phase: IntentPhase,
+	action: "block" | "warn", reasonCode: string, message: string,
+): void {
+	const { intentIssues } = warnStateFor(warnSessionKey(ctx));
+	const key = `${change}:${reasonCode}`;
+	if (intentIssues.has(key)) return;
+	intentIssues.add(key);
+	auditPolicy(ctx, change, { policy: "intent-gate", action, reasonCode, target: phase });
+	warn(pi, `⚠️ [intent-gate] ${change}：${message}`);
 }
 
 // ---------- 归档检查 ----------
@@ -206,13 +321,13 @@ async function gateArchive(
 		console.warn(`[spec-gate] ${why}，豁免放行（归档检查与⑤措辞扫描均未执行）`);
 		warn(
 			pi,
-			`⚠️ [spec-gate] ${why}，openspec archive 已豁免放行；八项归档检查（doc-impact verify / check-standards / tasks.md 尾三节 / review-trace 痕迹对账 / UI 验收对账脚本+规划制品 / 约束文档读取对账 / diagrams marker 与图块）与检查⑤（措辞扫描）均未执行，留痕备查。`,
+			`⚠️ [spec-gate] ${why}，openspec archive 已豁免放行；归档检查（含 UI 验收对账、适用的目标对账）与检查⑤（措辞扫描）均未执行，留痕备查。`,
 		);
-		auditPolicy(ctx, extractChangeName(command) || undefined, {
-			policy: "spec-gate",
-			action: "bypass",
-			reasonCode: "explicit-bypass",
-		});
+		const name = extractChangeName(command);
+		auditPolicy(ctx, name || undefined, { policy: "spec-gate", action: "bypass", reasonCode: "explicit-bypass" });
+		if (name && intentGateEnabled(getHookContext(ctx, name))) {
+			auditPolicy(ctx, name, { policy: "intent-gate", action: "bypass", reasonCode: "explicit-bypass", target: "archive" });
+		}
 		return;
 	}
 
@@ -231,12 +346,8 @@ async function gateArchive(
 	// 钩子脚本解析上下文（externalize-harness-hooks D2）：仓库根 = 执行 cwd（显式传，不依赖 process cwd）；
 	// profile 提供 harness.scripts / harness.commands。不带 sessionId：归档门禁只取配置值，配置提示由常驻消费者
 	// （before_agent_start 的 constraint-injection / turn_end 的 quality-gate）在会话内落账一次，归档路径不重复落账
-	const repoRoot = resolveRepoRoot(ctx.cwd ?? process.cwd());
-	const hook: HookContext = {
-		repoRoot,
-		profile: getProjectProfile(repoRoot),
-		change: name,
-	};
+	const hook = getHookContext(ctx, name);
+	const { repoRoot } = hook;
 
 	// 2. 归档检查（各自独立，不强制顺序）；failedChecks 只收检查名（短摘要入 policy.decision.target，不携输出正文）
 	const failures: string[] = [];
@@ -352,6 +463,11 @@ async function gateArchive(
 		failedChecks.push("ui-prototype-mechanics");
 	}
 
+	const checkIntent = intentGateEnabled(hook);
+	if (checkIntent) {
+		failures.push(...await runIntentChecks(pi, ctx, hook, ["propose", "archive"]));
+	}
+
 	// 3. 检查⑤：验收措辞扫描（warn 级——仅留痕，不进 failures、不改下方裁决；
 	//    豁免/无名 fail-open 已在上文 return 短路，天然不跑）
 	await warnAcceptanceWording(pi, ctx, changeDir, repoRoot);
@@ -416,13 +532,15 @@ async function gateArchive(
 		return; // 正常放行：其余零 policy.decision（低噪声约束）
 	}
 	console.warn(`[spec-gate] ${name} 归档检查未通过（${failures.length} 项失败），已阻断`);
-	auditPolicy(ctx, name, {
-		policy: "spec-gate",
-		action: "block",
-		reasonCode: "archive-check-failed",
-		target: failedChecks.join(","),
-	});
-	return { block: true, reason: buildBlockReason(name, failures, hook.profile, unreadDomains) };
+	if (failedChecks.length) {
+		auditPolicy(ctx, name, {
+			policy: "spec-gate",
+			action: "block",
+			reasonCode: "archive-check-failed",
+			target: failedChecks.join(","),
+		});
+	}
+	return { block: true, reason: buildBlockReason(hook, failures, unreadDomains, checkIntent) };
 }
 
 /** 从命令行提取 change 名：`openspec archive [-flag...] <name>`（同一行内首个非 flag 词）；非法字符集（防路径逃逸）返回空串 */
@@ -486,8 +604,8 @@ interface HookContext {
 interface ScriptResult {
 	ok: boolean;
 	code: number;
-	/** 检查⑤'指纹输入用（其余消费方不读） */
 	stdout: string;
+	output: string;
 	/** exit 码 + 输出尾部 20 行，或解析失败的修复指引 */
 	detail: string;
 	unresolved: boolean;
@@ -515,29 +633,31 @@ async function runScript(
 ): Promise<ScriptResult> {
 	const resolved = resolveHookScript(name, { repoRoot: hook.repoRoot, profile: hook.profile });
 	if (!resolved.ok) {
-		noticeHookUnresolved(pi, ctx, hook.change, name, resolved);
+		if (name !== INTENT_SCRIPT) noticeHookUnresolved(pi, ctx, hook.change, name, resolved);
 		return {
 			ok: false,
 			code: CODE_UNRESOLVED,
 			stdout: "",
+			output: "",
 			unresolved: true,
 			detail: `脚本解析失败：${describeHookScriptError(resolved)}——检查 .pi/project.json 的 harness.scripts 配置，或脚本是否缺失`,
 		};
 	}
 	try {
 		const r = await pi.exec("bash", [resolved.path, ...args], { timeout: TIMEOUT_MS, cwd: resolved.cwd });
-		const out = `${r.stdout}${r.stderr}`;
+		const out = [r.stdout, r.stderr].filter(Boolean).join("\n");
 		return {
 			ok: r.code === 0,
 			code: r.code,
 			stdout: typeof r.stdout === "string" ? r.stdout : "",
+			output: out,
 			unresolved: false,
 			detail: `exit ${r.code}${out.trim() ? `\n${tail(out, 20)}` : "（无输出）"}`,
 		};
 	} catch (err) {
 		// 超时/无法启动等异常按该项检查失败处理（扩展自身 bug 才走上层 fail-open）；
 		// 检查⑤'消费方凭 code=-1 fail-open 零干预
-		return { ok: false, code: -1, stdout: "", unresolved: false, detail: `执行异常（超时或无法启动）：${String(err)}` };
+		return { ok: false, code: -1, stdout: "", output: "", unresolved: false, detail: `执行异常（超时或无法启动）：${String(err)}` };
 	}
 }
 
@@ -745,7 +865,13 @@ function clip(s: string, n = 60): string {
 
 // ---------- 阻断 reason（中文，风格对齐 quota-gate buildBlockReason） ----------
 
-function buildBlockReason(name: string, failures: string[], profile: ProjectProfile, unreadDomains: string[]): string {
+function buildBlockReason(hook: HookContext, failures: string[], unreadDomains: string[], checkIntent: boolean): string {
+	const { change: name, profile, repoRoot } = hook;
+	let readiness = renderCommand(profile, "archive-readiness", { change: "<name>" });
+	if (checkIntent) {
+		const intent = resolveHookScript(INTENT_SCRIPT, { repoRoot, profile });
+		if (intent.ok) readiness += ` --script ${INTENT_SCRIPT} '${intent.path.replace(/'/g, "'\\''")}'`;
+	}
 	const domains = unreadDomains.length > 0 ? unreadDomains : ["<域>"];
 	const digestCommands = domains.map((domain) => `\`${renderCommand(profile, "constraint-digest", { domain })}\``).join("、");
 	return [
@@ -754,7 +880,7 @@ function buildBlockReason(name: string, failures: string[], profile: ProjectProf
 		...failures.map((f, i) => `${i + 1}. ${f}`),
 		"",
 		"修复指引：",
-		`- 先跑 \`${renderCommand(profile, "archive-readiness", { change: "<name>" })}\` 自查全绿再重试归档（一次看清全部缺口，勿补一项就试一次归档）`,
+		`- 先跑 \`${readiness}\` 自查全绿再重试归档（一次看清全部缺口，勿补一项就试一次归档）`,
 		"- doc-impact verify：按输出在 tasks.md 补 <!-- doc-impact: domain=理由; ... --> 声明；确属误报的域可加 <!-- doc-impact-excuse: domain=理由 --> 豁免",
 		"- check-standards：按输出逐项修复项目规范文档结构约束",
 		"- tasks.md 尾三节：补齐「## N. 测试」「## N. 文档」「## N. 验证」三节 + doc-impact 声明标记后重试",

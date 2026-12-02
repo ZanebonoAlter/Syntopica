@@ -28,7 +28,7 @@ In both branches, never create the root as a side effect: do not run `openspec i
 
 **Steps**
 
-1. **Select the change**
+1. **Select the change and check its intent**
 
    If a name is provided, use it. Otherwise:
    - Infer from conversation context if the user mentioned a change
@@ -37,11 +37,19 @@ In both branches, never create the root as a side effect: do not run `openspec i
 
    Always announce: "Using change: <name>" and how to override (e.g., `openspec-apply-change <other>`).
 
+   Run `openspec status --change "<name>" --json` first and read `changeRoot` from it (step 2 below shows the same command). Then run these `intent-check.sh` commands separately and in order, using that path for `<changeDir>`:
+   ```bash
+   bash scripts/harness/intent-check.sh "<changeDir>" --phase propose
+   bash scripts/harness/intent-check.sh "<changeDir>" --phase chain
+   bash scripts/harness/intent-check.sh "<changeDir>" --phase apply
+   ```
+   If any check fails, stop and fix the missing or invalid material, then rerun the checks before executing tasks. Don't add a manual approval step.
+
 2. **Check status to understand the schema**
    ```bash
    openspec status --change "<name>" --json
    ```
-   Parse the JSON to understand:
+   Reuse this JSON if you already fetched it in step 1. Read it to understand:
    - `schemaName`: The workflow being used (e.g., "spec-driven")
    - `planningHome`, `changeRoot`, and `actionContext`: planning scope and edit constraints
    - Which artifact contains the tasks (typically "tasks" for spec-driven, check status for others)

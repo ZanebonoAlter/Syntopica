@@ -89,6 +89,7 @@ import { join, dirname } from "node:path";
 import {
 	logEvent,
 	logStageSet,
+	queryBySession,
 	queryLatestStageSet,
 	logConstraintRead,
 	type HarnessEventRow,
@@ -119,6 +120,11 @@ import {
 	type StageFamily,
 	type StageRoutingItem,
 } from "./lib/stage";
+import {
+	readIntentDoc,
+	renderIntentBlock,
+	INTENT_FILE,
+} from "./lib/intent";
 import {
 	listChangeDirs,
 	detectActiveChange,
@@ -205,6 +211,7 @@ interface ConstraintConfig {
 // 预算缺省值（tier-b design D1）：实测重估——16K 会在常态上界触发降级，
 // 且让烟测 REPO 场景落入边际降级区（断言随 flow 文档演进漂移）；预算管尾部不管常态
 const DEFAULT_BUDGET_BYTES = 32768;
+const PIN_GOALS = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "none"] as const;
 
 /* ---------- 会话作用域状态（per-session-constraint-binding） ---------- */
 // 为什么按会话隔离：pi 一个进程里可同时存在多个会话（多窗口 + pi-subagents 子线程共用同一
@@ -1063,6 +1070,7 @@ interface InjectedDocEntry {
 	 * 注入原因（改造后词汇收敛）：
 	 *   index       = 约束索引文档（稳定层）
 	 *   routing     = 阶段路由清单（稳定层；只含路径 + 节名，**零正文**）
+	 *   intent      = 当前绑定 change 的用户目标与不做（稳定层；不含原话与来源）
 	 *   declaration = 声明域红线层（动态层，阶段首推）
 	 *   change-file = change 级文件（explore-findings / 词汇表）
 	 *   route-hit   = 编辑路径/关键词命中文档的**路由指针**（零正文，不单独记账）
@@ -1071,6 +1079,7 @@ interface InjectedDocEntry {
 	reason:
 		| "index"
 		| "routing"
+		| "intent"
 		| "declaration"
 		| "route-hit"
 		| "change-file";
@@ -1111,6 +1120,11 @@ interface InjectionPlan {
 	docList: string[]; // 实际注入的文档（用于状态展示）
 	docEntries: InjectedDocEntry[]; // 事实库记账（constraint.inject）
 	pinReads: PinReadEntry[]; // 事实库记账（pin.read，注入 explore-findings 成功时）
+	intentRead: {
+		path: string;
+		goalCount: number;
+		nonGoalCount: number;
+	} | null; // 事实库记账（intent.read，仅在意图块实际送达时）
 	// 业务域声明状态（design D2/D5）：注入块头部 + widget 展示；null = 未绑定 change
 	declNote: string | null;
 	// 预算用量展示（widget；null = 预算禁用或未绑定阶段）：如「预算 12.3K/32K（降级2）」
@@ -1280,6 +1294,7 @@ function planInjection(
 	const docList: string[] = [];
 	const docEntries: InjectedDocEntry[] = [];
 	const pinReads: PinReadEntry[] = [];
+	let intentRead: InjectionPlan["intentRead"] = null;
 
 	// 分析源 change：绑定优先；未绑定时按 mtime 兜底（**仅 implementation 族**——
 	// explore/propose 是新想法语境，拿无关 change 的 proposal 做分析会让内容错位）
@@ -1377,7 +1392,34 @@ function planInjection(
 		docList.push(`路由清单(${stage})`);
 	}
 
-	// ③ 声明域红线层（动态层：阶段首推送达；同阶段内零重复——指纹去重）
+	// ③ 用户意图（稳定层）：只渲染目标与不做；所有阶段可见，原话与来源不入块。
+	// 仅当前显式绑定 change 才读取，避免 implementation 的 mtime 兜底把无关 intent 带进来。
+	if (bound) {
+		const intent = readIntentDoc(bound.dir);
+		if (intent && (intent.goals.length > 0 || intent.nonGoals.length > 0)) {
+			const rel = `${OPENSPEC_CHANGES_DIR}/${bound.name}/${INTENT_FILE}`;
+			const body = renderIntentBlock(intent);
+			items.push({
+				key: rel,
+				heading: `### 🎯 用户意图（${INTENT_FILE}）`,
+				body,
+				preview: firstLine(body, 120),
+				relPath: rel,
+				short: "用户意图",
+				reason: "intent",
+				mode: "full",
+				docLabel: "用户意图",
+			});
+			docList.push("用户意图");
+			intentRead = {
+				path: rel,
+				goalCount: intent.goals.length,
+				nonGoalCount: intent.nonGoals.length,
+			};
+		}
+	}
+
+	// ④ 声明域红线层（动态层：阶段首推送达；同阶段内零重复——指纹去重）
 	for (const d of declDomains) {
 		const item = buildRedlineItem(
 			cwd,
@@ -1426,7 +1468,13 @@ function planInjection(
 				digestFindings,
 			);
 			if (r.status) docList.push(r.status);
-			if (r.item) items.push(r.item);
+			if (r.item) {
+				if (cf.short === "探索发现") {
+					if (r.item.mode === "full") r.item.body = decorateFindings(r.item.body);
+					r.item.digestAltBody = digestFindings(r.raw ?? "");
+				}
+				items.push(r.item);
+			}
 			if (cf.short === "探索发现") findingsRaw = r.raw;
 		}
 	}
@@ -1525,12 +1573,36 @@ function planInjection(
 		docList,
 		docEntries,
 		pinReads,
+		intentRead,
 		declNote,
 		budgetNote,
 		items: outcome.items,
 		degraded: outcome.degraded.map((d) => d.short),
 		block,
 	};
+}
+
+const FINDING_GOAL_RE = /^<!-- goal: (G[1-9]|none) -->$/;
+
+function findingGoalLabel(goal: string | null): string {
+	return goal && goal !== "none"
+		? `> 目标：${goal}（不自动进 tasks）`
+		: "> 未标目标 · 不进 tasks";
+}
+
+/** 全文展示：在每个发现标题后补目标标签；旧 pin 与 none 同样明确「不进 tasks」。 */
+function decorateFindings(raw: string): string {
+	const lines = raw.split("\n");
+	const out: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		out.push(line);
+		if (!/^##\s+/.test(line)) continue;
+		const marker = lines[i + 1]?.trim().match(FINDING_GOAL_RE)?.[1] ?? null;
+		out.push(findingGoalLabel(marker));
+		if (marker) i++;
+	}
+	return out.join("\n");
 }
 
 function digestFindings(raw: string): string {
@@ -1541,7 +1613,10 @@ function digestFindings(raw: string): string {
 		const line = lines[i];
 		if (/^##\s+/.test(line)) {
 			out.push(line);
-			// 找下一个非空行作为预览
+			const marker = lines[i + 1]?.trim().match(FINDING_GOAL_RE)?.[1] ?? null;
+			out.push(findingGoalLabel(marker));
+			if (marker) i++;
+			// 找下一个非空行作为预览（目标标记不是发现正文）
 			for (let j = i + 1; j < lines.length; j++) {
 				const t = lines[j].trim();
 				if (t && !t.startsWith("#")) {
@@ -1914,7 +1989,7 @@ export function splitPlanItems(items: PlanItem[]): {
 	stable: PlanItem[];
 	dynamic: PlanItem[];
 } {
-	const stableReasons = new Set(["index", "routing"]);
+	const stableReasons = new Set(["index", "routing", "intent"]);
 	const stable: PlanItem[] = [];
 	const dynamic: PlanItem[] = [];
 	for (const it of items) {
@@ -2011,6 +2086,40 @@ function diffStableItems(snapshot: PlanItem[], current: PlanItem[]): PlanItem[] 
 		if (snap.get(it.key) !== hashContent(`${it.reason}|${it.body}`)) changed.push(it);
 	}
 	return changed;
+}
+
+/** intent.read 按（会话，change 意图路径）去重；读盘或仅装配不记账，写账失败旁路。 */
+function logIntentReadOnce(
+	ctx: ExtCtx,
+	sessionId: string | undefined,
+	changeName: string | null,
+	intent: InjectionPlan["intentRead"],
+): void {
+	if (!sessionId || !changeName || !intent) return;
+	try {
+		const seen = queryBySession(ctx.cwd, sessionId, ["intent.read"]).some(
+			(row) => {
+				try {
+					return (JSON.parse(row.payload) as { path?: unknown }).path === intent.path;
+				} catch {
+					return false;
+				}
+			},
+		);
+		if (seen) return;
+		logEvent(ctx.cwd, {
+			kind: "intent.read",
+			sessionId,
+			change: changeName,
+			payload: {
+				path: intent.path,
+				goalCount: intent.goalCount,
+				nonGoalCount: intent.nonGoalCount,
+			},
+		});
+	} catch (e) {
+		console.error(`[constraint-injection] intent.read 记账失败：${(e as Error).message}`);
+	}
 }
 
 /** constraint.inject 批量记账（D6：送达时记；source 仅 compact 重发携带） */
@@ -2133,6 +2242,9 @@ function deliverChildInitStable(
 		tierOf(state.stageFamily),
 		"child-init",
 	);
+	if (stable.some((it) => it.reason === "intent")) {
+		logIntentReadOnce(ctx, realSessionId(state), plan.changeName, plan.intentRead);
+	}
 	// 动态层同批送达（红线层 + change 级文件）：pi-web 子会话**无 before_agent_start**，
 	// 红线层若只走动态层会丢失（改造前红线层在稳定层内，随稳定层一并发）。
 	if (dynamic.length) {
@@ -2498,6 +2610,9 @@ export default function (pi: ExtensionAPI) {
 					});
 				}
 			}
+			if (plan.intentRead) {
+				logIntentReadOnce(ctx, sessionId, plan.changeName, plan.intentRead);
+			}
 			if (plan.block) return { systemPrompt: event.systemPrompt + plan.block };
 			return;
 		}
@@ -2541,6 +2656,9 @@ export default function (pi: ExtensionAPI) {
 				stable.map(itemToDocEntry),
 				tierOf(state.stageFamily),
 			);
+			if (stable.some((it) => it.reason === "intent")) {
+				logIntentReadOnce(ctx, sessionId, plan.changeName, plan.intentRead);
+			}
 		} else {
 			// 快照冻结（字节恒定）；稳定层内容后来的变化（如 proposal 新增声明域、
 			// 编辑路径新增命中 → 路由清单变化）作为动态层差异条目送达，不改写 system prompt（D2）
@@ -2605,6 +2723,9 @@ export default function (pi: ExtensionAPI) {
 			if (plan.stage) state.lastDeliveredStage = plan.stage;
 		}
 		void delivered;
+		if (delivered > 0 && dynamicItems.some((it) => it.reason === "intent")) {
+			logIntentReadOnce(ctx, sessionId, plan.changeName, plan.intentRead);
+		}
 
 		if (stableBlock) return { systemPrompt: event.systemPrompt + stableBlock };
 	});
@@ -2623,10 +2744,12 @@ export default function (pi: ExtensionAPI) {
 		label: "Pin Explore Finding",
 		description:
 			"把关键代码事实（表结构/调用链/集成点/数据流/边界枚举/关键算法）持久化到活跃 change 的 explore-findings.md（有活跃 change 时实现/评审阶段自动注入 system prompt，避免重复探索）；" +
-			"research/问答语境（无活跃 change）则落项目配置的研究目录（harness.docs.researchDir，未传 topic 落通用池单文件），不碰 openspec/changes/。",
+			"research/问答语境（无活跃 change）则落项目配置的研究目录（harness.docs.researchDir，未传 topic 落通用池单文件），不碰 openspec/changes/。" +
+			"可选 goal 只接受 G1–G9 或 none（省略按 none），用于标明该发现服务哪个用户目标；该标签不自动进 tasks。",
 		promptSnippet: "持久化探索阶段的关键代码发现，供实现阶段自动读取",
 		promptGuidelines: [
 			"Use pin_finding when exploring requirements (explore/propose stage) and you discover a key code fact worth persisting for the implementation stage — e.g. table schema, call chain, integration point, data flow, boundary enum, or core algorithm.",
+			"Set goal to G1–G9 only when the finding clearly serves that user target; otherwise omit it or use none. Goal labels never auto-create tasks.",
 		],
 		parameters: Type.Object({
 			title: Type.String({
@@ -2652,6 +2775,12 @@ export default function (pi: ExtensionAPI) {
 						"research 语境（无激活档位且未传 change）时的主题子目录；省略则落项目研究目录的通用池单文件。",
 				}),
 			),
+			goal: Type.Optional(
+				Type.Union(PIN_GOALS.map((goal) => Type.Literal(goal)), {
+					description:
+						"发现服务的用户目标 G1–G9；none 或省略表示未标目标。标签只用于追踪，不自动进 tasks。",
+				}),
+			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
@@ -2661,6 +2790,20 @@ export default function (pi: ExtensionAPI) {
 						{
 							type: "text",
 							text: "⚠️ 未找到 .pi/constraint-injection.json，pin_finding 不可用。",
+						},
+					],
+				};
+			}
+			const goal = params.goal === undefined ? "none" : params.goal;
+			if (
+				typeof goal !== "string" ||
+				!PIN_GOALS.includes(goal as (typeof PIN_GOALS)[number])
+			) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: `⚠️ 非法 goal「${String(goal)}」；只接受 G1–G9 或 none。`,
 						},
 					],
 				};
@@ -2732,7 +2875,7 @@ export default function (pi: ExtensionAPI) {
 			// 为二期 pin.touch 预留；change 语境不加（(change, title) 复合键已够）。
 			// pin.read 解析时剥除，digestFindings 的标题整行保留无妨
 			const anchor = intoChange ? "" : ` <!-- pin:${hex8()} -->`;
-			const section = `\n## ${params.title}${anchor}\n\n${params.finding.trim()}${refs}\n\n<!-- pinned ${ts} -->\n`;
+			const section = `\n## ${params.title}${anchor}\n<!-- goal: ${goal} -->\n\n${params.finding.trim()}${refs}\n\n<!-- pinned ${ts} -->\n`;
 			try {
 				mkdirSync(dirname(filePath), { recursive: true });
 				writeFileSync(filePath, section, { flag: "a" });
@@ -2754,6 +2897,7 @@ export default function (pi: ExtensionAPI) {
 						: null,
 					payload: {
 						title: params.title,
+						goal,
 						topic: params.topic ?? null,
 						path: label,
 					},

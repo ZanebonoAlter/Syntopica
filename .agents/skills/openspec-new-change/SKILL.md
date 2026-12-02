@@ -60,6 +60,12 @@ In both branches, never create the root as a side effect: do not run `openspec i
    ```
    Use the returned `planningHome`, `changeRoot`, `artifactPaths`, and `nextSteps` instead of assuming repo-local paths.
 
+   In `changeRoot`, keep the user quotes captured at creation. In `intent.md`, fill `## 目标` with 1–3 goals linked to `U<n>` and a `用户复核` action (no commands or paths), and list exclusions as `N<n>` under `## 不做`.
+   Under `## 来源`, write `无` for a root change or ``来自 `<change>` 的 `G<n>` `` for a follow-up.
+
+   If no quote was captured, paste a verifiable verbatim user quote under `## 原话` as `- U1 「原句」（时间）`; if none is available, ask the user to paste it. Don't rewrite quotes.
+   If a quote is ambiguous, ask once with two choices. Otherwise, don't ask the user to confirm the intent.
+
 5. **Get instructions for the first artifact**
    The first artifact depends on the schema (e.g., `proposal` for spec-driven).
    Check the status output to find the first artifact with status "ready".
@@ -68,6 +74,8 @@ In both branches, never create the root as a side effect: do not run `openspec i
    ```
    This outputs the template and context for creating the first artifact.
 
+   Once the intent is filled, put `<!-- intent: pinned -->` in the header of `proposal.md` alongside `ui-impact`. If the file doesn't exist, write only the marker for now, not the proposal body.
+
 6. **STOP and wait for user direction**
 
 **Output**
@@ -75,13 +83,12 @@ In both branches, never create the root as a side effect: do not run `openspec i
 After completing the steps, summarize:
 - Change name and location
 - Schema/workflow being used and its artifact sequence
-- Current status (0/N artifacts complete)
+- Current status (a marker-only `proposal.md` is not a finished draft, even if the CLI lists it as done)
 - The template for the first artifact
-- Prompt: "Ready to create the first artifact? Just describe what this change is about and I'll draft it, or ask me to continue."
+- Prompt: "Say continue when you want me to draft the proposal body using the recorded intent, before moving on to other artifacts."
 
 **Guardrails**
-- Do NOT create any artifacts yet - just show the instructions
-- Do NOT advance beyond showing the first artifact template
+- Beyond `intent.md` and the proposal header marker, do NOT draft any artifacts yet - just show the first artifact template
 - If the name is invalid (not kebab-case), ask for a valid name
 - If a change with that name already exists, suggest continuing that change instead
 - Pass --schema if using a non-default workflow

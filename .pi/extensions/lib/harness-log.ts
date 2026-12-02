@@ -14,6 +14,7 @@
  *   subagent.dispatch  30 天
  *   stage.set          30 天（stage-driven-constraint-injection D7：取代 mode.set——阶段/绑定变化记账）
  *   constraint.read    30 天（stage-driven-constraint-injection D6：约束文档读取记账；归档对账唯一事实源）
+ *   intent.read        30 天（add-intent-pin-checkpoints D3：用户意图块实际送达；同会话同 change 路径只记首次）
  *   mode.set           30 天（legacy：改造前既有行——只读 + TTL 自然消退，写侧已切 stage.set）
  *   spill.write        30 天（tool-output-spill：大工具结果 spill 记账）
  *   policy.decision    30 天（harden-harness-policy-and-spill：spec-gate/quota-gate/test-scope-guard 显著裁决统一记账）
@@ -122,6 +123,7 @@ export type HarnessEventKind =
 	| "session.rollup"
 	| "constraint.inject"
 	| "constraint.read"
+	| "intent.read"
 	| "pin.write"
 	| "pin.read"
 	| "gate.check"
@@ -157,6 +159,7 @@ const RETENTION_DAYS: Partial<Record<HarnessEventKind, number>> = {
 	"session.rollup": 90,
 	"constraint.inject": 30,
 	"constraint.read": 30,
+	"intent.read": 30,
 	"pin.read": 30,
 	"gate.check": 30,
 	"subagent.dispatch": 30,
