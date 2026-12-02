@@ -144,6 +144,11 @@ type MountLink struct {
 }
 
 // DeriveConfirmed 是文章级确认状态的唯一纯函数口径。
+//
+// 四个条件任一成立即 confirmed：① event+keyword 同指；② 任一标签以多锚点规则
+// （composite_hit / direct_hit / hit_rate）挂载；③ 独立标签数 ≥2；④ event 标签以
+// max_sim / weighted 挂载且 aux_hits ≥2。①③ 由 len(links) 与末尾的类别合取承载，
+// ② 与 ④ 在循环里直接返回。与 confirmedPairsSubquery 逐条件等价，改一处必须同改另一处。
 func DeriveConfirmed(links []MountLink) bool {
 	if len(links) >= 2 {
 		return true
@@ -151,6 +156,13 @@ func DeriveConfirmed(links []MountLink) bool {
 	hasEvent, hasKeyword := false, false
 	for _, link := range links {
 		if link.MatchReason == "composite_hit" || link.MatchReason == "direct_hit" || link.MatchReason == "hit_rate" {
+			return true
+		}
+		// 条件 ④（confirm-single-event-by-aux-hits D1）：仅 event。两个不同辅助词各自与版块
+		// 辅助词余弦过线是两份独立证据；keyword 标签可能只挂 2 个同义辅助词（「AI生成」/
+		// 「AI 生成代码」），aux_hits=2 只是 max_sim 的挂载前提、不算互证；aux_hits=1 不论
+		// 类别仍是单点巧合（反重力稿 weighted 0.66 / aux_hits=1）。
+		if link.Category == "event" && (link.MatchReason == "max_sim" || link.MatchReason == "weighted") && link.AuxHits >= 2 {
 			return true
 		}
 		switch link.Category {
@@ -187,7 +199,10 @@ func confirmedPairsSubquery(boardFilter string, args []any, includeDirectionMism
 		(COUNT(DISTINCT tbl.topic_tag_id) >= 2
 			OR COUNT(DISTINCT CASE WHEN tt.category = 'event' THEN tbl.topic_tag_id END) > 0
 				AND COUNT(DISTINCT CASE WHEN tt.category = 'keyword' THEN tbl.topic_tag_id END) > 0
-			OR COUNT(CASE WHEN COALESCE(tbl.match_reason, '') IN ('composite_hit', 'direct_hit', 'hit_rate') THEN 1 END) > 0) AS confirmed
+			OR COUNT(CASE WHEN COALESCE(tbl.match_reason, '') IN ('composite_hit', 'direct_hit', 'hit_rate') THEN 1 END) > 0
+			OR COUNT(DISTINCT CASE WHEN tt.category = 'event'
+				AND tbl.match_reason IN ('max_sim', 'weighted')
+				AND tbl.aux_hits >= 2 THEN tbl.topic_tag_id END) > 0) AS confirmed
 	FROM article_topic_tags att
 	JOIN topic_tags tt ON tt.id = att.topic_tag_id AND tt.status = 'active'
 	JOIN topic_tag_board_labels tbl ON tbl.topic_tag_id = tt.id` + direction + `

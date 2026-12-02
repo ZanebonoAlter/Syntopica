@@ -58,6 +58,7 @@
 | `score` | FLOAT | NOT NULL DEFAULT 0 | 匹配分数 |
 | `match_reason` | TEXT | —（自由文本，无 size/CHECK） | 匹配原因说明（如 `direct_hit` / `hit_rate` / `max_sim` / `weighted`，仅约定非强制） |
 | `direction_mismatch` | BOOLEAN | NOT NULL DEFAULT false | 方向不匹配标记 |
+| `aux_hits` | INTEGER | NOT NULL DEFAULT 0（迁移 `20261201_0001`） | 该 tag 在该版块辅助词余弦 ≥ `semantic_board_match_sim_threshold` 的命中个数；`composite_hit` 恒 0。文章级确认条件 ④ 读取它：仅 event 标签以 `max_sim` / `weighted` 挂载且 `aux_hits ≥ 2` 才算确认，keyword 的 `aux_hits` 不单独作确认依据（confirm-single-event-by-aux-hits） |
 | `created_at` | TIMESTAMP | — | 创建时间 |
 | `updated_at` | TIMESTAMP | — | 更新时间 |
 

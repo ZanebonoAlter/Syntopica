@@ -1023,7 +1023,7 @@ Response（`data` 为文章数组，`pagination` 与 `data` 同级）：
 > - `filtered_tags[].tentative`（标签级投影）：同文章的标签均带同一值，供前端行内标记；它不参与匹配计分。
 > - `tentative_count`（顶层，与 `pagination` 同级）：**随其他过滤条件**——在 `feed_id` / `date` / `auxiliary_label_id` / `report_status` / `show_direction_mismatch` 全部生效后，被折叠的待确认条数；`tentative=include` 时恒为 `0`；版块无标签时早返回 `0`。
 > - `weak_evidence`：弱证据 = **无强匹配**（该文章在本版块没有任何 `match_reason ≠ max_sim` 的可见对）**∪ 文章级 tentative**。因此一篇全是 `max_sim` 挂载但多标签互证（confirmed）的文章仍是弱证据；`report_status=weak` 过滤用的就是这个口径（服务端 `ApplyWeakEvidenceFilter`，MUST NOT 收敛为 `!confirmed`）。
-> - `filtered_tags[].aux_hits`：该 tag 在该版块**辅助词余弦 ≥ `semantic_board_match_sim_threshold` 的个数**（与匹配时的 hits 同源）；`composite_hit` 行恒为 `0`。它**不单独**作「文章级确认」依据——确认以 `match_reason` 为准（`composite_hit` / `direct_hit` / `hit_rate` 为多锚点规则即确认；`max_sim` 即使 `aux_hits=2` 也仍 tentative），列表只读不重算。
+> - `filtered_tags[].aux_hits`：该 tag 在该版块**辅助词余弦 ≥ `semantic_board_match_sim_threshold` 的个数**（与匹配时的 hits 同源）；`composite_hit` 行恒为 `0`。它对「文章级确认」的作用分类别：**keyword 不单独作确认依据**（`max_sim` / `weighted` 即使 `aux_hits=2` 也仍 tentative——可能只是 2 个同义辅助词全中）；**event 的 `aux_hits ≥ 2` 参与文章级确认（条件 ④**，`max_sim` / `weighted` 挂载同样算，`aux_hits=1` 仍 tentative）；多锚点规则（`composite_hit` / `direct_hit` / `hit_rate`）仍以 `match_reason` 为准即确认。列表只读不重算，口径见 `flow/semantic-board.md`「文章级确认状态」。
 
 > **疑似 AI 标记（add-ai-generated-article-detection）**：因为走 `ToDict()`，每行天然带判定四元组 `ai_detection_status` / `ai_detection_score` / `ai_detection_source` / `ai_detection_at`（取值语义同 `GET /articles/:id`；未判定时 `ai_detection_status` 归一为 `unknown`，字段不缺失）。它只是投影字段：不影响成员筛选、`filtered_tags`、排序（`sort=quality` / `sort=time`）与分页，也不进任何匹配口径。前端归档视图只据此渲染「疑似 AI 生成」chip。
 

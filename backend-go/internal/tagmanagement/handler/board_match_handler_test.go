@@ -27,10 +27,10 @@ func TestBoardArticlesTentativeFilter(t *testing.T) {
 		`CREATE TABLE board_daily_reports (id INTEGER PRIMARY KEY, semantic_board_id INTEGER, period_date DATE)`,
 		`CREATE TABLE daily_report_sections (id INTEGER PRIMARY KEY, report_id INTEGER)`,
 		`CREATE TABLE daily_report_threads (id INTEGER PRIMARY KEY, section_id INTEGER, related_article_ids TEXT)`,
-		`INSERT INTO articles VALUES (1,2,'2026-11-30','tentative'),(2,1,'2026-11-30','confirmed')`,
-		`INSERT INTO topic_tags VALUES (1,'event','event','','active'),(2,'keyword','keyword','','active')`,
-		`INSERT INTO article_topic_tags VALUES (1,1),(2,1),(2,2)`,
-		`INSERT INTO topic_tag_board_labels VALUES (1,10,0.9,'max_sim',0,1),(2,10,0.9,'direct_hit',0,2)`,
+		`INSERT INTO articles VALUES (1,2,'2026-11-30','tentative'),(2,1,'2026-11-30','confirmed'),(3,1,'2026-11-30','event aux2 confirmed'),(4,2,'2026-11-30','keyword aux2 tentative')`,
+		`INSERT INTO topic_tags VALUES (1,'event','event','','active'),(2,'keyword','keyword','','active'),(3,'event aux2','event','','active'),(4,'keyword aux2','keyword','','active')`,
+		`INSERT INTO article_topic_tags VALUES (1,1),(2,1),(2,2),(3,3),(4,4)`,
+		`INSERT INTO topic_tag_board_labels VALUES (1,10,0.9,'max_sim',0,1),(2,10,0.9,'direct_hit',0,2),(3,10,0.9,'max_sim',0,2),(4,10,0.9,'max_sim',0,2)`,
 	} {
 		require.NoError(t, db.Exec(ddl).Error)
 	}
@@ -39,11 +39,13 @@ func TestBoardArticlesTentativeFilter(t *testing.T) {
 		name, query string
 		ids         []int
 		count       float64
+		// tentative 非空时逐篇核对行内标记（Go 派生），空则表示不核对。
+		tentative map[int]bool
 	}{
-		{"default filters tentative", "", []int{2}, 1},
-		{"include returns all", "?tentative=include", []int{2, 1}, 0},
-		{"count follows other filters", "?feed_id=2", []int{}, 1},
-		{"feed without tentative rows", "?feed_id=1", []int{2}, 0},
+		{"default filters tentative", "", []int{2, 3}, 2, map[int]bool{3: false, 2: false}},
+		{"include returns all", "?tentative=include", []int{2, 1, 3, 4}, 0, map[int]bool{4: true, 3: false, 1: true}},
+		{"count follows other filters", "?feed_id=2", []int{}, 2, nil},
+		{"feed without tentative rows", "?feed_id=1", []int{2, 3}, 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -61,11 +63,16 @@ func TestBoardArticlesTentativeFilter(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 			ids := make([]int, 0, len(body.Data))
+			gotTentative := make(map[int]bool, len(body.Data))
 			for _, row := range body.Data {
 				ids = append(ids, row.ID)
+				gotTentative[row.ID] = row.Tentative
 			}
 			require.Equal(t, tc.ids, ids)
 			require.Equal(t, tc.count, body.TentativeCount)
+			for id, want := range tc.tentative {
+				require.Equal(t, want, gotTentative[id], "article %d tentative flag", id)
+			}
 		})
 	}
 }
