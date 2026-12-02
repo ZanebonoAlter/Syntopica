@@ -78,6 +78,7 @@
       - 验证（2026-12-01）：theseus aarch64 包 + PGXS 编 pgvector 0.8.7；首启 initdb **28.8s**、到 ready **32.1s**、日常复启 **8.5s**、数据目录 **48MiB**、关停 **5.6s** 无残留。同时抓出真 Bug：包内库没有 docker init 脚本，`vector` 扩展在 AutoMigrate 时不存在 → 已在建库后、业务连接前补 `CREATE EXTENSION IF NOT EXISTS vector`（localpg.Options.Extensions）。
 - [ ] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
       - 状态（2026-12-01）：CI 已在 Windows runner 验证「包内库能起、能关、无残留」，但**双击 GTK/WebView2 窗口这一段仍需人工**——等用户下载 129.1MB 制品走一遍。
+      - 2026-12-02 用户首跑（run 46640997674 的包）：窗口与页面正常，碰后端的请求全部 `Failed to fetch`。树莓派 Chromium 对照实验证明前端经 HTTP 打后端是通的（review R-23）→ 锁定 WebView2 窗口层，等用户 F12 取 `net::ERR_*`。另：该包仍是只读 demo（R-22，已修待出新包）。
 
 ## 7. 文档
 

@@ -42,3 +42,24 @@
 - **问题**：S0 的设计是「收到 `ready` 才导航并显示窗口」。S1 首启要 initdb（树莓派实测 28.8s），这几十秒窗口一直隐着——本轮新加的启动屏在前端，但页面根本没被加载，用户实际看到的是「双击后很久没反应」。
 - **修复**：`listening` 一到就导航（未就绪期页面与静态资源已由就绪门放行），`ready` 只收敛状态、不重载页面；`LoopState.navigated` 保证只导航一次。补/改 Rust 单测三处。
 - **复核**：本机 `cargo test -j 2` 77 通过；CI Windows 也跑同一组单测（run 46640997674 绿）。
+
+### R-22 2026-12-02【High】启动脚本仍把桌面版设成只读 demo（S0 遗留）
+
+- **状态**：已修复（待新包验证）
+- **位置**：`desktop/launcher/windows/start-local.ps1`
+- **问题**：`$env:DEMO_READ_ONLY = '1'` 是 S0 对着线上库快照演示时的设置。它的实际效果（`middleware/readonly.go` / `router.go:59` / `main.go:292`）：不挂 `/ws`、所有非 GET 返回 405、**不起调度器**。S1 的库是全新本地的，桌面包必须是完整客户端，129MB 的包首跑却是个只读 demo。
+- **修复**：启动脚本清掉继承来的 `DEMO_READ_ONLY`，用户没显式指定时钉 `DATABASE_MODE=embedded`（开发机环境里的 `DATABASE_DSN` 不会把桌面版悄悄带到外部库）；`desktop/README.md` 手动启动示例同步。lab 脚本（`shell_sim.py`）对着开发库跑，保留只读。
+- **复核**：等含此修复的新包在用户机器上跑一遍（写订阅、看调度器状态页有 job）。
+
+### R-23 2026-12-02【Medium】真窗口（WebView2）这条路径零自动化覆盖，且托管 runner 跑不了
+
+- **状态**：已记录（环境限制，非代码缺陷）
+- **问题**：CI 的服务端冒烟用 `Invoke-WebRequest` 打后端，绕过了 WebView2。用户真机出现「页面能出、碰后端全 Failed to fetch」而 CI 全绿。尝试补 GUI 冒烟（`desktop/lab/gui-smoke.ps1` + `cdp-smoke.mjs`，走 WebView2 远程调试口读 `net::ERR_*`）：GitHub 托管 Windows 机上 WebView2 浏览器进程能起（6 个 `msedgewebview2`），但壳卡在建控制器 60s 不返回，调试口从不开——无显示/GPU 的典型症状。
+- **处置**：`desktop-shell-gui.yml` 改成只手动触发；主 workflow 不挂 GUI job。换自托管 Windows runner 时直接接回。真窗口只能靠人工：debug 包 devtools 默认开着，F12 看 Console/Network。
+- **对照实验**：树莓派上用同一份 S1 服务端 + Playwright 驱动系统 Chromium 152 开页面（不经 Tauri），`/health` 503→200、同源 `fetch('/api/feeds')` 200、网络层零失败——**前端经 HTTP 打后端这条链在 Chromium 里是通的**，用户真机的 Failed to fetch 锁定在 WebView2 窗口层。
+
+### R-24 2026-12-02【Medium】外部库模式在全新空库上同样撞 `vector does not exist`（既有缺陷，开发容器 init 脚本一直在遮掩）
+
+- **状态**：待开独立 change
+- **问题**：R-17 只修了包内库（`localpg.Options.Extensions`）。对照实验用一次性 `pgvector/pgvector:pg18` 容器（不跑仓库的 init 脚本）当外部库，`AutoMigrate` 先于建扩展的版本化迁移执行，同样 `type "vector" does not exist` → 迁移失败退出。开发容器的 `docker/postgres/init/01-enable-pgvector.sql` 一直在遮掩它。
+- **建议**：把 `CREATE EXTENSION IF NOT EXISTS vector` 挪进迁移器（`RunAutoMigrate` 之前，有权限就做），包内库与外部库共用一条路；`localpg.Options.Extensions` 可随后退役。
