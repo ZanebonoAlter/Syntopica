@@ -31,6 +31,9 @@
   width: 2.5rem;
   height: 2.5rem;
   padding: 0;
+  /* 图标按钮靠 CSS 类定尺寸（不是 size-* 工具类），外壳的 inline-flex 不会像原生
+     button 那样自动居中内容，必须显式声明，否则图标贴着左边缘（2026-12-03 实机） */
+  justify-content: center;
   color: var(--color-text-secondary);
 }
 
