@@ -21,15 +21,21 @@ export function useGlobalSettings() {
   const feedSaveError = ref<string | null>(null)
 
   // ---- Computed ----
-  const feedsByCategory = computed(() => {
+  // 分类优先建组（fix-feed-create-untitled-empty-category D1）：先按分类列表顺序给每个分类
+  // 建空数组键（空分类在设置页左栏才有位置），再把订阅源按 category id 查表归组；
+  // 无分类的订阅源落「未分类」（按需创建、排在全部分类之后）。
+  const feedsByCategory = computed<Record<string, RssFeed[]>>(() => {
     const grouped: Record<string, RssFeed[]> = {}
-    apiStore.feeds.forEach((feed: RssFeed) => {
+    for (const category of feedsStore.categories) {
+      grouped[category.name] = []
+    }
+    for (const feed of apiStore.feeds) {
       const categoryName = feedsStore.categories.find(c => c.id === feed.category)?.name || '未分类'
       if (!grouped[categoryName]) {
         grouped[categoryName] = []
       }
       grouped[categoryName].push(feed)
-    })
+    }
     return grouped
   })
 

@@ -32,6 +32,11 @@ const (
 	// varchar(500) 兼容，不按字节截断中文）。
 	SubscriptionURLMaxRunes = 500
 
+	// feedTitleMaxRunes 是回填探测标题时的长度上限，对应 models.Feed.Title 的
+	// gorm:"size:200"（Postgres 下 varchar(200)）。探测标题是外部 feed 数据、长度
+	// 不可控，超长会让建源 INSERT 报错变 500；按 rune 计数，不切出半个汉字。
+	feedTitleMaxRunes = 200
+
 	feedCreateDefaultTitle           = "Untitled Feed"
 	feedCreateDefaultIcon            = "mdi:rss"
 	feedCreateDefaultColor           = "#8b5cf6"
@@ -108,9 +113,20 @@ func NewFeedCreateService(db *gorm.DB) *FeedCreateService {
 // 规范化 URL 去重/建源。created=false 表示地址已存在（复用既有 Feed，不重复建）。
 // 验证在事务外完成，网络调用绝不持有数据库事务。
 func (s *FeedCreateService) CreateFeedWithVerification(ctx context.Context, rawURL string, opts FeedCreateOptions) (*models.Feed, bool, error) {
-	normalized, err := s.VerifySubscriptionURL(ctx, rawURL)
+	normalized, parsed, err := s.VerifySubscriptionURLWithOptions(ctx, rawURL, safefetch.Options{})
 	if err != nil {
 		return nil, false, err
+	}
+	// 验证阶段已经解析过 feed：调用方未显式给的 title/description 用探测值回填，仍为空才
+	// 由 buildFeedFromOptions 落默认值（fix-feed-create-untitled-empty-category D3）。opts
+	// 按值传递，就地改写不影响调用方。图标不在这里回填（D5）：交给首刷的既有图标管线。
+	// 只截回填的探测标题（外部数据，长度不可控）；用户显式传的 title 原样写入。
+	// description 是 text 列，不截。
+	if opts.Title == "" {
+		opts.Title = truncateRunes(parsed.Title, feedTitleMaxRunes)
+	}
+	if opts.Description == "" {
+		opts.Description = parsed.Description
 	}
 	var (
 		feed    *models.Feed
@@ -130,36 +146,54 @@ func (s *FeedCreateService) CreateFeedWithVerification(ctx context.Context, rawU
 	return feed, created, nil
 }
 
+// truncateRunes 把 s 截到最多 maxRunes 个 rune：UTF-8 安全（按 rune 而非字节切，
+// 不会切出半个汉字），不加省略号（截断值要直接落库，不能混入展示用修饰）。
+// 未超限时原样返回，不额外分配。maxRunes 非正时返回空串。
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	return string([]rune(s)[:maxRunes])
+}
+
 // VerifySubscriptionURL 校验一个订阅地址：规范化（≤ SubscriptionURLMaxRunes 个
 // rune）→ safefetch 有界抓取 → HTTP 2xx 且响应体可解析为 RSS/Atom。成功返回可落
 // Feed.URL 的规范化地址；失败返回分类错误（ErrInvalidFeedURL / ErrFeedVerification），
-// 且错误信息不携带完整订阅地址（私网/越界场景不回显内网 URL）。
+// 且错误信息不携带完整订阅地址（私网/越界场景不回显内网 URL）。只需要地址、不关心
+// 解析结果的调用方用本方法；需要探测元数据的用 VerifySubscriptionURLWithOptions。
 func (s *FeedCreateService) VerifySubscriptionURL(ctx context.Context, rawURL string) (string, error) {
-	return s.VerifySubscriptionURLWithOptions(ctx, rawURL, safefetch.Options{})
+	normalized, _, err := s.VerifySubscriptionURLWithOptions(ctx, rawURL, safefetch.Options{})
+	return normalized, err
 }
 
 // VerifySubscriptionURLWithOptions 是 VerifySubscriptionURL 的可注入 safefetch 选项版：
 // 候选 access_scope=private_allowed（用户已确认授权）时由调用方传入仅含该候选端点
 // 解析 IP 的 AllowedIPs（design D9：按来源放行指定 host，不是全局关闭 SSRF）。
-func (s *FeedCreateService) VerifySubscriptionURLWithOptions(ctx context.Context, rawURL string, opts safefetch.Options) (string, error) {
+// 成功时额外返回解析出的 feed（Title/Description 等），供建源在调用方未显式给值时
+// 回填（D3）——验证已经付过一次抓取 + 解析的成本，不该丢掉结果再抓一次。
+func (s *FeedCreateService) VerifySubscriptionURLWithOptions(ctx context.Context, rawURL string, opts safefetch.Options) (string, *ParsedFeed, error) {
 	normalized, err := NormalizeSubscriptionURL(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalidFeedURL, err)
+		return "", nil, fmt.Errorf("%w: %w", ErrInvalidFeedURL, err)
 	}
 	res, err := currentSubscriptionFetcher()(ctx, normalized, opts)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrFeedVerification, sanitizeFetchError(err))
+		return "", nil, fmt.Errorf("%w: %w", ErrFeedVerification, sanitizeFetchError(err))
 	}
 	if res == nil {
-		return "", fmt.Errorf("%w: empty fetch result", ErrFeedVerification)
+		return "", nil, fmt.Errorf("%w: empty fetch result", ErrFeedVerification)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("%w: endpoint returned HTTP %d", ErrFeedVerification, res.StatusCode)
+		return "", nil, fmt.Errorf("%w: endpoint returned HTTP %d", ErrFeedVerification, res.StatusCode)
 	}
-	if _, err := ParseFeedBody(res.Body); err != nil {
-		return "", fmt.Errorf("%w: response is not a parseable RSS/Atom feed", ErrFeedVerification)
+	parsed, err := ParseFeedBody(res.Body)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: response is not a parseable RSS/Atom feed", ErrFeedVerification)
 	}
-	return normalized, nil
+	return normalized, parsed, nil
 }
 
 // CreateOrReuseFeed 在给定事务句柄内按规范化 URL 查重：已存在 → 返回既有 Feed 且

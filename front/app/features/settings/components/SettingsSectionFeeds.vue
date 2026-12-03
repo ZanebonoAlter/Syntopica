@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useRoute } from 'vue-router'
 import AppButton from '~/components/ui/AppButton.vue'
 import { useGlobalSettings } from '~/composables/useGlobalSettings'
 import { useApiStore } from '~/stores/api'
+import { MAX_POLLING_TIME, REFRESH_POLLING_INTERVAL } from '~/utils/constants'
 import FeedMasterList from './FeedMasterList.vue'
 import FeedDetailEditor from './FeedDetailEditor.vue'
 import { useFeedSourceQuality } from '~/features/settings/composables/useFeedSourceQuality'
@@ -43,7 +44,7 @@ onMounted(() => {
 
 // 全量 feeds 与统计并行拉取，任一失败不阻塞另一个（tasks 4.5）
 onMounted(() => {
-  apiStore.fetchFeeds({ per_page: 10000 })
+  void reloadFeeds()
   loadStats()
 })
 
@@ -108,9 +109,53 @@ async function handleExportOpml() {
   }
 }
 
-function reloadFeeds() {
-  apiStore.fetchFeeds({ per_page: 10000 })
+async function reloadFeeds() {
+  await apiStore.fetchFeeds({ per_page: 10000 })
+  ensureRefreshingWatch()
 }
+
+/** 详情面板手动刷新：refreshFeed 内部已重取一次列表，这里只补「刷新中…」收敛检查 */
+async function onRefreshFeed(feedId: string) {
+  await refreshFeed(feedId)
+  ensureRefreshingWatch()
+}
+
+// ---- 「刷新中…」有界轮询（fix-feed-create-untitled-empty-category D7，review R-2）----
+// 建源落库后后端同步置 refreshing 并异步首刷，而设置页不接 WS 事件：不重取的话新条目的
+// meta 行会永久停在「刷新中…」。列表里还有 refreshing 的源就按 2s 重取，全部收敛或到 60s 上限即停。
+// 同一时刻只跑一条轮询链：tick 重取期间 pollTimer 为空，故用 polling 标记判重而不是看定时器句柄。
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollDeadline = 0
+let polling = false
+
+function hasRefreshingFeed(): boolean {
+  return apiStore.feeds.some(f => f.refreshStatus === 'refreshing')
+}
+
+function ensureRefreshingWatch() {
+  if (polling || !hasRefreshingFeed()) return
+  polling = true
+  pollDeadline = Date.now() + MAX_POLLING_TIME
+  const tick = async () => {
+    pollTimer = null
+    await apiStore.fetchFeeds({ per_page: 10000 })
+    if (!polling) return // 卸载时恰好在重取：不再续约
+    if (hasRefreshingFeed() && Date.now() < pollDeadline) {
+      pollTimer = setTimeout(tick, REFRESH_POLLING_INTERVAL)
+    } else {
+      polling = false
+    }
+  }
+  pollTimer = setTimeout(tick, REFRESH_POLLING_INTERVAL)
+}
+
+onBeforeUnmount(() => {
+  polling = false
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+})
 </script>
 
 <template>
@@ -170,7 +215,7 @@ function reloadFeeds() {
           @retry-stats="retryStats"
           :save-error="feedSaveError"
           @update-feed="updateFeedSetting"
-          @refresh-feed="refreshFeed"
+          @refresh-feed="onRefreshFeed"
           @create-category="onCreateCategory"
           @delete-feed="onDeleteFeed"
         />

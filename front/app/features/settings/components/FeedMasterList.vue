@@ -51,7 +51,7 @@ const filteredByCategory = computed(() => {
     let filtered = q
       ? feeds.filter(f => f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q))
       : [...feeds]
-    // 「只看低命中」：窗口内 ≥5 篇 且 率 <30% 且打标开启；筛选后空分类自动隐藏
+    // 「只看低命中」：窗口内 ≥5 篇 且 率 <30% 且打标开启
     if (lowHitOnly.value) {
       filtered = filtered.filter(f => isLowHitNoise(props.statsByFeed?.[String(f.id)]))
     }
@@ -60,7 +60,11 @@ const filteredByCategory = computed(() => {
     filtered.sort((a, b) =>
       compareFeedsBySortMode(a, b, statsOf(a), statsOf(b), sortMode.value),
     )
-    if (filtered.length > 0) result[cat] = filtered
+    // 空组去留（fix-feed-create-untitled-empty-category D2）：搜索无匹配的分类照旧隐藏
+    // （搜索是「找源」语义）；「只看低命中」筛空的分类隐藏（B6-12）；二者都关闭时真空分类
+    // 保留，由模板渲染占位行。
+    if (filtered.length === 0 && (q || lowHitOnly.value)) continue
+    result[cat] = filtered
   }
   return result
 })
@@ -69,13 +73,18 @@ const totalFeeds = computed(() =>
   Object.values(props.feedsByCategory).reduce((sum, feeds) => sum + feeds.length, 0)
 )
 
+/** 完全为空（既无订阅源也无分类）才显示整体空态；有分类无订阅源时渲染空分组（D2） */
+const isEmptyState = computed(() =>
+  totalFeeds.value === 0 && Object.keys(props.feedsByCategory).length === 0
+)
+
 const totalFiltered = computed(() =>
   Object.values(filteredByCategory.value).reduce((sum, feeds) => sum + feeds.length, 0)
 )
 
 /** 筛选无结果（区别于搜索无结果）：提示 + 复位入口（spec Scenario：筛选无结果可复位） */
 const filterEmpty = computed(() =>
-  lowHitOnly.value && totalFeeds.value > 0 && totalFiltered.value === 0
+  lowHitOnly.value && !isEmptyState.value && totalFiltered.value === 0
 )
 
 function resetFilter() {
@@ -170,7 +179,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
 
     <!-- Feed list -->
     <div class="feed-master__list">
-      <div v-if="totalFeeds === 0" class="feed-master__empty">
+      <div v-if="isEmptyState" class="feed-master__empty" data-testid="feed-empty-state">
         <Icon icon="mdi:rss-off" width="32" height="32" style="color: var(--color-text-muted)" />
         <p style="color: var(--color-text-muted)">还没有订阅源</p>
       </div>
@@ -231,6 +240,10 @@ function formatWindowMeta(feed: RssFeed): string | null {
               :loading="statsLoading ?? false"
             />
           </AppButton>
+          <!-- 空分类占位行（fix-feed-create-untitled-empty-category）：随分组头一同折叠/展开 -->
+          <p v-if="feeds.length === 0" class="feed-master__category-empty" data-testid="feed-category-empty">
+            该分类下还没有订阅源
+          </p>
         </div>
       </template>
 
@@ -420,6 +433,14 @@ function formatWindowMeta(feed: RssFeed): string | null {
 .feed-master__category-count {
   font-size: 11px;
   font-weight: 400;
+  color: var(--color-text-muted);
+}
+
+/* 空分类占位行：沿用列表项的缩进，muted 文案，不可点、无 hover 态 */
+.feed-master__category-empty {
+  margin: 0;
+  padding: 8px 12px 8px 28px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 

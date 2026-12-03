@@ -65,8 +65,8 @@
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `url` | string | 是 | RSS feed URL |
-| `title` | string | 否 | 默认 `Untitled Feed` |
-| `description` | string | 否 | 描述 |
+| `title` | string | 否 | 不传时取 feed 自身标题，取不到才默认 `Untitled Feed`；传了以传入为准 |
+| `description` | string | 否 | 不传时取 feed 自身描述；传了以传入为准 |
 | `category_id` | uint* | 否 | 分类 ID |
 | `icon` | string | 否 | 图标值（iconify id、图片 URL，或系统本地化后的 `/icons/feeds/<id>.<ext>` 同源路径——由 RefreshFeed 自动管理，不建议手填）。传入非空值时 `icon_source` 置为 `custom`；不传则默认 `mdi:rss` + `icon_source=fallback` |
 | `color` | string | 否 | 默认 `#8b5cf6` |
@@ -80,7 +80,7 @@
 
 > 新建时不接受 `ai_detection_enabled`（订阅源级「AI 生成检测」开关，默认 `false`）——建后用 `PUT /api/feeds/:feed_id` 开启。
 
-`201`：返回创建的订阅。`409`：URL 已存在。
+`201`：返回创建的订阅。服务端在落库后会**异步首刷一次**（解析图标、拉首批文章、写回 `last_refresh_at`），首刷结果不影响本响应，失败进 `refresh_status` / `refresh_error`。`409`：URL 已存在。
 
 ### PUT /api/feeds/:feed_id
 

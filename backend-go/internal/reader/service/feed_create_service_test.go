@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,18 @@ import (
 const testValidRSSBody = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><title>Example</title><link>https://example.com</link>
 <description>example</description>
+<item><title>Hello</title><link>https://example.com/1</link></item></channel></rss>`
+
+// testRSSWithImageBody 带 <image>：用于断言创建时只回填标题/描述、不动图标（D5）。
+const testRSSWithImageBody = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Probed</title><link>https://example.com</link>
+<description>probed desc</description>
+<image><url>https://example.com/icon.png</url><title>Probed</title><link>https://example.com</link></image>
+<item><title>Hello</title><link>https://example.com/1</link></item></channel></rss>`
+
+// testRSSUntitledBody 没有 <title>/<description>：验证能过（可解析），但探测不到元数据。
+const testRSSUntitledBody = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><link>https://example.com</link>
 <item><title>Hello</title><link>https://example.com/1</link></item></channel></rss>`
 
 func setupFeedCreateTestDB(t *testing.T) *gorm.DB {
@@ -67,6 +80,74 @@ func TestCreateFeedWithVerificationCreatesNormalizedFeed(t *testing.T) {
 	require.Equal(t, 100, feed.MaxArticles)
 	require.Equal(t, 1, *calls)
 	require.Equal(t, int64(1), countFeeds(t, db))
+}
+
+// 探测标题回填（spec「探测标题回填」）：请求不带 title/description 时用验证阶段解析到的
+// feed 自身元数据，且不为此再抓一次；图标仍默认 mdi:rss + fallback（D5：交给首刷的
+// 既有图标管线，创建路径不复制一遍）。
+func TestCreateFeedWithVerificationBackfillsTitleFromParsedFeed(t *testing.T) {
+	db := setupFeedCreateTestDB(t)
+	calls := mockFeedCreateFetch(t, 200, testRSSWithImageBody, nil)
+	svc := NewFeedCreateService(db)
+
+	feed, created, err := svc.CreateFeedWithVerification(context.Background(), "https://feeds.example.com/a.xml", FeedCreateOptions{})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, "Probed", feed.Title)
+	require.Equal(t, "probed desc", feed.Description)
+	require.NotEqual(t, feedCreateDefaultTitle, feed.Title)
+	require.Equal(t, "mdi:rss", feed.Icon, "图标不在创建时回填（D5）")
+	require.Equal(t, "fallback", feed.IconSource)
+	require.Equal(t, 1, *calls, "回填复用验证阶段那一次抓取，不得再抓")
+}
+
+// 超长探测标题按 rune 截到 feeds.title 的 200 上限（review R-3）：探测标题是外部数据，
+// 超出 varchar(200) 会让建源 INSERT 报错变 500；截断必须按 rune，不能切出半个汉字。
+func TestCreateFeedWithVerificationTruncatesOverlongProbedTitle(t *testing.T) {
+	db := setupFeedCreateTestDB(t)
+	// 252 个中文 rune（756 字节）：既超 200 个 rune，也远超 200 个字节。
+	longTitle := strings.Repeat("超长标题", 63)
+	require.Greater(t, utf8.RuneCountInString(longTitle), feedTitleMaxRunes)
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>%s</title><link>https://example.com</link>
+<item><title>Hello</title><link>https://example.com/1</link></item></channel></rss>`, longTitle)
+	mockFeedCreateFetch(t, 200, body, nil)
+	svc := NewFeedCreateService(db)
+
+	feed, created, err := svc.CreateFeedWithVerification(context.Background(), "https://feeds.example.com/a.xml", FeedCreateOptions{})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, feedTitleMaxRunes, utf8.RuneCountInString(feed.Title), "回填标题应截到 200 个 rune")
+	require.True(t, utf8.ValidString(feed.Title), "截断不得切出半个汉字")
+	require.Equal(t, string([]rune(longTitle)[:feedTitleMaxRunes]), feed.Title, "截断值应是原标题的前 200 个 rune")
+	require.Equal(t, int64(1), countFeeds(t, db))
+}
+
+// 显式 title 优先（spec「用户显式标题优先」）：用户自定义的 title/description 不被探测值覆盖。
+func TestCreateFeedWithVerificationPrefersExplicitTitle(t *testing.T) {
+	db := setupFeedCreateTestDB(t)
+	mockFeedCreateFetch(t, 200, testRSSWithImageBody, nil)
+	svc := NewFeedCreateService(db)
+
+	feed, created, err := svc.CreateFeedWithVerification(context.Background(), "https://feeds.example.com/a.xml",
+		FeedCreateOptions{Title: "我的博客", Description: "mine"})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, "我的博客", feed.Title)
+	require.Equal(t, "mine", feed.Description)
+}
+
+// 探测不到标题才落默认（spec「探测不到标题才落默认」）：验证通过但 feed 无标题/描述。
+func TestCreateFeedWithVerificationFallsBackToDefaultTitleWhenUntitled(t *testing.T) {
+	db := setupFeedCreateTestDB(t)
+	mockFeedCreateFetch(t, 200, testRSSUntitledBody, nil)
+	svc := NewFeedCreateService(db)
+
+	feed, created, err := svc.CreateFeedWithVerification(context.Background(), "https://feeds.example.com/a.xml", FeedCreateOptions{})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, feedCreateDefaultTitle, feed.Title)
+	require.Equal(t, "", feed.Description)
 }
 
 func TestCreateFeedWithVerificationReusesExistingURL(t *testing.T) {

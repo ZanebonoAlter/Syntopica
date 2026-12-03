@@ -1,0 +1,70 @@
+# snapshot 关键行摘录（agent-browser snapshot -i -c）
+
+## 0. 基线：/settings?section=feeds 左栏（添加前）
+- button "添加订阅源" [ref=e6]
+- button "添加分类" [ref=e7]
+- button "ai新闻 4" [ref=e24]
+- button "技术 6" [ref=e29]
+- button "新闻 12" [ref=e36]
+- button "游戏相关 4" [ref=e49]
+- button "论坛 2" [ref=e54]
+
+## A-1 填写分类名后（对话框）
+- textbox "例如：技术博客" [ref=e18]: 走查-空分类可见性（可删）
+- button "创建分类" [ref=e5]
+
+## A-1 点击「创建分类」后（对话框已关闭，无 heading "添加分类"）
+- button "添加分类" [ref=e7]
+- button "论坛 2" [ref=e54]
+- button "走查-空分类可见性（可删） 0" [ref=e57]
+（占位行是非交互 <p>，不在 -i 快照里；用 eval 读到：placeholderPresent=true, placeholderVisible=true, text=该分类下还没有订阅源, headerCount=0；[data-testid="feed-category-empty"] 计数 1，[data-testid="feed-empty-state"] 计数 0）
+
+## A-1 折叠/展开（eval 读占位行可见性）
+点击前 placeholderVisible=true → 点分组头后 false（折叠，截图 a1-collapsed.png）→ 再点 true（展开，截图 a1-expanded-again.png）；headerCount 始终 0
+
+## A-2 两次提交前的对话框（第 2 次，镜像地址）
+- heading "添加订阅源" [level=2, ref=e2]
+- button "✕" [ref=e3]
+- textbox "https://example.com/feed.xml" [ref=e4]: https://gh-proxy.com/https://github.com/octocat/Hello-World/releases.atom
+- button "预览订阅源" [ref=e5]
+- combobox "分类" [expanded=false, ref=e6]: 走查-空分类可见性（可删）
+- button "取消" [ref=e7]
+- button "添加订阅源" [ref=e8]
+
+## A-2 提交后轮询（第 1 次：github.com 原地址）
+T0=1796306794.385741263
+22:06:34
+[t+0.2s] dialog_open=1 | entry: <none> | cat: - button "走查-空分类可见性（可删） 0" [ref=e64]
+[t+36.4s] dialog_open=1 | entry: <none> | cat: - button "走查-空分类可见性（可删） 0" [ref=e64]
+…（共 17 次快照，对话框始终未关闭，列表未出现新条目；完整日志见 a2-attempt1-poll.log）
+
+## A-2 提交后轮询（第 2 次：gh-proxy.com 镜像）
+T0=1796307126.571917874 (22:12:06)
+[t+0.0s] dialog_open=1 refreshing_rows=0 | entry: <none> | cat: - button "走查-空分类可见性（可删） 0" [ref=e64]
+[t+2.1s] dialog_open=1 refreshing_rows=0 | entry: <none> | cat: - button "走查-空分类可见性（可删） 0" [ref=e64]
+[t+39.9s] dialog_open=1 refreshing_rows=0 | entry: <none> | cat: - button "走查-空分类可见性（可删） 0" [ref=e64]
+…（共 21 次快照，同上；完整日志见 a2-attempt2-poll.log）
+
+## A-2 对话框内错误文案（eval 读 dialog.innerText，两次相同）
+添加订阅源 ✕ RSS 订阅地址 * 分类 (可选) 走查-空分类可见性（可删） feed verification failed: safefetch: request timed out (after 10s) 取消 添加订阅源
+
+## 补充：首页 / 侧边栏（空分类同口径）
+- button "ai新闻 4" [ref=e24]
+- button "技术 6" [ref=e27]
+- button "新闻 12" [ref=e30]
+- button "游戏相关 4" [ref=e33]
+- button "论坛 2" [ref=e36]
+- button "走查-空分类可见性（可删） 0" [ref=e39]
+
+## 补充：A-4 轮询机制被动观察（既有源 V2EX - 创意 被定时任务刷新）
+=== attempt 1 22:19:51
+backend shows feed id=28 refreshing at 22:20:45
+[t+0.3s] refreshing_rows=1 | - button "V2EX - 创意 刷新中… · 4348 篇 —" [ref=e55] 
+[t+2.7s] refreshing_rows=0 | <none>
+CONVERGED (刷新中… disappeared without reload) at t+2.7s
+收敛后该行：
+- button "V2EX - 创意 7 天内 363 篇 · 入板块 191 53%" [ref=e55]
+
+## 浏览器 console（agent-browser console）
+[error] "A <SelectItem /> must have a value prop that is no… to clear the selection and show the placeholder." ×3（来自 AddFeedDialog 的 AppSelect「未分类」项 value=""，该文件本次 change 未改动）
+agent-browser errors（页面未捕获异常）：无

@@ -246,6 +246,12 @@ func CreateFeed(c *gin.Context) {
 		return
 	}
 
+	// 创建成功后异步首刷（design D4）：照手动刷新先同步置 refreshing（创建响应返回后
+	// 列表接口即可见「刷新中」），再走同一条 worker 拉文章/解图标。响应仍是同步 201；
+	// 首刷失败只写 refresh_status / refresh_error，不回滚建源。409 与验证失败路径不触发。
+	markFeedRefreshing(feed.ID)
+	go refreshFeedWorker(feed.ID)
+
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
 		"data":    feed.ToDict(&models.FeedStats{}),
@@ -462,11 +468,27 @@ func RefreshFeed(c *gin.Context) {
 	})
 }
 
-func refreshFeedWorker(feedID uint) {
+// refreshFeedWorker 走 FeedService.RefreshFeed 刷新单个订阅源，是手动刷新与创建后首刷
+// 共用的唯一后台执行体。包级变量是测试接缝（同 opml.go 的 refreshImportedFeed）：
+// 后台刷新会走真实网络 + 全局 repository，单测必须换装无副作用实现，否则 goroutine
+// 在用例结束后继续写库、串扰下一个用例。生产语义不变。
+var refreshFeedWorker = func(feedID uint) {
 	feedService := service.NewFeedService()
 	if err := feedService.RefreshFeed(context.Background(), feedID); err != nil {
 		return
 	}
+}
+
+// markFeedRefreshing 把订阅源置为「刷新中」：写 refresh_status / last_refresh_at 并清空
+// 上次 refresh_error，与手动刷新 handler 写的字段一致。只动这三列（不像 Save 整行回写），
+// 供创建后首刷与 OPML 导入共用。
+func markFeedRefreshing(feedID uint) {
+	now := time.Now()
+	repository.Repo.DB().Model(&models.Feed{}).Where("id = ?", feedID).Updates(map[string]interface{}{
+		"refresh_status":  "refreshing",
+		"last_refresh_at": &now,
+		"refresh_error":   "",
+	})
 }
 
 func FetchFeed(c *gin.Context) {
