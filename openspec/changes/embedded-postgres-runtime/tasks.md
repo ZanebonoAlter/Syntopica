@@ -74,7 +74,7 @@
       - 验证（2026-12-01）：internal/platform/localpg/runtime_unit_test.go；四个受影响包 `go test -p 2` 全绿。（脚本模拟 `initdb`/`postgres`/`pg_ctl` 的目录副作用与退出码）覆盖：已初始化跳过、端口重试、残留 pid、失败文案带日志路径。
 - [x] 6.2 CI 端到端：启动 sidecar 到 ready（/health 200）→ 关停 → 断言无残留进程与端口释放。
       - 验证（2026-12-01，run 46638131852 全绿）：Windows runner 上不设 `DATABASE_DSN`，用包内 `pgsql/` 起服务端 → `/health` 200 且 `pg=embedded` → `POST /admin/shutdown` → 30s 内退出 → 无残留 postgres。踩出三个 Windows 真问题并修掉：① 直连 `postgres` 被管理员令牌拒绝（改 `pg_ctl start`）；② pg_ctl 留下 postmaster 持有 stdout 写端，管道导致 exec 误报 WaitDelay；③ Windows 路径下空的子进程句柄被解引用（nil panic）。
-- [ ] 6.2a Windows 包 API 地址回归（R-25）：打包后的 Nuxt 入口页内嵌 `apiBase: "/api"`，ready 后 `/api/feeds` 返回 200 JSON；等待含修复的 Windows CI 运行。
+- [x] 6.2a Windows 包 API 地址回归（R-25）：[CI run 47076502626](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47076502626) 通过；实际打包的 Nuxt 入口页内嵌 `apiBase: "/api"`，ready 后 `/api/feeds` 返回 200 JSON。
 - [x] 6.3 树莓派真机（同源 Linux ARM64 包）：量首启 initdb、到 ready 的时长与数据目录体量，回填 design §5。
       - 验证（2026-12-01）：theseus aarch64 包 + PGXS 编 pgvector 0.8.7；首启 initdb **28.8s**、到 ready **32.1s**、日常复启 **8.5s**、数据目录 **48MiB**、关停 **5.6s** 无残留。同时抓出真 Bug：包内库没有 docker init 脚本，`vector` 扩展在 AutoMigrate 时不存在 → 已在建库后、业务连接前补 `CREATE EXTENSION IF NOT EXISTS vector`（localpg.Options.Extensions）。
 - [ ] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。

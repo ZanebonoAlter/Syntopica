@@ -66,7 +66,8 @@
 
 ### R-25 2026-12-03【High】Windows 打包把 API 地址写成了本地文件路径
 
-- **状态**：已修复（待 Windows 新包复核）
+- **状态**：已修复（Windows CI 通过，待用户换包复测）
 - **位置**：`.github/workflows/desktop-shell-windows.yml` 的前端构建步骤
 - **证据**：Windows 真机的业务请求指向 `file:///C:/Program%20Files/Git/api/…`，而 `/health` 走应用端口。Git Bash 把传给 Windows Node 的 `/api` 当作磁盘路径，Nuxt 再把转换后的值写进静态页面。前几次 `/health` 返回 503 是包内库启动期的正常响应。
 - **修复**：用 PowerShell 构建，给步骤注入 `NUXT_PUBLIC_API_BASE=/api`；上传前检查打包后的入口页运行时配置必须是 `/api`。端到端冒烟在 ready 后检查 `/api/feeds` 返回 HTTP 200 JSON。
+- **复核**：[Windows CI run 47076502626](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47076502626) 通过并上传桌面包（129 MB）。用户双击验收仍记在 6.4。
