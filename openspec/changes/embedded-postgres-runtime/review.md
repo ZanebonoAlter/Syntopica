@@ -137,8 +137,11 @@
 
 ### R-33 2026-12-03【Medium】便携包不等于规格中的按用户安装器
 
-- **状态**：待确认范围
+- **状态**：已修复
 - **证据**：CI 只上传 ZIP；未构建或验证 NSIS 安装、开始菜单入口。用户通过的双击验收不能代替安装器验收。
+- **拍板（2026-12-03）**：就用解压包，不做安装器（另排期）；一级目录只能有一个 exe 启动入口避免误会；补上图标。
+- **落地**：提交 888a30d4——发布包顶层只留 Syntopica.exe、其余进 app\；壳检测到 app\syntopica-server.exe 自动进本地模式（远程环境变量与旧配置不认，--server-url 仍优先）；图标由品牌标记生成并嵌进 exe；CI 改发 release 版并加包布局自检。
+- **复核**：[Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125)（隔离分支 `ci/desktop-s1-bundle-888a30d4`）全绿：包布局自检确认顶层只有 `Syntopica.exe`、`app\` 齐全、图标非空白且已嵌入 exe；包内库端到端冒烟从 `dist\app\` 起库通过。真窗口双击的观感（图标、没有控制台）留给用户按 `desktop/README.md` 人工步骤 1 看一眼。
 
 ### R-34 2026-12-03【Low】生命周期图声明未闭合且没有图制品
 

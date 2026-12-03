@@ -74,12 +74,35 @@
 
 ### Requirement: Windows 分发约束
 
-Windows 安装包 MUST 为 per-user 安装（不要求管理员权限），且 MUST 在缺少 WebView2 Runtime 时给出可执行的安装引导而不是静默失败。安装包 MUST NOT 内嵌固定版本 WebView2。包 MUST 自带数据库运行时（`pgsql/`）与 VC++ 运行库，MUST NOT 要求用户另外安装 PostgreSQL 或 Visual C++ 可再发行组件。
+Windows 交付物 SHALL 是解压即用的便携包，不要求管理员权限；安装器不在本规格约定之内（另行排期）。
+
+解压后顶层 MUST 只有 `Syntopica.exe`（壳）一个可执行文件，其余 MUST 在 `app\` 下；双击 MUST 直接进入本地模式，MUST NOT 询问服务器地址或数据库、不得附带控制台窗口。
+
+发布包布局（壳所在目录带 `app\`）下，`SYNTOPICA_SERVER_URL` 与旧 `shell.json` 的远程地址 MUST NOT 使壳偏离本地模式；连远程 MUST 显式传 `--server-url`。
+
+壳 MUST 自带程序图标：exe 文件图标与窗口图标一致，取自项目品牌标记，MUST NOT 是空白图。
+
+壳 MUST 在缺少 WebView2 Runtime 时给出可执行的安装引导而不是静默失败，MUST NOT 内嵌固定版本 WebView2。包 MUST 自带数据库运行时（`pgsql/`）与 VC++ 运行库，MUST NOT 要求用户另外安装 PostgreSQL 或 Visual C++ 可再发行组件。
 
 #### Scenario: 普通用户账户安装
 
-- **WHEN** 非管理员账户双击安装包并完成安装
-- **THEN** 安装成功、开始菜单出现入口，启动后进入应用
+- **WHEN** 非管理员账户在本机部署本包
+- **THEN** 不需要运行任何安装程序、不要求管理员权限、不出现开始菜单项；把包完整解压到可写目录即完成全部「安装」步骤
+
+#### Scenario: 普通用户账户解压后双击
+
+- **WHEN** 非管理员账户把便携包完整解压到某个目录，双击 `Syntopica.exe`
+- **THEN** 不输入任何内容，等待初始化后直接进入应用，过程中没有多出来的控制台窗口
+
+#### Scenario: 顶层只有一个启动入口
+
+- **WHEN** 用户解压便携包并查看解压后的目录
+- **THEN** 顶层 `*.exe` 只有一个且名为 `Syntopica.exe`；服务端 `app\syntopica-server.exe`、配置 `app\configs\`、页面 `app\frontend\` 与数据库运行时 `app\pgsql\` 都在 `app\` 下
+
+#### Scenario: 旧地址不会把双击带偏
+
+- **WHEN** 机器上设置了 `SYNTOPICA_SERVER_URL`，或机器上留着含远程地址的旧 `shell.json`（`%LOCALAPPDATA%\Syntopica\shell.json`）
+- **THEN** 双击 `Syntopica.exe` 仍进入本地模式，启动的是包内 `app\syntopica-server.exe`
 
 #### Scenario: 缺少 WebView2 Runtime
 

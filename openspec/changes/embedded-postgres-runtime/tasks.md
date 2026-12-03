@@ -59,6 +59,10 @@
       - 验证（2026-12-01）：脚本只查包完整性 + 设边车环境 + 起壳 + 清残留；旧参数接受但忽略；退出码 0/2/3。、端口探测与 `local.settings.json` 写入；保留包完整性检查与服务端残留清理。
 - [x] 4.4 单测：事件续期
       - 验证（2026-12-01）：Rust 单测覆盖多条事件不超时、无事件超时、绝对上限。（多条事件不超时）、无事件超时、绝对上限。
+- [x] 4.5（R-33 拍板后补）发布包单一启动入口：顶层只留 Syntopica.exe，其余进 app\；壳检测到捆绑布局就自动进本地模式；删除启动脚本。
+      - 验证（2026-12-03）：cargo test -j 2 85 通过（新增 6 条：捆绑布局进本地、忽略远程环境变量与旧配置、--server-url 仍优先、sidecar 环境变量仍可覆盖、无捆绑布局走原远程规则、Windows 文件名补 .exe）；Windows CI [Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 的包布局自检与包内库端到端冒烟通过（隔离分支 `ci/desktop-s1-bundle-888a30d4`）。真窗口双击的观感（图标、没有控制台）留给用户按 `desktop/README.md` 人工步骤 1 看一眼。
+- [x] 4.6 程序图标：icons 由品牌标记生成，CI 自检图标非空白且已嵌入 exe。
+      - 验证（2026-12-03）：make-icon.py 生成 512 PNG 与 16~256 七个尺寸的 ICO（小尺寸收窄留白）；图标已嵌入 exe：同一次 CI 的包布局自检通过（`Syntopica.exe` 的关联图标与不带图标的 Go 二进制取到的系统默认图标不同）。
 
 ## 5. 前端启动屏（minor UI）
 
@@ -125,3 +129,4 @@
 - `cd front && pnpm lint` → 0 errors（5 warnings）；`pnpm exec nuxi typecheck` → 1 个报错，在 `app/features/settings/components/FeedMasterList.test.ts:262`——该文件当时带另一会话（`fix-feed-create-untitled-empty-category`）未提交的改动，不属本 change；本 change 的 `useDatabaseStartup.ts` / `.test.ts` / `app.vue` 无报错
 - `pnpm build` 本次未在本机跑（负载 11–15，另一会话在跑浏览器自动化，规范禁止并行）。构建证据取 Windows CI run 47092719068：runner 上对 origin/develop 的 `front/`（含本 change 的启动屏改动）执行构建、入口页 `apiBase` 断言与 e2e 冒烟全部通过；本地 develop 其后合入的其他前端改动不属于本 change
 - `bash scripts/harness/archive-readiness.sh embedded-postgres-runtime` → ①②④⑥⑦⑧⑨ 绿，③⑤ 已补（本节与 `ui-verification/report.md`）；⑩ 为 intent-legacy 提醒，不阻断
+- 发布包单一入口与图标（2026-12-03）：`cargo test -j 2` 85 通过；[Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 的「编壳」（release，261s）、「包布局自检」（顶层单 exe、`app\` 齐全、`icon.png` 采样不少于 8 色、`Syntopica.exe` 关联图标与无图标二进制不同）、「包内库端到端冒烟」（从 `dist\app\` 起库）全部成功

@@ -79,9 +79,9 @@
 - 现状：壳等 `ready` 用固定 60s。initdb 在慢盘上可能更久。
 - 改为：**每收到一条 stdout 事件就重置计时**（默认 60s 无事件），绝对上限 180s；超时文案带上「最后收到的阶段」与日志路径。
 
-### D13 壳与启动脚本
+### D13 壳与启动入口
 
-- `--local` 不再需要/不再注入 `DATABASE_DSN`；`start-local.ps1` 删掉地址询问、端口探测与 `local.settings.json`（保留包完整性检查与「服务端残留清理」）。
+- `--local` 不再需要/不再注入 `DATABASE_DSN`。启动脚本已删除，职责归位——包不完整由壳的失败页说明缺什么，壳被强杀后的残留由 sidecar 的父进程监视与下次启动的残留检查收掉。
 - **揭窗时机前移**：S0 是「收到 `ready` 才导航并揭窗」，首启 initdb 要几十秒，窗口会一直隐着——前端启动屏根本没机会显示。改为 `listening` 就导航（未就绪期页面与静态资源已放行），`ready` 只收敛状态、不重载页面。`LoopState` 加 `navigated` 保证只导航一次。
 
 ### D14 测试与验收
@@ -89,6 +89,16 @@
 - **不动 `testutil`**（182 个测试文件依赖；其容器路径正是「测试用外部库」的既有契约）。
 - Go 单测用**假二进制**（脚本模拟 `initdb`/`postgres`/`pg_ctl` 的目录副作用与退出码）覆盖：已初始化判定、端口重试、残留 pid 处理、失败文案。
 - 真机验证放 CI（Windows：下载包 + 编 pgvector + `initdb` + 起 sidecar 到 ready + `/health` 200 + 关停）与树莓派手工（同源 Linux ARM64 包，量首启时长）。
+
+### D15 交付形态：便携包、单一启动入口、图标（R-33，用户 2026-12-03 拍板）
+
+- **不做安装器，就发便携包。** 规格（desktop-shell「Windows 分发约束」）原写的是 per-user 安装器 + 开始菜单，但 CI 实际产出一直是 ZIP，R-33 指出了这个口子。用户 2026-12-03 拍板：就用解压包，安装器以后另行排期。规格已按便携包改写；「不要求管理员权限」这条保留——解压到任意可写目录就能用。
+- **包布局：顶层只留一个启动入口。** 解压后顶层只有 `Syntopica.exe`（Tauri 壳——用系统 WebView2 显示前端页面的桌面外壳程序），其余全在 `app\` 下：`app\syntopica-server.exe`（Go 服务端）、`app\configs\`、`app\frontend\`、`app\pgsql\`。启动脚本 `desktop/launcher/windows/start.cmd` 与 `start-local.ps1` 已删除——用户要的是「一个 exe，双击就开」，顶层多一个脚本就多一个误会。壳改 `cargo build --locked --release`：`main.rs` 的 `windows_subsystem = "windows"` 只在非 debug 构建生效，debug 版双击会多带一个黑色控制台窗口，release 版只有应用窗口。
+- **自动进本地模式的优先级。** `config.rs::resolve_in(args, env, saved, base)`：合法 `--server-url` 最优先；否则只要带 `--local`、或 `SYNTOPICA_LOCAL=1`、或检测到 `<壳所在目录>\app\syntopica-server.exe` 存在，就进本地模式——sidecar（随壳启动的 Go 服务端进程）默认取这个捆绑路径，工作目录取它所在目录，`SYNTOPICA_SIDECAR_BIN` / `SYNTOPICA_SIDECAR_CWD` 环境变量仍可覆盖。发布包布局下，`SYNTOPICA_SERVER_URL` 环境变量与 `shell.json` 旧配置里的远程地址**不生效**——否则用户机器上残留的旧地址会把双击带偏；要连远程必须显式传 `--server-url`。非发布包布局（开发自己编的壳，旁边没有 `app\`）行为不变，仍走原远程规则。Windows 下 sidecar 默认文件名补上 `.exe`（`sidecar_file_name()`）。
+- **图标。** 原来的 `desktop/shell/icons/` 是一张纯白空白图。现在 `icon.png`（512×512）与 `icon.ico`（16/24/32/48/64/128/256 七个尺寸）由 `desktop/shell/icons/make-icon.py` 从 `front/public/brand-mark.png`（文章空态里那个「S 形波纹长成知识图谱」的品牌标记）生成：底色是应用页面的纸白圆角方块，小尺寸收窄留白。再生成跑 `python3 desktop/shell/icons/make-icon.py`。`desktop/shell/build.rs` 里的 `tauri_build::build()` 负责把 ico 嵌进 exe，所以文件图标和窗口图标是同一张。
+- **CI 自检落在哪一步。** `.github/workflows/desktop-shell-windows.yml`：壳改 release 构建；原「启动脚本自检」换成「包布局自检」——顶层只能有一个 `Syntopica.exe`、`app\` 必需文件齐全、`icon.png` 采样颜色不少于 8 种（防空白图回归）、`Syntopica.exe` 的关联图标不得与不带图标的 Go 二进制取到同一张系统默认图标（防 ico 没嵌进去）；端到端冒烟改从 `dist\app\` 起服务端。
+
+**Windows CI 已回填（2026-12-03）。** [Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 全绿：release 版壳 261 秒编完，包布局自检通过（顶层只有 `Syntopica.exe`、`app\` 齐全、图标非空白且已嵌入 exe），包内库端到端冒烟通过。 本地 `cargo test -j 2` 85 条通过（新增 6 条）已跑过；包布局自检与端到端冒烟的 Windows CI 结果还没出来，
 
 ## 2. 核心逻辑（伪代码）
 
