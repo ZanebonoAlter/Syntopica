@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
 import { useProxyConfig } from '~/composables/useProxyConfig'
 
 const {
@@ -9,8 +11,19 @@ const {
   loadProxySettings, saveProxySettings,
 } = useProxyConfig()
 
+const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const saveAttempted = ref(false)
+
+async function save() {
+  saveAttempted.value = true
+  saveStatus.value = 'saving'
+  await saveProxySettings()
+  saveStatus.value = proxyError.value ? 'error' : 'saved'
+}
+
 function clearProxy() {
   proxyUrl.value = ''
+  saveStatus.value = 'idle'
 }
 
 onMounted(() => {
@@ -24,10 +37,10 @@ onMounted(() => {
       <Icon icon="mdi:loading" width="48" height="48" class="animate-spin" style="color: var(--color-link)" />
     </div>
     <template v-else>
-      <div v-if="proxySuccess" class="p-3 rounded-lg text-sm" style="background: var(--color-success-bg, rgba(61, 138, 74, 0.1)); border: 1px solid var(--color-success-border, rgba(61, 138, 74, 0.25)); color: var(--color-success)">
+      <div v-if="proxySuccess && !saveAttempted" class="p-3 rounded-lg text-sm" style="background: var(--color-success-bg, rgba(61, 138, 74, 0.1)); border: 1px solid var(--color-success-border, rgba(61, 138, 74, 0.25)); color: var(--color-success)">
         {{ proxySuccess }}
       </div>
-      <div v-if="proxyError" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
+      <div v-if="proxyError && !saveAttempted" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
         {{ proxyError }}
       </div>
 
@@ -45,37 +58,26 @@ onMounted(() => {
           type="text"
           class="w-full px-3 py-2 rounded-lg text-sm input"
           placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
-          @input="proxyUrl = ($event.target as HTMLInputElement).value"
+          @input="proxyUrl = ($event.target as HTMLInputElement).value; saveStatus = 'idle'"
         />
         <p class="text-xs mt-1.5" style="color: var(--color-text-muted)">
           支持协议：<code>http</code> / <code>https</code> / <code>socks5</code>，保存后即时生效。
-          <button
+          <AppButton
             v-if="proxyConfigured"
-            type="button"
-            class="ml-2 underline hover:opacity-80"
-            style="color: var(--color-link)"
+            variant="ghost"
+            size="sm"
+            class="ml-2 underline"
             @click="clearProxy"
           >
             清除代理
-          </button>
+          </AppButton>
           <span v-if="proxyConfigured" class="ml-2" style="color: var(--color-success)">● 已启用</span>
         </p>
       </div>
 
-      <div class="flex justify-end">
-        <button
-          type="button"
-          class="px-4 py-2 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          style="background: var(--color-accent)"
-          :disabled="proxyLoading"
-          @click="saveProxySettings"
-        >
-          <span v-if="proxyLoading" class="flex items-center gap-2">
-            <Icon icon="mdi:loading" width="16" class="animate-spin" />
-            保存中...
-          </span>
-          <span v-else>保存设置</span>
-        </button>
+      <div class="flex items-center justify-end gap-3">
+        <AppSaveStatus :status="saveStatus" :error="proxyError || undefined" @retry="save" />
+        <AppButton :loading="proxyLoading && saveAttempted" @click="save">保存设置</AppButton>
       </div>
     </template>
   </div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
+import { zh_cn } from '@nuxt/ui/locale'
 import VendorIconSprite from '~/features/ai/components/VendorIconSprite.vue'
 
 // 初始化主题系统
@@ -74,7 +75,8 @@ onUnmounted(() => {
        状态由 plugins/nav-loading.ts 驱动，空闲时不渲染任何内容 -->
   <NavLoadingOverlay v-if="stageLabel === null" />
 
-  <div v-if="loading" class="h-dvh flex items-center justify-center">
+  <UApp :locale="zh_cn" :tooltip="{ delayDuration: 400 }">
+    <div v-if="loading" class="h-dvh flex items-center justify-center">
     <div class="text-center max-md:px-6">
       <Icon icon="mdi:loading" width="48" height="48" class="mx-auto mb-4" :class="{ 'animate-spin': stageLabel === null }" style="color: var(--color-text-secondary)" aria-hidden="true" />
       <div role="status" style="color: var(--color-text-secondary)">
@@ -112,7 +114,10 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <NuxtPage v-else />
+    <template v-else>
+      <NuxtPage />
+    </template>
+  </UApp>
 
   <!-- 全局 Toast 通知 -->
   <NotifyContainer />

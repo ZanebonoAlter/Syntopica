@@ -7,6 +7,7 @@
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { defineComponent, onMounted } from 'vue'
 import FeedMasterList from './FeedMasterList.vue'
 import FeedSourceQualityBlock from './FeedSourceQualityBlock.vue'
@@ -80,7 +81,7 @@ function mountList(props: Record<string, unknown> = {}) {
 
 type SeqEntry = { type: 'cat' | 'item'; title: string }
 
-function structure(wrapper: ReturnType<typeof mountList>): SeqEntry[] {
+function structure(wrapper: VueWrapper): SeqEntry[] {
   return wrapper
     .findAll('.feed-master__category, .feed-master__item')
     .map((node) =>
@@ -90,7 +91,7 @@ function structure(wrapper: ReturnType<typeof mountList>): SeqEntry[] {
     )
 }
 
-function itemsUnder(wrapper: ReturnType<typeof mountList>, category: string): string[] {
+function itemsUnder(wrapper: VueWrapper, category: string): string[] {
   const seq = structure(wrapper)
   const start = seq.findIndex(s => s.type === 'cat' && s.title === category)
   if (start === -1) return []
@@ -103,7 +104,12 @@ function itemsUnder(wrapper: ReturnType<typeof mountList>, category: string): st
   return out
 }
 
-async function setSort(wrapper: ReturnType<typeof mountList>, mode: string) {
+function segment(wrapper: VueWrapper, days: number) {
+  return wrapper.findAll(`button[value="${days}"]`)
+    .find(button => button.element.closest('.feed-master'))!
+}
+
+async function setSort(wrapper: VueWrapper, mode: string) {
   await wrapper.find('[data-testid="feed-sort-select"]').setValue(mode)
 }
 
@@ -252,7 +258,7 @@ describe('FeedMasterList — 列表项接入与窗口（B6-01/02/07 列表侧 + 
     // 既有 emitted 断言型测试同样红，与本 change 无关），故用监听器 prop 断言。
     const onSetWindow = vi.fn()
     const wrapper = mountList({ onSetWindow })
-    await wrapper.find('.feed-master__seg-btn[data-window="30"]').trigger('click')
+    await segment(wrapper, 30).trigger('click')
     expect(onSetWindow).toHaveBeenCalledWith(30)
 
     await wrapper.setProps({ windowDays: 30 })
@@ -308,22 +314,25 @@ describe('FeedMasterList ↔ FeedSourceQualityBlock 窗口双向同步（B6-14�
     await flushPromises()
 
     const block = wrapper.findComponent(FeedSourceQualityBlock)
-    expect(wrapper.find('.feed-master__seg-btn--on').attributes('data-window')).toBe('7')
-    expect(block.find('.fsq-seg-btn--on').attributes('data-window')).toBe('7')
+    expect(segment(wrapper, 7).exists(), 'initial segment').toBe(true)
+    expect(segment(wrapper, 7).element.getAttribute('aria-checked')).toBe('true')
+    expect(block.find('button[value="7"]').element.getAttribute('aria-checked')).toBe('true')
 
     // 列表侧切 30 → 详情块同步 30（同一窗口状态源）
-    await wrapper.find('.feed-master__seg-btn[data-window="30"]').trigger('click')
+    await segment(wrapper, 30).trigger('click')
     await flushPromises()
     expect(getBoardHitStatsMock).toHaveBeenLastCalledWith(30)
-    expect(wrapper.find('.feed-master__seg-btn--on').attributes('data-window')).toBe('30')
-    expect(block.find('.fsq-seg-btn--on').attributes('data-window')).toBe('30')
+    expect(segment(wrapper, 30).exists(), '30 segment').toBe(true)
+    expect(segment(wrapper, 30).element.getAttribute('aria-checked')).toBe('true')
+    expect(block.find('button[value="30"]').element.getAttribute('aria-checked')).toBe('true')
 
     // 详情侧切回 7 → 列表同步（spec：任一处切换两处一致）
-    await block.find('.fsq-seg-btn[data-window="7"]').trigger('click')
+    await block.find('button[value="7"]').trigger('click')
     await flushPromises()
     expect(getBoardHitStatsMock).toHaveBeenLastCalledWith(7)
-    expect(wrapper.find('.feed-master__seg-btn--on').attributes('data-window')).toBe('7')
-    expect(block.find('.fsq-seg-btn--on').attributes('data-window')).toBe('7')
+    expect(segment(wrapper, 7).exists(), 'final segment').toBe(true)
+    expect(segment(wrapper, 7).element.getAttribute('aria-checked')).toBe('true')
+    expect(block.find('button[value="7"]').element.getAttribute('aria-checked')).toBe('true')
   })
 })
 

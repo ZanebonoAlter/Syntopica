@@ -4,6 +4,8 @@ import { Icon } from '@iconify/vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppSidebarDrawer from '~/components/ui/AppSidebarDrawer.vue'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
+import { useConfirm } from '~/composables/useConfirm'
+import { useNotify } from '~/composables/useNotify'
 import AppSidebarView from '~/features/shell/components/AppSidebarView.vue'
 import { FEED_LIST_SCROLL_BRIDGE, type FeedListScrollBridge } from './feedListScrollBridge'
 import { applyArticleDeepLink } from '../composables/useArticleDeepLink'
@@ -24,6 +26,8 @@ import type { ApiResponse } from '~/types'
 
 const apiStore = useApiStore()
 const feedsStore = useFeedsStore()
+const notify = useNotify()
+const { confirm: confirmDialog } = useConfirm()
 const articlesApi = useArticlesApi()
 const articlesStore = useArticlesStore()
 
@@ -114,10 +118,6 @@ const router = useRouter()
 const route = useRoute()
 
 const editCategoryId = ref<string | null>(null)
-
-const refreshMessage = ref('')
-const refreshMessageType = ref<'success' | 'error' | 'info'>('info')
-const showRefreshMessage = ref(false)
 
 const globalUnreadCount = ref(0)
 
@@ -260,14 +260,10 @@ async function handleArticleFavorite(articleId: string) {
         selectedArticle.value = { ...selectedArticle.value, favorite: newFavorite }
       }
     } else {
-      refreshMessage.value = response.error || '操作失败'
-      refreshMessageType.value = 'error'
-      showRefreshMessage.value = true
+      notify.error(response.error || '操作失败')
     }
   } catch {
-    refreshMessage.value = '操作失败'
-    refreshMessageType.value = 'error'
-    showRefreshMessage.value = true
+    notify.error('操作失败')
   }
 }
 
@@ -314,9 +310,7 @@ async function handleFeedClick(feedId: string) {
   const response = await apiStore.refreshFeed(feedId)
 
   if (response.success) {
-    refreshMessage.value = '正在刷新订阅源...'
-    refreshMessageType.value = 'info'
-    showRefreshMessage.value = true
+    notify.success('正在刷新订阅源...')
 
     const feed = feedsStore.feeds.find(f => f.id === feedId)
     if (feed) {
@@ -325,9 +319,7 @@ async function handleFeedClick(feedId: string) {
 
     pollRefreshStatus()
   } else {
-    refreshMessage.value = response.error || '刷新失败'
-    refreshMessageType.value = 'error'
-    showRefreshMessage.value = true
+    notify.error(response.error || '刷新失败')
   }
 }
 
@@ -398,12 +390,7 @@ async function pollRefreshStatus() {
       await loadArticles()
       await fetchGlobalUnreadCount()
 
-      refreshMessage.value = '刷新完成'
-      refreshMessageType.value = 'success'
-      showRefreshMessage.value = true
-      setTimeout(() => {
-        showRefreshMessage.value = false
-      }, 3000)
+      notify.success('刷新完成')
     }
   }
 
@@ -423,28 +410,22 @@ async function handleRefresh() {
   if (selectedFeed.value) {
     const response = await apiStore.refreshFeed(selectedFeed.value)
     if (response.success) {
-      refreshMessage.value = response.message || '已开始后台刷新当前订阅源'
-      refreshMessageType.value = 'info'
+      notify.success(response.message || '已开始后台刷新当前订阅源')
       await fetchFeeds()
       pollRefreshStatus()
     } else {
-      refreshMessage.value = response.error || '刷新失败'
-      refreshMessageType.value = 'error'
+      notify.error(response.error || '刷新失败')
     }
   } else {
     const response = await apiStore.refreshAllFeeds()
     if (response.success) {
-      refreshMessage.value = response.message || '已开始后台刷新全部订阅源'
-      refreshMessageType.value = 'info'
+      notify.success(response.message || '已开始后台刷新全部订阅源')
       await fetchFeeds()
       pollRefreshStatus()
     } else {
-      refreshMessage.value = response.error || '刷新失败'
-      refreshMessageType.value = 'error'
+      notify.error(response.error || '刷新失败')
     }
   }
-
-  showRefreshMessage.value = true
 }
 
 async function handleMarkAllRead() {
@@ -464,9 +445,7 @@ async function handleMarkAllRead() {
     response = await articlesStore.markAllAsRead()
   }
   if (response && !response.success) {
-    refreshMessage.value = response.error || '标记已读失败'
-    refreshMessageType.value = 'error'
-    showRefreshMessage.value = true
+    notify.error(response.error || '标记已读失败')
     return
   }
   await fetchGlobalUnreadCount()
@@ -544,12 +523,17 @@ function handleEditFeed(feedId: string) {
 async function handleDeleteCategory(categoryId: string, categoryName: string) {
   // 文案必须与后端语义一致：删除分类会连带删除其下全部订阅源及其文章
   // （真库靠存量 FK 级联，代码显式删除，两处行为等价；见 heal-dangling-article-refs）。
-  if (confirm(`确定要删除分类 "${categoryName}" 吗？该分类下的订阅源及其文章也会一并删除，且不可撤销。`)) {
-    const response = await apiStore.deleteCategory(categoryId)
-    if (response.success) {
-    } else {
-      alert(response.error || '删除失败')
-    }
+  const confirmed = await confirmDialog({
+    title: '删除分类',
+    message: `确定要删除分类 "${categoryName}" 吗？该分类下的订阅源及其文章也会一并删除，且不可撤销。`,
+    confirmText: '删除',
+    danger: true,
+  })
+  if (!confirmed) return
+
+  const response = await apiStore.deleteCategory(categoryId)
+  if (!response.success) {
+    notify.error(response.error || '删除失败')
   }
 }
 
@@ -560,15 +544,11 @@ import '~/components/FeedLayout.css'
   <div class="feed-layout">
     <!-- 顶部工具栏 -->
     <LayoutAppHeader
-      :show-refresh-message="showRefreshMessage"
-      :refresh-message="refreshMessage"
-      :refresh-message-type="refreshMessageType"
       @toggle-sidebar="toggleSidebar"
       @open-drawer="drawerOpen = true"
       @refresh="handleRefresh"
       @mark-all-read="handleMarkAllRead"
       @settings="router.push('/settings')"
-      @close-refresh-message="showRefreshMessage = false"
     />
 
     <!-- 主内容区：窄屏单栏化类（is-narrow/is-reading 仅窄屏分支绑定，宽屏 DOM 无此类） -->
@@ -622,16 +602,17 @@ import '~/components/FeedLayout.css'
 <!-- 文章内容 -->
       <div class="content-panel">
         <!-- 窄屏阅读态返回条（任务 3.1）：仅窄屏阅读态渲染，宽屏 DOM 不存在 -->
-        <button
+        <AppButton
           v-if="isNarrowViewport && viewMode === 'reading'"
-          type="button"
           class="reading-back-bar"
+          variant="ghost"
+          size="sm"
           data-testid="reading-back-bar"
           @click="exitReadingMode"
         >
           <Icon icon="mdi:arrow-left" width="18" height="18" />
           <span>返回列表</span>
-        </button>
+        </AppButton>
         <FeedEmptyGuide
           v-if="!hasAnyFeedsOrCategories"
           @add="showAddFeedDialog = true"

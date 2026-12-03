@@ -3,6 +3,7 @@ import { Icon } from '@iconify/vue'
 import { useRefreshPolling } from '~/features/feeds/public'
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from '~/utils/constants'
 import AppTooltip from '~/components/common/AppTooltip.vue'
+import AppButton from '~/components/ui/AppButton.vue'
 import FeedActionMenu from '~/components/feed/FeedActionMenu.vue'
 import type { WatchedTag } from '~/api/watchedTags'
 
@@ -156,33 +157,33 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
     <div v-if="!sidebarCollapsed" class="resize-handle" :class="{ active: isResizing }" @mousedown="startResizing" />
 
     <div class="sidebar-content scroll-thin">
-      <button class="sidebar-item" :class="{ active: !selectedCategory && !selectedFeed }" @click="handleAllArticlesClick">
+      <AppButton variant="ghost" class="sidebar-item justify-start" :class="{ active: !selectedCategory && !selectedFeed }" aria-label="全部文章" @click="handleAllArticlesClick">
         <Icon icon="mdi:inbox" width="20" height="20" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">全部文章</span>
         <span v-if="!sidebarCollapsed && globalUnreadCount > 0" class="badge">{{ globalUnreadCount }}</span>
-      </button>
+      </AppButton>
 
-      <button class="sidebar-item" :class="{ active: selectedCategory === 'favorites' }" @click="handleFavoritesClick">
+      <AppButton variant="ghost" class="sidebar-item justify-start" :class="{ active: selectedCategory === 'favorites' }" aria-label="收藏夹" @click="handleFavoritesClick">
         <Icon icon="mdi:star" width="20" height="20" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">收藏夹</span>
         <span v-if="!sidebarCollapsed && articlesStore.favoriteCount > 0" class="badge badge-amber">{{ articlesStore.favoriteCount }}</span>
-      </button>
+      </AppButton>
 
-      <button class="sidebar-item" data-onboarding="nav-tags" @click="navigateTo('/tags')">
+      <AppButton variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-tags" aria-label="叙事工坊" @click="navigateTo('/tags')">
         <Icon icon="mdi:tag-multiple" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">叙事工坊</span>
-      </button>
+      </AppButton>
 
-      <button class="sidebar-item" @click="navigateTo('/discovery')">
+      <AppButton variant="ghost" class="sidebar-item justify-start" aria-label="发现订阅源" @click="navigateTo('/discovery')">
         <Icon icon="mdi:compass-outline" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">发现订阅源</span>
-      </button>
+      </AppButton>
 
       <!-- 站内文章搜索入口（add-article-search）：发现订阅源之后、分隔线之前，同款交互 -->
-      <button class="sidebar-item" data-onboarding="nav-search" @click="navigateTo('/search')">
+      <AppButton variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-search" aria-label="文章搜索" @click="navigateTo('/search')">
         <Icon icon="mdi:magnify" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">文章搜索</span>
-      </button>
+      </AppButton>
 
       <div v-if="!sidebarCollapsed" class="divider" />
 
@@ -193,31 +194,33 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
         </div>
 
         <template v-if="watchedTags.length > 0">
-          <button
-            class="sidebar-item sidebar-item--sm"
+          <AppButton
+            variant="ghost"
+            class="sidebar-item sidebar-item--sm justify-start"
             :class="{ active: selectedCategory === 'watched-tags' && !selectedWatchedTagId }"
             @click="emit('watchedTagsClick')"
           >
             <Icon icon="mdi:heart-multiple" width="16" height="16" style="color: var(--color-accent)" />
             <span class="flex-1 text-left">全部关注</span>
-          </button>
-          <button
+          </AppButton>
+          <AppButton
             v-for="tag in watchedTags"
             :key="tag.id"
-            class="sidebar-item sidebar-item--sm"
+            variant="ghost"
+            class="sidebar-item sidebar-item--sm justify-start"
             :class="{ active: selectedCategory === 'watched-tags' && selectedWatchedTagId === String(tag.id) }"
             @click="emit('watchedTagClick', String(tag.id))"
           >
             <Icon :icon="tag.isAbstract ? 'mdi:tag-multiple' : 'mdi:tag'" width="16" height="16" :style="{ color: tag.isAbstract ? 'var(--color-info)' : 'var(--color-text-muted)' }" />
             <span class="flex-1 text-left truncate">{{ tag.label }}</span>
-          </button>
+          </AppButton>
         </template>
 
         <div v-else class="watched-tags-empty">
           <p class="text-xs" style="color: var(--color-text-muted)">关注标签可获取个性化文章推送</p>
-          <button class="watched-tags-go-btn" @click="navigateTo('/tags')">
+          <AppButton variant="secondary" size="sm" class="watched-tags-go-btn" @click="navigateTo('/tags')">
             前往关注
-          </button>
+          </AppButton>
         </div>
       </div>
 
@@ -226,18 +229,22 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
       <div v-if="!sidebarCollapsed" class="categories" data-onboarding="sidebar-feeds">
         <div v-for="category in feedsStore.categories" :key="category.id" class="category-group">
           <div class="category-item" :class="{ active: selectedCategory === category.id }">
-            <button class="category-btn" :class="{ active: selectedCategory === category.id }" @click="handleCategoryClick(category.id)">
+            <AppButton variant="ghost" class="category-btn justify-start" :class="{ active: selectedCategory === category.id }" @click="handleCategoryClick(category.id)">
               <Icon :icon="category.icon" width="18" height="18" />
               <span class="text-sm font-medium">{{ category.name }}</span>
               <span class="count">{{ category.feedCount }}</span>
-            </button>
+            </AppButton>
             <div class="category-actions">
-              <button class="action-btn" title="编辑分类" @click.stop="$emit('editCategory', category.id)">
-                <Icon icon="mdi:pencil" width="15" height="15" style="color: var(--color-text-muted)" />
-              </button>
-              <button class="action-btn" title="删除分类" @click.stop="$emit('deleteCategory', category.id, category.name)">
-                <Icon icon="mdi:delete" width="15" height="15" style="color: var(--color-text-muted)" />
-              </button>
+              <AppTooltip content="编辑分类">
+                <AppButton variant="ghost" size="sm" class="action-btn" aria-label="编辑分类" @click.stop="$emit('editCategory', category.id)">
+                  <Icon icon="mdi:pencil" width="15" height="15" style="color: var(--color-text-muted)" />
+                </AppButton>
+              </AppTooltip>
+              <AppTooltip content="删除分类">
+                <AppButton variant="ghost" size="sm" class="action-btn" aria-label="删除分类" @click.stop="$emit('deleteCategory', category.id, category.name)">
+                  <Icon icon="mdi:delete" width="15" height="15" style="color: var(--color-text-muted)" />
+                </AppButton>
+              </AppTooltip>
             </div>
           </div>
 
@@ -249,12 +256,12 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
                 </span>
               </AppTooltip>
 
-              <button class="feed-btn" @click="handleFeedClick(feed.id)">
+              <AppButton variant="ghost" class="feed-btn justify-start" @click="handleFeedClick(feed.id)">
                 <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="16" />
                 <AppTooltip :content="feed.title">
                   <span class="truncate">{{ feed.title }}</span>
                 </AppTooltip>
-              </button>
+              </AppButton>
 
               <div class="feed-action-wrapper">
                 <FeedActionMenu :feed-id="feed.id" :feed-title="feed.title" @mark-as-read="handleMarkFeedAsRead" @edit="$emit('editFeed', $event)" />
@@ -265,11 +272,11 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 
         <div v-if="uncategorizedFeeds.length > 0" class="uncategorized">
           <div class="category-item" :class="{ active: selectedCategory === 'uncategorized' }">
-            <button class="category-btn" :class="{ active: selectedCategory === 'uncategorized' }" @click="handleCategoryClick('uncategorized')">
+            <AppButton variant="ghost" class="category-btn justify-start" :class="{ active: selectedCategory === 'uncategorized' }" @click="handleCategoryClick('uncategorized')">
               <Icon icon="mdi:folder-off" width="18" height="18" />
               <span class="text-sm font-medium">未分类</span>
               <span class="count">{{ uncategorizedFeeds.length }}</span>
-            </button>
+            </AppButton>
           </div>
 
           <div v-if="selectedCategory === 'uncategorized'" class="feeds-list">
@@ -280,12 +287,12 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
                 </span>
               </AppTooltip>
 
-              <button class="feed-btn" @click="handleFeedClick(feed.id)">
+              <AppButton variant="ghost" class="feed-btn justify-start" @click="handleFeedClick(feed.id)">
                 <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="16" />
                 <AppTooltip :content="feed.title">
                   <span class="truncate">{{ feed.title }}</span>
                 </AppTooltip>
-              </button>
+              </AppButton>
 
               <div class="feed-action-wrapper">
                 <FeedActionMenu :feed-id="feed.id" :feed-title="feed.title" @mark-as-read="handleMarkFeedAsRead" @edit="$emit('editFeed', $event)" />
@@ -297,9 +304,11 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 
       <div v-else class="collapsed-view">
         <div v-for="category in feedsStore.categories" :key="category.id">
-          <button class="sidebar-item collapsed-item" :class="{ active: selectedCategory === category.id }" :title="category.name" @click="handleCategoryClick(category.id)">
-            <Icon :icon="category.icon" width="20" height="20" />
-          </button>
+          <AppTooltip :content="category.name">
+            <AppButton variant="ghost" class="sidebar-item collapsed-item" :class="{ active: selectedCategory === category.id }" :aria-label="category.name" @click="handleCategoryClick(category.id)">
+              <Icon :icon="category.icon" width="20" height="20" />
+            </AppButton>
+          </AppTooltip>
         </div>
       </div>
     </div>

@@ -74,6 +74,9 @@ vi.mock('~/composables/useHealthReprobe', () => ({
   }),
 }))
 
+import AppButton from './AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
+import AppPopover from './AppPopover.vue'
 import NotificationBell from './NotificationBell.vue'
 
 import type { VueWrapper } from '@vue/test-utils'
@@ -84,7 +87,7 @@ function mountBell(): VueWrapper {
   const wrapper = mount(NotificationBell, {
     attachTo: document.body,
     // NuxtLink 自动导入组件（警示态下真实面板的置顶条会用到）测试环境手动提供
-    global: { components: { NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+    global: { components: { AppButton, AppTooltip, AppPopover, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
   })
   mounted.push(wrapper)
   return wrapper
@@ -196,22 +199,22 @@ describe('NotificationBell — 开关与外点关闭（H2 回归锚）', () => {
 })
 
 describe('NotificationBell — AI 未就绪警示态（与未读角标正交）', () => {
-  it('健康/暂停时普通态：bell-outline 图标 + 默认配色 + title「通知」', () => {
+  it('健康/暂停时普通态：bell-outline 图标 + 默认配色 + aria-label「通知」', () => {
     const wrapper = mountBell()
     const icon = wrapper.findComponent(Icon)
     expect(icon.props('icon')).toBe('mdi:bell-outline')
-    expect(icon.classes()).toContain('text-gray-600')
-    expect(wrapper.find('[data-testid="notification-bell"]').attributes('title')).toBe('通知')
+    expect(icon.classes()).not.toContain('notif-bell--warning')
+    expect(wrapper.find('[data-testid="notification-bell"]').attributes('aria-label')).toBe('通知')
   })
 
-  it('意图运行但不健康时警示态：bell-alert 图标 + warning 配色 + title 提示', async () => {
+  it('意图运行但不健康时警示态：bell-alert 图标 + warning 配色 + aria-label 提示', async () => {
     const wrapper = mountBell()
     schedulerState.aiHealthy.value = false
     await nextTick()
     const icon = wrapper.findComponent(Icon)
     expect(icon.props('icon')).toBe('mdi:bell-alert')
     expect(icon.classes()).toContain('notif-bell--warning')
-    expect(wrapper.find('[data-testid="notification-bell"]').attributes('title')).toContain('AI 模型未就绪')
+    expect(wrapper.find('[data-testid="notification-bell"]').attributes('aria-label')).toContain('AI 模型未就绪')
   })
 
   it('用户主动暂停时不警示（已知暂停，无需再提示健康）', async () => {

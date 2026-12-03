@@ -2,11 +2,13 @@ import { computed, onMounted, ref } from 'vue'
 import { useGlobalAutoRefresh } from '~/features/feeds/public'
 import { useApiStore } from '~/stores/api'
 import { useFeedsStore } from '~/stores/feeds'
+import { useNotify } from '~/composables/useNotify'
 import type { RssFeed } from '~/types'
 
 export function useGlobalSettings() {
   const apiStore = useApiStore()
   const feedsStore = useFeedsStore()
+  const notify = useNotify()
 
   // ---- Dialog state ----
   const activeTab = ref<'feeds' | 'general' | 'queues' | 'firecrawl' | 'schedulers'>('feeds')
@@ -14,6 +16,7 @@ export function useGlobalSettings() {
   const loading = ref(false)
   const error = ref<string | null>(null)
   const success = ref<string | null>(null)
+  const feedSaveError = ref<string | null>(null)
 
   // ---- Computed ----
   const feedsByCategory = computed(() => {
@@ -57,6 +60,7 @@ export function useGlobalSettings() {
     loading.value = true
     error.value = null
     success.value = null
+    feedSaveError.value = null
 
     const response = await apiStore.updateFeed(feedId, {
       [setting]: value,
@@ -66,16 +70,14 @@ export function useGlobalSettings() {
 
     if (response.success) {
       await apiStore.fetchFeeds({ per_page: 10000 })
-      success.value = '设置已更新'
 
       if (setting === 'refresh_interval') {
         const autoRefresh = useGlobalAutoRefresh()
         autoRefresh.updateFeedRefresh(feedId, value as number)
       }
-
-      setTimeout(() => { success.value = null }, 2000)
     } else {
-      error.value = response.error || '更新失败'
+      feedSaveError.value = response.error || '更新失败'
+      notify.error(feedSaveError.value)
     }
   }
 
@@ -145,7 +147,7 @@ export function useGlobalSettings() {
 
   return {
     // State
-    activeTab, collapsedCategories, loading, error, success,
+    activeTab, collapsedCategories, loading, error, success, feedSaveError,
 
     // Computed
     feedsByCategory, categories: feedsStore.categories,

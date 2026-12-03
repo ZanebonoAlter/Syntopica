@@ -5,6 +5,9 @@ import FeedIcon from '~/components/feed/FeedIcon.vue'
 import { proxiedImageUrl } from '~/utils/imageProxy'
 import { AI_SUSPECT_LABEL, isAiSuspect } from '~/utils/aiDetection'
 import RowStatusPopover from './RowStatusPopover.vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppPopover from '~/components/ui/AppPopover.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import {
   getArticlePipelineState,
   getFirecrawlStatusMeta,
@@ -67,7 +70,7 @@ function onDocMouseDown(event: MouseEvent) {
   const target = event.target as HTMLElement
   if (rootRef.value?.contains(target)) {
     if (target.closest('.row-status-popover')) return
-    if (target.closest('.row-state-icon, .row-state-spin')) return
+    if (target.closest('.row-state-icon, .row-state-trigger, .row-state-spin')) return
     closePopover()
     return
   }
@@ -114,9 +117,6 @@ const popoverLines = computed<PipelineLine[]>(() => [
   { label: '标签', value: props.article.tagCount ? `已标记 ${props.article.tagCount}` : '待打标签', tone: props.article.tagCount ? 'success' : 'neutral' },
 ])
 
-function togglePopover() {
-  popoverOpen.value = !popoverOpen.value
-}
 function closePopover() {
   popoverOpen.value = false
 }
@@ -177,43 +177,54 @@ function hitChipLabel(reason: SearchHitReason): string {
           <b v-if="reason.type === 'semantic' && reason.score != null" class="hit-chip-score">{{ reason.score.toFixed(2) }}</b>
         </span>
         <span class="row-meta-grow"></span>
-        <span
-          v-if="stateMeta.spinning"
-          class="row-state-spin"
-          role="status"
-          :title="stateMeta.title"
-          @click.stop="togglePopover"
-        ></span>
-        <button
-          v-else
-          class="row-state-icon"
-          :class="`row-state-${pipelineState}`"
-          :title="stateMeta.title"
-          :aria-label="stateMeta.title"
-          @click.stop="togglePopover"
-        >
-          <Icon :icon="stateMeta.icon" width="15" height="15" />
-        </button>
+        <AppPopover v-model:open="popoverOpen">
+          <template #default>
+            <AppTooltip :content="stateMeta.title">
+              <AppButton
+                v-if="stateMeta.spinning"
+                variant="ghost"
+                size="sm"
+                class="row-state-trigger"
+                :aria-label="stateMeta.title"
+              >
+                <span class="row-state-spin" role="status"></span>
+              </AppButton>
+              <AppButton
+                v-else
+                variant="ghost"
+                size="sm"
+                class="row-state-icon"
+                :class="`row-state-${pipelineState}`"
+                :aria-label="stateMeta.title"
+              >
+                <Icon :icon="stateMeta.icon" width="15" height="15" />
+              </AppButton>
+            </AppTooltip>
+          </template>
+          <template #content>
+            <RowStatusPopover
+              :title="popoverTitle"
+              :title-tone="pipelineState === 'failed' ? 'error' : 'neutral'"
+              :lines="popoverLines"
+              :error="popoverError"
+              :hint="popoverHint"
+              @close="closePopover"
+            />
+          </template>
+        </AppPopover>
       </div>
     </div>
 
-    <button
+    <AppButton
+      variant="ghost"
+      size="sm"
       class="row-favorite"
       :class="{ active: article.favorite }"
       :aria-label="article.favorite ? '取消收藏' : '收藏'"
       @click.stop="emit('favorite', article.id)"
     >
       <Icon :icon="article.favorite ? 'mdi:star' : 'mdi:star-outline'" width="17" height="17" />
-    </button>
+    </AppButton>
 
-    <RowStatusPopover
-      v-if="popoverOpen"
-      :title="popoverTitle"
-      :title-tone="pipelineState === 'failed' ? 'error' : 'neutral'"
-      :lines="popoverLines"
-      :error="popoverError"
-      :hint="popoverHint"
-      @close="closePopover"
-    />
   </article>
 </template>

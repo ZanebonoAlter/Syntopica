@@ -7,25 +7,42 @@ import { Z_INDEX, nestedOverlayZ } from './layout-contract'
  * 组件若改回手写层级数字或改坏档位顺序，本文件先红。
  */
 describe('浮层层级档位表（Z_INDEX）', () => {
-  it('档位顺序单调：dialog < dialogNested < readingDialog < readingFullscreen < toast', () => {
+  it('档位顺序单调：dialog < dialogNested < readingDialog < readingFullscreen < confirm < toast', () => {
     expect(Z_INDEX.dialog).toBeLessThan(Z_INDEX.dialogNested)
     expect(Z_INDEX.dialogNested).toBeLessThan(Z_INDEX.readingDialog)
     expect(Z_INDEX.readingDialog).toBeLessThan(Z_INDEX.readingFullscreen)
-    expect(Z_INDEX.readingFullscreen).toBeLessThan(Z_INDEX.toast)
+    expect(Z_INDEX.readingFullscreen).toBeLessThan(Z_INDEX.confirm)
+    expect(Z_INDEX.confirm).toBeLessThan(Z_INDEX.toast)
   })
 
   it('档位取值与契约表一致（数值锚，防手写漂移）', () => {
+    expect(Z_INDEX.inplaceFullscreen).toBe(100)
+    expect(Z_INDEX.header).toBe(900)
+    expect(Z_INDEX.popover).toBe(950)
     expect(Z_INDEX.dialog).toBe(1000)
     expect(Z_INDEX.dialogNested).toBe(1100)
     expect(Z_INDEX.readingTooltip).toBe(9099)
     expect(Z_INDEX.readingDialog).toBe(9100)
     expect(Z_INDEX.readingFullscreen).toBe(9200)
+    expect(Z_INDEX.confirm).toBe(9500)
     expect(Z_INDEX.toast).toBe(9999)
   })
 
   it('阅读台行内浮层低于阅读弹窗：点开的阅读预览必须盖住浮层（review R-12）', () => {
     expect(Z_INDEX.readingTooltip).toBeLessThan(Z_INDEX.readingDialog)
     expect(Z_INDEX.readingTooltip).toBeGreaterThan(Z_INDEX.dialogNested)
+  })
+
+  /**
+   * 页内三档的相对关系（standardize-ui-primitives-and-motion D9）：
+   * 原地全屏 100 < 窄屏顶栏 900 < 页内浮层 950 < 基础弹窗 1000。
+   * 页内浮层高于顶栏（下拉不被顶栏压住）、低于弹窗（随后打开的弹窗盖住下拉）。
+   */
+  it('页内档位顺序：原地全屏 < 窄屏顶栏 < 页内浮层 < 基础弹窗', () => {
+    expect(Z_INDEX.inplaceFullscreen).toBeLessThan(Z_INDEX.header)
+    expect(Z_INDEX.header).toBeLessThan(Z_INDEX.popover)
+    expect(Z_INDEX.popover).toBeLessThan(Z_INDEX.dialog)
+    expect(Z_INDEX.dialog).toBeLessThan(Z_INDEX.readingFullscreen)
   })
 })
 

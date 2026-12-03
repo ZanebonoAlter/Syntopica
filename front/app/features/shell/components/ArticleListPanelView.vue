@@ -43,7 +43,6 @@ const feedsStore = useFeedsStore()
 const ROW_HEIGHT = 100
 
 const listContainerRef = ref<HTMLElement | null>(null)
-const panelHeaderRef = ref<HTMLElement | null>(null)
 
 const { list, containerProps, wrapperProps } = useVirtualList(
   toRef(() => props.articles),
@@ -119,6 +118,19 @@ const localEndDate = ref(props.endDate)
 const selectedQuickDate = ref<number | null>(null)
 const feedPopOpen = ref(false)
 
+watch(feedPopOpen, (open) => {
+  if (open) showDateFilter.value = false
+})
+watch(showDateFilter, (open) => {
+  if (open) feedPopOpen.value = false
+})
+
+const datePickerValue = computed<[string, string] | null>(() => (
+  localStartDate.value && localEndDate.value
+    ? [localStartDate.value, localEndDate.value]
+    : null
+))
+
 const dateFilterActive = computed(() => Boolean(localStartDate.value || localEndDate.value || selectedQuickDate.value))
 
 const dateFilterLabel = computed(() => {
@@ -127,35 +139,13 @@ const dateFilterLabel = computed(() => {
   return localStartDate.value || localEndDate.value || ''
 })
 
-function toggleFeedPop() {
-  feedPopOpen.value = !feedPopOpen.value
-  if (feedPopOpen.value) showDateFilter.value = false
+function onDateRangeChange(value: string | [string, string]) {
+  if (!Array.isArray(value)) return
+  const [start, end] = value
+  localStartDate.value = start
+  localEndDate.value = end
+  selectedQuickDate.value = null
 }
-
-function toggleDatePanel() {
-  showDateFilter.value = !showDateFilter.value
-  if (showDateFilter.value) feedPopOpen.value = false
-}
-
-function onDocMouseDown(event: MouseEvent) {
-  const target = event.target as HTMLElement
-  // 点击面板内部或头部按钮不关（按钮自身 toggle；面板内交互保持）
-  if (panelHeaderRef.value?.contains(target)) return
-  showDateFilter.value = false
-  feedPopOpen.value = false
-}
-
-watch([showDateFilter, feedPopOpen], ([a, b]) => {
-  if (a || b) {
-    document.addEventListener('mousedown', onDocMouseDown)
-  } else {
-    document.removeEventListener('mousedown', onDocMouseDown)
-  }
-})
-
-onUnmounted(() => {
-  document.removeEventListener('mousedown', onDocMouseDown)
-})
 
 const feedStatusItems = computed(() => {
   if (!currentFeed.value) return []
@@ -234,84 +224,95 @@ import '~/components/layout/ArticleListPanel.css'
 
 <template>
   <div class="article-list-panel">
-    <div ref="panelHeaderRef" class="panel-header">
+    <div class="panel-header">
       <h2 class="header-title">{{ panelTitle }}</h2>
       <span class="article-count">{{ props.total }}</span>
 
       <span v-if="dateFilterActive" class="filter-chip">
         <span class="filter-chip-text">{{ dateFilterLabel }}</span>
-        <button class="filter-chip-clear" aria-label="清除日期筛选" @click="clearDateFilter">
+        <AppButton variant="ghost" size="sm" class="filter-chip-clear" aria-label="清除日期筛选" @click="clearDateFilter">
           <Icon icon="mdi:close" width="11" height="11" />
-        </button>
+        </AppButton>
       </span>
 
       <span class="header-spacer"></span>
 
-      <button
-        v-if="currentFeed"
-        class="header-icon-btn"
-        :class="{ on: feedPopOpen }"
-        aria-label="订阅源状态"
-        title="订阅源状态"
-        @click="toggleFeedPop"
-      >
-        <Icon icon="mdi:information-slab-circle" width="16" height="16" />
-      </button>
-      <button
-        class="header-icon-btn"
-        :class="{ on: showDateFilter }"
-        aria-label="日期筛选"
-        title="日期筛选"
-        @click="toggleDatePanel"
-      >
-        <Icon icon="mdi:calendar-filter" width="16" height="16" />
-      </button>
-
-      <!-- 日期筛选下拉面板（absolute 于 header，覆盖下方行） -->
-      <div v-if="showDateFilter" class="head-pop date-pop">
-        <div class="hp-section-label">快速选择</div>
-        <div class="quick-options">
-          <button
-            v-for="option in quickDateOptions"
-            :key="option.days"
-            class="quick-option-btn"
-            :class="{ active: selectedQuickDate === option.days }"
-            @click="applyQuickDateFilter(option.days)"
+      <AppPopover v-model:open="feedPopOpen" :disabled="!currentFeed">
+        <template #default>
+          <AppButton
+            v-if="currentFeed"
+            variant="ghost"
+            size="sm"
+            class="header-icon-btn"
+            :class="{ on: feedPopOpen }"
+            aria-label="订阅源状态"
           >
-            {{ option.label }}
-          </button>
-        </div>
+            <Icon icon="mdi:information-slab-circle" width="16" height="16" />
+          </AppButton>
+        </template>
+        <template #content>
+          <div class="feed-status-panel">
+            <div class="hp-section-label">订阅源状态（只读）</div>
+            <div v-for="item in feedStatusItems" :key="item.label" class="feed-line">
+              <span
+                v-if="item.spinning"
+                class="feed-dot feed-dot-spin"
+                role="status"
+              ></span>
+              <span v-else class="feed-dot" :class="`feed-dot-${item.tone}`"></span>
+              <span class="feed-key">{{ item.label }}</span>
+              <span class="feed-value" :class="`feed-value-${item.tone}`">{{ item.value }}</span>
+            </div>
+            <div class="feed-hint">改开关请前往 设置 → 订阅源管理</div>
+          </div>
+        </template>
+      </AppPopover>
 
-        <div class="date-input-row">
-          <span class="row-label">开始日期</span>
-          <input v-model="localStartDate" type="date" class="date-input" @change="selectedQuickDate = null" />
-        </div>
-        <div class="date-input-row">
-          <span class="row-label">结束日期</span>
-          <input v-model="localEndDate" type="date" class="date-input" @change="selectedQuickDate = null" />
-        </div>
+      <AppPopover v-model:open="showDateFilter">
+        <template #default>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            class="header-icon-btn"
+            :class="{ on: showDateFilter }"
+            aria-label="日期筛选"
+          >
+            <Icon icon="mdi:calendar-filter" width="16" height="16" />
+          </AppButton>
+        </template>
+        <template #content>
+          <div class="date-filter-panel" aria-label="日期筛选面板">
+            <div class="hp-section-label">快速选择</div>
+            <div class="quick-options">
+              <AppButton
+                v-for="option in quickDateOptions"
+                :key="option.days"
+                size="sm"
+                class="quick-option-btn"
+                :class="{ active: selectedQuickDate === option.days }"
+                :variant="selectedQuickDate === option.days ? 'primary' : 'secondary'"
+                @click="applyQuickDateFilter(option.days)"
+              >
+                {{ option.label }}
+              </AppButton>
+            </div>
 
-        <div class="panel-actions">
-          <AppButton variant="secondary" size="sm" @click="clearDateFilter">清除筛选</AppButton>
-          <AppButton variant="primary" size="sm" @click="applyCustomDateFilter">应用筛选</AppButton>
-        </div>
-      </div>
+            <AppDatePicker
+              :model-value="datePickerValue"
+              range
+              embedded
+              aria-label="选择日期区间"
+              data-testid="article-list-date-range"
+              @update:model-value="onDateRangeChange"
+            />
 
-      <!-- 订阅源状态 popover（只读） -->
-      <div v-if="feedPopOpen && currentFeed" class="head-pop feed-pop">
-        <div class="hp-section-label">订阅源状态（只读）</div>
-        <div v-for="item in feedStatusItems" :key="item.label" class="feed-line">
-          <span
-            v-if="item.spinning"
-            class="feed-dot feed-dot-spin"
-            role="status"
-          ></span>
-          <span v-else class="feed-dot" :class="`feed-dot-${item.tone}`"></span>
-          <span class="feed-key">{{ item.label }}</span>
-          <span class="feed-value" :class="`feed-value-${item.tone}`">{{ item.value }}</span>
-        </div>
-        <div class="feed-hint">改开关请前往 设置 → 订阅源管理</div>
-      </div>
+            <div class="panel-actions">
+              <AppButton variant="ghost" size="sm" @click="clearDateFilter">清除筛选</AppButton>
+              <AppButton variant="primary" size="sm" :disabled="!localStartDate || !localEndDate" @click="applyCustomDateFilter">应用筛选</AppButton>
+            </div>
+          </div>
+        </template>
+      </AppPopover>
     </div>
 
     <div ref="listContainerRef" class="panel-content">

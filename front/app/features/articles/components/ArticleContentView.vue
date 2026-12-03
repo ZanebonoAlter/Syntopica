@@ -3,6 +3,9 @@ import { Icon } from '@iconify/vue'
 import type { Article } from '~/types'
 import { useNuxtApp } from '#app'
 import { useAI } from '~/composables/useAI'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import { useArticleContentView } from '~/features/articles/composables/useArticleContentView'
 import type { ArticleStatusMenuProps } from './ArticleStatusMenu.vue'
 import ArticleContentToolbar from './ArticleContentToolbar.vue'
@@ -29,7 +32,7 @@ const props = withDefaults(defineProps<Props>(), {
   article: null,
   articles: () => [],
   highlightedTagSlugs: () => [],
-  fullscreenZIndex: 100,
+  fullscreenZIndex: Z_INDEX.inplaceFullscreen,
 })
 
 const emit = defineEmits<{
@@ -174,11 +177,15 @@ const previewProps = computed(() => ({
       :loading="iframeLoading" @iframe-load="handleIframeLoad"
       @iframe-error="handleIframeError" @open-original="openOriginal" />
 
-    <button v-if="viewMode === 'preview'"
-      class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
-      @click="scrollToTop">
-      <Icon icon="mdi:chevron-up" width="20" height="20" />
-    </button>
+    <AppTooltip v-if="viewMode === 'preview'" content="回到顶部" placement="left">
+      <AppButton
+        class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
+        variant="primary" size="sm" aria-label="回到顶部"
+        @click="scrollToTop"
+      >
+        <Icon icon="mdi:chevron-up" width="20" height="20" />
+      </AppButton>
+    </AppTooltip>
   </div>
 
   <!-- Fullscreen mode -->
@@ -211,11 +218,15 @@ const previewProps = computed(() => ({
         :loading="iframeLoading" @iframe-load="handleIframeLoad"
         @iframe-error="handleIframeError" @open-original="openOriginal" />
 
-      <button v-if="viewMode === 'preview'"
-        class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
-        @click="scrollToTop">
-        <Icon icon="mdi:chevron-up" width="20" height="20" />
-      </button>
+      <AppTooltip v-if="viewMode === 'preview'" content="回到顶部" placement="left">
+        <AppButton
+          class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
+          variant="primary" size="sm" aria-label="回到顶部"
+          @click="scrollToTop"
+        >
+          <Icon icon="mdi:chevron-up" width="20" height="20" />
+        </AppButton>
+      </AppTooltip>
     </div>
   </Teleport>
 </template>

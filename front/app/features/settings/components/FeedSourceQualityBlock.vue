@@ -8,6 +8,9 @@
  * 只读：块内不承载任何写操作（配置仍在既有设置表单）。
  * 状态机见 ui-design State Matrix：loading 骨架 / empty / 样本不足 / 打标关闭 / error 重试 / ready。
  */
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSegmentedControl from '~/components/ui/AppSegmentedControl.vue'
+import AppSkeleton from '~/components/ui/AppSkeleton.vue'
 import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
 import type { FeedBoardHitStats, RssFeed } from '~/types'
@@ -37,6 +40,11 @@ const emit = defineEmits<{
   'set-window': [days: StatsWindowDays]
   retry: []
 }>()
+
+const windowItems = computed(() => STATS_WINDOWS.map(days => ({
+  label: `${days} 天`,
+  value: String(days),
+})))
 
 type BlockState = 'error' | 'loading' | 'off' | 'empty' | 'low-sample' | 'ready'
 
@@ -102,32 +110,25 @@ const rateTier = computed(() => {
     <div class="fsq-head">
       <span class="fsq-title">来源质量</span>
       <span class="fsq-sub">窗口内文章命中板块的比例（含已归档）</span>
-      <div class="fsq-seg" role="group" aria-label="统计窗口">
-        <button
-          v-for="w in STATS_WINDOWS"
-          :key="w"
-          type="button"
-          class="fsq-seg-btn"
-          :class="{ 'fsq-seg-btn--on': windowDays === w }"
-          :data-window="w"
-          @click="emit('set-window', w)"
-        >
-          {{ w }} 天
-        </button>
-      </div>
+      <AppSegmentedControl
+        :model-value="String(windowDays)"
+        :items="windowItems"
+        aria-label="统计窗口"
+        @update:model-value="emit('set-window', Number($event) as StatsWindowDays)"
+      />
     </div>
 
     <!-- 错误：块内重试，不影响下方设置表单 -->
     <div v-if="state === 'error'" class="fsq-state" data-testid="fsq-error">
       <Icon icon="mdi:alert-circle-outline" width="16" height="16" />
       <span>统计加载失败{{ error ? `（${error}）` : '' }}</span>
-      <button type="button" class="fsq-retry" data-testid="fsq-retry" @click="emit('retry')">重试</button>
+      <AppButton variant="secondary" size="sm" data-testid="fsq-retry" @click="emit('retry')">重试</AppButton>
     </div>
 
     <!-- 加载：骨架条 + 图例置灰 -->
     <div v-else-if="state === 'loading'" class="fsq-state" data-testid="fsq-loading">
-      <div class="fsq-skeleton-bar" />
-      <span class="fsq-skeleton-text">统计加载中…</span>
+      <AppSkeleton variant="rect" width="100%" :height="10" />
+      <AppSkeleton variant="text" width="120" :height="14" label="统计加载中…" />
     </div>
 
     <!-- 打标关闭：明示不参与板块归属，不显示 0% 率 -->
@@ -217,33 +218,6 @@ const rateTier = computed(() => {
   color: var(--color-text-muted);
 }
 
-.fsq-seg {
-  display: inline-flex;
-  margin-left: auto;
-  border: 1px solid var(--color-border-medium);
-  border-radius: 7px;
-  overflow: hidden;
-  flex: none;
-}
-
-.fsq-seg-btn {
-  background: none;
-  border: none;
-  font-size: 11px;
-  padding: 4px 9px;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-}
-
-.fsq-seg-btn + .fsq-seg-btn {
-  border-left: 1px solid var(--color-border-subtle);
-}
-
-.fsq-seg-btn--on {
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-  font-weight: 600;
-}
 
 /* 非就绪态：单行提示 */
 .fsq-state {
@@ -261,31 +235,6 @@ const rateTier = computed(() => {
   color: var(--color-text-muted);
 }
 
-.fsq-retry {
-  padding: 3px 10px;
-  font-size: 11px;
-  border: 1px solid var(--color-border-medium);
-  border-radius: 7px;
-  background: var(--color-bg-elevated);
-  color: var(--color-text-secondary);
-  cursor: pointer;
-}
-
-.fsq-retry:hover {
-  background: var(--color-bg-hover);
-}
-
-.fsq-skeleton-bar {
-  width: 100%;
-  height: 10px;
-  border-radius: 5px;
-  background: var(--color-bg-sunken);
-}
-
-.fsq-skeleton-text {
-  font-size: 11px;
-  color: var(--color-text-muted);
-}
 
 /* 堆叠条 */
 .fsq-stackbar {

@@ -39,6 +39,10 @@ export interface ArticleStatusMenuProps {
 
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppDropdownMenu from '~/components/ui/AppDropdownMenu.vue'
+import AppPopover from '~/components/ui/AppPopover.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import {
   getArticlePipelineState,
   getFirecrawlStatusMeta,
@@ -159,15 +163,88 @@ const hasMenuContent = computed(() =>
   || props.showContentSourceToggle,
 )
 
-function toggleStatus() {
-  statusOpen.value = !statusOpen.value
-  if (statusOpen.value) menuOpen.value = false
+interface StatusMenuItem {
+  label?: string
+  icon?: string
+  disabled?: boolean
+  spinning?: boolean
+  type?: 'label' | 'separator'
+  slot?: 'heading' | 'action' | 'error' | 'source'
+  onSelect?: () => void
 }
 
-function toggleMenu() {
-  menuOpen.value = !menuOpen.value
-  if (menuOpen.value) statusOpen.value = false
-}
+const menuItems = computed<StatusMenuItem[]>(() => {
+  const items: StatusMenuItem[] = [{ type: 'label', slot: 'heading', label: '手动操作' }]
+  if (props.showManualFirecrawlAction) {
+    items.push({
+      slot: 'action',
+      label: props.manualFirecrawlLabel,
+      icon: 'mdi:web-sync',
+      disabled: props.actionBusy,
+      spinning: props.manualFirecrawlLoading,
+      onSelect: () => emit('manual-firecrawl'),
+    })
+  }
+  if (props.showManualSummaryAction) {
+    items.push({
+      slot: 'action',
+      label: props.manualSummaryLabel,
+      icon: 'mdi:brain',
+      disabled: props.actionBusy,
+      spinning: props.manualSummaryLoading,
+      onSelect: () => emit('manual-summary'),
+    })
+  }
+  if (props.showManualTaggingAction) {
+    items.push({
+      slot: 'action',
+      label: props.manualTaggingLabel,
+      icon: 'mdi:tag-plus-outline',
+      disabled: props.actionBusy || props.manualTaggingLoading,
+      spinning: props.manualTaggingLoading,
+      onSelect: () => emit('manual-tagging'),
+    })
+  }
+  if (props.showManualDetectionAction) {
+    items.push(
+      {
+        slot: 'action',
+        label: '标记为疑似 AI 生成',
+        icon: 'mdi:robot-outline',
+        disabled: props.actionBusy || props.manualDetectionLoading,
+        onSelect: () => emit('manual-ai-detection', 'suspect'),
+      },
+      {
+        slot: 'action',
+        label: '取消疑似 AI 标记',
+        icon: 'mdi:check-circle-outline',
+        disabled: props.actionBusy || props.manualDetectionLoading,
+        onSelect: () => emit('manual-ai-detection', 'not_ai'),
+      },
+      {
+        slot: 'action',
+        label: '交由模型重新判定',
+        icon: 'mdi:refresh',
+        disabled: props.actionBusy || props.manualRecheckLoading,
+        spinning: props.manualRecheckLoading,
+        onSelect: () => emit('recheck-ai-detection'),
+      },
+    )
+  }
+  if (props.manualActionError) items.push({ type: 'label', slot: 'error', label: props.manualActionError })
+  if (props.taggingError) items.push({ type: 'label', slot: 'error', label: props.taggingError })
+  if (props.showContentSourceToggle) {
+    items.push({ type: 'separator' }, { type: 'label', slot: 'source' })
+  }
+  return items
+})
+
+watch(statusOpen, (open) => {
+  if (open) menuOpen.value = false
+})
+watch(menuOpen, (open) => {
+  if (open) statusOpen.value = false
+})
 
 function closeAllPopovers() {
   statusOpen.value = false
@@ -175,6 +252,8 @@ function closeAllPopovers() {
 }
 
 function onDocMouseDown(event: MouseEvent) {
+  const target = event.target as HTMLElement
+  if (target.closest('.asm-status-pop, [role="menu"]')) return
   if (rootRef.value && !rootRef.value.contains(event.target as Node)) closeAllPopovers()
 }
 
@@ -207,143 +286,89 @@ onUnmounted(() => {
 <template>
   <div ref="rootRef" class="status-menu">
     <!-- 处理状态图标（四态） + 处理详情浮层 -->
-    <button
-      v-if="hasStatusSignal"
-      class="action-btn status-btn"
-      :class="{ 'status-btn-active': statusOpen }"
-      :title="stateMeta.title"
-      :aria-label="stateMeta.title"
-      :aria-expanded="statusOpen"
-      @click="toggleStatus"
-    >
-      <Icon
-        :icon="stateMeta.icon"
-        width="18"
-        height="18"
-        :class="{ 'animate-spin': stateMeta.spinning }"
-        :style="{ color: stateColor }"
-      />
-    </button>
-
-    <div v-if="statusOpen" class="asm-pop asm-status-pop" role="dialog" aria-label="处理详情">
-      <h4 class="asm-pop-title" :class="{ 'asm-pop-title-error': pipelineState === 'failed' }">
-        <Icon :icon="pipelineState === 'failed' ? 'mdi:alert-circle' : 'mdi:information-slab-circle'" width="13" height="13" />
-        <span>{{ detailTitle }}</span>
-      </h4>
-      <div v-for="row in detailRows" :key="row.label" class="asm-row">
-        <span>{{ row.label }}</span>
-        <span class="asm-row-value" :style="{ color: toneColor(row.tone) }">{{ row.value }}</span>
-      </div>
-      <div v-if="detailLines.length" class="asm-meta">
-        <div v-for="line in detailLines" :key="line">{{ line }}</div>
-      </div>
-      <div v-if="detailError" class="asm-error">{{ detailError }}</div>
-    </div>
+    <AppPopover v-if="hasStatusSignal" v-model:open="statusOpen">
+      <template #default>
+        <AppTooltip :content="stateMeta.title">
+          <AppButton
+            variant="ghost"
+            size="sm"
+            class="action-btn status-btn"
+            :class="{ 'status-btn-active': statusOpen }"
+            :aria-label="stateMeta.title"
+          >
+            <Icon
+              :icon="stateMeta.icon"
+              width="18"
+              height="18"
+              :class="{ 'animate-spin': stateMeta.spinning }"
+              :style="{ color: stateColor }"
+            />
+          </AppButton>
+        </AppTooltip>
+      </template>
+      <template #content>
+        <div class="asm-status-pop" role="dialog" aria-label="处理详情">
+          <h4 class="asm-status-title" :class="{ 'asm-status-title-error': pipelineState === 'failed' }">
+            <Icon :icon="pipelineState === 'failed' ? 'mdi:alert-circle' : 'mdi:information-slab-circle'" width="13" height="13" />
+            <span>{{ detailTitle }}</span>
+          </h4>
+          <div v-for="row in detailRows" :key="row.label" class="asm-row">
+            <span>{{ row.label }}</span>
+            <span class="asm-row-value" :style="{ color: toneColor(row.tone) }">{{ row.value }}</span>
+          </div>
+          <div v-if="detailLines.length" class="asm-meta">
+            <div v-for="line in detailLines" :key="line">{{ line }}</div>
+          </div>
+          <div v-if="detailError" class="asm-error">{{ detailError }}</div>
+        </div>
+      </template>
+    </AppPopover>
 
     <!-- ⋯ 更多操作菜单 -->
-    <button
-      v-if="hasMenuContent"
-      class="action-btn"
-      :class="{ active: menuOpen }"
-      title="更多操作"
-      aria-label="更多操作"
-      :aria-expanded="menuOpen"
-      @click="toggleMenu"
-    >
-      <Icon icon="mdi:dots-vertical" width="20" height="20" />
-    </button>
-
-    <div v-if="menuOpen" class="asm-pop asm-menu-pop" role="menu" aria-label="更多操作">
-      <div class="asm-menu-label">手动操作</div>
-      <button
-        v-if="showManualFirecrawlAction"
-        class="asm-menu-item"
-        role="menuitem"
-        :disabled="actionBusy"
-        @click="emit('manual-firecrawl')"
-      >
-        <Icon icon="mdi:web-sync" width="15" height="15" :class="{ 'animate-spin': manualFirecrawlLoading }" />
-        <span>{{ manualFirecrawlLabel }}</span>
-      </button>
-      <button
-        v-if="showManualSummaryAction"
-        class="asm-menu-item"
-        role="menuitem"
-        :disabled="actionBusy"
-        @click="emit('manual-summary')"
-      >
-        <Icon icon="mdi:brain" width="15" height="15" :class="{ 'animate-spin': manualSummaryLoading }" />
-        <span>{{ manualSummaryLabel }}</span>
-      </button>
-      <button
-        v-if="showManualTaggingAction"
-        class="asm-menu-item"
-        role="menuitem"
-        :disabled="actionBusy || manualTaggingLoading"
-        @click="emit('manual-tagging')"
-      >
-        <Icon icon="mdi:tag-plus-outline" width="15" height="15" :class="{ 'animate-spin': manualTaggingLoading }" />
-        <span>{{ manualTaggingLabel }}</span>
-      </button>
-      <!-- 人工标记/取消疑似 AI：两个固定项（标记 / 取消），不随当前状态增减；
-           就地生效不弹确认，失败落下方内联错误位。取消项同时充当「人工确认非 AI」。 -->
-      <button
-        v-if="showManualDetectionAction"
-        class="asm-menu-item"
-        role="menuitem"
-        :disabled="actionBusy || manualDetectionLoading"
-        @click="emit('manual-ai-detection', 'suspect')"
-      >
-        <Icon icon="mdi:robot-outline" width="15" height="15" />
-        <span>标记为疑似 AI 生成</span>
-      </button>
-      <button
-        v-if="showManualDetectionAction"
-        class="asm-menu-item"
-        role="menuitem"
-        :disabled="actionBusy || manualDetectionLoading"
-        @click="emit('manual-ai-detection', 'not_ai')"
-      >
-        <Icon icon="mdi:check-circle-outline" width="15" height="15" />
-        <span>取消疑似 AI 标记</span>
-      </button>
-      <!-- 第三项：人工结论的退路——显式重判会把结论交回模型（design D10 / review R-6） -->
-      <button
-        v-if="showManualDetectionAction"
-        class="asm-menu-item"
-        role="menuitem"
-        :disabled="actionBusy || manualRecheckLoading"
-        @click="emit('recheck-ai-detection')"
-      >
-        <Icon icon="mdi:refresh" width="15" height="15" :class="{ 'animate-spin': manualRecheckLoading }" />
-        <span>交由模型重新判定</span>
-      </button>
-
-      <!-- 手动操作行内错误反馈（spec：不恢复正文上方错误横幅） -->
-      <div v-if="manualActionError" class="asm-menu-error">{{ manualActionError }}</div>
-      <div v-if="taggingError" class="asm-menu-error">{{ taggingError }}</div>
-
-      <template v-if="showContentSourceToggle">
-        <div class="asm-menu-sep" />
-        <div class="asm-menu-source">
+    <AppDropdownMenu v-if="hasMenuContent" v-model:open="menuOpen" :items="menuItems">
+      <template #default>
+        <AppTooltip content="更多操作">
+          <AppButton
+            variant="ghost"
+            size="sm"
+            class="action-btn"
+            :class="{ active: menuOpen }"
+            aria-label="更多操作"
+          >
+            <Icon icon="mdi:dots-vertical" width="20" height="20" />
+          </AppButton>
+        </AppTooltip>
+      </template>
+      <template #item="{ item }">
+        <span v-if="item.slot === 'heading'" class="asm-menu-label">{{ item.label }}</span>
+        <span v-else-if="item.slot === 'action'" class="asm-menu-item" :class="{ 'is-disabled': item.disabled }">
+          <Icon :icon="item.icon" width="15" height="15" :class="{ 'animate-spin': item.spinning }" />
+          <span>{{ item.label }}</span>
+        </span>
+        <div v-else-if="item.slot === 'error'" class="asm-menu-error">{{ item.label }}</div>
+        <div v-else-if="item.slot === 'source'" class="asm-menu-source">
           <span>内容源</span>
           <div class="asm-seg" role="group" aria-label="内容源切换">
-            <button
+            <AppButton
+              variant="ghost"
+              size="sm"
               :class="{ 'asm-seg-on': activeContentSource === 'original' }"
               @click="emit('update:activeContentSource', 'original')"
             >
               原始内容
-            </button>
-            <button
+            </AppButton>
+            <AppButton
+              variant="ghost"
+              size="sm"
               :class="{ 'asm-seg-on': activeContentSource === 'firecrawl' }"
               @click="emit('update:activeContentSource', 'firecrawl')"
             >
               Firecrawl 全文
-            </button>
+            </AppButton>
           </div>
         </div>
       </template>
-    </div>
+    </AppDropdownMenu>
   </div>
 </template>
 
@@ -359,21 +384,13 @@ onUnmounted(() => {
   color: var(--color-text-primary);
 }
 
-/* 浮层：覆盖式定位（锚定工具栏，不挤动阅读流） */
-.asm-pop {
-  position: absolute;
-  top: calc(100% + 8px);
-  z-index: 30;
+/* 浮层内容由 AppPopover / AppDropdownMenu 定位与抬层。 */
+.asm-status-pop {
+  width: 272px;
   border: 1px solid var(--color-border-subtle);
   border-radius: 0.625rem;
-  background: var(--color-bg-hover);
-  box-shadow: 0 10px 32px rgba(26, 26, 26, 0.13);
-}
-
-.asm-status-pop {
-  /* 右对齐锚定：status-menu 恒在工具栏最右，left:0 会让 272px 面板伸出视口右缘被裁（越界 bug） */
-  right: 0;
-  width: 272px;
+  background: var(--color-bg-elevated);
+  box-shadow: var(--shadow-medium);
   /* 极窄视口兜底：不超出视口减两侧留白 */
   max-width: calc(100vw - 2rem);
   padding: 12px 14px;
@@ -381,7 +398,7 @@ onUnmounted(() => {
   color: var(--color-text-secondary);
 }
 
-.asm-pop-title {
+.asm-status-title {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -392,7 +409,7 @@ onUnmounted(() => {
   color: var(--color-text-muted);
 }
 
-.asm-pop-title-error {
+.asm-status-title-error {
   color: var(--color-error);
 }
 
@@ -427,15 +444,6 @@ onUnmounted(() => {
   word-break: break-word;
 }
 
-.asm-menu-pop {
-  right: 0;
-  min-width: 208px;
-  /* 宽度随内容自适应：内容源分段控件（原始内容/Firecrawl 全文）不得溢出被裁 */
-  width: max-content;
-  max-width: min(340px, calc(100vw - 2rem));
-  padding: 6px;
-}
-
 .asm-menu-label {
   padding: 6px 10px 4px;
   font-size: 0.625rem;
@@ -448,23 +456,12 @@ onUnmounted(() => {
   align-items: center;
   gap: 9px;
   width: 100%;
-  padding: 7px 10px;
-  border: none;
-  border-radius: 0.4375rem;
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
+  justify-content: flex-start;
   font-size: 0.8125rem;
-  color: var(--color-text-primary);
 }
 
-.asm-menu-item:hover:not(:disabled) {
-  background: var(--color-bg-active);
-}
-
-.asm-menu-item:disabled {
+.asm-menu-item.is-disabled {
   opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .asm-menu-item svg {
@@ -509,22 +506,13 @@ onUnmounted(() => {
 
 .asm-seg {
   display: inline-flex;
+  gap: 2px;
   border: 1px solid var(--color-border-subtle);
   border-radius: 0.4375rem;
   overflow: hidden;
 }
 
-.asm-seg button {
-  padding: 3px 9px;
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  font-size: 0.6875rem;
-  white-space: nowrap;
-}
-
-.asm-seg button.asm-seg-on {
+.asm-seg-on {
   background: var(--color-bg-sunken);
   color: var(--color-text-primary);
   font-weight: 600;

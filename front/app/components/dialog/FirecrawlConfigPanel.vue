@@ -1,14 +1,41 @@
 <script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
-import { onMounted } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
 import { useFirecrawlConfig } from '~/composables/useFirecrawlConfig'
 
 const {
   firecrawlEnabled, firecrawlApiUrl, firecrawlApiKey, firecrawlMode,
   firecrawlTimeout, firecrawlMaxContentLength, firecrawlApiKeyVisible, firecrawlLoading,
-  firecrawlError, firecrawlSuccess,
+  firecrawlError,
   loadFirecrawlSettings, saveFirecrawlSettings,
 } = useFirecrawlConfig()
+
+const hasSaved = ref(false)
+const hasAttemptedSave = ref(false)
+const saveStatus = computed(() => {
+  if (firecrawlLoading.value && hasAttemptedSave.value) return 'saving' as const
+  if (firecrawlError.value) return 'error' as const
+  if (hasSaved.value) return 'saved' as const
+  return 'idle' as const
+})
+
+watch(
+  [firecrawlEnabled, firecrawlApiUrl, firecrawlApiKey, firecrawlMode, firecrawlTimeout, firecrawlMaxContentLength],
+  () => {
+    hasSaved.value = false
+    if (hasAttemptedSave.value) firecrawlError.value = null
+  },
+)
+
+async function save() {
+  hasAttemptedSave.value = true
+  hasSaved.value = false
+  await saveFirecrawlSettings()
+  if (!firecrawlError.value) hasSaved.value = true
+}
 
 onMounted(() => {
   loadFirecrawlSettings()
@@ -21,10 +48,7 @@ onMounted(() => {
       <Icon icon="mdi:loading" width="48" height="48" class="animate-spin" style="color: var(--color-link)" />
     </div>
     <template v-else>
-      <div v-if="firecrawlSuccess" class="p-3 rounded-lg text-sm" style="background: var(--color-success-bg, rgba(61, 138, 74, 0.1)); border: 1px solid var(--color-success-border, rgba(61, 138, 74, 0.25)); color: var(--color-success)">
-        {{ firecrawlSuccess }}
-      </div>
-      <div v-if="firecrawlError" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
+      <div v-if="firecrawlError && !hasAttemptedSave" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
         {{ firecrawlError }}
       </div>
 
@@ -33,7 +57,7 @@ onMounted(() => {
           <h3 class="font-semibold" style="color: var(--color-text-primary)">Firecrawl 爬虫</h3>
           <p class="text-sm mt-0.5" style="color: var(--color-text-secondary)">使用 Firecrawl 获取文章正文内容以提高阅读体验</p>
         </div>
-        <AppToggle v-model="firecrawlEnabled" />
+        <AppToggle v-model="firecrawlEnabled" aria-label="启用 Firecrawl 爬虫" />
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -60,14 +84,16 @@ onMounted(() => {
               placeholder="fkc-..."
               @input="firecrawlApiKey = ($event.target as HTMLInputElement).value"
             />
-            <button
-              type="button"
+            <AppButton
+              variant="ghost"
+              size="sm"
               class="absolute right-2 top-1/2 -translate-y-1/2 hover:opacity-80"
               style="color: var(--color-text-muted)"
+              :aria-label="firecrawlApiKeyVisible ? '隐藏 API Key' : '显示 API Key'"
               @click="firecrawlApiKeyVisible = !firecrawlApiKeyVisible"
             >
               <Icon :icon="firecrawlApiKeyVisible ? 'mdi:eye-off' : 'mdi:eye'" width="18" />
-            </button>
+            </AppButton>
           </div>
         </div>
       </div>
@@ -75,14 +101,12 @@ onMounted(() => {
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
           <label class="block text-sm font-medium mb-1" style="color: var(--color-text-secondary)">爬取模式</label>
-          <select
-            :value="firecrawlMode"
+          <AppSelect
+            v-model="firecrawlMode"
             class="w-full px-3 py-2 rounded-lg text-sm input"
-            @change="firecrawlMode = ($event.target as HTMLSelectElement).value"
-          >
-            <option value="scrape">爬取（scrape）</option>
-            <option value="crawl">抓取（crawl）</option>
-          </select>
+            :items="[{ label: '爬取（scrape）', value: 'scrape' }, { label: '抓取（crawl）', value: 'crawl' }]"
+            aria-label="爬取模式"
+          />
         </div>
         <div>
           <label class="block text-sm font-medium mb-1" style="color: var(--color-text-secondary)">超时时间（秒）</label>
@@ -109,20 +133,19 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="flex justify-end">
-        <button
-          type="button"
-          class="px-4 py-2 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          style="background: var(--color-accent)"
+      <div class="flex items-center justify-end gap-3">
+        <AppSaveStatus
+          :status="hasAttemptedSave ? saveStatus : 'idle'"
+          :error="firecrawlError ?? undefined"
+          @retry="save"
+        />
+        <AppButton
+          :loading="firecrawlLoading"
           :disabled="firecrawlLoading"
-          @click="saveFirecrawlSettings"
+          @click="save"
         >
-          <span v-if="firecrawlLoading" class="flex items-center gap-2">
-            <Icon icon="mdi:loading" width="16" class="animate-spin" />
-            保存中...
-          </span>
-          <span v-else>保存设置</span>
-        </button>
+          保存设置
+        </AppButton>
       </div>
     </template>
   </div>

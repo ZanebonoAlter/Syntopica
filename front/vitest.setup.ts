@@ -3,8 +3,10 @@
  * and restores browser globals that Node's experimental APIs shadow under happy-dom.
  */
 import { ref, computed, onUnmounted, onMounted, watch, type Ref } from 'vue'
+import { config } from '@vue/test-utils'
 import { Storage } from 'happy-dom'
 import { beforeEach } from 'vitest'
+import { nuxtUiStubs } from './test/stubs/nuxt-ui'
 
 // Node ≥ 22 自带实验性 Web Storage 全局：未传 `--localstorage-file` 时
 // `globalThis.localStorage` 是 undefined，但**键已经存在**。Vitest 的 happy-dom 环境
@@ -66,3 +68,9 @@ globalThis.computed = computed
 globalThis.onUnmounted = onUnmounted
 globalThis.onMounted = onMounted
 globalThis.watch = watch
+
+// Nuxt UI 的 U* 桩全局注册：外壳组件（AppButton / AppSelect / AppPopover…）里的 U* 靠 Nuxt
+// 自动导入，vitest 下 unresolved（渲染成 <ubutton> 空元素）。注册后所有 mount 默认拿到原生
+// 替身，页面测试按角色 / 可访问名 / 文案写的断言不用改；单个测试用 global.components 注册
+// 同名桩即可覆盖。桩的边界与理由见 test/stubs/nuxt-ui.ts 头注释。
+config.global.components = { ...config.global.components, ...nuxtUiStubs }

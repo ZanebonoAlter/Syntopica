@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import AppSegmentedControl from '~/components/ui/AppSegmentedControl.vue'
 import FeedIcon from '~/components/feed/FeedIcon.vue'
 import FeedSourceQualityPill from './FeedSourceQualityPill.vue'
 import type { FeedBoardHitStats, RssFeed } from '~/types'
@@ -86,6 +89,9 @@ const sortModeLabels: Record<FeedSortMode, string> = {
   noise_desc: '分类内 · 杂音量 ↓',
 }
 
+const sortModeItems = FEED_SORT_MODES.map(mode => ({ label: sortModeLabels[mode], value: mode }))
+const windowItems = STATS_WINDOWS.map(w => ({ label: `${w} 天`, value: String(w) }))
+
 
 function formatStatus(feed: RssFeed): string {
   if (feed.refreshStatus === 'refreshing') return '刷新中…'
@@ -133,31 +139,25 @@ function formatWindowMeta(feed: RssFeed): string | null {
 
     <!-- 来源质量工具栏：窗口分段 / 排序 / 只看低命中（窄栏 flex-wrap 自动换行，不横向溢出） -->
     <div class="feed-master__toolbar" data-testid="feed-source-toolbar">
-      <div class="feed-master__seg" role="group" aria-label="统计窗口">
-        <button
-          v-for="w in STATS_WINDOWS"
-          :key="w"
-          type="button"
-          class="feed-master__seg-btn"
-          :class="{ 'feed-master__seg-btn--on': (windowDays ?? 7) === w }"
-          :data-window="w"
-          @click="emit('setWindow', w)"
-        >
-          {{ w }} 天
-        </button>
-      </div>
-      <select
+      <AppSegmentedControl
+        class="feed-master__seg"
+        :model-value="String(windowDays ?? 7)"
+        :items="windowItems"
+        size="sm"
+        aria-label="统计窗口"
+        @update:model-value="emit('setWindow', Number($event) as 7 | 30 | 90)"
+      />
+      <AppSelect
         v-model="sortMode"
         class="feed-master__sort"
         data-testid="feed-sort-select"
+        :items="sortModeItems"
+        size="sm"
         aria-label="列表排序"
-      >
-        <option v-for="mode in FEED_SORT_MODES" :key="mode" :value="mode">
-          {{ sortModeLabels[mode] }}
-        </option>
-      </select>
-      <button
-        type="button"
+      />
+      <AppButton
+        variant="ghost"
+        size="sm"
         class="feed-master__filter-chip"
         :class="{ 'feed-master__filter-chip--on': lowHitOnly }"
         data-testid="feed-low-hit-filter"
@@ -165,7 +165,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
         @click="lowHitOnly = !lowHitOnly"
       >
         只看低命中 <30%
-      </button>
+      </AppButton>
     </div>
 
     <!-- Feed list -->
@@ -177,7 +177,8 @@ function formatWindowMeta(feed: RssFeed): string | null {
 
       <template v-for="(feeds, categoryName) in filteredByCategory" :key="categoryName">
         <!-- Category header -->
-        <button
+        <AppButton
+          variant="ghost"
           class="feed-master__category"
           @click="emit('toggleCollapse', categoryName)"
         >
@@ -189,13 +190,14 @@ function formatWindowMeta(feed: RssFeed): string | null {
           <Icon icon="mdi:folder" width="14" height="14" />
           <span class="feed-master__category-name">{{ categoryName }}</span>
           <span class="feed-master__category-count">{{ feeds.length }}</span>
-        </button>
+        </AppButton>
 
         <!-- Feed items -->
         <div v-show="!collapsedCategories[categoryName]">
-          <button
+          <AppButton
             v-for="feed in feeds"
             :key="feed.id"
+            variant="ghost"
             class="feed-master__item"
             :class="{ 'feed-master__item--active': selectedFeedId === feed.id }"
             @click="selectedFeedId = feed.id; emit('select', feed.id)"
@@ -228,14 +230,14 @@ function formatWindowMeta(feed: RssFeed): string | null {
               :tagging-enabled="statsOf(feed)?.tagging_enabled"
               :loading="statsLoading ?? false"
             />
-          </button>
+          </AppButton>
         </div>
       </template>
 
       <div v-if="filterEmpty" class="feed-master__empty feed-master__empty--filter" data-testid="feed-filter-empty">
         <Icon icon="mdi:filter-remove-outline" width="32" height="32" style="color: var(--color-text-muted)" />
         <p style="color: var(--color-text-muted)">没有符合筛选条件的订阅源</p>
-        <button type="button" class="feed-master__reset-btn" data-testid="feed-filter-reset" @click="resetFilter">复位筛选</button>
+        <AppButton variant="secondary" size="sm" class="feed-master__reset-btn" data-testid="feed-filter-reset" @click="resetFilter">复位筛选</AppButton>
       </div>
       <div v-else-if="Object.keys(filteredByCategory).length === 0 && totalFeeds > 0" class="feed-master__empty">
         <Icon icon="mdi:magnify-close" width="32" height="32" style="color: var(--color-text-muted)" />

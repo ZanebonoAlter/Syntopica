@@ -1,18 +1,39 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
 import { useDatasources } from '~/composables/useDatasources'
 
 const {
   sources, catalogLoading, catalogError, loadCatalog,
   comtradeEnabled, comtradeApiKey, comtradeApiKeyConfigured, comtradeApiKeyHint,
-  comtradeApiKeyVisible, comtradeLoading, comtradeError, comtradeSuccess,
+  comtradeApiKeyVisible, comtradeLoading, comtradeError,
   loadComtrade, saveComtrade,
   fredEnabled, fredApiKey, fredApiKeyConfigured, fredApiKeyHint,
-  fredApiKeyVisible, fredLoading, fredError, fredSuccess,
+  fredApiKeyVisible, fredLoading, fredError,
   loadFred, saveFred,
   probing, probeResults, runProbe,
 } = useDatasources()
+
+const comtradeSaveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const fredSaveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const comtradeSaveAttempted = ref(false)
+const fredSaveAttempted = ref(false)
+
+async function saveComtradeConfig() {
+  comtradeSaveAttempted.value = true
+  comtradeSaveStatus.value = 'saving'
+  await saveComtrade()
+  comtradeSaveStatus.value = comtradeError.value ? 'error' : 'saved'
+}
+
+async function saveFredConfig() {
+  fredSaveAttempted.value = true
+  fredSaveStatus.value = 'saving'
+  await saveFred()
+  fredSaveStatus.value = fredError.value ? 'error' : 'saved'
+}
 
 onMounted(() => {
   loadCatalog()
@@ -35,10 +56,7 @@ const freqLabel: Record<string, string> = {
       <Icon icon="mdi:loading" width="48" height="48" class="animate-spin" style="color: var(--color-link)" />
     </div>
     <template v-else>
-      <div v-if="comtradeSuccess || fredSuccess" class="p-3 rounded-lg text-sm" style="background: var(--color-success-bg, rgba(61, 138, 74, 0.1)); border: 1px solid var(--color-success-border, rgba(61, 138, 74, 0.25)); color: var(--color-success)">
-        {{ comtradeSuccess || fredSuccess }}
-      </div>
-      <div v-if="comtradeError || fredError || catalogError" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
+      <div v-if="catalogError || (comtradeError && !comtradeSaveAttempted) || (fredError && !fredSaveAttempted)" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
         {{ comtradeError || fredError || catalogError }}
       </div>
 
@@ -72,18 +90,14 @@ const freqLabel: Record<string, string> = {
           </p>
           <div class="flex items-center justify-between pt-1">
             <span class="text-xs" style="color: var(--color-text-muted)">滞后：{{ s.typical_lag }}</span>
-            <button
-              type="button"
-              class="text-xs px-2 py-1 rounded transition-colors hover:opacity-80"
-              style="border: 1px solid var(--color-border); color: var(--color-text-secondary)"
-              :disabled="probing[s.code]"
+            <AppButton
+              variant="secondary"
+              size="sm"
+              :loading="probing[s.code]"
               @click="runProbe(s.code)"
             >
-              <span v-if="probing[s.code]" class="flex items-center gap-1">
-                <Icon icon="mdi:loading" width="12" class="animate-spin" /> 测试中
-              </span>
-              <span v-else>测试连通</span>
-            </button>
+              测试连通
+            </AppButton>
           </div>
           <p
             v-if="probeResults[s.code]"
@@ -104,7 +118,7 @@ const freqLabel: Record<string, string> = {
               免费档 500 次/天；在 comtradedeveloper.un.org 订阅 Free APIs 获取；界面配置即时生效，环境变量作兜底
             </p>
           </div>
-          <AppToggle v-model="comtradeEnabled" />
+          <AppToggle v-model="comtradeEnabled" aria-label="启用 UN Comtrade" @update:model-value="comtradeSaveStatus = 'idle'" />
         </div>
         <div>
           <label class="block text-sm font-medium mb-1" style="color: var(--color-text-secondary)">API Key</label>
@@ -114,33 +128,25 @@ const freqLabel: Record<string, string> = {
               v-model="comtradeApiKey"
               class="w-full px-3 py-2 rounded-lg text-sm pr-10 input"
               :placeholder="comtradeApiKeyConfigured ? `已配置（末 4 位 ${comtradeApiKeyHint}），留空保持不变` : 'comtrade primary key'"
+              @input="comtradeSaveStatus = 'idle'"
             >
-            <button
-              type="button"
-              class="absolute right-2 top-1/2 -translate-y-1/2 hover:opacity-80"
-              style="color: var(--color-text-muted)"
+            <AppButton
+              variant="ghost"
+              size="sm"
+              class="absolute right-2 top-1/2 -translate-y-1/2"
+              :aria-label="comtradeApiKeyVisible ? '隐藏 Comtrade API Key' : '显示 Comtrade API Key'"
               @click="comtradeApiKeyVisible = !comtradeApiKeyVisible"
             >
               <Icon :icon="comtradeApiKeyVisible ? 'mdi:eye-off' : 'mdi:eye'" width="18" />
-            </button>
+            </AppButton>
           </div>
           <p v-if="comtradeApiKeyConfigured" class="text-xs mt-1" style="color: var(--color-text-muted)">
             当前已配置 Key，留空保存不修改；输入新值则覆盖
           </p>
         </div>
-        <div class="flex justify-end">
-          <button
-            type="button"
-            class="px-4 py-2 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            style="background: var(--color-accent)"
-            :disabled="comtradeLoading"
-            @click="saveComtrade"
-          >
-            <span v-if="comtradeLoading" class="flex items-center gap-2">
-              <Icon icon="mdi:loading" width="16" class="animate-spin" /> 保存中...
-            </span>
-            <span v-else>保存设置</span>
-          </button>
+        <div class="flex items-center justify-end gap-3">
+          <AppSaveStatus :status="comtradeSaveStatus" :error="comtradeError || undefined" @retry="saveComtradeConfig" />
+          <AppButton :loading="comtradeLoading" @click="saveComtradeConfig">保存设置</AppButton>
         </div>
       </div>
 
@@ -153,7 +159,7 @@ const freqLabel: Record<string, string> = {
               免费 key；在 stlouisfed.org 注册获取（1 分钟）；界面配置即时生效，环境变量 FRED_API_KEY 作兜底
             </p>
           </div>
-          <AppToggle v-model="fredEnabled" />
+          <AppToggle v-model="fredEnabled" aria-label="启用 FRED" @update:model-value="fredSaveStatus = 'idle'" />
         </div>
         <div>
           <label class="block text-sm font-medium mb-1" style="color: var(--color-text-secondary)">API Key</label>
@@ -163,33 +169,25 @@ const freqLabel: Record<string, string> = {
               v-model="fredApiKey"
               class="w-full px-3 py-2 rounded-lg text-sm pr-10 input"
               :placeholder="fredApiKeyConfigured ? `已配置（末 4 位 ${fredApiKeyHint}），留空保持不变` : 'fred api key'"
+              @input="fredSaveStatus = 'idle'"
             >
-            <button
-              type="button"
-              class="absolute right-2 top-1/2 -translate-y-1/2 hover:opacity-80"
-              style="color: var(--color-text-muted)"
+            <AppButton
+              variant="ghost"
+              size="sm"
+              class="absolute right-2 top-1/2 -translate-y-1/2"
+              :aria-label="fredApiKeyVisible ? '隐藏 FRED API Key' : '显示 FRED API Key'"
               @click="fredApiKeyVisible = !fredApiKeyVisible"
             >
               <Icon :icon="fredApiKeyVisible ? 'mdi:eye-off' : 'mdi:eye'" width="18" />
-            </button>
+            </AppButton>
           </div>
           <p v-if="fredApiKeyConfigured" class="text-xs mt-1" style="color: var(--color-text-muted)">
             当前已配置 Key，留空保存不修改；输入新值则覆盖
           </p>
         </div>
-        <div class="flex justify-end">
-          <button
-            type="button"
-            class="px-4 py-2 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            style="background: var(--color-accent)"
-            :disabled="fredLoading"
-            @click="saveFred"
-          >
-            <span v-if="fredLoading" class="flex items-center gap-2">
-              <Icon icon="mdi:loading" width="16" class="animate-spin" /> 保存中...
-            </span>
-            <span v-else>保存设置</span>
-          </button>
+        <div class="flex items-center justify-end gap-3">
+          <AppSaveStatus :status="fredSaveStatus" :error="fredError || undefined" @retry="saveFredConfig" />
+          <AppButton :loading="fredLoading" @click="saveFredConfig">保存设置</AppButton>
         </div>
       </div>
     </template>

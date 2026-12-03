@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useRoute } from 'vue-router'
+import AppButton from '~/components/ui/AppButton.vue'
 import { useGlobalSettings } from '~/composables/useGlobalSettings'
 import { useApiStore } from '~/stores/api'
 import FeedMasterList from './FeedMasterList.vue'
@@ -10,7 +11,7 @@ import { useFeedSourceQuality } from '~/features/settings/composables/useFeedSou
 
 const apiStore = useApiStore()
 const {
-  collapsedCategories, loading, error, success,
+  collapsedCategories, loading, error, success, feedSaveError,
   feedsByCategory, categories, refreshOptions, maxArticlesOptions,
   updateFeedSetting, refreshFeed, createCategoryAndAssign, deleteFeed,
 } = useGlobalSettings()
@@ -118,22 +119,22 @@ function reloadFeeds() {
     <div v-if="error" class="msg msg--error">{{ error }}</div>
 
     <div class="feeds-toolbar">
-      <button class="feeds-toolbar__btn" @click="showAddFeedDialog = true">
+      <AppButton class="feeds-toolbar__btn" variant="secondary" size="sm" @click="showAddFeedDialog = true">
         <Icon icon="mdi:plus" width="16" height="16" />
         <span>添加订阅源</span>
-      </button>
-      <button class="feeds-toolbar__btn" @click="showAddCategoryDialog = true">
+      </AppButton>
+      <AppButton class="feeds-toolbar__btn" variant="secondary" size="sm" @click="showAddCategoryDialog = true">
         <Icon icon="mdi:folder-plus" width="16" height="16" />
         <span>添加分类</span>
-      </button>
-      <button class="feeds-toolbar__btn" @click="showImportDialog = true">
+      </AppButton>
+      <AppButton class="feeds-toolbar__btn" variant="secondary" size="sm" @click="showImportDialog = true">
         <Icon icon="mdi:import" width="16" height="16" />
         <span>导入</span>
-      </button>
-      <button class="feeds-toolbar__btn" @click="handleExportOpml">
+      </AppButton>
+      <AppButton class="feeds-toolbar__btn" variant="secondary" size="sm" @click="handleExportOpml">
         <Icon icon="mdi:export" width="16" height="16" />
         <span>导出</span>
-      </button>
+      </AppButton>
     </div>
 
     <div class="feeds-layout">
@@ -167,6 +168,7 @@ function reloadFeeds() {
           :window-days="statsWindowDays"
           @set-window="setStatsWindow"
           @retry-stats="retryStats"
+          :save-error="feedSaveError"
           @update-feed="updateFeedSetting"
           @refresh-feed="refreshFeed"
           @create-category="onCreateCategory"

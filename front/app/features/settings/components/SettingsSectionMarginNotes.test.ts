@@ -41,6 +41,11 @@ const loadingRef = { value: false }
 const errorRef = { value: '' }
 const loadMock = vi.fn()
 const removeMock = vi.fn()
+const confirmMock = vi.fn()
+
+vi.mock('~/composables/useConfirm', () => ({
+  useConfirm: () => ({ confirm: confirmMock }),
+}))
 
 function makeRow(over: Partial<MarginNoteAdminRow> = {}): MarginNoteAdminRow {
   return {
@@ -73,6 +78,7 @@ beforeEach(() => {
   errorRef.value = ''
   loadMock.mockResolvedValue(undefined)
   removeMock.mockResolvedValue(true)
+  confirmMock.mockResolvedValue(true)
 })
 
 function mountSection() {
@@ -142,14 +148,12 @@ describe('SettingsSectionMarginNotes（全局批注管理，MG-1~MG-7）', () =>
     await flushPromises()
 
     await wrapper.find('[data-testid="mg-delete"]').trigger('click')
-    expect(removeMock).not.toHaveBeenCalled()
-    const confirmText = document.querySelector('[data-testid="mg-confirm-text"]')
-    expect(confirmText?.textContent).toContain('连带删除')
-    expect(confirmText?.textContent).toContain('2')
-
-    const confirmBtn = document.querySelector('[data-testid="mg-confirm-delete"]') as HTMLButtonElement | null
-    expect(confirmBtn).toBeTruthy()
-    confirmBtn?.click()
+    expect(confirmMock).toHaveBeenCalledWith({
+      title: '删除这条批注？',
+      message: '将连带删除其下全部 2 轮问答（含已生成的回答、引用与术语记录）。此操作不可恢复。',
+      confirmText: '删除',
+      danger: true,
+    })
     await flushPromises()
     expect(removeMock).toHaveBeenCalledWith(1)
     wrapper.unmount()
@@ -158,12 +162,12 @@ describe('SettingsSectionMarginNotes（全局批注管理，MG-1~MG-7）', () =>
 
   it('MG-6：取消删除不发 remove', async () => {
     rowsRef.value = [makeRow()]
+    confirmMock.mockResolvedValue(false)
     const wrapper = mountSection()
     await flushPromises()
     await wrapper.find('[data-testid="mg-delete"]').trigger('click')
-    const cancelBtn = document.querySelector('[data-testid="mg-cancel-delete"]') as HTMLButtonElement | null
-    cancelBtn?.click()
     await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ danger: true }))
     expect(removeMock).not.toHaveBeenCalled()
     wrapper.unmount()
     document.body.innerHTML = ''

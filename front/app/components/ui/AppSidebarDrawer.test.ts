@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import AppSidebarDrawer from './AppSidebarDrawer.vue'
+import { nestedOverlayZ, Z_INDEX } from './layout-contract'
 
 /**
  * 窄屏抽屉容器契约（mobile-viewport-stage1，ui-design.md Layout Contract）：
@@ -99,6 +100,9 @@ describe('AppSidebarDrawer 布局契约', () => {
     expect(scrimEl().parentElement).toBe(drawerEl())
     expect(panelEl().parentElement).toBe(drawerEl())
     expect(drawerEl().parentElement).toBe(document.body)
+    expect(drawerEl().style.zIndex).toBe(String(Z_INDEX.dialog))
+    expect(scrimEl().style.zIndex).toBe(String(Z_INDEX.dialog))
+    expect(panelEl().style.zIndex).toBe(String(nestedOverlayZ(Z_INDEX.dialog)))
   })
 
   it('side="right"（daily-report-margin-notes）：右缘滑入形态，遮罩/开合/Esc 行为与左形态一致', async () => {

@@ -147,11 +147,16 @@ describe('FeedSourceQualityBlock — 失败与窗口控件（B6-20 块内 + B6-1
     expect(wrapper.find('[data-testid="fsq-loading"]').exists()).toBe(true)
   })
 
-  it('窗口分段控件点击通知父级切窗口（与列表共享状态的事件出口）', async () => {
+  it('窗口分段控件键盘移动焦点并点击通知父级切窗口', async () => {
     const onSetWindow = vi.fn()
     const wrapper = mountBlock({ windowDays: 7, onSetWindow })
-    await wrapper.find('.fsq-seg-btn[data-window="90"]').trigger('click')
-    expect(onSetWindow).toHaveBeenCalledWith(90)
+    const options = wrapper.findAll('[role="radiogroup"][aria-label="统计窗口"] [role="radio"]')
+    expect(options).toHaveLength(3)
+    ;(options[0]!.element as HTMLElement).focus()
+    await wrapper.vm.$nextTick()
+    await options[0]!.trigger('keydown', { key: 'ArrowRight' })
+    await options[1]!.trigger('click')
+    expect(onSetWindow).toHaveBeenCalledWith(30)
   })
 })
 

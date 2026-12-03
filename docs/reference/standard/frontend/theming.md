@@ -33,26 +33,101 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 - 通过根元素 `data-theme="editorial|dark"` 切换
 - 使用 `useTheme()` composable 管理主题状态
 - 主题变量集中复用 `app/assets/css/main.css`
+- Nuxt UI 的 dark 变体同判 `data-theme`（`main.css` 的 `@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *))`）；MUST NOT 给 `<html>` 加 `.dark` 类、MUST NOT 启用 `@nuxtjs/color-mode`（`nuxt.config.ts` `ui: { fonts: false, colorMode: false }`，两个布尔写 `false` 才不 installModule；字体走本地 `@fontsource/noto-serif-sc`，不启用 `@nuxt/fonts`）
+
+### 第三方组件变量映射（Nuxt UI `--ui-*`）
+
+`--ui-*` MUST 只出现在 `main.css` 的 `[data-theme="editorial"]` 与 `[data-theme="dark"]` 两个块（各写同一组映射；两块无 `@layer`、与库的 `:root` 同特异度且在后，稳赢），组件 MUST NOT 直接写 `--ui-*`——库组件的 `text-default` / `bg-elevated` / `border-muted` / `ring-primary` 等别名经 `--ui-*` 落到 Layer 2，随 `data-theme` 同步切换：
+
+| `--ui-*` | 映射到 Layer 2 |
+|---|---|
+| `--ui-bg` | `--color-bg-base` |
+| `--ui-bg-elevated` | `--color-bg-elevated` |
+| `--ui-bg-muted` | `--color-bg-sunken` |
+| `--ui-bg-accented` | `--color-bg-hover` |
+| `--ui-bg-inverted` | `--color-text-primary` |
+| `--ui-text` / `--ui-text-highlighted` | `--color-text-primary` |
+| `--ui-text-muted` | `--color-text-secondary` |
+| `--ui-text-dimmed` / `--ui-text-toned` | `--color-text-muted` |
+| `--ui-text-inverted` | `--color-text-inverted` |
+| `--ui-border` / `--ui-border-accented` | `--color-border-medium` |
+| `--ui-border-muted` | `--color-border-subtle` |
+| `--ui-border-inverted` | `--color-border-strong` |
+| `--ui-primary` | `--color-accent`（editorial 下与 `--color-input-focus` 同为 red-500、dark 下同为橙色，库的 `focus-visible:ring-primary` 即项目焦点环色） |
+| `--ui-color-error-400` / `--ui-color-error-500` | `--color-error`（danger 按钮不吃库默认红） |
+| `--ui-success` / `--ui-warning` / `--ui-info` | `--color-success` / `--color-warning` / `--color-info` |
+| `--ui-radius` | `.5rem`（常量，不随主题） |
+
+- 两主题块各写 `color-scheme: light` / `dark`（剩余原生控件暗色下不再是一块白）。
+- 圆角零副作用：紧跟 `@import "@nuxt/ui"` 之后 MUST 把 `--radius-sm`（`.25rem`）/ `--radius-md`（`.375rem`）/ `--radius-3xl`（`1.5rem`）覆盖回 Tailwind 默认——库的 `@theme default inline` 会把 `rounded-md` 从 6px 悄悄改成 4px。引入库 MUST NOT 改变既有页面已呈现的圆角 / 配色 / 字体（`ui-verification` 截图核对）；库组件经 `--ui-radius: .5rem` 得 8px / 12px 两档。
+- 库的 variant / 尺寸 / 图标名以 `front/app/app.config.ts` 为单一来源：`ui.button` 登记与 `AppButton` 同名的四个 variant（`primary` 实心 / `secondary` 描边 / `ghost` / `danger` 实心 error）与三档尺寸（sm `4px 10px / 13px`、md `6px 14px / 14px`、lg `8px 18px / 15px`，圆角 8px）；`ui.popover` / `ui.select` / `ui.dropdownMenu` 的 `content` 槽位共用同一套进出场类（见「动效 token」）。
+- 根组件：`app.vue` 用 `<UApp :locale="zh_cn" :tooltip="{ delayDuration: 400 }">` 包住 `<NuxtPage>`（`zh_cn` 让 `UCalendar` 的星期 / 月份为中文；tooltip 延迟 400ms 与原 `AppTooltip` 一致），`NotifyContainer` / `AppConfirmDialog` 与其并列、不包进去；MUST NOT 用库自带的 `useToast`（与 `useNotify` 两套 toast 会重复播报）。
 
 ## 统一组件（必须复用，禁止各写一套）
 
-| 场景 | 组件 |
-|------|------|
-| 页面骨架（reader/contained/workspace/split） | `AppPageShell` |
-| 对话框（尺寸档 sm/md/lg/xl，92vw 上限） | `AppDialog`（新代码用 `size`，旧 `width` 勿用） |
-| 按钮 | `AppButton` |
-| 开关 | `AppToggle` |
-| 输入框 | `AppInput` |
-| 区块标题 | `AppSectionHeader` |
-| 页面内部滚动区（`overflow: auto/scroll` 的栏、栏内列表、横向日期条、边注栏） | 全局类 `.scroll-thin`（`app/assets/css/main.css`） |
+页面与功能组件 MUST 只经下表外壳使用控件（外壳住 `front/app/components/ui/`，`AppTooltip` 在 `components/common/`）；SHALL NOT 新写裸控件或各写一套的替代物。全仓裸 `<button>` / `<select>` / `type="date"` / `@keyframes` / `transition-all` 的出现数由 `components/ui/primitives-contract.test.ts` 以登记基线守住，基线 MUST 只随迁移下调（法条：`openspec/specs/ui-primitives`）。
+
+| 组件 | 用途 | 关键 props / emits | 禁止各写一套的替代对象 |
+|------|------|------|------|
+| `AppPageShell` | 页面骨架（`reader` / `contained` / `workspace` / `split`） | `mode`、`gutter`、`as`、`asideMin`、`asideSide` | 自建页面容器、手写 `max-width` |
+| `AppDialog` | 对话框（尺寸档 `sm` 420 / `md` 560 / `lg` 760 / `xl` 1040，92vw 上限） | `modelValue`、`title`、`size`、`closeOnOverlay`、`closeOnEscape`、`showClose`、`zIndex`、`semanticDialog`、`dialogLabel`；`update:modelValue`（旧 `width` 勿用） | 自建弹窗容器、自由宽度、重复 overlay / Teleport |
+| `AppDrawer` | 右侧详情 / 治理抽屉（Teleport + 遮罩 + Esc + body 滚动锁） | `open`、`label`、`width`（`32rem`）、`testid`、`closeTestid`；`close` | 手写 Teleport 抽屉 |
+| `AppSidebarDrawer` | 窄屏导航抽屉（层级取 `dialog` + `nestedOverlayZ`） | `open`、`side`（`left` / `right`）；`close` | 自绘侧栏抽屉（设置页原 `settings-sidebar-drawer`） |
+| `AppConfirmDialog` + `useConfirm()` | 全局二次确认（渲染端已挂在 `app.vue`，层级 `confirm`） | `useConfirm({ title, message, confirmText?, cancelText?, danger? })` → `Promise<boolean>` | 浏览器原生 `confirm()` / `alert()`、自绘确认弹窗 |
+| `AppButton` | 按钮（内胆 `UButton`；五态齐全，`loading` 保留原标签 + 内联 spinner） | `variant`（`primary` / `secondary` / `ghost` / `danger`）、`size`（`sm` / `md` / `lg`）、`disabled`、`loading`、`type` | 裸 `<button>`、自写 `.btn-*` 类 |
+| `AppInput` | 文本 / 数字输入（`:focus-visible`） | `modelValue`、`type`、`placeholder`、`disabled`、`error`、`step`、`min`、`max`、`maxlength`、`inputId`；`update:modelValue` | 裸 `<input>` |
+| `AppToggle` | 开关（内胆 reka-ui `Switch`，自带 role / 键盘） | `modelValue: boolean`、`disabled`、`label`；`update:modelValue` | `<div @click>` 手写开关、原生 checkbox |
+| `AppSelect` | 下拉单选（内胆 `USelect`） | `modelValue`、`items`（`{ label, value }[]` 或 `string[]`）、`placeholder`、`disabled`、`size`、`hostZ`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | 裸 `<select>`、自绘下拉 |
+| `AppDatePicker` | 日期 / 区间选择（内胆 `UCalendar`；`embedded=true` 只渲染日历本体，否则再包一层 `UPopover`） | `modelValue`（`'YYYY-MM-DD'` / `[start, end]` / `null`，对外一律字符串）、`range`、`min`、`max`、`embedded`、`disabled`、`hostZ`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | `<input type="date">`、手写日历；MUST NOT 接受原生 `Date`（日期口径沿用 `utils/todayKey` 的本地日历日，禁 `toISOString`） |
+| `AppTabs` | 分区 tab（内胆 reka-ui `Tabs`，只渲染触发器、内容由宿主渲染；键盘 ←→ 切换） | `modelValue`、`items`（`{ label, value }[]`）、`disabled`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | 手搓 `role="tab"` 按钮组（设置页原 `SettingsTabsNav`） |
+| `AppSegmentedControl` | 互斥筛选的分段控件（内胆 reka-ui `RadioGroup`；选中项 `aria-checked`） | `modelValue`、`items`（`{ label, value }[]`）、`size`（`sm` / `md` / `lg`）、`disabled`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | 三份手写分段按钮（`FeedMasterList` / `FeedSourceQualityBlock` / `SettingsSectionQueues`）；MUST NOT 拿 `AppTabs` 顶替（tab 是分区切换、分段控件是互斥筛选，混用会把 `role=tab` 贴到筛选器上） |
+| `AppPopover` | 锚定瞬时浮层容器（内胆 `UPopover`；行处理状态、通知面板、列表标题栏两个筛选面板） | `open`、`hostZ`、`disabled`、`mode`（`click` / `hover`）；`update:open`；插槽 `default`（触发器）/ `content` | 手写 `.head-pop` 面板、floating-ui 自绘 popover |
+| `AppDropdownMenu` | 锚定菜单（内胆 `UDropdownMenu`；顶栏溢出 / 订阅源更多 / 文章状态「更多操作」） | `open`、`hostZ`、`disabled`；`update:open`；插槽 `default` / `content` / `item` | 手写「更多」菜单、floating-ui 菜单 |
+| `AppTooltip` | 悬浮提示（内胆 `UTooltip`，层级 `toast`） | `content`、`disabled`、`placement`、`delay`（400） | 原生 `title=` 充当可访问名、floating-ui 自绘 tooltip |
+| `AppSkeleton` | 骨架屏（统一 shimmer `--animate-skeleton`） | `variant`（`text` / `rect` / `circle`）、`width`、`height`、`lines`、`label`、`dataTestid` | 各自前缀的骨架屏类（`fsq-skeleton` / `obs-skeleton` 等）、纯 spinner 列表加载态 |
+| `AppPagination` | 「第 x / y 页 · 共 z 条」+ 上一页 / 下一页 | `page`、`total`、`perPage`、`ariaLabel`、`dataTestid`；`update:page` / `change` | 逐字重复的分页（`TagQueuePanel` / `EmbeddingQueuePanel` 两套） |
+| `AppSaveStatus` | 显式保存的状态行（规则见「保存反馈与破坏性确认」） | `status`（`idle` / `saving` / `saved` / `error`）、`error`、`dataTestid`；`retry` | 各写各的行内「保存中…/已保存」文案 |
+| `AppSectionHeader` | 区块标题 | `title`、`description`、`icon` / `iconName` | 手写 section 头 |
+| 全局类 `.scroll-thin` | 页面内部滚动区（`overflow: auto/scroll` 的栏、栏内列表、横向日期条、边注栏） | 类名（`app/assets/css/main.css`） | 裸写 `scrollbar-width` / 硬编码滚动条颜色 |
 
 **滚动条红线**（`unify-inner-scrollbar-style`，2026-11-18）：内部滚动区一律挂 `.scroll-thin`，禁止裸写 `scrollbar-width` 或硬编码颜色。两条机制必须记住——① 一旦声明 `scrollbar-width`/`scrollbar-color`，Chromium(≥121)/Firefox 就接管绘制并**忽略同元素的 `::-webkit-scrollbar`**（伪元素只能当老引擎兜底）；② `scrollbar-color` **继承**、`scrollbar-width` **不继承**，所以**每个滚动容器自己挂类**，指望父级带下去只会得到「颜色变了、宽度没变」。页面级 10px 杂志条（`main.css` 全局 `::-webkit-scrollbar` 段）不在此列。回归由 `app/assets/css/scrollbar-style.test.ts` 机械守住。
 
 页面布局模式与弹窗尺寸档的完整契约（批准基线、双视口验收、例外登记）→ [layout.md](layout.md)。
 
+## 动效 token（单一来源 `main.css` `@theme static`）
+
+时长与缓动 MUST 只定义在 `front/app/assets/css/main.css` 的 `@theme static`，组件样式 MUST 只引用 token、MUST NOT 写死时长数值（法条：`openspec/specs/frontend-motion-contract`；`primitives-contract.test.ts` 守 token 与减动兜底块存在）。Tailwind v4 没有 `--duration-*` 命名空间、这三个 token 不产生工具类：模板写 `duration-(--duration-fast)`，CSS 写 `var(--duration-fast)`。取值以 `main.css` 为准，改 token 必须同步本表。
+
+| token | 值 | 用途 |
+|---|---|---|
+| `--duration-fast` | 120ms | hover 换色、按压、浮层出场 |
+| `--duration-base` | 200ms | 浮层进场、内嵌展开 / 收起、toast 进出场；`--default-transition-duration` 同值 |
+| `--duration-slow` | 320ms | 骨架屏 shimmer 等长循环动画 |
+| 缓动 | 进场 `ease-out`、出场 `ease-in`、位移 `ease-in-out`（复用 Tailwind 内置曲线，MUST NOT 新造 `--ease-enter` 之类别名；`--default-transition-timing-function: var(--ease-out)`） | — |
+| `--animate-skeleton` | `skeleton` keyframes + `--duration-slow` + `ease-in-out` infinite | 骨架屏唯一动画（`AppSkeleton`） |
+
+- 裸 `transition-colors` 等未显式指定时长的过渡自动落进 base + ease-out（`--default-transition-duration` / `--default-transition-timing-function`）。
+- 按压：实心 / 描边按钮 `active:scale-[.98]` + 颜色加深；ghost / 纯图标只加深；MUST NOT 改变布局尺寸。焦点环：2px `--color-input-focus`、偏移 2px、仅 `:focus-visible`；MUST NOT 出现无替代的 `outline: none`。
+- 浮层进出场 = 透明度 0→1 + 6px 位移，进场 base ease-out、出场 fast ease-in；Esc / 点外部即刻触发关闭、焦点回触发控件。库弹层（Popover / Select / DropdownMenu）经 `app.config.ts` 对应 `content` 槽位换成同一套（`data-[state=open]:animate-in fade-in slide-in-from-top-1.5 duration-(--duration-base) ease-out`，closed 反向 fast + ease-in）。
+- 减动：`@media (prefers-reduced-motion: reduce)` 一条全局兜底（`main.css`：`*`、`*::before`、`*::after` 的 animation / transition 时长压到 0.01ms、迭代 1 次、delay 0），对库弹层与工具类同样生效；MUST NOT 逐组件写 `motion-reduce:` 分支。
+- 动画只用 `transform` / `opacity`，MUST NOT 动画布局属性、MUST NOT `transition-all`、MUST NOT 新写无限循环的脉冲；共享 keyframes 不新写（Tailwind 内置 `spin` / `pulse`、tw-animate-css `animate-in fade-in`）。登记在册的唯一例外：日报 Peel 翻页转场（`composables/usePeelTransition.ts` + `components/PeelTransition.vue`，gsap 时间线，不受 CSS 兜底影响）。
+
+## 保存反馈与破坏性确认
+
+| 场景 | 规则 |
+|---|---|
+| 即时保存（改即生效的开关 / 下拉，如设置页订阅源字段） | 成功 MUST NOT 提示；失败 MUST `useNotify().error(后端文案)` 并把字段回滚到保存前的值；请求在途控件 `disabled` |
+| 显式保存（保存按钮，如代理 / RSSHub / 数据源 / 定时 / Firecrawl / 博查） | 按钮旁 MUST 放 `<AppSaveStatus>`：`saving` →「保存中…」、`saved` →「已保存」、`error` →「保存失败 · 重试」（`retry` 事件重发）；状态行 MUST 常驻到下一次编辑，MUST NOT 加自动消失计时器；MUST NOT 各写各的行内文案 |
+| 破坏性操作（删除 / 清空 / 停用等不可逆或影响面大的动作） | MUST `useConfirm({ danger: true })` 走全局 `AppConfirmDialog`（层级 `confirm`；说明后果、确认按钮 danger 色）；MUST NOT 用浏览器原生 `confirm()` / `alert()`，MUST NOT 自绘确认弹窗 |
+
+两种保存模式各有既有 spec 场景，MUST NOT 互改语义（只统一反馈形态）；状态行是「状态结论」类文字（见 [interaction.md](interaction.md)），不加教学语。
+
 ## 图标
 
-使用 Iconify，不引入新的图标库。
+使用 Iconify，不引入新的图标库。两套管线并存、都离线：
+
+- 业务代码 `<Icon icon="mdi:…">`（`@iconify/vue` + 本地子集 `app/assets/iconify-subset.json`；`app/assets/iconify-subset.test.ts` 守「子集必须覆盖所有用到的 mdi 名」）不动。
+- 公用外壳内的库图标经 `@nuxt/icon`：`app.config.ts` 的 `ui.icons` 把库默认图标全部改指 mdi（名字 MUST 已在 `iconify-subset.json`，缺就 `pnpm generate:icons`）；`nuxt.config.ts` `icon.fallbackToApi: false` + `clientBundle.scan.globInclude: ['app/app.config.ts', 'app/components/ui/**']`（`@nuxt/icon@2.2.0` 只认 `globInclude`，写成 `include` 会被静默忽略、打包退回全量）——图标 MUST 构建期打包，运行时 MUST NOT 向外部图标服务取图（缺图渲染空白而不是联网）。
 
 ## Observability 数据展示分层
 
@@ -68,3 +143,5 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 ## 资料来源
 
 本规范源自 v1.3.3 架构深化，内容收敛自原 `front/AGENTS.md` §主题系统 与 `development.md` §前端样式约定。
+
+组件家族补全、动效 token、`--ui-*` 映射、图标离线与保存反馈：`standardize-ui-primitives-and-motion`（design D2–D5、D11、D14；法条 `openspec/specs/ui-primitives`、`frontend-motion-contract`）。

@@ -7,6 +7,8 @@
  * 跳转（section=capability-routes + focus_capability）由宿主执行。
  */
 import { onMounted, ref } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSkeleton from '~/components/ui/AppSkeleton.vue'
 import { useAIAdminApi } from '~/api'
 import { routeLabels } from '~/features/ai/composables/useAIRoutes'
 import { formatDate } from '~/utils/date'
@@ -86,27 +88,27 @@ onMounted(() => {
       </div>
       <div v-else class="obs-head__stats obs-head__stats--pending">— 调用 · — 降级 · — 失败</div>
       <div class="obs-seg" role="group" aria-label="观测时间窗">
-        <button
+        <AppButton
           v-for="w in WINDOWS"
           :key="w"
-          type="button"
-          class="obs-seg__btn"
-          :class="{ 'obs-seg__btn--on': windowKey === w }"
-          @click="pickWindow(w)">
+          size="sm"
+          :variant="windowKey === w ? 'primary' : 'ghost'"
+          @click="pickWindow(w)"
+        >
           {{ w }}
-        </button>
+        </AppButton>
       </div>
     </div>
 
     <!-- loading 骨架行（首载；窗口切换保留旧结果不闪骨架） -->
-    <div v-if="loading && !report" class="obs-skeleton" aria-hidden="true">
-      <div v-for="i in 3" :key="i" class="obs-skeleton__row" :style="{ animationDelay: `${i * 0.15}s` }" />
+    <div v-if="loading && !report" class="obs-loading" aria-hidden="true">
+      <AppSkeleton v-for="(width, index) in ['92%', '78%', '84%']" :key="index" variant="text" :width="width" :height="14" />
     </div>
 
     <!-- error：内联条 + 重试（有旧结果时叠加在列表上方） -->
     <div v-if="error" class="obs-error">
       <span class="min-w-0 flex-1">{{ error }}</span>
-      <button class="obs-error__retry" type="button" @click="load">重试</button>
+      <AppButton variant="secondary" size="sm" @click="load">重试</AppButton>
     </div>
 
     <template v-if="report">
@@ -122,7 +124,7 @@ onMounted(() => {
           <span class="evt-row__model" :title="evt.model">{{ evt.model }}</span>
           <span class="evt-row__type" :class="`evt-row__type--${evt.type}`">{{ typeLabel(evt.type) }}</span>
           <span class="evt-row__code" :title="evt.code">{{ evt.code }}</span>
-          <button class="evt-row__locate" type="button" @click="emit('locate', evt.capability)">定位</button>
+          <AppButton variant="ghost" size="sm" @click="emit('locate', evt.capability)">定位</AppButton>
         </div>
       </div>
     </template>
@@ -166,64 +168,12 @@ onMounted(() => {
   color: var(--color-text-muted);
 }
 
-.obs-seg {
-  display: inline-flex;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 6px;
-  overflow: hidden;
-  margin-left: auto;
-}
 
-.obs-seg__btn {
-  border: none;
-  border-radius: 0;
-  padding: 3px 14px;
-  font-size: 11.5px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
-
-.obs-seg__btn--on {
-  background: var(--color-accent);
-  color: var(--color-text-inverted);
-}
-
-.obs-skeleton {
+.obs-loading {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 6px 0;
-}
-
-.obs-skeleton__row {
-  height: 14px;
-  border-radius: 4px;
-  background: var(--color-bg-sunken);
-  animation: obs-skel 1.2s ease-in-out infinite;
-}
-
-.obs-skeleton__row:first-child {
-  width: 92%;
-}
-
-.obs-skeleton__row:nth-child(2) {
-  width: 78%;
-}
-
-.obs-skeleton__row:nth-child(3) {
-  width: 84%;
-}
-
-@keyframes obs-skel {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
 }
 
 .obs-error {
@@ -239,20 +189,6 @@ onMounted(() => {
   color: var(--color-error);
 }
 
-.obs-error__retry {
-  font-size: 11px;
-  padding: 2px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--color-error);
-  background: transparent;
-  color: var(--color-error);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.obs-error__retry:hover {
-  background: var(--color-error-subtle);
-}
 
 .obs-empty {
   text-align: center;
@@ -344,22 +280,6 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.evt-row__locate {
-  padding: 1px 10px;
-  font-size: 11px;
-  border-radius: 6px;
-  border: 1px solid var(--color-border-strong);
-  background: transparent;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  flex: none;
-  transition: border-color 0.15s, background 0.15s;
-}
-
-.evt-row__locate:hover {
-  border-color: var(--color-text-primary);
-  background: var(--color-bg-hover);
-}
 
 /* 窄屏（767.98px 统一断点）：事件流隐藏次要列（时间/错误码），模型名保留 */
 @media (max-width: 767.98px) {

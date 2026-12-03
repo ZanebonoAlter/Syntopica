@@ -68,7 +68,7 @@ async function handleImport() {
 </script>
 
 <template>
-  <AppDialog :model-value="true" @update:model-value="emit('close')" title="导入 OPML">
+  <AppDialog :model-value="true" size="md" @update:model-value="emit('close')" title="导入 OPML">
     <div class="space-y-4">
       <!-- Drop Zone -->
       <div

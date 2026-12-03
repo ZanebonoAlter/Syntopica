@@ -165,6 +165,7 @@ import ArticleContentView from '~/features/articles/components/ArticleContentVie
 - ❌ 跨 feature 深 import
 - ❌ 重复通知（同一失败多层 toast）
 - ❌ 组件内手写 echarts / 手写 CSS、SVG 图表（见 §11 图表约定）
+- ❌ 页面新写裸控件 / 图标按钮无 `aria-label` / 样式表写层级数字与动效时长 / 外壳之外直接用 `U*`（见 §12）
 
 ## 11. 图表约定（echarts）
 
@@ -177,6 +178,15 @@ import ArticleContentView from '~/features/articles/components/ArticleContentVie
 - 图表颜色从 CSS 变量读取（`readPalette`）+ `watch(useTheme().theme)` 重建 option，禁止硬编码色板
 
 > 选型与封装细节见 [`architecture/frontend.md`](../../architecture/frontend.md) §图表库选型（首个落地场景 topic-landscape）。
+
+## 12. 公用控件与样式红线
+
+来源 change `standardize-ui-primitives-and-motion`（法条：`openspec/specs/ui-primitives`、`frontend-motion-contract`）。
+
+- **控件只用 `App*` 外壳**（`components/ui/`、`components/common/AppTooltip.vue`；清单与 props 见 [theming.md](theming.md)「统一组件」表）。页面与功能组件 MUST NOT 新写裸 `<button>`、裸 `<select>`、`<input type="date">` 或各写一套的下拉 / 菜单 / 骨架屏 / 分页；全仓裸控件计数由 `components/ui/primitives-contract.test.ts` 以登记基线守住，基线 MUST 只随迁移下调。
+- **外壳内 `U*` 走 Nuxt 自动导入**：外壳组件 MUST NOT 显式 `import ... from '@nuxt/ui'`（其运行时依赖 `#build/ui/*` 虚拟模块，vitest 下解析不了）；外壳之外的页面 MUST NOT 直接用 `U*`（页面只认 `App*`，库将来可换）。**单测用 `test/stubs/nuxt-ui.ts` 的全局桩**（`vitest.setup.ts` 的 `config.global.components` 注册）：按角色 / 可访问名 / 可见文案断言透传的 props / 事件 / aria，单个测试用 `global.components` 注册同名桩即可覆盖；桩只管 DOM 形态与事件，样式 / 层级 / 定位靠实机验收。
+- **图标按钮必有 `aria-label`**：只含图标的按钮 MUST 有 `aria-label`；悬浮提示 MUST 用 `AppTooltip`，MUST NOT 以原生 `title=` 充当可访问名；任何元素 MUST NOT 在没有替代的情况下移除焦点轮廓。
+- **样式表不写层级数字与时长**：样式表与模板 MUST NOT 写字面量层级（`z-index: N`、Tailwind `z-[N]`）与动效时长（`120ms` / `.2s`）——层级只取 `Z_INDEX` 档位表或 `nestedOverlayZ()`（[layout.md](layout.md)「浮层层级契约」），时长只引用 `--duration-fast` / `--duration-base` / `--duration-slow`（[theming.md](theming.md)「动效 token」）；过渡 MUST NOT 用 `transition-all`，动画只用 `transform` / `opacity`。
 
 ## 资料来源
 

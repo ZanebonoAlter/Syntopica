@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSidebarDrawer from '~/components/ui/AppSidebarDrawer.vue'
 import type { SectionKey, SectionMeta } from './SettingsWorkspace.vue'
 
 /**
@@ -45,50 +47,45 @@ const groups = computed<SectionGroup[]>(() => {
     <nav class="settings-sidebar__nav" data-onboarding="settings-nav">
       <template v-for="group in groups" :key="group.group">
         <p class="settings-sidebar__group-title" aria-hidden="true">{{ group.group }}</p>
-        <button
+        <AppButton
           v-for="section in group.items"
           :key="section.key"
-          class="settings-sidebar__item"
+          variant="ghost"
+          class="settings-sidebar__item w-full justify-start"
           :data-onboarding="`settings-nav-${section.key}`"
           :class="{ 'settings-sidebar__item--active': activeSection === section.key }"
+          :aria-current="activeSection === section.key ? 'page' : undefined"
           @click="emit('select', section.key)"
         >
           <Icon :icon="section.icon" width="18" height="18" />
           <span>{{ section.label }}</span>
-        </button>
+        </AppButton>
       </template>
     </nav>
   </aside>
 
   <!-- Mobile overlay + drawer -->
-  <Teleport to="body">
-    <Transition name="sidebar-overlay">
-      <div
-        v-if="mobileOpen"
-        class="settings-sidebar-overlay"
-        @click="emit('close')"
-      />
-    </Transition>
-    <Transition name="sidebar-drawer">
-      <aside v-if="mobileOpen" class="settings-sidebar-drawer">
-        <nav class="settings-sidebar__nav">
-          <template v-for="group in groups" :key="group.group">
-            <p class="settings-sidebar__group-title" aria-hidden="true">{{ group.group }}</p>
-            <button
-              v-for="section in group.items"
-              :key="section.key"
-              class="settings-sidebar__item"
-              :class="{ 'settings-sidebar__item--active': activeSection === section.key }"
-              @click="emit('select', section.key)"
-            >
-              <Icon :icon="section.icon" width="18" height="18" />
-              <span>{{ section.label }}</span>
-            </button>
-          </template>
-        </nav>
-      </aside>
-    </Transition>
-  </Teleport>
+  <AppSidebarDrawer :open="mobileOpen" @close="emit('close')">
+    <div v-if="mobileOpen" class="settings-sidebar-drawer">
+      <nav class="settings-sidebar__nav settings-sidebar__nav--drawer">
+        <template v-for="group in groups" :key="group.group">
+          <p class="settings-sidebar__group-title" aria-hidden="true">{{ group.group }}</p>
+          <AppButton
+            v-for="section in group.items"
+            :key="section.key"
+            variant="ghost"
+            class="settings-sidebar__item w-full justify-start"
+            :class="{ 'settings-sidebar__item--active': activeSection === section.key }"
+            :aria-current="activeSection === section.key ? 'page' : undefined"
+            @click="emit('select', section.key)"
+          >
+            <Icon :icon="section.icon" width="18" height="18" />
+            <span>{{ section.label }}</span>
+          </AppButton>
+        </template>
+      </nav>
+    </div>
+  </AppSidebarDrawer>
 </template>
 
 <style scoped>
@@ -106,6 +103,10 @@ const groups = computed<SectionGroup[]>(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.settings-sidebar__nav--drawer {
+  padding: 16px 12px;
 }
 
 /* 分组标题：纯展示不可点击（settings-workspace spec：分组导航渲染） */
@@ -128,21 +129,10 @@ const groups = computed<SectionGroup[]>(() => {
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
   font-size: 13px;
   font-weight: 500;
-  cursor: pointer;
-  border-radius: 8px;
-  transition: background 0.15s, color 0.15s;
   text-align: left;
   white-space: nowrap;
-}
-
-.settings-sidebar__item:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
 }
 
 .settings-sidebar__item--active {
@@ -154,47 +144,6 @@ const groups = computed<SectionGroup[]>(() => {
 .settings-sidebar__item--active:hover {
   background: var(--color-accent-subtle);
   color: var(--color-accent);
-}
-
-/* Mobile overlay */
-.settings-sidebar-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  background: rgba(0, 0, 0, 0.3);
-}
-
-/* Mobile drawer */
-.settings-sidebar-drawer {
-  position: fixed;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  z-index: 101;
-  width: 240px;
-  background: var(--color-bg-elevated);
-  border-right: 1px solid var(--color-border-subtle);
-  padding: 16px 12px;
-  overflow-y: auto;
-}
-
-/* Transitions */
-.sidebar-overlay-enter-active,
-.sidebar-overlay-leave-active {
-  transition: opacity 0.2s ease;
-}
-.sidebar-overlay-enter-from,
-.sidebar-overlay-leave-to {
-  opacity: 0;
-}
-
-.sidebar-drawer-enter-active,
-.sidebar-drawer-leave-active {
-  transition: transform 0.2s ease;
-}
-.sidebar-drawer-enter-from,
-.sidebar-drawer-leave-to {
-  transform: translateX(-100%);
 }
 
 /* Hide desktop sidebar on narrow screens */

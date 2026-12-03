@@ -29,8 +29,8 @@ describe('ArticleContentView — 全屏层 z-index 锚', () => {
     expect(sourceText).not.toContain('z-[100]')
   })
 
-  it('prop 缺省值 100（阅读页原地全屏行为不变）', () => {
-    expect(sourceText).toMatch(/fullscreenZIndex: 100/)
+  it('prop 缺省值取 Z_INDEX.inplaceFullscreen（阅读页原地全屏行为不变）', () => {
+    expect(sourceText).toMatch(/fullscreenZIndex: Z_INDEX\.inplaceFullscreen/)
   })
 })
 

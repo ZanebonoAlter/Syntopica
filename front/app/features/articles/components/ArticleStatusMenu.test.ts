@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { Article } from '~/types'
+import type { SetupContext, VNode } from 'vue'
+
+function isVNode(value: unknown): value is VNode {
+  return !!value && typeof value === 'object' && 'type' in value
+}
 
 /**
  * ArticleStatusMenu（redesign-reading-pane task 2.2）：
@@ -19,6 +24,91 @@ vi.mock('@iconify/vue', () => ({
     template: '<span class="icon-stub" :data-icon="icon" aria-hidden="true" />',
   },
 }))
+
+vi.mock('~/components/ui/AppButton.vue', () => ({
+  default: {
+    props: { disabled: Boolean },
+    template: '<button :disabled="disabled"><slot /></button>',
+  },
+}))
+
+vi.mock('~/components/common/AppTooltip.vue', () => ({
+  default: {
+    setup(_: unknown, { slots }: SetupContext) {
+      return () => slots.default?.()[0]
+    },
+  },
+}))
+
+vi.mock('~/components/ui/AppPopover.vue', async () => {
+  const { cloneVNode, Fragment, h } = await import('vue')
+  interface PopoverProps { open?: boolean }
+  return {
+    default: {
+      props: ['open'],
+      emits: ['update:open'],
+      setup(props: PopoverProps, { slots, emit }: SetupContext) {
+        return () => {
+          const node = slots.default?.()[0]
+          const trigger = node?.type === Fragment
+            ? (Array.isArray(node.children) ? node.children[0] : undefined)
+            : node
+          return [
+            isVNode(trigger) ? cloneVNode(trigger, { onClick: () => emit('update:open', !props.open) }) : null,
+            props.open ? h('div', { class: 'popover-stub' }, slots.content?.()) : null,
+          ]
+        }
+      },
+    },
+  }
+})
+
+vi.mock('~/components/ui/AppDropdownMenu.vue', async () => {
+  const { cloneVNode, Fragment, h } = await import('vue')
+  interface MenuItem {
+    type?: string
+    label?: string
+    disabled?: boolean
+    onSelect?: () => void
+  }
+  interface MenuProps { open?: boolean; items: MenuItem[] }
+  return {
+    default: {
+      props: ['open', 'items'],
+      emits: ['update:open', 'select'],
+      setup(props: MenuProps, { slots, emit }: SetupContext) {
+        return () => {
+          const node = slots.default?.()[0]
+          const trigger = node?.type === Fragment
+            ? (Array.isArray(node.children) ? node.children[0] : undefined)
+            : node
+          const content = props.open
+            ? h('div', { class: 'menu-stub', role: 'menu' }, props.items.map((item, index) => {
+              if (item.type === 'separator') return h('hr', { key: index })
+              const body = slots.item?.({ item }) ?? []
+              if (item.type === 'label') return h('div', { key: index }, body)
+              return h('button', {
+                key: index,
+                role: 'menuitem',
+                disabled: item.disabled,
+                onClick: (event: MouseEvent) => {
+                  event.stopPropagation()
+                  item.onSelect?.()
+                  emit('select', item)
+                  emit('update:open', false)
+                },
+              }, body)
+            }))
+            : null
+          return [
+            isVNode(trigger) ? cloneVNode(trigger, { onClick: () => emit('update:open', !props.open) }) : null,
+            content,
+          ]
+        }
+      },
+    },
+  }
+})
 
 import ArticleStatusMenu from './ArticleStatusMenu.vue'
 
@@ -74,7 +164,7 @@ describe('ArticleStatusMenu', () => {
       const wrapper = mount(ArticleStatusMenu, { props: baseProps({ article: article({ ...c.over }) }) })
       const btn = wrapper.find('.status-btn')
       expect(btn.exists(), c.title).toBe(true)
-      expect(btn.attributes('title')).toBe(c.title)
+      expect(btn.attributes('aria-label')).toBe(c.title)
       const icon = btn.find('.icon-stub')
       expect(icon.attributes('data-icon')).toBe(c.icon)
       expect(icon.attributes('style')).toContain(c.color)
@@ -146,7 +236,7 @@ describe('ArticleStatusMenu', () => {
     expect(moreBtn.exists()).toBe(true)
 
     await moreBtn.trigger('click')
-    const menu = wrapper.find('.asm-menu-pop')
+    const menu = wrapper.find('[role="menu"]')
     expect(menu.exists()).toBe(true)
     expect(menu.text()).toContain('手动抓取全文')
     expect(menu.text()).toContain('手动生成总结')
@@ -156,7 +246,7 @@ describe('ArticleStatusMenu', () => {
 
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     await wrapper.vm.$nextTick()
-    expect(wrapper.find('.asm-menu-pop').exists()).toBe(false)
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
   })
 
   it('hides the ⋯ button entirely when no manual action and no source toggle is available', () => {
@@ -171,7 +261,7 @@ describe('ArticleStatusMenu', () => {
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
     const items = wrapper.findAll('.asm-menu-item')
     expect(items.length).toBe(3)
-    for (const item of items) expect(item.attributes('disabled')).toBeDefined()
+    for (const item of items) expect((item.element as HTMLElement).closest('button')?.disabled).toBe(true)
   })
 
   it('renders the source segmented control only when both sources exist, and emits source change', async () => {
@@ -204,9 +294,13 @@ describe('ArticleStatusMenu', () => {
 
     await items[0]!.trigger('click')
     expect(onFirecrawl).toHaveBeenCalledTimes(1)
-    await items[1]!.trigger('click')
+    await wrapper.find('[aria-label="更多操作"]').trigger('click')
+    const summaryItem = wrapper.findAll('.asm-menu-item')[1]!
+    await summaryItem.trigger('click')
     expect(onSummary).toHaveBeenCalledTimes(1)
-    await items[2]!.trigger('click')
+    await wrapper.find('[aria-label="更多操作"]').trigger('click')
+    const taggingItem = wrapper.findAll('.asm-menu-item')[2]!
+    await taggingItem.trigger('click')
     expect(onTagging).toHaveBeenCalledTimes(1)
   })
 
@@ -228,7 +322,7 @@ describe('ArticleStatusMenu', () => {
 
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
     expect(wrapper.find('.asm-status-pop').exists()).toBe(false)
-    expect(wrapper.find('.asm-menu-pop').exists()).toBe(true)
+    expect(wrapper.find('[role="menu"]').exists()).toBe(true)
   })
 
   // ===== 人工标记疑似 AI（add-ai-generated-article-detection）=====
@@ -240,7 +334,7 @@ describe('ArticleStatusMenu', () => {
       attrs: { onManualAiDetection: onDetection },
     })
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
-    const menu = wrapper.find('.asm-menu-pop')
+    const menu = wrapper.find('[role="menu"]')
     expect(menu.text()).toContain('标记为疑似 AI 生成')
     expect(menu.text()).toContain('取消疑似 AI 标记')
 
@@ -255,7 +349,9 @@ describe('ArticleStatusMenu', () => {
     expect(onDetection).toHaveBeenCalledTimes(1)
     expect(onDetection).toHaveBeenCalledWith('suspect')
 
-    await unmark.trigger('click')
+    await wrapper.find('[aria-label="更多操作"]').trigger('click')
+    const reopenedUnmark = wrapper.findAll('.asm-menu-item').at(-2)!
+    await reopenedUnmark.trigger('click')
     expect(onDetection).toHaveBeenCalledTimes(2)
     expect(onDetection).toHaveBeenCalledWith('not_ai')
   })
@@ -273,7 +369,7 @@ describe('ArticleStatusMenu', () => {
   it('人工标记项默认不出现（宿主显式开才渲染）', async () => {
     const wrapper = mount(ArticleStatusMenu, { props: baseProps() })
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
-    expect(wrapper.find('.asm-menu-pop').text()).not.toContain('疑似 AI')
+    expect(wrapper.find('[role="menu"]').text()).not.toContain('疑似 AI')
   })
 
   // ===== 显式重新判定（review R-6）=====
@@ -302,6 +398,6 @@ describe('ArticleStatusMenu', () => {
     const items = wrapper.findAll('.asm-menu-item')
     const recheck = items[items.length - 1]!
     expect(recheck.text()).toBe('交由模型重新判定')
-    expect(recheck.attributes('disabled')).toBeDefined()
+    expect((recheck.element as HTMLElement).closest('button')?.disabled).toBe(true)
   })
 })

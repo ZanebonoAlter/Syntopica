@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppPagination from '~/components/ui/AppPagination.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import { useEmbeddingQueueApi, type EmbeddingQueueStatus, type EmbeddingQueueTask } from '~/api'
 
 const loading = ref(false)
@@ -99,7 +102,7 @@ const progressPercent = computed(() => {
   return Math.round((status.value.completed / status.value.total) * 100)
 })
 
-const totalPages = computed(() => Math.ceil(totalTasks.value / pageSize))
+const totalPages = computed(() => Math.max(1, Math.ceil(totalTasks.value / pageSize)))
 
 function changePage(page: number) {
   currentPage.value = page
@@ -133,22 +136,18 @@ onUnmounted(() => {
     <div class="flex items-center justify-between gap-4">
       <AppSectionHeader title="Embedding 队列" description="实时追踪embedding生成进度" icon-name="mdi:playlist-check" />
       <div class="flex items-center gap-2">
-        <button
-          class="px-3 py-1.5 text-sm transition-colors"
-          style="color: var(--color-text-secondary)"
-          @click="refreshAll"
-        >
-          <Icon icon="mdi:refresh" width="16" height="16" />
-        </button>
-        <button
+        <AppTooltip content="刷新队列">
+          <AppButton variant="ghost" aria-label="刷新队列" @click="refreshAll">
+            <Icon icon="mdi:refresh" width="16" height="16" />
+          </AppButton>
+        </AppTooltip>
+        <AppButton
           v-if="status.failed > 0"
-          class="px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors disabled:opacity-50"
-          style="background: var(--color-accent)"
-          :disabled="retrying"
+          :loading="retrying"
           @click="retryFailed"
         >
-          {{ retrying ? '重试中...' : `重试失败 (${status.failed})` }}
-        </button>
+          重试失败 ({{ status.failed }})
+        </AppButton>
       </div>
     </div>
 
@@ -180,7 +179,7 @@ onUnmounted(() => {
       </div>
       <div class="h-2 rounded-full overflow-hidden" style="background: var(--color-border-medium)">
         <div
-          class="h-full transition-all duration-300"
+          class="h-full transition-[width] duration-base"
           style="background: var(--color-accent)"
           :style="{ width: `${progressPercent}%` }"
         />
@@ -190,15 +189,16 @@ onUnmounted(() => {
     <!-- Filter -->
     <div class="flex items-center gap-2">
       <span class="text-sm" style="color: var(--color-text-muted)">筛选:</span>
-      <button
+      <AppButton
         v-for="s in ['', 'pending', 'processing', 'completed', 'failed']"
         :key="s"
-        class="px-3 py-1 text-xs rounded-full transition-colors"
-        :style="statusFilter === s ? 'background: var(--color-accent); color: var(--color-text-inverted)' : 'background: var(--color-bg-sunken); color: var(--color-text-secondary)'"
+        size="sm"
+        :variant="statusFilter === s ? 'primary' : 'ghost'"
+        class="rounded-full"
         @click="changeFilter(s)"
       >
         {{ s === '' ? '全部' : getStatusLabel(s) }}
-      </button>
+      </AppButton>
     </div>
 
     <!-- Tasks Table -->
@@ -249,30 +249,13 @@ onUnmounted(() => {
       </table>
     </div>
 
-    <!-- Pagination -->
-    <div v-if="totalPages > 1" class="flex items-center justify-between">
-      <div class="text-sm" style="color: var(--color-text-muted)">
-        共 {{ totalTasks }} 条任务
-      </div>
-      <div class="flex items-center gap-1">
-        <button
-          class="px-3 py-1 text-sm rounded hover:bg-[var(--color-bg-hover)] disabled:opacity-50"
-          :disabled="currentPage <= 1"
-          @click="changePage(currentPage - 1)"
-        >
-          上一页
-        </button>
-        <span class="px-3 py-1 text-sm">
-          {{ currentPage }} / {{ totalPages }}
-        </span>
-        <button
-          class="px-3 py-1 text-sm rounded hover:bg-[var(--color-bg-hover)] disabled:opacity-50"
-          :disabled="currentPage >= totalPages"
-          @click="changePage(currentPage + 1)"
-        >
-          下一页
-        </button>
-      </div>
-    </div>
+    <AppPagination
+      v-if="totalPages > 1"
+      :page="currentPage"
+      :total="totalTasks"
+      :per-page="pageSize"
+      aria-label="Embedding 队列分页"
+      @update:page="changePage"
+    />
   </div>
 </template>

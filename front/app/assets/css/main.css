@@ -1,4 +1,28 @@
 @import "tailwindcss";
+@import "@nuxt/ui";
+@import "tw-animate-css";
+
+@theme inline {
+  --radius-sm: .25rem;
+  --radius-md: .375rem;
+  --radius-3xl: 1.5rem;
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+@theme static {
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+  --default-transition-duration: 200ms;
+  --default-transition-timing-function: var(--ease-out);
+  --animate-skeleton: skeleton var(--duration-slow) ease-in-out infinite;
+}
+
+@keyframes skeleton {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
 /* Noto Serif SC 自托管（spa-loading-ux）：CJK unicode-range 分片按需加载，
    弱网/离线不再被 fonts.googleapis.com 渲染阻塞；改字重范围时同步此处 */
 @import "@fontsource/noto-serif-sc/300.css";
@@ -104,6 +128,31 @@ body {
 
 /* === Layer 2: Semantic Tokens (Editorial — 印刷厂暖白) === */
 [data-theme="editorial"] {
+  color-scheme: light;
+
+  /* Nuxt UI 的变量只在这里桥接到项目 Layer 2 语义 token。 */
+  --ui-bg: var(--color-bg-base);
+  --ui-bg-elevated: var(--color-bg-elevated);
+  --ui-bg-muted: var(--color-bg-sunken);
+  --ui-bg-accented: var(--color-bg-hover);
+  --ui-bg-inverted: var(--color-text-primary);
+  --ui-text: var(--color-text-primary);
+  --ui-text-highlighted: var(--color-text-primary);
+  --ui-text-muted: var(--color-text-secondary);
+  --ui-text-dimmed: var(--color-text-muted);
+  --ui-text-toned: var(--color-text-muted);
+  --ui-text-inverted: var(--color-text-inverted);
+  --ui-border: var(--color-border-medium);
+  --ui-border-accented: var(--color-border-medium);
+  --ui-border-muted: var(--color-border-subtle);
+  --ui-border-inverted: var(--color-border-strong);
+  --ui-primary: var(--color-accent);
+  --ui-color-error-400: var(--color-error);
+  --ui-color-error-500: var(--color-error);
+  --ui-success: var(--color-success);
+  --ui-warning: var(--color-warning);
+  --ui-info: var(--color-info);
+  --ui-radius: .5rem;
   --color-bg-base:     var(--raw-stone-50);
   --color-bg-elevated: var(--raw-stone-100);
   --color-bg-sunken:   var(--raw-stone-200);
@@ -192,6 +241,30 @@ body {
 
 /* === Layer 2: Semantic Tokens (Dark — 调查风格深色) === */
 [data-theme="dark"] {
+  color-scheme: dark;
+
+  --ui-bg: var(--color-bg-base);
+  --ui-bg-elevated: var(--color-bg-elevated);
+  --ui-bg-muted: var(--color-bg-sunken);
+  --ui-bg-accented: var(--color-bg-hover);
+  --ui-bg-inverted: var(--color-text-primary);
+  --ui-text: var(--color-text-primary);
+  --ui-text-highlighted: var(--color-text-primary);
+  --ui-text-muted: var(--color-text-secondary);
+  --ui-text-dimmed: var(--color-text-muted);
+  --ui-text-toned: var(--color-text-muted);
+  --ui-text-inverted: var(--color-text-inverted);
+  --ui-border: var(--color-border-medium);
+  --ui-border-accented: var(--color-border-medium);
+  --ui-border-muted: var(--color-border-subtle);
+  --ui-border-inverted: var(--color-border-strong);
+  --ui-primary: var(--color-accent);
+  --ui-color-error-400: var(--color-error);
+  --ui-color-error-500: var(--color-error);
+  --ui-success: var(--color-success);
+  --ui-warning: var(--color-warning);
+  --ui-info: var(--color-info);
+  --ui-radius: .5rem;
   --color-bg-base:     #080c12;
   --color-bg-elevated: rgba(17, 27, 38, 0.98);
   --color-bg-sunken:   #0e161d;
@@ -273,6 +346,15 @@ body {
   --color-link-subtle:     rgba(99, 179, 237, 0.1);
   --color-link-border:     rgba(99, 179, 237, 0.25);
   --color-link-border-hover: rgba(99, 179, 237, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
 }
 
 /* Editorial Card Styles - 杂志卡片风格 */

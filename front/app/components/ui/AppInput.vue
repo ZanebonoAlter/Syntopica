@@ -73,7 +73,7 @@ function onInput(event: Event) {
 .app-input::placeholder {
   color: var(--color-text-muted);
 }
-.app-input:focus {
+.app-input:focus-visible {
   border-color: var(--color-input-focus);
   box-shadow: 0 0 0 2px var(--color-accent-subtle);
 }

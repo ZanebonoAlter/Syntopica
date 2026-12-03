@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
 import { Icon } from '@iconify/vue'
 import SchedulerStatusPanel from '~/components/dialog/SchedulerStatusPanel.vue'
 import { useAIAdminApi } from '~/api'
@@ -11,7 +13,7 @@ const { getSettings, saveSettings: saveAISettings } = useAIAdminApi()
 
 const dailyReportTime = ref('21:00')
 const savingTime = ref(false)
-const timeSaved = ref(false)
+const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 const timeError = ref('')
 
 onMounted(async () => {
@@ -27,17 +29,17 @@ onMounted(async () => {
 
 async function saveDailyReportTime() {
   savingTime.value = true
+  saveStatus.value = 'saving'
   timeError.value = ''
-  timeSaved.value = false
 
   const res = await saveAISettings({ daily_report_time: dailyReportTime.value })
   savingTime.value = false
 
   if (res.success) {
-    timeSaved.value = true
-    setTimeout(() => { timeSaved.value = false }, 2000)
+    saveStatus.value = 'saved'
   } else {
     timeError.value = res.error || '保存失败'
+    saveStatus.value = 'error'
   }
 }
 </script>
@@ -59,20 +61,10 @@ async function saveDailyReportTime() {
           type="time"
           class="px-3 py-1.5 text-sm rounded-lg"
           style="border: 1px solid var(--color-border-subtle); background: var(--color-bg-sunken); color: var(--color-text-primary)"
+          @input="saveStatus = 'idle'"
         />
-        <button
-          class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors"
-          :style="savingTime
-            ? 'background: var(--color-bg-sunken); color: var(--color-text-muted); cursor: not-allowed'
-            : 'background: var(--color-bg-sunken); color: var(--color-text-secondary)'"
-          :disabled="savingTime"
-          @click="saveDailyReportTime"
-        >
-          <Icon v-if="savingTime" icon="mdi:loading" width="14" class="animate-spin inline mr-1" />
-          保存
-        </button>
-        <span v-if="timeSaved" class="text-xs" style="color: var(--color-success)">已保存</span>
-        <span v-if="timeError" class="text-xs" style="color: var(--color-error)">{{ timeError }}</span>
+        <AppSaveStatus :status="saveStatus" :error="timeError || undefined" @retry="saveDailyReportTime" />
+        <AppButton variant="secondary" size="sm" :loading="savingTime" @click="saveDailyReportTime">保存</AppButton>
       </div>
     </div>
 

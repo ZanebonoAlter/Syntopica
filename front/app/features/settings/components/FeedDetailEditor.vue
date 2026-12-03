@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import FeedIcon from '~/components/feed/FeedIcon.vue'
 import FeedSourceQualityBlock from './FeedSourceQualityBlock.vue'
 import type { FeedBoardHitStats, RssFeed, Category } from '~/types'
@@ -12,6 +15,8 @@ const props = withDefaults(defineProps<{
   refreshOptions: { label: string; value: number }[]
   maxArticlesOptions: { label: string; value: number }[]
   loading: boolean
+  /** 即时保存失败：用于回滚组件内非受控草稿 */
+  saveError?: string | null
   /** 来源质量块（add-source-board-hit-rate §4.4）：统计/窗口/错误由 SettingsSectionFeeds 提升持有 */
   stats?: FeedBoardHitStats
   statsLoading?: boolean
@@ -40,6 +45,11 @@ const showCreateCategory = ref(false)
 const newCategoryName = ref('')
 
 watch(() => props.feed.category, (v) => { selectedCategory.value = v })
+watch(() => props.saveError, (message) => {
+  if (!message) return
+  selectedCategory.value = props.feed.category
+  urlDraft.value = props.feed.url
+})
 
 function onCategoryChange() {
   if (selectedCategory.value === NEW_CATEGORY_VALUE) {
@@ -96,7 +106,7 @@ function saveUrl() {
   emit('update-feed', props.feed.id, 'url', urlDraft.value.trim())
 }
 
-const completionRetryOptions = [1, 2, 3, 5, 10]
+const completionRetryOptions = [1, 2, 3, 5, 10].map(n => ({ label: `最多 ${n} 次`, value: String(n) }))
 
 function formatStatus(feed: RssFeed): string {
   if (feed.refreshStatus === 'refreshing') return '刷新中…'
@@ -124,28 +134,34 @@ function formatStatus(feed: RssFeed): string {
         <p class="feed-detail__url">{{ feed.url }}</p>
       </div>
       <div class="feed-detail__header-actions">
-        <button
-          class="feed-detail__refresh-btn"
-          title="立即刷新"
-          :disabled="loading"
-          @click="emit('refresh-feed', feed.id)"
-        >
-          <Icon
-            :icon="loading ? 'mdi:loading' : 'mdi:refresh'"
-            :class="{ 'animate-spin': loading }"
-            width="16"
-            height="16"
-          />
-          刷新
-        </button>
-        <button
-          class="feed-detail__delete-btn"
-          title="删除订阅源"
-          :disabled="loading"
-          @click="emit('delete-feed', feed.id)"
-        >
-          <Icon icon="mdi:trash-can-outline" width="18" height="18" />
-        </button>
+        <AppTooltip content="立即刷新">
+          <AppButton
+            variant="secondary"
+            size="sm"
+            class="feed-detail__refresh-btn"
+            :disabled="loading"
+            @click="emit('refresh-feed', feed.id)"
+          >
+            <Icon
+              :icon="loading ? 'mdi:loading' : 'mdi:refresh'"
+              :class="{ 'animate-spin': loading }"
+              width="16"
+              height="16"
+            />
+            刷新
+          </AppButton>
+        </AppTooltip>
+        <AppTooltip content="删除订阅源">
+          <AppButton
+            variant="ghost"
+            class="feed-detail__delete-btn"
+            aria-label="删除订阅源"
+            :disabled="loading"
+            @click="emit('delete-feed', feed.id)"
+          >
+            <Icon icon="mdi:trash-can-outline" width="18" height="18" />
+          </AppButton>
+        </AppTooltip>
       </div>
     </div>
 
@@ -185,15 +201,13 @@ function formatStatus(feed: RssFeed): string {
       <!-- Category selector -->
       <div class="feed-detail__field feed-detail__field--category">
         <label class="feed-detail__label">分类</label>
-        <select
+        <AppSelect
           v-model="selectedCategory"
           class="feed-detail__select"
+          :items="[{ label: '无分类', value: '' }, ...categories.map(c => ({ label: c.name, value: String(c.id) })), { label: '＋ 新建分类…', value: NEW_CATEGORY_VALUE }]"
+          aria-label="分类"
           @change="onCategoryChange"
-        >
-          <option value="">无分类</option>
-          <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
-          <option :value="NEW_CATEGORY_VALUE">＋ 新建分类…</option>
-        </select>
+        />
         <div v-if="showCreateCategory" class="feed-detail__new-category">
           <input
             v-model="newCategoryName"
@@ -201,35 +215,31 @@ function formatStatus(feed: RssFeed): string {
             placeholder="输入分类名称"
             @keyup.enter="submitNewCategory"
           />
-          <button class="feed-detail__mini-btn feed-detail__mini-btn--primary" @click="submitNewCategory">确认</button>
-          <button class="feed-detail__mini-btn" @click="cancelCreateCategory">取消</button>
+          <AppButton size="sm" class="feed-detail__mini-btn feed-detail__mini-btn--primary" @click="submitNewCategory">确认</AppButton>
+          <AppButton size="sm" variant="ghost" class="feed-detail__mini-btn" @click="cancelCreateCategory">取消</AppButton>
         </div>
       </div>
 
       <div class="feed-detail__row">
         <div class="feed-detail__field">
           <label class="feed-detail__label">自动刷新</label>
-          <select
-            :value="feed.refreshInterval"
+          <AppSelect
+            :model-value="String(feed.refreshInterval)"
             class="feed-detail__select"
-            @change="emit('update-feed', feed.id, 'refresh_interval', Number(($event.target as HTMLSelectElement).value))"
-          >
-            <option v-for="option in refreshOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
+            :items="refreshOptions.map(option => ({ label: option.label, value: String(option.value) }))"
+            aria-label="自动刷新"
+            @update:model-value="emit('update-feed', feed.id, 'refresh_interval', Number($event))"
+          />
         </div>
         <div class="feed-detail__field">
           <label class="feed-detail__label">最大文章数</label>
-          <select
-            :value="feed.maxArticles"
+          <AppSelect
+            :model-value="String(feed.maxArticles)"
             class="feed-detail__select"
-            @change="emit('update-feed', feed.id, 'max_articles', Number(($event.target as HTMLSelectElement).value))"
-          >
-            <option v-for="option in maxArticlesOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
+            :items="maxArticlesOptions.map(option => ({ label: option.label, value: String(option.value) }))"
+            aria-label="最大文章数"
+            @update:model-value="emit('update-feed', feed.id, 'max_articles', Number($event))"
+          />
           <p class="feed-detail__field-hint">超出后旧文归档保留原文，不再出现在列表中</p>
         </div>
       </div>
@@ -246,22 +256,23 @@ function formatStatus(feed: RssFeed): string {
               placeholder="https://example.com/feed.xml"
               @keyup.enter="saveUrl"
             />
-            <button
+            <AppButton
+              size="sm"
               class="feed-detail__mini-btn feed-detail__mini-btn--primary"
               :disabled="!urlDirty || loading"
               @click="saveUrl"
-            >保存</button>
+            >保存</AppButton>
           </div>
         </div>
         <div class="feed-detail__field">
           <label class="feed-detail__label">总结重试上限</label>
-          <select
-            :value="feed.maxCompletionRetries ?? 3"
+          <AppSelect
+            :model-value="String(feed.maxCompletionRetries ?? 3)"
             class="feed-detail__select"
-            @change="emit('update-feed', feed.id, 'max_completion_retries', Number(($event.target as HTMLSelectElement).value))"
-          >
-            <option v-for="n in completionRetryOptions" :key="n" :value="n">最多 {{ n }} 次</option>
-          </select>
+            :items="completionRetryOptions"
+            aria-label="总结重试上限"
+            @update:model-value="emit('update-feed', feed.id, 'max_completion_retries', Number($event))"
+          />
           <p class="feed-detail__field-hint">自动总结失败后的最大重试次数</p>
         </div>
       </div>
@@ -277,6 +288,7 @@ function formatStatus(feed: RssFeed): string {
           </div>
           <AppToggle
             :model-value="!!feed.articleSummaryEnabled"
+            aria-label="AI 总结"
             @update:model-value="emit('update-feed', feed.id, 'article_summary_enabled', $event)"
           />
         </div>
@@ -291,6 +303,7 @@ function formatStatus(feed: RssFeed): string {
           </div>
           <AppToggle
             :model-value="!!feed.completionOnRefresh"
+            aria-label="刷新后自动总结"
             @update:model-value="emit('update-feed', feed.id, 'completion_on_refresh', $event)"
           />
         </div>
@@ -305,6 +318,7 @@ function formatStatus(feed: RssFeed): string {
           </div>
           <AppToggle
             :model-value="!!feed.firecrawlEnabled"
+            aria-label="全文抓取"
             @update:model-value="emit('update-feed', feed.id, 'firecrawl_enabled', $event)"
           />
         </div>
@@ -319,6 +333,7 @@ function formatStatus(feed: RssFeed): string {
           </div>
           <AppToggle
             :model-value="!!feed.taggingEnabled"
+            aria-label="AI 打标签"
             @update:model-value="emit('update-feed', feed.id, 'tagging_enabled', $event)"
           />
         </div>
@@ -334,6 +349,7 @@ function formatStatus(feed: RssFeed): string {
           </div>
           <AppToggle
             :model-value="!!feed.aiDetectionEnabled"
+            aria-label="AI 生成检测"
             data-testid="feed-toggle-ai-detection-input"
             @update:model-value="emit('update-feed', feed.id, 'ai_detection_enabled', $event)"
           />

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, type SetupContext, type VNode } from 'vue'
+
+function isVNode(value: unknown): value is VNode {
+  return !!value && typeof value === 'object' && 'type' in value
+}
 import { mount } from '@vue/test-utils'
 import type { Article, RssFeed } from '~/types'
 
@@ -12,6 +16,44 @@ import type { Article, RssFeed } from '~/types'
 vi.mock('@iconify/vue', () => ({
   Icon: { name: 'Icon', inheritAttrs: true, template: '<span class="icon-stub" aria-hidden="true" />' },
 }))
+
+vi.mock('~/components/ui/AppButton.vue', () => ({
+  default: {
+    props: ['disabled'],
+    template: '<button :disabled="disabled"><slot /></button>',
+  },
+}))
+
+vi.mock('~/components/common/AppTooltip.vue', () => ({
+  default: {
+    setup(_: unknown, { slots }: SetupContext) {
+      return () => slots.default?.()[0]
+    },
+  },
+}))
+
+vi.mock('~/components/ui/AppPopover.vue', async () => {
+  const { cloneVNode, Fragment, h } = await import('vue')
+  interface PopoverProps { open?: boolean }
+  return {
+    default: {
+      props: ['open'],
+      emits: ['update:open'],
+      setup(props: PopoverProps, { slots, emit }: SetupContext) {
+        return () => {
+          const node = slots.default?.()[0]
+          const trigger = node?.type === Fragment
+            ? (Array.isArray(node.children) ? node.children[0] : undefined)
+            : node
+          return [
+            isVNode(trigger) ? cloneVNode(trigger, { onClick: () => emit('update:open', !props.open) }) : null,
+            props.open ? h('div', { class: 'popover-stub' }, slots.content?.()) : null,
+          ]
+        }
+      },
+    },
+  }
+})
 
 const feeds: Partial<RssFeed>[] = [
   { id: 'f1', title: '智源社区', color: '#888', icon: 'mdi:rss' },
@@ -31,7 +73,6 @@ function readCss(): string {
   return ((process as unknown as { getBuiltinModule: (m: string) => typeof import('node:fs') }).getBuiltinModule('node:fs'))
     .readFileSync('app/components/article/ArticleCard.css', 'utf8')
 }
-import articleCardCss from '../../../components/article/ArticleCard.css?raw'
 
 function article(over: Partial<Article> = {}): Article {
   return {
@@ -178,8 +219,7 @@ describe('ArticleCardView 行式渲染', () => {
     // v5 密度样式锚（规则来自 ArticleCard.css 源文本，防样式重构回退）
     // node:fs 静态/动态 import 在本 vitest 环境被 stub 成 undefined（env 回归，另行立项）；
 // process.getBuiltinModule 绕过模块图直接取内建模块
-    const css = ((process as any).getBuiltinModule('node:fs') as typeof import('node:fs'))
-      .readFileSync('app/components/article/ArticleCard.css', 'utf8')
+    const css = readCss()
     expect(css).toContain('height: 100px')
     expect(css).toContain('flex: 0 0 68px')
     expect(css).toContain('font-size: 15px')
@@ -285,7 +325,7 @@ describe('ArticleCardView 行式渲染', () => {
     // meta 行内容不变：时间 / 来源名 / 处理状态图标都还在
     expect(suspect.find('.row-meta > .row-time').exists()).toBe(true)
     expect(suspect.find('.row-meta > .row-identity').exists()).toBe(true)
-    expect(suspect.find('.row-meta > .row-state-icon, .row-meta > .row-state-spin').exists()).toBe(true)
+    expect(suspect.find('.row-meta > .row-state-icon, .row-meta > .row-state-trigger .row-state-spin').exists()).toBe(true)
 
     const unknown = mountCard(article({ aiDetectionStatus: 'unknown' }))
     expect(unknown.find('.suspect-badge').exists()).toBe(false)

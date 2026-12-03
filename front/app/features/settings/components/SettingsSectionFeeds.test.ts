@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({
   feedsByCategoryRef: undefined as unknown as ReturnType<typeof ref<Record<string, unknown[]>>>,
   routeQueryRef: undefined as unknown as ReturnType<typeof ref<Record<string, string>>>,
 }))
+// Iconify 的 Icon 在此只渲染占位；不 mock 会触发真实图标解析（mdi 未在本地缓存时联网），
+// 单跑表现为长时间挂起 + ETIMEDOUT。
+vi.mock('@iconify/vue', () => ({
+  Icon: { template: '<i />' },
+}))
+
 vi.mock('~/composables/useGlobalSettings', async () => {
   const { ref } = await import('vue')
   mocks.feedsByCategoryRef = ref<Record<string, unknown[]>>({})
@@ -19,6 +25,7 @@ vi.mock('~/composables/useGlobalSettings', async () => {
       loading: ref(false),
       error: ref<string | null>(null),
       success: ref<string | null>(null),
+      feedSaveError: ref<string | null>(null),
       feedsByCategory: mocks.feedsByCategoryRef,
       categories: ref([]),
       refreshOptions: [],
@@ -36,6 +43,12 @@ vi.mock('~/stores/api', () => ({
   useApiStore: () => ({
     fetchFeeds: fetchFeedsMock,
     exportOpml: vi.fn(),
+  }),
+}))
+
+vi.mock('~/api/feeds', () => ({
+  useFeedsApi: () => ({
+    getBoardHitStats: vi.fn().mockResolvedValue({ success: true, data: { items: [] } }),
   }),
 }))
 

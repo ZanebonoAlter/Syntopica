@@ -5,7 +5,7 @@ doc-impact-applies: front/app/pages/, front/app/features/, front/app/components/
 -->
 
 > **权威源**：本文件是页面布局模式、内容宽度与弹窗尺寸档的唯一权威。UI 工作流（ui-impact 分档、ui-design.md 制品、原型审批）见《开发执行规范》§3 与 `openspec/schemas/syntopica-ui`；双主题 Token 见 [theming.md](theming.md)。
-> 来源 change：`make-ui-design-first-class`（design D4）。
+> 来源 change：`make-ui-design-first-class`（design D4）；层级档位表补 `inplaceFullscreen` / `header` / `popover` 与取值规则：`standardize-ui-primitives-and-motion`（design D4 / D9）。
 
 ## 为什么需要布局契约
 
@@ -42,9 +42,9 @@ doc-impact-applies: front/app/pages/, front/app/features/, front/app/components/
 
 **级别**: MUST
 
-布局模式（本文件：`reader` / `contained` / `workspace` / `split`）只决定**容器宽度与栏数**，不决定操作以什么形态发生。同一页面可以是 `split` 布局 + `inline-edit` 交互。交互模式的词表、选择判据与禁止组合见 [interaction.md](interaction.md)（`page` / `panel` / `drawer` / `dialog` / `inline-edit` / `canvas` / `command`），本文件不重复判据。
+布局模式（本文件：`reader` / `contained` / `workspace` / `split`）只决定**容器宽度与栏数**，不决定操作以什么形态发生。同一页面可以是 `split` 布局 + `inline-edit` 交互。交互模式的词表、选择判据与禁止组合见 [interaction.md](interaction.md)（`page` / `panel` / `drawer` / `dialog` / `inline-edit` / `canvas` / `command` / `popover`），本文件不重复判据。
 
-`ui-design.md` 的 `## Interaction Decisions` 台账 MUST 先于 Layout Contract 定稿——布局是为已选定的交互模式提供容器，反序会诱导「先挑一个好写的容器、再往里塞操作」。视觉与动效的下限（对比度、焦点可见、`prefers-reduced-motion`、glass/glow 剂量）见 [interaction.md](interaction.md)。
+`ui-design.md` 的 `## Interaction Decisions` 台账 MUST 先于 Layout Contract 定稿——布局是为已选定的交互模式提供容器，反序会诱导「先挑一个好写的容器、再往里塞操作」。视觉与动效的下限（对比度、焦点可见、`prefers-reduced-motion`、glass/glow 剂量）见 [interaction.md](interaction.md)；动效 token（时长 / 缓动 / 按压 / 焦点环 / 浮层进出场）见 [theming.md](theming.md)「动效 token」。
 
 #### Scenario: 单字段修改被塞进弹窗
 
@@ -80,7 +80,7 @@ doc-impact-applies: front/app/pages/, front/app/features/, front/app/components/
 
 **级别**: MUST
 
-> 本节只解决「弹窗该多宽」。**是否该用弹窗**不在本节判定，见 [interaction.md](interaction.md) 判据 P1–P5——尺寸档装得下不构成使用弹窗的理由。
+> 本节只解决「弹窗该多宽」。**是否该用弹窗**不在本节判定，见 [interaction.md](interaction.md) 判据 P1–P6——尺寸档装得下不构成使用弹窗的理由。
 
 新弹窗 SHALL 使用 `AppDialog` 的 `size` 属性四档之一，受可视区宽度约束（**92vw 上限**）：
 
@@ -106,19 +106,25 @@ doc-impact-applies: front/app/pages/, front/app/features/, front/app/components/
 
 | 档位 | 值 | 用途 |
 | --- | --- | --- |
+| `inplaceFullscreen` | 100 | 阅读页「原地全屏」层（内容在页面内铺满、非弹窗宿主）：红线 reading 14 要求保持 100、低于基础弹窗；弹窗宿主内的全屏层才经 prop 抬到 `readingFullscreen` |
+| `header` | 900 | 窄屏固定顶栏：高于页内流内元素（含 sticky 列头），低于所有浮层——页内浮层下拉时不得被顶栏压住 |
+| `popover` | 950 | 页内锚定浮层（下拉 / 菜单 / 气泡面板 / 日期选择，Teleport 到 body 且宿主不是弹窗）：高于顶栏、低于基础弹窗——页内浮层 MUST 被随后打开的弹窗整块盖住 |
 | `dialog` | 1000 | 基础弹窗遮罩（`AppDialog` 默认） |
 | `dialogNested` | 1100 | 弹窗内再开的嵌套浮层 |
 | `readingTooltip` | 9099 | 阅读层内的行内预览浮层（高于阅读台遮罩 `.drm-overlay` 9000、低于阅读层弹窗 9100；replace-lane-lifeline-with-topic-events） |
 | `readingDialog` | 9100 | 阅读层弹窗 |
 | `readingFullscreen` | 9200 | 弹窗内全屏层 |
-| `toast` | 9999 | 全局提示 / 菜单 |
+| `confirm` | 9500 | 全局统一确认弹窗（`useConfirm` 渲染端；高于任何内容浮层，低于 toast；fix-confirm-dialog-layer） |
+| `toast` | 9999 | 全局提示 toast（`NotifyContainer`）与 tooltip（`AppTooltip`） |
 
 规则：
 
 1. **弹窗内再开的浮层（嵌套浮层）MUST 严格高于宿主弹窗遮罩**——宿主遮罩与嵌套浮层同为 `body` 直接子节点，绘制顺序只由 z-index 决定，层级低于宿主即被整块盖住（用户点了入口完全看不到浮层）。
-2. 嵌套浮层默认取 `Z_INDEX.dialogNested`；**宿主弹窗在更高档时**（如阅读层 9100）SHALL 用 `nestedOverlayZ(hostZ)` 抬升并显式传给嵌套浮层——返回值 SHALL 严格大于 hostZ，**且不得落在任何已占档位上**（档位表是唯一占用清单）：裸抬升撞上「弹窗内全屏层」9200 时 SHALL 继续抬升跳过该档（落到 9200 与 `toast` 之间的档间空隙，如 9300）；嵌套浮层 SHALL 不越过全局提示档 `toast`（9999）。
+2. 弹窗 / 嵌套弹窗 / 阅读层内的浮层 SHALL 经 `hostZ` 传宿主层级，由 `nestedOverlayZ(hostZ)` 抬升（`AppSelect` / `AppDatePicker` / `AppPopover` / `AppDropdownMenu` 的 `hostZ` prop；宿主为基础弹窗 1000 时结果即 `dialogNested` 1100）；**宿主在更高档时**（如阅读层 9100）同一函数跳档——返回值 SHALL 严格大于 hostZ，**且不得落在任何已占档位上**（档位表是唯一占用清单）：裸抬升撞上「弹窗内全屏层」9200 时 SHALL 继续抬升跳过该档（落到 9200 与 `toast` 之间的档间空隙，如 9300）；嵌套浮层 SHALL 不越过全局提示档 `toast`（9999）。
 3. 全屏层 SHALL 高于其宿主弹窗遮罩，且低于全局提示层（`Z_INDEX.toast`）。
 4. 层级数字 SHALL 由档位表**内联绑定**注入（`:style="{ zIndex }"`），样式表不再写死第二份——避免双源漂移；「浮层组件展示合理性锚」要求的 overlay 定位规则（`position: fixed` + `inset: 0`）仍 SHALL 保留在 `<style>` 中。
+5. 全局统一确认弹窗（`useConfirm` 渲染端 `AppConfirmDialog`）SHALL 取 `Z_INDEX.confirm`（9500），严格高于所有内容浮层并低于 `toast`；它可在任意宿主浮层内被唤起，层级 MUST NOT 依赖宿主档位或 DOM 顺序决胜。
+6. **取值规则**：Teleport 到 body、宿主不是弹窗的页内浮层（下拉 / 菜单 / 气泡面板 / 日期选择）MUST 取 `popover`（`AppSelect` / `AppPopover` / `AppDropdownMenu` / `AppDatePicker` 不传 `hostZ` 时的默认值）；弹窗 / 嵌套弹窗 / 阅读层内的浮层 MUST 经 `hostZ` 取 `nestedOverlayZ(hostZ)`（规则 2）；原地全屏层 MUST 取 `inplaceFullscreen`（100 是红线 reading 14 的登记值，MUST NOT 改；仅弹窗宿主内的全屏层经 prop 抬到 `readingFullscreen`）；窄屏固定顶栏取 `header`；抽屉遮罩 / 面板取 `dialog` + `nestedOverlayZ(Z_INDEX.dialog)`（`AppSidebarDrawer`）；tooltip 与 toast 取 `toast`；全局确认取 `confirm`。页内 `position: sticky`（列头、tab 条的 z 5 之类）不脱离文档流、不是浮层，不在本契约内。`primitives-contract.test.ts` 守 `header` / `popover` 在表且 900 < 950 < 1000，并对试点页断言样式里不出现字面量层级数字与 Tailwind 任意值层级类。
 
 > 事故记述（2026-10-30 用户实机报障）：版块治理工作面（`AppDialog size="xl"`，遮罩 1000）内点「创建并挂载」打开的组合标签创建弹窗，遮罩层级在 CSS 里写死 **60**，被宿主遮罩连同 backdrop blur 整块盖住——按钮点了毫无反应。根因是层级没有契约、随手写数字，修复方式是引入本节档位表并让嵌套浮层取 `dialogNested` 档。
 
@@ -239,17 +245,17 @@ UI 复审 MUST NOT 只覆盖本次 change 新增组件/原型对照；涉及共�
 | --- | --- | --- |
 | `MarginNotesRail.vue` | 9100 | 主动重构该批注侧栏时改取 `Z_INDEX.readingDialog` |
 | `ArticlePreviewModal.vue` | 9100 / 9200（本地常量） | 主动重构该预览弹窗时改取 `Z_INDEX.readingDialog` / `Z_INDEX.readingFullscreen` |
-| `AppTooltip.vue` | 9999 | 主动重构该 tooltip 时改取 `Z_INDEX.toast` |
-| `FeedActionMenu.vue` | 9999 | 主动重构该操作菜单时改取 `Z_INDEX.toast` |
-| `NotifyContainer.vue` | 9999（Tailwind `z-[9999]`） | 主动重构该通知容器时改取 `Z_INDEX.toast` |
-| `AppSidebarDrawer.vue` | 1000 / 1001 | 主动重构该抽屉时改取 `Z_INDEX.dialog`（遮罩）与嵌套浮层档 |
+| ~~`AppTooltip.vue`~~ | ~~9999~~ | ✅ 已收敛（`standardize-ui-primitives-and-motion`）：内胆换 `UTooltip`，层级取 `Z_INDEX.toast` |
+| ~~`FeedActionMenu.vue`~~ | ~~9999~~ | ✅ 已收敛（同上）：改 `AppDropdownMenu`，层级取 `popover` 档 |
+| ~~`NotifyContainer.vue`~~ | ~~9999（Tailwind `z-[9999]`）~~ | ✅ 已收敛（同上）：层级取 `Z_INDEX.toast` |
+| ~~`AppSidebarDrawer.vue`~~ | ~~1000 / 1001~~ | ✅ 已收敛（同上）：遮罩 `Z_INDEX.dialog` + 面板 `nestedOverlayZ(Z_INDEX.dialog)` |
 | `DateAssociationMarker.vue` | 1000 | 主动重构该标记时收敛到档位表（`Z_INDEX.dialog`） |
 | `AppDrawer.vue` | 60 / 61 | 主动重构该抽屉时改取 `Z_INDEX.dialog`（遮罩）与嵌套浮层档 |
 | `UpgradeSuggestionPanel.vue` | 100 | 主动重构该面板时改取 `Z_INDEX.dialogNested` |
 | `TagMergePreview.vue` | 78 | 主动重构该预览时改取 `Z_INDEX.dialogNested` |
 | `BoardRadarGovernance.vue` | 60 | 主动重构该治理面时收敛到档位表（浮层取 `Z_INDEX.dialogNested`） |
 
-> 登记表只记「组件 → 手写层级值 → 收敛时机」，不要求逐行改造；新写浮层一律不得再进表。
+> 登记表只记「组件 → 手写层级值 → 收敛时机」，不要求逐行改造；新写浮层一律不得再进表。已收敛项划掉保留（审计留痕，不删行）。
 
 ## 组件速查
 
@@ -257,9 +263,14 @@ UI 复审 MUST NOT 只覆盖本次 change 新增组件/原型对照；涉及共�
 | --- | --- |
 | 页面骨架 | `<AppPageShell mode="reader\|contained\|workspace\|split">` |
 | 弹窗 | `<AppDialog size="sm\|md\|lg\|xl">`（旧 `width` 勿用于新代码） |
-| 浮层层级 | `Z_INDEX` 档位表（`~/components/ui/layout-contract`）；嵌套浮层默认 `dialogNested`，宿主更高档时 `nestedOverlayZ(hostZ)` 抬升（跳过已占档位、不越过 `toast`） |
-| 窄屏导航抽屉 | `<AppSidebarDrawer :open=".." @close="..">`（仅窄屏容器，宽 min(80vw,320px)，来源 mobile-viewport-stage1） |
+| 浮层层级 | `Z_INDEX` 档位表（`~/components/ui/layout-contract`）：页内浮层 `popover` 950（高于顶栏 `header` 900、低于弹窗 `dialog` 1000）；弹窗 / 阅读层内的浮层经 `hostZ` 取 `nestedOverlayZ(hostZ)`（跳过已占档位、不越过 `toast`）；原地全屏 `inplaceFullscreen` 100；tooltip / toast `toast` 9999 |
+| 窄屏导航抽屉 | `<AppSidebarDrawer :open=".." @close="..">`（仅窄屏容器，宽 min(80vw,320px)，层级取档位表；来源 mobile-viewport-stage1） |
 | 右侧详情/治理抽屉 | `<AppDrawer :open=".." width="32rem" label=".." @close="..">`（Teleport + 遮罩 + Esc + body 滚动锁；32rem，窄屏 100vw；来源 rework-workshop-into-radar-and-desk） |
 | 右栏常驻底部状态块 | 「上滚下驻」两段容器（上段内容区独立滚动 + 下段状态块常驻右栏底部、不随之滚动）：`front/app/features/tags/components/console/BoardRadarStatusBlock.vue` + `BoardRadarView.vue` 右栏（L0 `/tags` 雷达专用模式；来源 add-radar-pipeline-status；登记例外见 §已登记例外） |
 | 窄屏断点 | `useIsNarrowViewport()`（composables/useMediaQuery.ts，断点 767.98px） |
 | 按钮/输入/开关/标题 | `AppButton` / `AppInput` / `AppToggle` / `AppSectionHeader`（见 [theming.md](theming.md)） |
+| 下拉 / 日期 / tab / 分段控件 | `AppSelect` / `AppDatePicker`（`embedded` 内嵌在面板里）/ `AppTabs` / `AppSegmentedControl`（见 [theming.md](theming.md)「统一组件」表） |
+| 锚定浮层 | `AppPopover`（状态 popover / 通知面板 / 筛选面板）、`AppDropdownMenu`（「更多操作」/ 溢出菜单）、`AppTooltip`（悬浮提示）；层级不传 `hostZ` 即 `popover` / `toast` 档 |
+| 骨架屏 / 分页 / 保存状态 | `AppSkeleton` / `AppPagination` / `AppSaveStatus` |
+| 全局二次确认 | `useConfirm({ title, message, danger? })`（渲染端 `AppConfirmDialog`，层级 `confirm` 9500；不用原生 `confirm()` / 自绘确认） |
+| 通知 toast | `useNotify()`（success / error / warn；渲染端 `NotifyContainer`，层级 `toast`） |

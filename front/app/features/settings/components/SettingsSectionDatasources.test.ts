@@ -95,7 +95,7 @@ describe('SettingsSectionDatasources（七源目录 + FRED key）', () => {
     await saveBtn.trigger('click')
     await flushPromises()
     expect(saveFredSettings).toHaveBeenCalledWith({ enabled: true, api_key: '' })
-    expect(wrapper.text()).toContain('已保存，即时生效')
+    expect(block.textContent).toContain('已保存')
   })
 
   it('probe 成功行内展示耗时；失败展示 detail', async () => {

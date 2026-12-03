@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { useFloating } from '@floating-ui/vue'
-import { autoUpdate, offset, shift } from '@floating-ui/dom'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 
 interface Props {
   content?: string
@@ -9,108 +8,26 @@ interface Props {
   delay?: number
 }
 
-const props = withDefaults(defineProps<Props>(), {
+withDefaults(defineProps<Props>(), {
   content: '',
   disabled: false,
   placement: 'top',
   delay: 400,
 })
 
-const triggerRef = ref<HTMLElement>()
-const floatingRef = ref<HTMLElement>()
-
-const { floatingStyles } = useFloating(triggerRef, floatingRef, {
-  placement: props.placement,
-  middleware: [
-    offset(8),
-    shift(),
-  ],
-  whileElementsMounted: autoUpdate,
-})
-
-const isVisible = ref(false)
-let timeoutId: ReturnType<typeof setTimeout> | null = null
-
-function show() {
-  if (props.disabled || !props.content) return
-  timeoutId = setTimeout(() => {
-    isVisible.value = true
-  }, props.delay)
-}
-
-function hide() {
-  if (timeoutId) {
-    clearTimeout(timeoutId)
-    timeoutId = null
-  }
-  isVisible.value = false
-}
-
-function onTriggerEnter() {
-  show()
-}
-
-function onTriggerLeave() {
-  hide()
-}
-
-function onFloatingEnter() {
-  if (timeoutId) {
-    clearTimeout(timeoutId)
-    timeoutId = null
-  }
-}
-
-function onFloatingLeave() {
-  hide()
-}
+// Nuxt UI 将 content 原样转发给 Reka TooltipContent；style 未写入其 d.ts。
+const tooltipContent = { sideOffset: 8, style: { zIndex: Z_INDEX.toast } }
 </script>
 
 <template>
-  <span
-    ref="triggerRef"
-    @mouseenter="onTriggerEnter"
-    @mouseleave="onTriggerLeave"
+  <UTooltip
+    :text="content"
+    :disabled="disabled || !content"
+    :placement="placement"
+    :delay-duration="delay"
+    :content="tooltipContent"
+    :ui="{ content: 'max-w-[280px] truncate rounded-lg bg-default px-2.5 py-1.5 text-xs text-inverted shadow-lg' }"
   >
     <slot />
-  </span>
-
-  <Teleport to="body">
-    <div
-      v-if="isVisible"
-      ref="floatingRef"
-      class="app-tooltip"
-      :style="floatingStyles"
-      @mouseenter="onFloatingEnter"
-      @mouseleave="onFloatingLeave"
-    >
-      {{ content }}
-    </div>
-  </Teleport>
+  </UTooltip>
 </template>
-
-<style scoped>
-.app-tooltip {
-  z-index: 9999;
-  background: rgb(15, 23, 42);
-  color: white;
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 400;
-  max-width: 280px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-  pointer-events: auto;
-}
-
-.app-tooltip::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 6px;
-  border: 1px solid rgb(255 255 255 / 0.1);
-}
-</style>

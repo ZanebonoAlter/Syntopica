@@ -118,6 +118,15 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     expect(wrapper.emitted('update-feed')![0]).toEqual(['7', 'url', 'https://example.com/renamed.xml'])
   })
 
+  it('即时保存失败信号回滚分类与 RSS 草稿', async () => {
+    const wrapper = mountEditor()
+    await wrapper.get('input[type="url"]').setValue('https://example.com/draft.xml')
+    await wrapper.setProps({ saveError: '更新失败' })
+
+    expect((wrapper.get('input[type="url"]').element as HTMLInputElement).value)
+      .toBe('https://example.com/feed.xml')
+  })
+
   it('FE-6: 「AI 生成检测」默认关闭、切换即时保存，且与「AI 打标签」互不联动', async () => {
     const wrapper = mountEditor({ taggingEnabled: true })
     const rows = wrapper.findAll('.feed-detail__toggle-row')
@@ -125,7 +134,7 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     const detectionRow = rows.find(row => row.text().includes('AI 生成检测'))!
 
     // 默认关闭（feed 未带 aiDetectionEnabled 也归一为关，不假装已开启）
-    expect(detectionRow.find('.app-toggle').classes()).not.toContain('is-active')
+    expect(detectionRow.find('.app-toggle__track').attributes('data-state')).not.toBe('checked')
 
     // 就地切换即时保存：单字段 PATCH，不弹确认、不需额外保存按钮
     await detectionRow.find('.app-toggle__track').trigger('click')
@@ -133,7 +142,7 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     expect(wrapper.emitted('update-feed')).toHaveLength(1)
 
     // 互不联动：只发检测一个字段，「AI 打标签」保持原态
-    expect(taggingRow.find('.app-toggle').classes()).toContain('is-active')
+    expect(taggingRow.find('.app-toggle__track').attributes('data-state')).toBe('checked')
     expect(wrapper.emitted('update-feed')!.some(args => args[1] === 'tagging_enabled')).toBe(false)
   })
 })

@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 
 import { __mediaQueryClient } from '~/composables/useMediaQuery'
 import type { Article } from '~/types'
+import AppButton from '~/components/ui/AppButton.vue'
 import FeedLayoutShell from './FeedLayoutShell.vue'
 
 /**
@@ -290,7 +291,10 @@ async function clickTestId(testId: string, scope = ''): Promise<void> {
 }
 
 async function mountShell(): Promise<ReturnType<typeof mount<typeof FeedLayoutShell>>> {
-  const wrapper = mount(FeedLayoutShell, { attachTo: document.body })
+  const wrapper = mount(FeedLayoutShell, {
+    attachTo: document.body,
+    global: { components: { AppButton } },
+  })
   await flushPromises()
   return wrapper
 }
