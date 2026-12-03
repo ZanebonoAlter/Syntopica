@@ -1,6 +1,6 @@
 <!-- complexity: complex -->
 <!-- ui-impact: minor -->
-<!-- diagrams: full(本地库的生命周期是一条有状态、有失败分支的链：首启 initdb、复用已有数据目录、端口被占换端口、残留 postmaster 恢复、正常停与强杀后恢复；另有一条从 shell 到 ready 的启动时序。)
+<!-- diagrams: full(本地库的生命周期是一条有状态、有失败分支的链：首启 initdb、复用已有数据目录、端口被占换端口、残留 postmaster 恢复、正常停与强杀后恢复；另有一条从 shell 到 ready 的启动时序。) -->
 <!-- constraint-domains: scheduler -->
 
 ## Why

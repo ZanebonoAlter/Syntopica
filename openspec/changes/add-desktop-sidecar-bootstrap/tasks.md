@@ -11,9 +11,12 @@
 
 - [x] 2.1 模式解析：`config.rs:resolve` 增 `--local` / `SYNTOPICA_LOCAL=1` / `SYNTOPICA_SIDECAR_BIN` / `SYNTOPICA_SIDECAR_CWD`，显式 `--server-url` 优先，缺省二进制 = 壳同目录 `syntopica-server`、cwd = 二进制所在目录；本地模式不写 `shell.json`。验证：`cargo test` config 单测覆盖四条优先级与缺省值
 - [x] 2.2 事件解析与 spawn：新增 `desktop/shell/src/sidecar.rs`——spawn（Unix `process_group(0)`，注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID`，其余环境继承，stdout 逐行读、stderr 继承）+ `parse_event`（只认带 `event` 的 JSON 行，其余转发 `eprintln!`）+ 退出监听。验证：`cargo test` 单测 `parse_event` 对合法事件、配置打印行、空行、截断 JSON 的分类正确
-- [ ] 2.3 就绪导航：本地模式 setup 建隐藏窗口，事件循环收到 `ready` → `navigate(http://127.0.0.1:<port>/)` → `show`；60s 超时杀进程组进失败页（启动超时）。验证：单测覆盖事件循环状态迁移（listening → ready → 导航 URL）；RPi5 `cargo run -- --local` 就绪后进入应用
+- [x] 2.3 就绪导航：本地模式 setup 建隐藏窗口，事件循环收到 `ready` → `navigate(http://127.0.0.1:<port>/)` → `show`；60s 超时杀进程组进失败页（启动超时）。验证：单测覆盖事件循环状态迁移（listening → ready → 导航 URL）；RPi5 `cargo run -- --local` 就绪后进入应用
+      - 对账（2026-12-03）：状态机单测覆盖 `listening` → `ready` 的迁移与「只导航一次」；实机进入应用由用户两次 Windows 验收确认（run 47076502626 通过 S0、run 47092719068 通过 S1）。**与原描述的偏差**：导航揭窗改在 `listening` 而不是 `ready`（S1 task 5.0 / review R-21，否则首启几十秒窗口空白）；超时改为 60 秒无事件 + 180 秒绝对上限（S1 D12），不是固定 60 秒。
 - [ ] 2.4 失败分支与重试：ready 前退出 → 失败页（启动失败 + 退出码）；ready 后退出 → 导航失败页（本地服务已退出）；`probe_server` 本地模式忽略传入地址、重新 spawn。验证：单测覆盖三种 reason 文案与 `error.html` URL 构造；实机 `kill <sidecar>` 后窗口转失败页，点「重试」重新进入应用
-- [ ] 2.5 关窗序列：`CloseRequested` / `ExitRequested` → `prevent_close` → 隐藏 → `POST /admin/shutdown`（JSON，5s 超时）→ 等子进程 ≤20s → 超时强杀进程组 → `app.exit(0)`；HTTP 用 `std::net::TcpStream` 手写 HTTP/1.1 POST，`Cargo.toml` 仅新增 `libc`（进程组强杀）。验证：单测覆盖「sidecar 在跑 / 不在跑」两分支的超时计算；实机关窗后 `pgrep -f syntopica-server` 无输出
+      - 对账（2026-12-03）：**自动化部分已覆盖**——三种 reason 文案与 `error.html` URL 构造有单测（`tests::error_url_encodes_reason_and_target` 等），失败页文案自 S1 R-32 起另带最后阶段与日志路径。**实机部分仍未做**：没有记录表明有人在真窗口里 kill 过 sidecar 再点「重试」。待用户按 `desktop/README.md` 人工步骤 2、3、5 用新包走一遍后再勾。
+- [x] 2.5 关窗序列：`CloseRequested` / `ExitRequested` → `prevent_close` → 隐藏 → `POST /admin/shutdown`（JSON，5s 超时）→ 等子进程 ≤20s → 超时强杀进程组 → `app.exit(0)`；HTTP 用 `std::net::TcpStream` 手写 HTTP/1.1 POST，`Cargo.toml` 仅新增 `libc`（进程组强杀）。验证：单测覆盖「sidecar 在跑 / 不在跑」两分支的超时计算；实机关窗后 `pgrep -f syntopica-server` 无输出
+      - 对账（2026-12-03）：超时计算单测通过；「关窗后无残留」由 Windows CI 冒烟断言（run 46638131852、47076502626、47092719068：服务端与 postmaster 退出、端口释放）与用户实机关窗确认（2026-12-03）。**与原描述的偏差**：等待上限 20s → 90s（S1 review R-27：要盖住边车各关停步骤的有界超时再加停库）；HTTP 超时 5s 不变。
 
 ## 3. 测试与验收
 

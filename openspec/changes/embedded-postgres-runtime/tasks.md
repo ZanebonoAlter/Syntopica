@@ -101,9 +101,27 @@
 ## 8. Review 与归档前门禁
 
 - [ ] 8.1 派 `change-review` 全量审查（制品 + 代码 + 打包 + 失败路径），findings 进 `review.md` 并修复。
+      - 进度（2026-12-03）：审查产出 R-17~R-34，除 R-33（交付形态待用户确认范围）外全部处置完毕；R-33 有结论后勾选。
 - [ ] 8.2 门禁：`openspec validate --strict`、`review-trace.sh`、`doc-impact.sh verify`、`check-standards.sh`、影响包 `go test`、`pnpm lint`/`typecheck`/`build`。
-- [ ] 8.3 量化声明回填 design §5（实测值 + 日期）。
+      - 进度（2026-12-03）：除前端两项外全绿，明细见「10. 验证」。剩余：① `pnpm exec nuxi typecheck` 仅剩 1 个报错，落在另一会话正在改的 `FeedMasterList.test.ts`（未提交，不属本 change），等它提交后复跑；② `pnpm build` 未在本机跑（负载高、另一会话在跑浏览器自动化），构建证据暂取 Windows CI run 47092719068，机器空闲时补跑本机构建后再勾。
+- [x] 8.3 量化声明回填 design §5（实测值 + 日期）。
+      - 验证（2026-12-03）：§5 补「关窗最坏预算 72s < 90s」与「Windows 包内库冒烟通过（run 47092719068）」两行；D10 的 fast 超时口径与实现、规格统一为 12s + immediate 5s，并写明为何不再需要 30s。
 
 ## 9. 验收记录
 
 > 每条验证后在此登记命令、结果与时间，避免「说过但没跑过」。
+
+## 10. 验证
+
+> 2026-12-03 收尾复检（R-26~R-34 修完之后）。命令都在本机树莓派 5 上跑；Windows 相关证据来自 CI。
+
+- `openspec validate embedded-postgres-runtime --strict` → valid（INFO：`sidecar-process-contract` 的 MODIFIED delta 依赖主规格先由 S0 归档建立，归档顺序 S0 → S1）
+- `bash scripts/harness/review-trace.sh openspec/changes/embedded-postgres-runtime` → 通过；`bash scripts/harness/diagrams-trace.sh openspec/changes/embedded-postgres-runtime` → `diagrams: full（3 张图）`
+- `bash scripts/harness/doc-impact.sh verify openspec/changes/embedded-postgres-runtime` → 通过；`bash scripts/harness/check-standards.sh --change embedded-postgres-runtime` → 通过 375 / 失败 0
+- `cd backend-go && go test -p 2 -count=1 ./internal/platform/localpg/ ./internal/platform/config/ ./internal/app/ ./cmd/server/` → 四个包全部 ok。新增 `TestAbortOnlyStopsOwnedPostmaster`、`TestEnsureRedactsSecretsInReturnedError`；`TestProcessShutdownWhileDegraded` 改为断言「`/api` 503 + Retry-After、页面 200、写请求 503、SPA 兜底不吞 `/admin/shutdown`」，与「未就绪期放行页面」一致（原断言沿用 S0 的「静态页也 503」，在本 change 自己的改动之后一直是红的）
+- `cd backend-go && golangci-lint run ./internal/platform/localpg/... ./internal/platform/config/... ./internal/app/... ./cmd/server/...` → 0 issues；`go vet` 同范围通过；`GOOS=windows GOARCH=amd64 go vet ./internal/platform/localpg ./cmd/server` → 通过
+- `cd desktop/shell && cargo test -j 2` → 79 passed / 0 failed（新增 `early_exit_reports_last_stage_and_event_log_path`）
+- 启动屏实拍：隔离边车（`DATABASE_MODE=embedded`、临时数据目录、假 `initdb` 停在初始化阶段）+ headless Chromium，1440x900 与 390x844 两个视口均显示「正在准备本地数据库 / 初始化数据目录…」、无横向溢出，截图与判定见 `ui-verification/report.md` A-1；`POST /admin/shutdown` 后 0.5 秒内退出、无残留进程
+- `cd front && pnpm lint` → 0 errors（5 warnings）；`pnpm exec nuxi typecheck` → 1 个报错，在 `app/features/settings/components/FeedMasterList.test.ts:262`——该文件当时带另一会话（`fix-feed-create-untitled-empty-category`）未提交的改动，不属本 change；本 change 的 `useDatabaseStartup.ts` / `.test.ts` / `app.vue` 无报错
+- `pnpm build` 本次未在本机跑（负载 11–15，另一会话在跑浏览器自动化，规范禁止并行）。构建证据取 Windows CI run 47092719068：runner 上对 origin/develop 的 `front/`（含本 change 的启动屏改动）执行构建、入口页 `apiBase` 断言与 e2e 冒烟全部通过；本地 develop 其后合入的其他前端改动不属于本 change
+- `bash scripts/harness/archive-readiness.sh embedded-postgres-runtime` → ①②④⑥⑦⑧⑨ 绿，③⑤ 已补（本节与 `ui-verification/report.md`）；⑩ 为 intent-legacy 提醒，不阻断

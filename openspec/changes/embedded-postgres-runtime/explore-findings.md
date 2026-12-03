@@ -29,3 +29,25 @@
 **引用**：backend-go/internal/platform/config/config.go:255、backend-go/internal/platform/database/db.go:31、backend-go/internal/platform/database/migrator.go:63、backend-go/cmd/server/main.go:83、backend-go/internal/app/runtime.go:530、backend-go/internal/platform/testutil/testutil.go:95、desktop/shell/src/config.rs:61
 
 <!-- pinned 2026-12-01T09:31:34Z -->
+
+## DEMO_READ_ONLY=1 的真实语义（桌面启动脚本已不再设）
+<!-- goal: none -->
+
+`backend-go/internal/platform/middleware/readonly.go`：`IsDemoReadOnly()` = env `DEMO_READ_ONLY=="1"`。开启时三件事：① `router.go:59` 不注册 `/ws`；② `api.Use(ReadOnly())`——OPTIONS 放行、GET 放行、其余方法 405 `{"error":"read-only demo"}`，另拦两个 GET SSE（`/merge-preview/scan/stream`、`/merge-preview/evaluate/stream`）；③ `main.go:292` `DEMO_READ_ONLY!="1"` 才 `StartRuntime()`，即不起调度器。
+`desktop/launcher/windows/start-local.ps1`（commit 6a74db1c）已改为 `Remove-Item Env:DEMO_READ_ONLY` + 用户未显式指定时 `DATABASE_MODE=embedded`；`desktop/lab/shell_sim.py` 与 README lab 节对着开发库跑，保留只读。CI「包内库端到端冒烟」步骤仍设 `DEMO_READ_ONLY=1`（CI 确定性选择，不代表产品）。
+
+**引用**：backend-go/internal/platform/middleware/readonly.go:ReadOnly、backend-go/internal/app/router.go、backend-go/cmd/server/main.go、desktop/launcher/windows/start-local.ps1
+
+<!-- pinned 2026-12-02T15:06:58Z -->
+
+## vector 扩展缺口在外部库同样存在 + 外部库启动顺序 + Chromium 对照实验方法 + 托管 runner 跑不了 WebView2
+<!-- goal: none -->
+
+① **建扩展的顺序缺口在外部库模式同样存在**：`RunAutoMigrate`（migrator.go:63）先于版本化迁移 `20260403_0001`（`CREATE EXTENSION vector`）执行；对任何**没有预建 vector 扩展**的空库（包内库 R-17、或不跑仓库 init 脚本的一次性 `pgvector/pgvector:pg18` 容器）都会 `type "vector" does not exist` → AutoMigrate 建表失败 → 迁移 `20260403_0003` 报 `relation "topic_tag_embeddings" does not exist` 退出。开发容器的 `docker/postgres/init/01-enable-pgvector.sql` 一直在遮掩。建议把 `CREATE EXTENSION IF NOT EXISTS vector` 挪进迁移器（AutoMigrate 之前），`localpg.Options.Extensions` 随后退役。
+② **外部库模式走老启动顺序**：`main.go` 只在 embedded 分支 `startHTTP()` 先监听再起库（`listening` 事件、bootstrap 路由、503 窗口）；external 模式先连库迁移、最后经 `RunServer` 回退 `listenAndServeFn` 监听，**不发 `listening` 事件**。直接跑服务端时 slog 落 `logs/app.log`（相对 cwd！从仓库根跑会在仓库根生成 `logs/`），stdout 只有 `EmitLifecycle` 的 JSON 事件。
+③ **树莓派 Chromium 对照实验方法**（定位 WebView2 层问题的标准手段）：一次性容器 `docker run -d --rm -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=syntopica pgvector/pgvector:pg18-trixie`，`pg_isready` 会早于真正就绪（初始化临时实例），要再用 `psql -c 'select 1'` 两次确认并 `CREATE EXTENSION vector`；服务端 `DATABASE_MODE=external DATABASE_DSN=... DEMO_READ_ONLY=1 SERVER_LISTEN_ADDR=127.0.0.1:55901 SYNTOPICA_DATA_DIR=/tmp/x /tmp/server-s1`；`front/node_modules/@playwright/test` 1.58 + 系统 `/usr/bin/chromium`（`executablePath`，`--no-sandbox --no-proxy-server`），`page.on('requestfailed')` 的 `failure().errorText` 即 `net::ERR_*`。2026-12-02 结果：全链路通、零网络层失败。
+④ **GitHub 托管 Windows runner 跑不了 WebView2 真窗口**：WebView2 Runtime 157 在、会话交互式，`msedgewebview2.exe` 起 6 个，但壳卡在建控制器 60s 不返回、`--remote-debugging-port` 不开。`desktop-shell-gui.yml` 已改只手动触发；注意 PowerShell `Stop-Process -Force` 的退出码是 -1，别误判成壳自己崩了。
+
+**引用**：backend-go/internal/platform/database/migrator.go:RunAutoMigrate、backend-go/internal/platform/database/postgres_migrations.go、backend-go/internal/platform/localpg/runtime.go:ensureExtensions、desktop/lab/gui-smoke.ps1、desktop/lab/cdp-smoke.mjs
+
+<!-- pinned 2026-12-02T15:07:07Z -->

@@ -45,8 +45,9 @@
 
 ### R-22 2026-12-02【High】启动脚本仍把桌面版设成只读 demo（S0 遗留）
 
-- **状态**：已修复（待新包验证）
+- **状态**：已修复
 - **位置**：`desktop/launcher/windows/start-local.ps1`
+- **复核（2026-12-03）**：run 47076502626（S0）与 run 47092719068（S1）的包里 `start-local.ps1` 已不设 `DEMO_READ_ONLY`；用户用后者新建测试分类并持久化成功，说明写请求、调度器、`/ws` 都在。
 - **问题**：`$env:DEMO_READ_ONLY = '1'` 是 S0 对着线上库快照演示时的设置。它的实际效果（`middleware/readonly.go` / `router.go:59` / `main.go:292`）：不挂 `/ws`、所有非 GET 返回 405、**不起调度器**。S1 的库是全新本地的，桌面包必须是完整客户端，129MB 的包首跑却是个只读 demo。
 - **修复**：启动脚本清掉继承来的 `DEMO_READ_ONLY`，用户没显式指定时钉 `DATABASE_MODE=embedded`（开发机环境里的 `DATABASE_DSN` 不会把桌面版悄悄带到外部库）；`desktop/README.md` 手动启动示例同步。lab 脚本（`shell_sim.py`）对着开发库跑，保留只读。
 - **复核**：等含此修复的新包在用户机器上跑一遍（写订阅、看调度器状态页有 job）。
@@ -66,8 +67,9 @@
 
 ### R-25 2026-12-03【High】Windows 打包把 API 地址写成了本地文件路径
 
-- **状态**：已修复（Windows CI 通过，待用户换包复测）
+- **状态**：已修复（用户验收通过）
 - **位置**：`.github/workflows/desktop-shell-windows.yml` 的前端构建步骤
+- **复核（2026-12-03）**：用户用 run 47076502626 的包确认业务请求恢复，明确「S0通过」。
 - **证据**：Windows 真机的业务请求指向 `file:///C:/Program%20Files/Git/api/…`，而 `/health` 走应用端口。Git Bash 把传给 Windows Node 的 `/api` 当作磁盘路径，Nuxt 再把转换后的值写进静态页面。前几次 `/health` 返回 503 是包内库启动期的正常响应。
 - **修复**：用 PowerShell 构建，给步骤注入 `NUXT_PUBLIC_API_BASE=/api`；上传前检查打包后的入口页运行时配置必须是 `/api`。端到端冒烟在 ready 后检查 `/api/feeds` 返回 HTTP 200 JSON。
 - **复核**：[Windows CI run 47076502626](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47076502626) 通过并上传桌面包（129 MB）。用户双击验收仍记在 6.4。
@@ -140,5 +142,8 @@
 
 ### R-34 2026-12-03【Low】生命周期图声明未闭合且没有图制品
 
-- **状态**：待处理
+- **状态**：已修复
+- **修复**：`proposal.md` 的 `diagrams: full(...)` marker 补上闭合；新增 `design-diagram.md`（3 张 mermaid：本地库生命周期状态图 / 首启时序 / 关窗时序与时间预算）。
+- **顺带发现并修正**：change 目录缺 `.openspec.yaml`，项目门禁一直把它当 legacy 跳过（`diagrams-trace.sh` 输出「legacy，跳过」）。补上 `schema: syntopica-ui`（建档 2026-11-30）后 `archive-readiness.sh` 才真正逐项检查，随即暴露 tasks.md 缺「验证」节、UI 验收映射没有指名道姓两项红——这印证了本条的判断：`openspec validate --strict` 绿不等于项目门禁已满足。
+- **复核**：`diagrams-trace.sh` → `diagrams: full（3 张图）`；archive-readiness ⑧ 绿。
 - **证据**：proposal 的 `diagrams: full` marker 缺闭合，S1 目录没有 `design-diagram.md`；OpenSpec strict 绿不代表项目门禁已满足。

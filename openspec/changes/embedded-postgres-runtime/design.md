@@ -64,7 +64,7 @@
 
 ### D10 关停顺序
 
-- 既有四步（`srv.Shutdown` → repair → `Registry.StopAll` → workers）**之后**加第⑤步：`db.Close()` → `pg_ctl stop -m fast -w`（30s）→ 超时再 `-m immediate`。
+- 既有四步（`srv.Shutdown` → repair → `Registry.StopAll` → workers）**之后**加第⑤步：`db.Close()` → `pg_ctl stop -m fast -w`（12s）→ 超时再 `-m immediate`（5s）。原设计 fast 给 30s，实现压到 12s 是为了挤进壳当时的 30s 关窗等待（2026-12-01）；review R-27 后壳等 90s，边车各步最坏 5 + 10 + 30 + 10 + 12 + 5 = 72s，仍在窗内，12s 保留（实测 fast 停库不到 1s，单用户本地库用不满）。
 - 先关连接池再停 PG，否则 PG 要等连接超时。关停事件行追加 `pg=<ms>`，纳入既有 `shutdown steps:` 汇总。
 
 ### D11 进度：走 `/health` + 前端启动屏，不新增壳侧 splash
@@ -149,7 +149,7 @@ pg.Stop():
 | R6 | 前端启动屏把 503 当错误页，闪失败 | P1 | 启动屏只认 `status=starting`；`ready` 才放行，其余走既有错误态 |
 | R7 | 包体翻倍（68→约 120MB） | P2 | 裁开发件（include/lib/pgxs、非必需 contrib）；保留许可证文件 |
 
-## 5. 量化声明（2026-12-01 树莓派 5 实测回填）
+## 5. 量化声明（2026-12-01 树莓派 5 实测回填；2026-12-03 补关窗预算与 Windows 冒烟）
 
 实测环境：Raspberry Pi 5 / Debian 13 arm64，系统盘 SD 卡，PG 18.7（theseus aarch64）+ pgvector 0.8.7，其他会话同时在跑（负载非空载）。
 
@@ -160,6 +160,8 @@ pg.Stop():
 | 日常启动整条到 ready | ≤ 12s | **8.5s**（其中 automigrate 7.1s、migrate 1ms、db-connect 5ms） |
 | 数据目录初始体量 | ≤ 100MiB | **48MiB** |
 | 关停（HTTP 受理 → 进程退出） | ≤ 20s | **5.6s**（含 HTTP 关停 5s 与 fast 停库） |
+| 关窗最坏预算（边车各步上限 + 停库） | < 壳的关窗等待 | **72s < 90s**（2026-12-03 定稿：HTTP 5 + repair 10 + 调度器 30 + workers 10 + fast 12 + immediate 5；壳原等 30s，review R-27 改 90s） |
+| Windows 包内库首启 → 关窗（CI 冒烟） | 无残留、退出码 0 | **通过**（2026-12-03，run 47092719068；按 `postmaster.pid` 断言归属与端口释放） |
 | Windows 包体积 | ≤ 130MB | **129.0MB**（pgsql 制品裁剪后 61.0MB） |
 
 > 两个待观察点：① `automigrate` 在**空库首启**只要 1.4s，但在**已有 schema 的复启**要 7.1s——它是日常启动的大头，正好对应「AutoMigrate 快路径」待办；② 首启成本几乎全在 initdb，SSD 上会明显更低（未实测）。
