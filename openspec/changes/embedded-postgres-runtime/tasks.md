@@ -80,6 +80,7 @@
 - [ ] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
       - 状态（2026-12-01）：CI 已在 Windows runner 验证「包内库能起、能关、无残留」，但**双击 GTK/WebView2 窗口这一段仍需人工**——等用户下载 129.1MB 制品走一遍。
       - 用户首跑：窗口与页面正常，但业务请求 `Failed to fetch`。Console 显示业务请求打到了 `file:///C:/Program%20Files/Git/api/…`；修正 Windows 打包步骤（R-25）后，用户确认可以使用并通过 S0。S1 尚待确认关窗无残留、重开后复用原库，不要求清空现有数据。
+      - 2026-12-03 审查加固（R-26~R-30）：[Windows CI run 47092719068](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47092719068) 全绿并上传新包；e2e 现按 `postmaster.pid` 断言归属、退出码 0 与端口释放。待用户用该包做关窗/重开人工验收。
 
 ## 7. 文档
 

@@ -95,7 +95,7 @@
 - **证据**：Rust 本地模式只钉监听地址和父 PID；脚本仅在 `DATABASE_MODE` 空时钉 `embedded`。继承 `DATABASE_DSN` 且模式是 `auto` 时会连接外部库，照常迁移。
 - **验收**：桌面本地入口只启内置库，不改独立服务端 `auto/external` 的语义。
 - **修复**：Rust `spawn_local` 钉 `DATABASE_MODE=embedded` 并移除继承的 `DATABASE_DSN`；启动脚本不再按「空才钉」；README 同步。
-- **复核**：`local_sidecar_overrides_inherited_database_settings` 单测通过。
+- **复核**：`local_sidecar_overrides_inherited_database_settings` 单测通过；Windows CI run 47092719068 的壳单测与启动脚本自检通过。
 
 ### R-29 2026-12-03【Medium】Windows CI 的残留检查比较了错误的路径
 
@@ -103,6 +103,7 @@
 - **证据**：`Get-Process.Path` 是 exe 路径，`s1-embedded` 是数据根，不会命中正常打包的 `postgres.exe`。未检查停机响应 `accepted`、退出码和端口释放；旧 CI 绿不能作为无残留的证据。
 - **验收**：记录 `postmaster.pid` 中的 PID 和端口，校验停机回执、退出码、本次进程和端口；匹配包内 exe，不杀其他实例。
 - **修复**：e2e 读 `postmaster.pid` 取 PID/端口，断言该 PID 是包内 `postgres.exe`、关停回执 `accepted`、服务端退出码 0、postmaster 与同 exe 进程均退出、两个端口均释放。
+- **复核**：[Windows CI run 47092719068](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47092719068) 在隔离分支 `ci/desktop-s1-hardening-263f7401` 全绿，桌面包已上传；该运行同时覆盖 R-26/R-27/R-28 的代码（Go 交叉编译、壳单测、启动脚本自检）。
 
 ### R-30 2026-12-03【Medium】只改前端不会触发 Windows 打包回归
 
