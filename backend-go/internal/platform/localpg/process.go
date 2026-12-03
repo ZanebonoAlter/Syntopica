@@ -131,7 +131,12 @@ func (r *Runtime) stopChild(ctx context.Context, graceful bool) error {
 }
 
 // stopManaged 在没有子进程句柄时（Windows）用 pg_ctl 停库；不在运行就当作成功。
+// 只对本次启动流程确认过归属的库执行（见 Runtime.owned）：拿不到锁、拒绝陌生 PID 这些路径
+// 即使 pg_ctl status 说在跑也不能动，那可能是另一个实例正在用的库。
 func (r *Runtime) stopManaged(ctx context.Context, graceful bool) error {
+	if !r.owned {
+		return nil
+	}
 	if !r.running(ctx) {
 		return nil
 	}

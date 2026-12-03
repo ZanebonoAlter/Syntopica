@@ -56,6 +56,10 @@ type Runtime struct {
 	password string
 	port     int
 	proc     *postmaster
+	// owned 表示本次启动流程已确认 pgdata 里跑着的 postmaster 是自己拉起的（或经
+	// PID 归属校验后接管的残留）。清理路径只对 owned 的库发 pg_ctl stop；拿不到锁、
+	// 拒绝陌生 PID 这些情况即使 pg_ctl status 说在跑也不能动——那可能是另一个实例的库。
+	owned    bool
 	stopOnce sync.Once
 	stopErr  error
 }
@@ -197,13 +201,20 @@ func (r *Runtime) startManaged(ctx context.Context, connect connectFunc) (mainte
 			}
 			continue
 		}
+		// pg_ctl start 成功 = 这个 postmaster 是本流程刚拉起的，归属成立。
+		r.owned = true
 		conn, err := r.waitReadyManaged(ctx, connect)
 		if err == nil {
 			_, _ = fmt.Fprintf(r.log, "PostgreSQL ready on port %d (database %s)\n", port, r.options.DbName)
 			return conn, nil
 		}
 		lastErr = err
-		_ = r.pgctl(context.Background(), "immediate", immediateTimeout)
+
+		// 端口重试或就绪失败：只停自己刚起的这个（owned 由 pg_ctl start 成功置位）。
+		if r.owned {
+			_ = r.pgctl(context.Background(), "immediate", immediateTimeout)
+			r.owned = false
+		}
 		break
 	}
 	if err := ctx.Err(); err != nil {
@@ -391,9 +402,12 @@ func (r *Runtime) recoverPostmaster(ctx context.Context) error {
 	if !owned {
 		return fmt.Errorf("postmaster.pid points to unrelated live PID %d; refusing to stop or remove it", pid.pid)
 	}
+	// 已校验归属：这是本包二进制的残留 postmaster，可以接管并停止。
+	r.owned = true
 	if err := r.pgctl(ctx, "immediate", immediateTimeout); err != nil {
 		return fmt.Errorf("stop orphaned postmaster PID %d: %w", pid.pid, err)
 	}
+	r.owned = false
 	return nil
 }
 

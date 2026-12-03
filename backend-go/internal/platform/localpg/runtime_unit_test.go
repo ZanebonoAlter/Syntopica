@@ -219,6 +219,51 @@ func TestRecoverPostmasterPID(t *testing.T) {
 	require.Equal(t, "immediate\n", readText(t, filepath.Join(o.DataDir, "stop.modes")))
 }
 
+// R-26：清理只停本次启动流程确认过归属的库。拿不到数据根锁，或 pgdata 里的 PID 不是本包的
+// postmaster，即使 pg_ctl status 说在跑也不能发 stop——那可能是另一个实例正在用的库。
+// 用无子进程句柄的 Runtime 走 stopManaged（Windows 同路径），单测在 POSIX 上直接验证判定。
+func TestAbortOnlyStopsOwnedPostmaster(t *testing.T) {
+	newManaged := func(t *testing.T) *Runtime {
+		t.Helper()
+		o := fakeOptions(t)
+		// 伪造真实行为：status 成功=在跑；收到 stop 后记下模式并把 status 翻成"已停"
+		// （status -D <dir> 与 stop -D <dir> -m <mode> … 的目录都在 $3；stop 的模式在 $5）
+		writeFake(t, o, "pg_ctl", `#!/bin/sh
+set -eu
+case "$1" in
+  status) test ! -e "$(dirname "$3")/stopped" ;;
+  stop) printf '%s\n' "$5" >> "$(dirname "$3")/stop.modes"; touch "$(dirname "$3")/stopped" ;;
+esac
+`)
+		r := &Runtime{options: o, pgdata: filepath.Join(o.DataDir, "pgdata"), log: io.Discard}
+		require.NoError(t, os.Mkdir(r.pgdata, 0o700))
+		return r
+	}
+
+	t.Run("not owned: lock conflict or unrelated PID", func(t *testing.T) {
+		r := newManaged(t)
+		require.False(t, r.owned)
+		require.NoError(t, r.abort())
+		require.NoFileExists(t, filepath.Join(r.options.DataDir, "stop.modes"), "未归属的库不得发 pg_ctl stop")
+	})
+
+	t.Run("owned: abort stops it", func(t *testing.T) {
+		r := newManaged(t)
+		r.owned = true
+		require.NoError(t, r.abort())
+		require.Equal(t, "immediate\n", readText(t, filepath.Join(r.options.DataDir, "stop.modes")))
+	})
+
+	t.Run("recoverPostmaster refuses unrelated PID without taking ownership", func(t *testing.T) {
+		r := newManaged(t)
+		require.NoError(t, os.WriteFile(filepath.Join(r.pgdata, "postmaster.pid"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600))
+		require.ErrorContains(t, r.recoverPostmaster(context.Background()), "unrelated live PID")
+		require.False(t, r.owned, "拒绝陌生 PID 不得取得归属")
+		require.NoError(t, r.abort())
+		require.NoFileExists(t, filepath.Join(r.options.DataDir, "stop.modes"))
+	})
+}
+
 func TestCreateDatabaseErrorDoesNotLeakDriverText(t *testing.T) {
 	db := &fakeDB{err: &pgconn.PgError{Code: "XX000", Message: "top secret DSN"}}
 	err := createDatabase(context.Background(), db, "syntopica")
