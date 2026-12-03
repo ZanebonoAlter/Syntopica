@@ -56,10 +56,17 @@
 - **状态**：已记录（环境限制，非代码缺陷）
 - **问题**：CI 的服务端冒烟用 `Invoke-WebRequest` 打后端，绕过了 WebView2。用户真机出现「页面能出、碰后端全 Failed to fetch」而 CI 全绿。尝试补 GUI 冒烟（`desktop/lab/gui-smoke.ps1` + `cdp-smoke.mjs`，走 WebView2 远程调试口读 `net::ERR_*`）：GitHub 托管 Windows 机上 WebView2 浏览器进程能起（6 个 `msedgewebview2`），但壳卡在建控制器 60s 不返回，调试口从不开——无显示/GPU 的典型症状。
 - **处置**：`desktop-shell-gui.yml` 改成只手动触发；主 workflow 不挂 GUI job。换自托管 Windows runner 时直接接回。真窗口只能靠人工：debug 包 devtools 默认开着，F12 看 Console/Network。
-- **对照实验**：树莓派上用同一份 S1 服务端 + Playwright 驱动系统 Chromium 152 开页面（不经 Tauri），`/health` 503→200、同源 `fetch('/api/feeds')` 200、网络层零失败——**前端经 HTTP 打后端这条链在 Chromium 里是通的**，用户真机的 Failed to fetch 锁定在 WebView2 窗口层。
+- **对照实验**：树莓派 Chromium 中，`/health` 503→200，同源 `fetch('/api/feeds')` 返回 200。这个实验没有用 Windows 打包的前端，不能据此认定是 WebView2 自身故障；用户真机报错最终定位到打包环节，见 R-25。
 
 ### R-24 2026-12-02【Medium】外部库模式在全新空库上同样撞 `vector does not exist`（既有缺陷，开发容器 init 脚本一直在遮掩）
 
 - **状态**：待开独立 change
 - **问题**：R-17 只修了包内库（`localpg.Options.Extensions`）。对照实验用一次性 `pgvector/pgvector:pg18` 容器（不跑仓库的 init 脚本）当外部库，`AutoMigrate` 先于建扩展的版本化迁移执行，同样 `type "vector" does not exist` → 迁移失败退出。开发容器的 `docker/postgres/init/01-enable-pgvector.sql` 一直在遮掩它。
 - **建议**：把 `CREATE EXTENSION IF NOT EXISTS vector` 挪进迁移器（`RunAutoMigrate` 之前，有权限就做），包内库与外部库共用一条路；`localpg.Options.Extensions` 可随后退役。
+
+### R-25 2026-12-03【High】Windows 打包把 API 地址写成了本地文件路径
+
+- **状态**：已修复（待 Windows 新包复核）
+- **位置**：`.github/workflows/desktop-shell-windows.yml` 的前端构建步骤
+- **证据**：Windows 真机的业务请求指向 `file:///C:/Program%20Files/Git/api/…`，而 `/health` 走应用端口。Git Bash 把传给 Windows Node 的 `/api` 当作磁盘路径，Nuxt 再把转换后的值写进静态页面。前几次 `/health` 返回 503 是包内库启动期的正常响应。
+- **修复**：用 PowerShell 构建，给步骤注入 `NUXT_PUBLIC_API_BASE=/api`；上传前检查打包后的入口页运行时配置必须是 `/api`。端到端冒烟在 ready 后检查 `/api/feeds` 返回 HTTP 200 JSON。

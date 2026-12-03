@@ -212,14 +212,21 @@ jobs:
         working-directory: front
         run: pnpm install --frozen-lockfile
 
-      # 与 scripts/dev/deploy-frontend.sh 同参数：NUXT_PUBLIC_API_BASE=/api 走同源相对路径。
+      # Windows Git Bash 会把传给 Node 的 /api 转成磁盘路径；用 PowerShell 保持同源地址。
       - name: 构建前端静态产物
         working-directory: front
-        shell: bash
+        shell: pwsh
+        env:
+          NUXT_PUBLIC_API_BASE: /api
         run: |
-          NUXT_PUBLIC_API_BASE=/api pnpm generate
-          mkdir -p ../dist/frontend
-          cp -r .output/public/. ../dist/frontend/
+          pnpm generate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path ../dist/frontend -Force | Out-Null
+          Get-ChildItem -LiteralPath .output/public -Force | Copy-Item -Destination ../dist/frontend -Recurse -Force
+          $html = Get-Content -LiteralPath ../dist/frontend/index.html -Raw
+          if ($html -cnotmatch 'window\.__NUXT__\.config\s*=\s*\{\s*public\s*:\s*\{[^{}]*\bapiBase\s*:\s*"/api"\s*[,}]') {
+            throw '桌面包的 Nuxt 运行时 apiBase 必须是同源相对地址 /api'
+          }
 
       # 走与双击相同的入口（Windows PowerShell 5.1），不启动壳或数据库。
       - name: 启动脚本自检
@@ -285,6 +292,9 @@ jobs:
             if (-not $body) { Report '180s 内未就绪'; exit 1 }
             if ($body.status -ne 'ready' -or $body.pg -ne 'embedded') { Report "health 不符：$($body | ConvertTo-Json -Compress)"; exit 1 }
             Write-Host "ready（pg=$($body.pg)）"
+            $feeds = Invoke-WebRequest 'http://127.0.0.1:5199/api/feeds' -TimeoutSec 5 -UseBasicParsing
+            if ($feeds.StatusCode -ne 200 -or $feeds.Headers['Content-Type'] -notlike 'application/json*') { throw '/api/feeds 未返回 HTTP 200 JSON' }
+            Write-Host '/api/feeds 返回 HTTP 200 JSON'
             Invoke-WebRequest 'http://127.0.0.1:5199/admin/shutdown' -Method Post -ContentType 'application/json' -Body '{"reason":"ci"}' -UseBasicParsing | Out-Null
             if (-not $p.WaitForExit(30000)) { Report '关停 30s 未退出'; exit 1 }
             Write-Host "退出码 $($p.ExitCode)"
