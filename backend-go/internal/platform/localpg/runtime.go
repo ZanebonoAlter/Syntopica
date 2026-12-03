@@ -29,8 +29,7 @@ const (
 	StageDatabase = "pg_database"
 
 	startTimeout = 30 * time.Second
-	// 12s 而非 30s：壳在关窗后最多等 20s 就 SIGKILL 边车，停库预算必须留在它里面，
-	// 否则会出现「边车还在优雅停库、壳已把整个进程组杀掉」。超时后 immediate 兜底。
+	// 壳关窗后最多等 90s，其中给 fast 停库 12s，超时再用 immediate 兜底。
 	fastTimeout      = 12 * time.Second
 	immediateTimeout = 5 * time.Second
 )
@@ -44,6 +43,7 @@ type Options struct {
 	// Extensions 在建库之后、业务连接之前启用（如 vector）。包内库没有服务器装法的
 	// init 脚本，AutoMigrate 会先于「建扩展」的迁移用到 vector 类型，所以必须提前建好。
 	Extensions []string
+	managed    bool // Windows 默认开启，测试可以在 POSIX 上走同一条路径。
 }
 
 type Runtime struct {
@@ -87,6 +87,7 @@ func ensure(ctx context.Context, o Options, connect connectFunc) (_ *Runtime, re
 	if err != nil {
 		return nil, fmt.Errorf("resolve PostgreSQL data root: %w", err)
 	}
+	o.managed = o.managed || runtime.GOOS == "windows"
 	r := &Runtime{options: o, pgdata: filepath.Join(o.DataDir, "pgdata"), logPath: LogPath(o.DataDir), log: o.Logger}
 	committed := false
 	defer func() {
@@ -193,34 +194,90 @@ func (r *Runtime) startManaged(ctx context.Context, connect connectFunc) (mainte
 		}
 		used[port], r.port = true, port
 		opts := fmt.Sprintf("-p %d -c listen_addresses=127.0.0.1", port)
-		err := r.runDetached(ctx, "pg_ctl", "start", "-D", r.pgdata, "-l", logPath, "-w", "-t", "30", "-o", opts)
-		if err != nil {
-			lastErr = fmt.Errorf("pg_ctl start on port %d: %w", port, err)
-			if !portConflict(logPath) {
+		startErr := r.runDetached(ctx, "pg_ctl", "start", "-D", r.pgdata, "-l", logPath, "-w", "-t", "30", "-o", opts)
+		adoptErr := r.adoptPostmaster()
+		if startErr != nil {
+			lastErr = errors.Join(fmt.Errorf("pg_ctl start on port %d: %w", port, startErr), adoptErr)
+			if adoptErr != nil || ctx.Err() != nil || !portConflict(logPath) {
+				break
+			}
+			if stopErr := r.stopManagedAttempt(); stopErr != nil {
+				lastErr = errors.Join(lastErr, stopErr)
 				break
 			}
 			continue
 		}
-		// pg_ctl start 成功 = 这个 postmaster 是本流程刚拉起的，归属成立。
-		r.owned = true
+		if adoptErr != nil {
+			lastErr = adoptErr
+			break
+		}
+		if !r.owned {
+			lastErr = errors.New("pg_ctl start succeeded without an identifiable postmaster")
+			break
+		}
 		conn, err := r.waitReadyManaged(ctx, connect)
 		if err == nil {
 			_, _ = fmt.Fprintf(r.log, "PostgreSQL ready on port %d (database %s)\n", port, r.options.DbName)
 			return conn, nil
 		}
-		lastErr = err
-
-		// 端口重试或就绪失败：只停自己刚起的这个（owned 由 pg_ctl start 成功置位）。
-		if r.owned {
-			_ = r.pgctl(context.Background(), "immediate", immediateTimeout)
-			r.owned = false
-		}
+		lastErr = errors.Join(fmt.Errorf("waiting for PostgreSQL readiness: %w", err), r.stopManagedAttempt())
 		break
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("waiting for PostgreSQL readiness: %w", err)
+	if err := ctx.Err(); err != nil && !errors.Is(lastErr, err) {
+		lastErr = errors.Join(lastErr, fmt.Errorf("waiting for PostgreSQL readiness: %w", err))
 	}
 	return nil, fmt.Errorf("PostgreSQL failed to start (log: %s): %w", logPath, lastErr)
+}
+
+func (r *Runtime) adoptPostmaster() error {
+	// 取消 pg_ctl 的等待不等于停库，PID 文件也可能晚一点才写好。数据根的锁还在手，
+	// 且启动前已清掉旧 postmaster；只有 PID 存活、确认为本包二进制才认领。
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		pid, err := r.readPID()
+		if err == nil {
+			alive, owned, identifyErr := identifiesPostgres(ctx, pid.pid, binary(r.options.BinDir, "postgres"))
+			switch {
+			case identifyErr != nil:
+				err = fmt.Errorf("identify started postmaster PID %d: %w", pid.pid, identifyErr)
+			case alive && !owned:
+				err = fmt.Errorf("postmaster.pid points to unrelated live PID %d; refusing to stop it", pid.pid)
+			case alive:
+				r.owned = true
+				return nil
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-tick.C:
+		}
+	}
+}
+
+func (r *Runtime) stopManagedAttempt() error {
+	if !r.owned {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), immediateTimeout+time.Second)
+	defer cancel()
+	// 停不掉就保留归属，ensure 的失败清理会再试；不能带着活库换端口。
+	if err := r.pgctl(ctx, "immediate", immediateTimeout); err != nil {
+		return fmt.Errorf("pg_ctl immediate stop: %w", err)
+	}
+	if r.running(ctx) {
+		return errors.New("postgres still running after pg_ctl immediate stop")
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("confirm pg_ctl immediate stop: %w", err)
+	}
+	r.owned = false
+	return nil
 }
 
 // waitReadyManaged 轮询连接（pg_ctl -w 已等到 ready，这里再确认认证与库可达）。
@@ -474,18 +531,15 @@ func (r *Runtime) start(ctx context.Context, connect connectFunc) (maintenanceCo
 	// Windows 上不能直接 exec postgres：管理员令牌会被 PostgreSQL 拒绝
 	// （"Execution of PostgreSQL by a user with administrative permissions is not permitted"）。
 	// pg_ctl 会用受限令牌拉起服务端，普通账户与「以管理员身份运行」都能起。
-	if runtime.GOOS == "windows" {
+	if r.options.managed {
 		return r.startManaged(ctx, connect)
 	}
 
-	args := []string{"-D", r.pgdata, "-c", "listen_addresses=127.0.0.1"}
-	if runtime.GOOS != "windows" {
-		socket := filepath.Join(r.options.DataDir, "run")
-		if err := os.MkdirAll(socket, 0o700); err != nil {
-			return nil, err
-		}
-		args = append(args, "-c", "unix_socket_directories="+socket)
+	socket := filepath.Join(r.options.DataDir, "run")
+	if err := os.MkdirAll(socket, 0o700); err != nil {
+		return nil, err
 	}
+	args := []string{"-D", r.pgdata, "-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=" + socket}
 	const firstPort, portCount = 49152, 65535 - 49152 + 1
 	used := make(map[int]bool)
 	var lastErr error

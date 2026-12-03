@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -814,8 +815,28 @@ func WatchParent(expected int) {
 	})
 }
 
-// watchParent 轮询比较 getppid() 与 expected，不一致即调用 exit 并返回。壳被杀后 sidecar
-// 重挂到 init / subreaper，getppid 必变（与 pid 复用无关）。getppid 为注入缝（单测）。
+// WatchParentPipe 只读壳接过来的 stdin 管道。壳退出就会关掉写端；Windows 的父进程号
+// 不会跟着变，靠这条管道判断。TTY 和 /dev/null 不监视，免得服务器一启动就关停。
+func WatchParentPipe() {
+	pid := ParentPID()
+	if pid <= 0 {
+		return
+	}
+	stdin := os.Stdin
+	if info, err := stdin.Stat(); err != nil || !shouldWatchParentPipe(info, pid) {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(io.Discard, stdin)
+		RequestShutdown("parent-exited")
+	}()
+}
+
+func shouldWatchParentPipe(info os.FileInfo, pid int) bool {
+	return pid > 0 && info != nil && info.Mode()&os.ModeNamedPipe != 0
+}
+
+// Unix 上壳退出后边车会被其他进程接管，getppid() 因此变化；Windows 不会。
 func watchParent(expected int, getppid func() int, tick time.Duration, exit func(string)) {
 	for range time.Tick(tick) {
 		if getppid() != expected {

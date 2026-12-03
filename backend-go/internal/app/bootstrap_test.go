@@ -478,6 +478,33 @@ func TestWatchParent(t *testing.T) {
 	})
 }
 
+type stdinInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (f stdinInfo) Mode() os.FileMode { return f.mode }
+
+func TestShouldWatchParentPipe(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info os.FileInfo
+		pid  int
+		want bool
+	}{
+		{"壳传入管道", stdinInfo{mode: os.ModeNamedPipe | 0o600}, 42, true},
+		{"管道但没设 PID", stdinInfo{mode: os.ModeNamedPipe}, 0, false},
+		{"管道但 PID 无效", stdinInfo{mode: os.ModeNamedPipe}, -1, false},
+		{"TTY 或空设备", stdinInfo{mode: os.ModeDevice | os.ModeCharDevice}, 42, false},
+		{"普通文件", stdinInfo{mode: 0o600}, 42, false},
+		{"没有文件信息", nil, 42, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, shouldWatchParentPipe(tc.info, tc.pid))
+		})
+	}
+}
+
 // ── 监听地址与随机端口（Requirement: 监听地址可指定且支持随机端口） ──
 
 func TestListenAddrRandomPort(t *testing.T) {

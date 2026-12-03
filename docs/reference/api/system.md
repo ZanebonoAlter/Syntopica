@@ -8,31 +8,37 @@
 
 ```json
 {
-  "status": "healthy",
+  "status": "ready",
   "database": "connected",
-  "state": "ready"
+  "state": "ready",
+  "pg": "embedded"
 }
 ```
 
-启动期（503）：
+启动期（503），以包内库首启为例：
 
 ```json
 {
   "status": "starting",
-  "database": "connected",
   "state": "degraded",
-  "stage": "automigrate"
+  "stage": "pg_initdb",
+  "stage_elapsed_ms": 4200,
+  "pg": "embedded"
 }
 ```
 
 | 字段 | 说明 |
 | --- | --- |
-| `status` | 既有字段：启动期为 `"starting"`，就绪后为 `"healthy"` |
-| `database` | 恒为 `"connected"`——能应答就说明数据库连接已在监听之前建立 |
-| `state` | `"degraded"` / `"ready"`：要区分「进程活着但没初始化完」就看这个字段，不要靠猜端口 |
-| `stage` | 只有启动期出现：当前启动阶段名，取值 `listen`（监听刚起的那一瞬）/ `automigrate` / `migrate` / `domain` / `runtime`。`db-connect` 在监听之前就完成了，永远看不到 |
+| `status` | 启动期为 `"starting"`，就绪后为 `"ready"` |
+| `database` | 连上数据库后为 `"connected"`；包内库还没连上时不返回此字段 |
+| `state` | 启动期为 `"degraded"`，就绪后为 `"ready"` |
+| `stage` | 仅启动期返回：`pg_initdb` / `pg_start` / `pg_database` / `migrate`。外部库先连库再监听，启动阶段为 `migrate` |
+| `stage_elapsed_ms` | 仅启动期返回：当前阶段已经过的毫秒数 |
+| `pg` | 两态都会返回：`"embedded"` 表示包内库，`"external"` 表示外部库 |
 
-启动期除 `/health` 与 `POST /admin/shutdown` 外，**所有路径**（含静态页与 `/api/*`）一律 `503` + `Retry-After: 1`，响应体 `{"error":"starting","stage":"<阶段名>"}`，不执行任何业务逻辑；就绪后全部放行。所以重启窗口内打开页面会看到 503 而不是「连接被拒」——按状态码轮询的脚本语义不变，只是多了这一段可重试的等待。
+启动期除了 `/health` 与 `POST /admin/shutdown`，还放行页面和静态资源（GET/HEAD 且不在 `/api` 下）。`/api` 和其他写请求返回 `503` + `Retry-After: 1`，响应体 `{"error":"starting","stage":"<阶段名>"}`，不执行任何业务逻辑；就绪后恢复正常路由。
+
+**stdout 生命周期事件**：尝试使用包内库时，边车打开日志后，在查找 pgsql、开始监听前先发一条 `{"event":"stage","stage":"pg_initdb","log_path":"<边车日志路径>"}`；缺 pgsql 也能从这条事件找到日志。随后监听成功发 `listening`，包内库启动阶段变化时发 `stage`（同一阶段每 15 秒再报一次），初始化完成发 `ready`。
 
 ### POST /admin/shutdown
 
@@ -57,7 +63,7 @@ curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
 
 | 状态码 | 条件 | 后续 |
 | --- | --- | --- |
-| `200` | 连接来自环回地址且 `Content-Type` 是 `application/json` | 返回 `{"accepted":true}`，进程随后按四步序列退出（退出码 0） |
+| `200` | 连接来自环回地址且 `Content-Type` 是 `application/json` | 返回 `{"accepted":true}`，进程随后优雅关停（包内库也停止），以退出码 0 退出 |
 | `400` | 两道闸都过了，但请求体不是合法 JSON | 服务继续运行 |
 | `403` | 连接对端不是环回地址（`127.0.0.0/8`、`::1`） | 服务继续运行 |
 | `415` | `Content-Type` 不是 `application/json` | 服务继续运行 |
@@ -67,7 +73,8 @@ curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
 - **环回按连接对端地址判定**（`RemoteAddr`），不看 `X-Forwarded-For`、不用客户端 IP 推断。经反向代理或隧道转发过来时对端是代理进程，会拿到 403——这个端点只在同机直连时可用。
 - JSON 闸顺带挡掉跨源「简单请求」CSRF：跨源发 JSON 需要预检，而 CORS 中间件对未授权 Origin 不回 ACAO。
 - **幂等**：关停序列在进程内只跑一次（与信号、父进程监视共用同一个 `sync.Once`）。重复发请求每次都回 200，但序列不会双跑。
-- **启动期也可用**：初始化中途（`/health` 还报 degraded）收到关停请求时，当前阶段跑完后跳过后续阶段，直接进关停序列——期间不会置 ready、也不会发 `ready` 事件。
+- **启动期也可用**：`/health` 还报 degraded 时，关停会取消正在进行的包内库启动；其他初始化阶段在当前步骤返回后跳过后续步骤，不发 `ready`。
+- **壳退出**：`SYNTOPICA_PARENT_PID` 为正整数且边车 stdin 是管道时，读到 EOF 走同一关停序列，`shutdown` 事件的 `reason` 为 `parent-exited`。Unix 也能用父进程号变化检测；Windows 靠管道。
 
 ### GET /api/image-proxy
 

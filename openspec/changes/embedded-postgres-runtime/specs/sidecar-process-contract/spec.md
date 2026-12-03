@@ -44,7 +44,7 @@
 
 ### Requirement: stdout 生命周期事件
 
-服务端 SHALL 向 stdout 输出单行 JSON 事件：监听成功后输出 `{"event":"listening","port":<实际端口>}`；运行时启动完成后输出 `{"event":"ready","port":<端口>,"stages":{<阶段名>:<毫秒>}}`；关停序列开始与结束时各输出一行 `{"event":"shutdown","step":"start"|"done","reason":"<原因>"}`。包内库模式下，开始监听之前 SHALL 先输出一行 `{"event":"stage","stage":"pg_initdb","log_path":"<边车日志路径>"}`，让壳尽早拿到日志路径；`listening` 与 `ready` 之间每进入一个新阶段 SHALL 再输出一行同样的 `stage` 事件，阶段依次为 `pg_initdb`、`pg_start`、`pg_database`、`migrate`；同一阶段持续期间每 15 秒 SHALL 重复输出一次当前阶段，供壳续期等待；`ready` 之后 MUST NOT 再输出 `stage` 事件。每个事件 MUST 独占一行且为合法 JSON；事件行之间允许夹杂其他普通输出，消费方按行解析、忽略非事件行。事件中 MUST NOT 出现数据库口令或完整 DSN。
+服务端 SHALL 向 stdout 输出单行 JSON 事件：监听成功后输出 `{"event":"listening","port":<实际端口>}`；运行时启动完成后输出 `{"event":"ready","port":<端口>,"stages":{<阶段名>:<毫秒>}}`；关停序列开始与结束时各输出一行 `{"event":"shutdown","step":"start"|"done","reason":"<原因>"}`。尝试使用包内库时，打开边车日志后、查找 pgsql 和开始监听之前 SHALL 先输出一行 `{"event":"stage","stage":"pg_initdb","log_path":"<边车日志路径>"}`，即使 pgsql 缺失，壳也能指到日志；`listening` 与 `ready` 之间每进入一个新阶段 SHALL 再输出一行同样的 `stage` 事件，阶段依次为 `pg_initdb`、`pg_start`、`pg_database`、`migrate`；同一阶段持续期间每 15 秒 SHALL 重复输出一次当前阶段，供壳续期等待；`ready` 之后 MUST NOT 再输出 `stage` 事件。每个事件 MUST 独占一行且为合法 JSON；事件行之间允许夹杂其他普通输出，消费方按行解析、忽略非事件行。事件中 MUST NOT 出现数据库口令或完整 DSN。
 
 #### Scenario: 随机端口经 listening 事件报告
 
@@ -94,3 +94,22 @@
 
 - **WHEN** 首次启动、本地数据库还在初始化时发送环回 JSON 关停请求
 - **THEN** 返回 200，进程以退出码 0 退出且不输出 `ready`；清理只针对本次启动亲自拉起或校验过归属的数据库，不会停掉别的实例的库
+
+### Requirement: 父进程死亡自退出
+
+桌面壳拉起边车时 SHALL 把边车的 stdin 接成管道，并将自己的进程号写入 `SYNTOPICA_PARENT_PID` 环境变量。边车的 stdin 是命名管道、且该变量为正整数时，读到 EOF SHALL 触发优雅关停（`reason=parent-exited`）。Unix 上 SHALL 保留父进程号比较：发现与 `SYNTOPICA_PARENT_PID` 不一致时也触发优雅关停；Windows 上父进程号不随父进程死亡而改变，只能靠管道。未设置该变量时 MUST NOT 监视；stdin 不是管道时 MUST NOT 监视 stdin。
+
+#### Scenario: 壳被杀后 sidecar 自行退出
+
+- **WHEN** Unix 上壳设好 `SYNTOPICA_PARENT_PID` 并拉起边车后被 SIGKILL
+- **THEN** 边车在 3 秒内走优雅关停并退出，系统无残留进程
+
+#### Scenario: Windows 上壳被结束
+
+- **WHEN** 用户在任务管理器结束 Windows 桌面壳，边车 stdin 管道的写端关闭
+- **THEN** 边车数秒内触发优雅关停并停掉本次的包内库，系统不残留 postgres 进程
+
+#### Scenario: 未设置时不监视
+
+- **WHEN** 服务器装法未设置 `SYNTOPICA_PARENT_PID` 且父 shell 已退出
+- **THEN** 服务端继续运行

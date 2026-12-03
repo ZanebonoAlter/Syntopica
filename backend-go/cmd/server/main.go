@@ -44,29 +44,39 @@ func run() int {
 		return 1
 	}
 	cfg := config.AppConfig
-	binDir, locateErr := bundledPostgres(cfg.Database.Mode, os.Getenv("DATABASE_DSN"), localpg.ResolveBinDir)
+	envDSN := os.Getenv("DATABASE_DSN")
+	var dataDir string
+	var sidecarLog *os.File
+	var logErr error
+	stdout, stderr := os.Stdout, os.Stderr
+	if wantsBundledPostgres(cfg.Database.Mode, envDSN) {
+		dataDir, logErr = localpg.ResolveDataDir()
+		if logErr == nil {
+			sidecarLog, logErr = localpg.OpenLog(dataDir)
+		}
+		if logErr == nil {
+			defer func() { _ = sidecarLog.Close() }()
+			// 先告诉壳日志在哪，再找 pgsql；事件仍走包初始化时保存的原 stdout。
+			os.Stdout, os.Stderr = sidecarLog, sidecarLog
+			appbootstrap.EmitLifecycle("stage", map[string]any{"stage": localpg.StageInitDB, "log_path": sidecarLog.Name()})
+		}
+	}
+
+	binDir, locateErr := bundledPostgres(cfg.Database.Mode, envDSN, localpg.ResolveBinDir)
 	embedded := binDir != ""
+	if logErr != nil && (embedded || cfg.Database.Mode == config.DatabaseEmbedded) {
+		fmt.Fprintf(os.Stderr, "Failed to open local sidecar log: %v\n", logErr)
+		return 1
+	}
 	if locateErr != nil && cfg.Database.Mode == config.DatabaseEmbedded {
 		fmt.Fprintf(os.Stderr, "Failed to locate embedded PostgreSQL: %v\n", locateErr)
 		return 1
 	}
-
-	var dataDir string
-	var sidecarLog *os.File
 	if embedded {
-		var err error
-		dataDir, err = localpg.ResolveDataDir()
-		if err == nil {
-			sidecarLog, err = localpg.OpenLog(dataDir)
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to open local sidecar log: %v\n", err)
-			return 1
-		}
-		defer func() { _ = sidecarLog.Close() }()
-		// The app lifecycle writer captured the original stdout at package init.
-		os.Stdout, os.Stderr = sidecarLog, sidecarLog
 		gin.DefaultWriter, gin.DefaultErrorWriter = sidecarLog, sidecarLog
+	} else if sidecarLog != nil {
+		// auto 回退外部库后，沿用服务器装法的日志出口。
+		os.Stdout, os.Stderr = stdout, stderr
 	}
 
 	configureLogging(cfg.Log, embedded)
@@ -110,18 +120,17 @@ func run() int {
 	var progress func(string)
 	var stopProgress func()
 	if embedded {
-		// Bind before initdb so both health and shutdown work while PG is starting.
+		// 先监听，再跑 initdb；起库时也能查健康状态和请求关停。
 		appbootstrap.WatchShutdownSignals()
-		progress, stopProgress = reportStartup(gate, sidecarLog.Name())
-		defer stopProgress()
-		// 监听之前先把日志路径报给壳：之后任何一步失败，壳的失败页都能指到日志（review R-32）。
-		progress("")
 		if err := startHTTP(); err != nil {
 			logging.Errorf("Failed to start server: %v (log: %s)", err, sidecarLog.Name())
 			return 1
 		}
+		progress, stopProgress = reportStartup(gate, sidecarLog.Name())
+		defer stopProgress()
 		if pid := appbootstrap.ParentPID(); pid > 0 {
 			appbootstrap.WatchParent(pid)
+			appbootstrap.WatchParentPipe()
 		}
 		pg, err := localpg.Ensure(appbootstrap.StartupContext(), localpg.Options{
 			BinDir: binDir, DataDir: dataDir, Logger: sidecarLog, OnStage: progress,
@@ -315,6 +324,7 @@ func run() int {
 	if !embedded {
 		if pid := appbootstrap.ParentPID(); pid > 0 {
 			appbootstrap.WatchParent(pid)
+			appbootstrap.WatchParentPipe()
 		}
 	}
 
@@ -369,8 +379,12 @@ func reportStartup(gate *appbootstrap.ReadinessGate, logPath string) (update fun
 	})
 }
 
+func wantsBundledPostgres(mode, envDSN string) bool {
+	return mode == config.DatabaseEmbedded || (mode == config.DatabaseAuto && strings.TrimSpace(envDSN) == "")
+}
+
 func bundledPostgres(mode, envDSN string, locate func() (string, error)) (string, error) {
-	if mode == config.DatabaseExternal || (mode == config.DatabaseAuto && strings.TrimSpace(envDSN) != "") {
+	if !wantsBundledPostgres(mode, envDSN) {
 		return "", nil
 	}
 	dir, err := locate()

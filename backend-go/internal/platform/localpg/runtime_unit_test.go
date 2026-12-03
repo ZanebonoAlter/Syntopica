@@ -2,6 +2,7 @@ package localpg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -52,6 +53,43 @@ kill "$(head -n 1 "$3/postmaster.pid")"
 rm "$3/postmaster.pid"
 `
 
+// 后台 shell 等待并回收假 postgres，免得它变成僵尸进程、kill -0 还说它活着。
+const fakeManagedPGCtl = `#!/bin/sh
+set -eu
+data="$3"
+root="$data/.."
+pidfile="$data/postmaster.pid"
+case "$1" in
+  start)
+    test ! -e "$pidfile"
+    (
+      "$(dirname "$0")/postgres" 300 &
+      child=$!
+      printf '%s\n' "$child" >> "$root/started.pids"
+      printf '%s\n' "$child" > "$pidfile.tmp"
+      mv "$pidfile.tmp" "$pidfile"
+      wait "$child"
+    ) </dev/null >/dev/null 2>&1 &
+    while [ ! -s "$pidfile" ]; do sleep 0.02; done
+    if [ -e "$root/start-waits" ]; then exec sleep 30; fi
+    if [ -e "$root/managed-retry" ]; then
+      rm "$root/managed-retry"
+      echo 'could not bind IPv4 address' > "$5"
+      exit 1
+    fi
+    ;;
+  status) test -s "$pidfile" && kill -0 "$(head -n 1 "$pidfile")" ;;
+  stop)
+    printf '%s\n' "$5" >> "$root/stop.modes"
+    if [ -e "$root/stop-fails-once" ]; then rm "$root/stop-fails-once"; exit 1; fi
+    child="$(head -n 1 "$pidfile")"
+    kill "$child"
+    while kill -0 "$child" 2>/dev/null; do sleep 0.02; done
+    rm "$pidfile"
+    ;;
+esac
+`
+
 func fakeOptions(t *testing.T) Options {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -67,6 +105,40 @@ func fakeOptions(t *testing.T) Options {
 func writeFake(t *testing.T, o Options, name, script string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(o.BinDir, name), []byte(script), 0o700))
+}
+
+func linkSleepAsPostgres(t *testing.T, o Options) string {
+	t.Helper()
+	sleep, err := exec.LookPath("sleep")
+	require.NoError(t, err)
+	postgres := filepath.Join(o.BinDir, "postgres")
+	require.NoError(t, os.Remove(postgres))
+	require.NoError(t, os.Symlink(sleep, postgres))
+	return postgres
+}
+
+func fakeManagedOptions(t *testing.T) Options {
+	t.Helper()
+	o := fakeOptions(t)
+	o.managed = true
+	postgres := linkSleepAsPostgres(t, o)
+	writeFake(t, o, "pg_ctl", fakeManagedPGCtl)
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(filepath.Join(o.DataDir, "started.pids"))
+		for _, s := range strings.Fields(string(b)) {
+			pid, err := strconv.Atoi(s)
+			if err != nil || pid <= 0 {
+				continue
+			}
+			if alive, owned, _ := identifiesPostgres(context.Background(), pid, postgres); alive && owned {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Kill()
+					_ = p.Release()
+				}
+			}
+		}
+	})
+	return o
 }
 
 func readText(t *testing.T, path string) string {
@@ -205,12 +277,7 @@ func TestRecoverPostmasterPID(t *testing.T) {
 	require.ErrorContains(t, r.recoverPostmaster(ctx), "unrelated live PID")
 	require.FileExists(t, pidFile)
 
-	sleep, err := exec.LookPath("sleep")
-	require.NoError(t, err)
-	postgres := filepath.Join(o.BinDir, "postgres")
-	require.NoError(t, os.Remove(postgres))
-	require.NoError(t, os.Symlink(sleep, postgres))
-	live := exec.CommandContext(ctx, postgres, "300")
+	live := exec.CommandContext(ctx, linkSleepAsPostgres(t, o), "300")
 	require.NoError(t, live.Start())
 	defer func() { _ = live.Process.Kill(); _ = live.Wait() }()
 	writePID(live.Process.Pid)
@@ -262,6 +329,73 @@ esac
 		require.NoError(t, r.abort())
 		require.NoFileExists(t, filepath.Join(r.options.DataDir, "stop.modes"))
 	})
+}
+
+func requireManagedStopped(t *testing.T, o Options, wantStarts int, wantModes string) {
+	t.Helper()
+	require.Equal(t, wantModes, readText(t, filepath.Join(o.DataDir, "stop.modes")))
+	require.NoFileExists(t, filepath.Join(o.DataDir, "pgdata", "postmaster.pid"))
+	pids := strings.Fields(readText(t, filepath.Join(o.DataDir, "started.pids")))
+	require.Len(t, pids, wantStarts)
+	for _, s := range pids {
+		pid, err := strconv.Atoi(s)
+		require.NoError(t, err)
+		alive, _, err := identifiesPostgres(context.Background(), pid, filepath.Join(o.BinDir, "postgres"))
+		require.NoError(t, err)
+		require.False(t, alive, "假 postgres PID %d 仍在运行", pid)
+	}
+}
+
+func TestManagedStartCanceledWhilePGCtlWaits(t *testing.T) {
+	o := fakeManagedOptions(t)
+	markFile(t, filepath.Join(o.DataDir, "start-waits"))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	done := make(chan struct{})
+	var startErr error
+	go func() {
+		defer close(done)
+		_, startErr = ensure(ctx, o, func(context.Context, string) (maintenanceConn, error) {
+			return nil, errors.New("还在等 pg_ctl start，不该连库")
+		})
+	}()
+	defer func() { cancel(); <-done }()
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(o.DataDir, "pgdata", "postmaster.pid"))
+		return err == nil
+	}, 8*time.Second, 20*time.Millisecond)
+	cancel()
+	<-done
+	require.ErrorIs(t, startErr, context.Canceled)
+	require.ErrorContains(t, startErr, "pg_ctl start")
+	requireManagedStopped(t, o, 1, "immediate\n")
+}
+
+func TestManagedReadinessFailureRetriesImmediateStop(t *testing.T) {
+	o := fakeManagedOptions(t)
+	markFile(t, filepath.Join(o.DataDir, "stop-fails-once"))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := ensure(ctx, o, func(context.Context, string) (maintenanceConn, error) {
+		return nil, errors.New("假 postgres 不接受连接")
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "waiting for PostgreSQL readiness")
+	require.ErrorContains(t, err, "pg_ctl immediate stop: exit status 1")
+	requireManagedStopped(t, o, 1, "immediate\nimmediate\n")
+}
+
+func TestManagedPortRetryStopsAdoptedPostmasterFirst(t *testing.T) {
+	o := fakeManagedOptions(t)
+	markFile(t, filepath.Join(o.DataDir, "managed-retry"))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pg, err := ensure(ctx, o, func(context.Context, string) (maintenanceConn, error) {
+		return &fakeDB{}, nil
+	})
+	require.NoError(t, err)
+	require.NoError(t, pg.Stop(ctx))
+	requireManagedStopped(t, o, 2, "immediate\nfast\n")
 }
 
 // R-32：驱动错误若夹带 DSN 或口令，对外返回的错误（也就是 main.go 会写进日志、壳可能展示的那条）
