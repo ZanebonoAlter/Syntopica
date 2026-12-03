@@ -5,6 +5,7 @@ import AppButton from './AppButton.vue'
 
 const UButtonStub = defineComponent({
   props: {
+    color: { type: String, default: undefined },
     variant: { type: String, default: undefined },
     size: { type: String, default: undefined },
     disabled: Boolean,
@@ -31,14 +32,21 @@ function mountButton(props: Record<string, unknown> = {}, attrs: Record<string, 
 }
 
 describe('AppButton', () => {
+  // 自有 variant 必须翻译成库的 (color, variant)：只透 variant 名会被库的 compoundVariants
+  // 按 color=primary 上色，ghost/secondary 被染成主色（2026-12-03 实机抓到设置页顶栏全红）。
   it.each([
-    ['primary', 'md'],
-    ['secondary', 'sm'],
-    ['ghost', 'lg'],
-    ['danger', 'md'],
-  ] as const)('透传 %s variant 与 %s size', (variant, size) => {
+    ['primary', 'md', 'primary', 'solid'],
+    ['secondary', 'sm', 'neutral', 'outline'],
+    ['ghost', 'lg', 'neutral', 'ghost'],
+    ['danger', 'md', 'error', 'solid'],
+  ] as const)('variant=%s → color=%s/variant=%s，size=%s 透传', (variant, size, color, libVariant) => {
     const wrapper = mountButton({ variant, size })
-    expect(wrapper.findComponent(UButtonStub).props()).toMatchObject({ variant, size, type: 'button' })
+    expect(wrapper.findComponent(UButtonStub).props()).toMatchObject({
+      color,
+      variant: libVariant,
+      size,
+      type: 'button',
+    })
   })
 
   it('透传 type 与 aria/data/class，并转发点击', async () => {

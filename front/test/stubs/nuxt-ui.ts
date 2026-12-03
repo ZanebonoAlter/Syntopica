@@ -96,6 +96,7 @@ export const UButton = defineComponent({
           'aria-disabled': busy || undefined,
           'aria-busy': props.loading || undefined,
           'data-variant': props.variant,
+          'data-color': props.color,
           'data-size': props.size,
         },
         kids,
@@ -275,17 +276,19 @@ export const UCalendar = defineComponent({
       return fieldsToYmd(Array.isArray(v) ? v[0] : v)
     }
     const endValue = () => (Array.isArray(props.modelValue) ? fieldsToYmd(props.modelValue[1] ?? props.modelValue[0]) : '')
+    // reka RangeCalendar 吐 `{ start, end? }` 对象、单选吐 DateValue——桩必须同形状，
+    // 否则外壳按数组写也能过测试、到实机就全 undefined（2026-12-03 踩过）。
     const onStart = (event: Event) => {
       const fields = ymdToFields((event.target as HTMLInputElement).value)
       if (!fields) return
-      emit('update:modelValue', props.range ? [fields, fields] : fields)
+      emit('update:modelValue', props.range ? { start: fields } : fields)
     }
     const onEnd = (event: Event) => {
       const fields = ymdToFields((event.target as HTMLInputElement).value)
       if (!fields) return
-      const current = props.modelValue
-      const first = Array.isArray(current) ? current[0] : current
-      emit('update:modelValue', [first ?? fields, fields])
+      const current = props.modelValue as { start?: unknown } | undefined
+      const start = Array.isArray(current) ? current[0] : current?.start
+      emit('update:modelValue', { start: start ?? fields, end: fields })
     }
     return () =>
       h(

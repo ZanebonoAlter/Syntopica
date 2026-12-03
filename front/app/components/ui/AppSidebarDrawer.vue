@@ -12,10 +12,13 @@ interface Props {
   open: boolean
   /** 抽屉侧别（daily-report-margin-notes）：默认 left 维持既有行为；right = 右侧滑入。 */
   side?: 'left' | 'right'
+  /** 面板可访问名：抽屉是无标题容器，role=dialog 必须有名字，否则读屏只报「dialog」 */
+  label?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
   side: 'left',
+  label: '导航',
 })
 
 const emit = defineEmits<{
@@ -54,6 +57,7 @@ onUnmounted(() => {
         :class="{ 'is-right': side === 'right' }"
         role="dialog"
         aria-modal="true"
+        :aria-label="label"
         :style="{ zIndex: panelZ, '--drawer-w': PANEL_WIDTH }"
       >
         <slot />

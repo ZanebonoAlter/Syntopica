@@ -77,16 +77,13 @@ export default defineAppConfig({
           md: { base: 'px-3.5 py-1.5 text-sm gap-1.5' },
           lg: { base: 'px-[18px] py-2 text-[15px] gap-1.5' },
         },
-        variant: {
-          primary: 'bg-primary text-inverted hover:bg-primary/90 active:scale-[.98] active:bg-primary/80',
-          secondary: 'bg-elevated text-default border border-default hover:bg-accented active:scale-[.98] active:bg-accented',
-          ghost: 'bg-transparent text-muted hover:bg-accented hover:text-default active:bg-accented',
-          danger: 'bg-error text-inverted hover:bg-error/90 active:scale-[.98] active:bg-error/80',
-        },
       },
+      // variant 由 AppButton 翻译成库的 (color, variant)，这里不定制 variant 槽位——
+      // 自定义名不是库的合法 variant，会被库的 compoundVariants 按 color=primary 覆写。
       defaultVariants: {
         size: 'md',
-        variant: 'primary',
+        color: 'primary',
+        variant: 'solid',
       },
     },
     popover: { slots: { content: overlayMotion } },

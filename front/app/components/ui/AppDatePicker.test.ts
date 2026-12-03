@@ -63,30 +63,37 @@ describe('AppDatePicker', () => {
     expect(calendar.props('weekStartsOn')).toBe(1)
     expect(calendar.props('yearControls')).toBe(false)
     expect(calendar.props('disabled')).toBe(true)
-    expect(calendar.props('isDateDisabled')(new CalendarDate(2026, 2, 28))).toBe(false)
-    expect(calendar.props('isDateDisabled')(new CalendarDate(2026, 3, 15))).toBe(true)
+    // UCalendar 语义：true = 该日期不可选。越界 → 禁用；界内 → 可选（2026-12-03 实机抓到过传反）。
+    expect(calendar.props('isDateDisabled')(new CalendarDate(2026, 2, 28))).toBe(true)
+    expect(calendar.props('isDateDisabled')(new CalendarDate(2026, 3, 15))).toBe(false)
   })
 
   it('区间两下才发出完整值；反向点击重设起点，越界点击不改变状态', async () => {
     const wrapper = mountPicker({ embedded: true, range: true, min: '2026-03-01', max: '2026-03-31' })
     const calendar = wrapper.findComponent(UCalendar)
-    calendar.vm.$emit('update:modelValue', [new CalendarDate(2026, 3, 8)])
+    const startOf = () => (calendar.props('modelValue') as { start?: { toString: () => string } } | undefined)?.start?.toString()
+
+    // 第一下：reka 只给 start（{ start }），此时不对外发值
+    calendar.vm.$emit('update:modelValue', { start: new CalendarDate(2026, 3, 8) })
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-    expect(calendar.props('modelValue').map((d: { toString: () => string }) => d.toString())).toEqual(['2026-03-08'])
+    expect(startOf()).toBe('2026-03-08')
 
-    calendar.vm.$emit('update:modelValue', [new CalendarDate(2026, 3, 5)])
+    // 反着点（更早的日期）：起点被重设为 3-05，仍不发值
+    calendar.vm.$emit('update:modelValue', { start: new CalendarDate(2026, 3, 5) })
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-    expect(calendar.props('modelValue').map((d: { toString: () => string }) => d.toString())).toEqual(['2026-03-05'])
+    expect(startOf()).toBe('2026-03-05')
 
-    calendar.vm.$emit('update:modelValue', [new CalendarDate(2026, 3, 10)])
+    // 第二下给全：{ start, end } → 发区间
+    calendar.vm.$emit('update:modelValue', { start: new CalendarDate(2026, 3, 5), end: new CalendarDate(2026, 3, 10) })
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([['2026-03-05', '2026-03-10']])
     expect(wrapper.emitted('change')?.[0]).toEqual([['2026-03-05', '2026-03-10']])
 
-    calendar.vm.$emit('update:modelValue', [new CalendarDate(2026, 3, 12)])
-    calendar.vm.$emit('update:modelValue', [new CalendarDate(2026, 4, 1)])
+    // 越界（超过 max）不改变状态、也不发值
+    calendar.vm.$emit('update:modelValue', { start: new CalendarDate(2026, 4, 1) })
+    calendar.vm.$emit('update:modelValue', { start: new CalendarDate(2026, 4, 1), end: new CalendarDate(2026, 4, 2) })
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('update:modelValue')).toHaveLength(1)
   })

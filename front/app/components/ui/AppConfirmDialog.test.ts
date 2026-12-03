@@ -64,7 +64,7 @@ describe('AppConfirmDialog', () => {
     await w.vm.$nextTick()
 
     const confirmBtn = footerButtons().find(b => b.textContent?.includes('删除'))!
-    expect(confirmBtn.getAttribute('data-variant')).toBe('danger')
+    expect(confirmBtn.getAttribute('data-color')).toBe('error')
   })
 
   it('danger 缺省时确认按钮为 primary 样式', async () => {
@@ -73,7 +73,7 @@ describe('AppConfirmDialog', () => {
     await w.vm.$nextTick()
 
     const confirmBtn = footerButtons()[1]!
-    expect(confirmBtn.getAttribute('data-variant')).toBe('primary')
+    expect(confirmBtn.getAttribute('data-color')).toBe('primary')
   })
 
   it('点确认 → resolve(true) 且弹窗关闭', async () => {

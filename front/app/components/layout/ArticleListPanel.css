@@ -156,6 +156,19 @@
   background: var(--color-bg-elevated);
 }
 
+/* 面板标题行（对齐批准原型 r3-reading-calendar：标题 + 关闭按钮，键盘用户有显式出口）*/
+.date-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.date-panel-head strong {
+  font-size: 0.875rem;
+  color: var(--color-text-primary);
+}
+
 .feed-status-panel {
   width: 236px;
   padding: 12px;

@@ -282,6 +282,12 @@ import '~/components/layout/ArticleListPanel.css'
         </template>
         <template #content>
           <div class="date-filter-panel" aria-label="日期筛选面板">
+            <div class="date-panel-head">
+              <strong>日期筛选</strong>
+              <AppButton variant="ghost" size="sm" class="header-icon-btn" aria-label="关闭日期筛选" @click="showDateFilter = false">
+                <Icon icon="mdi:close" width="14" height="14" />
+              </AppButton>
+            </div>
             <div class="hp-section-label">快速选择</div>
             <div class="quick-options">
               <AppButton
