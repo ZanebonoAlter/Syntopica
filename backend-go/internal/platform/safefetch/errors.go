@@ -4,11 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 )
 
-// 哨兵错误：调用方用 errors.Is 判定失败类别。PrivateAddressError 额外携带
-// 被拒 IP（结构化），但其 Error() 输出不含完整原 URL——私网拒绝的错误会进入
-// 日志与上层响应，不能借机回显内网完整地址（含 path/query）。
+// 哨兵错误：调用方用 errors.Is 判定失败类别。
 var (
 	// ErrUnsupportedScheme 表示 URL（含重定向 Location 的目标）不是 http/https。
 	ErrUnsupportedScheme = errors.New("safefetch: unsupported URL scheme (only http/https allowed)")
@@ -29,14 +28,20 @@ var (
 )
 
 // PrivateAddressError 描述一次被拒绝的私网/保留地址访问。
-// Error() 只输出被拒的 IP 与原因，不包含原 URL 的 scheme/host/path/query，
-// 避免脱敏要求下（design.md D7「无权探测返回脱敏错误」）泄漏内网拓扑。
+// IP 仅供内部判断；Error 不输出 IP 或请求地址。
 type PrivateAddressError struct {
 	IP net.IP
 }
 
-func (e *PrivateAddressError) Error() string {
-	return fmt.Sprintf("safefetch: resolved address %s is not allowed (private/reserved/loopback range)", e.IP)
-}
+func (e *PrivateAddressError) Error() string { return ErrPrivateAddress.Error() }
 
 func (e *PrivateAddressError) Unwrap() error { return ErrPrivateAddress }
+
+type timeoutError struct {
+	cause  error
+	budget time.Duration
+}
+
+func (e *timeoutError) Error() string        { return fmt.Sprintf("%s (budget %s)", ErrTimeout, e.budget) }
+func (e *timeoutError) Is(target error) bool { return target == ErrTimeout }
+func (e *timeoutError) Unwrap() error        { return e.cause }

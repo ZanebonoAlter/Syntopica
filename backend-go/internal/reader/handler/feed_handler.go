@@ -228,14 +228,7 @@ func CreateFeed(c *gin.Context) {
 		TaggingEnabled:        req.TaggingEnabled,
 	})
 	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, service.ErrInvalidFeedURL) || errors.Is(err, service.ErrFeedVerification) {
-			status = http.StatusBadRequest
-		}
-		c.JSON(status, gin.H{
-			"success": false,
-			"error":   err.Error(),
-		})
+		writeFeedFetchError(c, err)
 		return
 	}
 	if !created {
@@ -257,6 +250,23 @@ func CreateFeed(c *gin.Context) {
 		"data":    feed.ToDict(&models.FeedStats{}),
 		"message": "Feed created successfully",
 	})
+}
+
+// writeFeedFetchError 输出建源/预览失败：分类错误回 400 并带 error_code；
+// 其余（含 DB 失败）回 500。500 分支必须留服务端日志——对外文案已脱敏，
+// 不记日志会让真实原因彻底不可查（review R-2）。
+func writeFeedFetchError(c *gin.Context, err error) {
+	var feedErr *service.FeedFetchError
+	if errors.As(err, &feedErr) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success":    false,
+			"error":      feedErr.Error(),
+			"error_code": feedErr.Code,
+		})
+		return
+	}
+	logging.Errorf("feed fetch failed (unclassified): %v | path=%s", err, c.Request.URL.Path)
+	c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "处理订阅源失败，请稍后重试。"})
 }
 
 func UpdateFeed(c *gin.Context) {
@@ -507,10 +517,7 @@ func FetchFeed(c *gin.Context) {
 	feedService := service.NewFeedService()
 	title, description, err := feedService.FetchFeedPreview(req.URL)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success": false,
-			"error":   err.Error(),
-		})
+		writeFeedFetchError(c, err)
 		return
 	}
 

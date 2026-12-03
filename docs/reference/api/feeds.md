@@ -82,6 +82,16 @@
 
 `201`：返回创建的订阅。服务端在落库后会**异步首刷一次**（解析图标、拉首批文章、写回 `last_refresh_at`），首刷结果不影响本响应，失败进 `refresh_status` / `refresh_error`。`409`：URL 已存在。
 
+**验证失败（400）带稳定 `error_code`**（`POST /api/feeds` 与 `POST /api/feeds/fetch` 同源同分类，文案已脱敏，不含解析到的 IP / 内网 URL 原文 / 凭据）：
+
+| error_code | 含义 |
+| --- | --- |
+| `target_unreachable` | 目标连不上（地址失效、DNS 失败、已配代理时的超时） |
+| `proxy_required` | 未配置代理时的超时/网络不可达——可能需要出站代理 |
+| `proxy_unreachable` | 已尝试代理但拨代理失败，回退直连仍失败 |
+| `not_a_feed` | 返回内容不是可解析的 RSS/Atom |
+| `internal_address_forbidden` | 地址解析到内网且未经端点授权 |
+
 ### PUT /api/feeds/:feed_id
 
 只更新请求体中明确提供的字段。布尔字段需显式包含才生效。

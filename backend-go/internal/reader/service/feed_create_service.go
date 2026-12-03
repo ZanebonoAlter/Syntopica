@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/httpclient"
 	"syntopica-backend/internal/platform/safefetch"
 )
 
@@ -175,23 +176,28 @@ func (s *FeedCreateService) VerifySubscriptionURL(ctx context.Context, rawURL st
 // 成功时额外返回解析出的 feed（Title/Description 等），供建源在调用方未显式给值时
 // 回填（D3）——验证已经付过一次抓取 + 解析的成本，不该丢掉结果再抓一次。
 func (s *FeedCreateService) VerifySubscriptionURLWithOptions(ctx context.Context, rawURL string, opts safefetch.Options) (string, *ParsedFeed, error) {
+	return verifySubscriptionURL(ctx, rawURL, opts)
+}
+
+func verifySubscriptionURL(ctx context.Context, rawURL string, opts safefetch.Options) (string, *ParsedFeed, error) {
 	normalized, err := NormalizeSubscriptionURL(rawURL)
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %w", ErrInvalidFeedURL, err)
+		return "", nil, &FeedFetchError{feedTargetUnreachable, "订阅地址无效，请使用不含登录凭据的 HTTP 或 HTTPS 地址。", ErrInvalidFeedURL}
 	}
+	if opts.Channel == nil {
+		opts.Channel = httpclient.CrawlRoundTrip
+	}
+	proxyConfigured := httpclient.ProxyConfigured()
 	res, err := currentSubscriptionFetcher()(ctx, normalized, opts)
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %w", ErrFeedVerification, sanitizeFetchError(err))
+		return "", nil, classifySubscriptionFetchError(err, proxyConfigured)
 	}
-	if res == nil {
-		return "", nil, fmt.Errorf("%w: empty fetch result", ErrFeedVerification)
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", nil, fmt.Errorf("%w: endpoint returned HTTP %d", ErrFeedVerification, res.StatusCode)
+	if res == nil || res.StatusCode < 200 || res.StatusCode >= 300 {
+		return "", nil, targetUnreachableError()
 	}
 	parsed, err := ParseFeedBody(res.Body)
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: response is not a parseable RSS/Atom feed", ErrFeedVerification)
+		return "", nil, &FeedFetchError{feedNotAFeed, "返回内容不是 RSS 或 Atom 订阅源，请填写订阅源链接而不是网页地址。", ErrFeedVerification}
 	}
 	return normalized, parsed, nil
 }
@@ -304,32 +310,6 @@ func NormalizeSubscriptionURL(raw string) (string, error) {
 	u.Fragment = ""
 	u.RawFragment = ""
 	return u.String(), nil
-}
-
-// sanitizeFetchError 保证返回的错误不携带完整订阅 URL：私网拒绝/重定向越界/超时/
-// 体积超限等类型化错误原样透传（其文案只含已解析 IP 或固定短语），未分类错误剥离
-// 可能内嵌完整 URL 的 *url.Error 外壳，只保留底层原因（design D7「无权探测返回脱敏
-// 错误」）。
-func sanitizeFetchError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var privateErr *safefetch.PrivateAddressError
-	switch {
-	case errors.As(err, &privateErr):
-		return privateErr
-	case errors.Is(err, safefetch.ErrPrivateAddress),
-		errors.Is(err, safefetch.ErrTooManyRedirects),
-		errors.Is(err, safefetch.ErrTimeout),
-		errors.Is(err, safefetch.ErrUnsupportedScheme),
-		errors.Is(err, safefetch.ErrBodyTooLarge):
-		return err
-	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && urlErr.Err != nil {
-		return fmt.Errorf("request failed: %w", urlErr.Err)
-	}
-	return err
 }
 
 // classifyURLParseError 把 url.Parse 错误归类为固定短语（Medium 10）：*url.Error 的

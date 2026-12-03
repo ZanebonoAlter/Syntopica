@@ -12,6 +12,7 @@ import (
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/htmltext"
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/safefetch"
 	"syntopica-backend/internal/platform/tracing"
 	"syntopica-backend/internal/reader/repository"
 	tagging "syntopica-backend/internal/tagmanagement"
@@ -389,7 +390,11 @@ func (s *FeedService) CleanupOldArticles(feed *models.Feed) {
 }
 
 func (s *FeedService) FetchFeedPreview(feedURL string) (title, description string, err error) {
-	return s.rssParser.FetchFeedMetadata(feedURL)
+	_, parsed, err := verifySubscriptionURL(context.Background(), feedURL, safefetch.Options{})
+	if err != nil {
+		return "", "", err
+	}
+	return parsed.Title, parsed.Description, nil
 }
 
 func (s *FeedService) buildArticleFromEntry(feed models.Feed, entry ParsedEntry) models.Article {

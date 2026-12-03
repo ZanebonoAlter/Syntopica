@@ -388,7 +388,6 @@ func TestProbeFailureExtendsWindow(t *testing.T) {
 // 窗口到期并发 N 请求、代理不可达 → 恰一次试探拨号，N 个请求全部成功。
 func TestProbeSingleFlightConcurrentDirect(t *testing.T) {
 	resetProxyState(t)
-	proxyFailoverWindow = 200 * time.Millisecond
 	targetURL := serveOnAllInterfaces(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -396,41 +395,67 @@ func TestProbeSingleFlightConcurrentDirect(t *testing.T) {
 	if err := SetProxy(proxy.URL); err != nil {
 		t.Fatalf("SetProxy: %v", err)
 	}
-	dials, _ := failProxyDials(t)
+	failProxyDials(t)
+	pt := packageTransport()
+	failDial := pt.proxy.DialContext
+	var attempts atomic.Int32
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseProbe) })
+	defer release()
+	pt.proxy.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if attempts.Add(1) == 2 {
+			close(probeStarted)
+			<-releaseProbe
+		}
+		return failDial(ctx, network, addr)
+	}
 
-	client := New(WithTimeout(2*time.Second), WithCrawlScope())
-	resp1, err := client.Get(targetURL)
-	if err != nil {
+	client := New(WithTimeout(5*time.Second), WithCrawlScope())
+	request := func() error {
+		resp, err := client.Get(targetURL)
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return errors.New("status not ok")
+		}
+		return nil
+	}
+	if err := request(); err != nil {
 		t.Fatalf("first request: %v", err)
 	}
-	_ = resp1.Body.Close()
+	pt.breaker.mu.Lock()
+	pt.breaker.downUntil = time.Now().Add(-time.Second)
+	pt.breaker.mu.Unlock()
 
-	time.Sleep(220 * time.Millisecond) // window expires
+	probeResult := make(chan error, 1)
+	go func() {
+		defer close(probeResult)
+		probeResult <- request()
+	}()
+	select {
+	case <-probeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe did not reach the proxy dialer")
+	}
 
 	const n = 10
 	errs := make(chan error, n)
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			resp, err := client.Get(targetURL)
-			if err != nil {
-				errs <- err
-				return
-			}
-			_ = resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				errs <- errors.New("status not ok")
-			}
-		}()
+	for range n {
+		go func() { errs <- request() }()
 	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("concurrent request failed: %v", err)
+	for range n {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent request failed: %v", err)
+		}
 	}
-	if got := dials.Load(); got != 2 {
+	release()
+	if err := <-probeResult; err != nil {
+		t.Errorf("probe request failed: %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
 		t.Fatalf("proxy dial attempts = %d, want 2 (first request + exactly one single-flight probe)", got)
 	}
 	if !breakerOpen() {
@@ -672,6 +697,25 @@ func TestFailoverMatrixSocks5DialFailure(t *testing.T) {
 	}
 	if !breakerOpen() {
 		t.Fatal("socks5 proxy dial failure must open the breaker")
+	}
+}
+
+func TestSetProxyDiscardsOldInFlightBreakerOutcome(t *testing.T) {
+	t.Cleanup(func() { _ = SetProxy("") })
+	if err := SetProxy("http://prior-proxy.example:8080"); err != nil {
+		t.Fatal(err)
+	}
+	b := &packageTransport().breaker
+	old, acquired := b.tryAcquireProxy()
+	if !acquired {
+		t.Fatal("initial proxy must be eligible for a dial")
+	}
+	if err := SetProxy("http://current-proxy.example:8080"); err != nil {
+		t.Fatal(err)
+	}
+	b.finish(old, true)
+	if breakerOpen() {
+		t.Fatal("a dial failure for the old proxy must not open the new proxy's breaker")
 	}
 }
 

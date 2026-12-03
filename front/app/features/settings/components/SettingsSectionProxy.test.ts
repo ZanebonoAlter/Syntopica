@@ -138,4 +138,38 @@ describe('SettingsSectionProxy', () => {
     await flushPromises()
     expect(action(wrapper, '保存设置').attributes('disabled')).toBeUndefined()
   })
+  it('已配置代理：显示只读作用域说明（经代理 / 始终直连两栏）', async () => {
+    const wrapper = mountSection()
+    await flushPromises()
+
+    const note = wrapper.get('[data-testid="proxy-scope-note"]')
+    expect(note.text()).toContain('经代理')
+    expect(note.text()).toContain('添加订阅源校验')
+    expect(note.text()).toContain('发现页用例检测')
+    expect(note.text()).toContain('始终直连')
+    expect(note.text()).toContain('AI 调用')
+    expect(note.text()).toContain('数据增强')
+    expect(note.text()).toContain('内网地址')
+  })
+
+  it('未配置代理：说明为全部直连，且不出现启用态文案', async () => {
+    mocks.getStatus.mockResolvedValueOnce({
+      success: true,
+      data: { http_proxy_url: '', configured: false },
+    })
+    const wrapper = mountSection()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="proxy-scope-idle"]').text()).toContain('全部出站直连')
+    expect(wrapper.find('[data-testid="proxy-scope-note"]').text()).not.toContain('经代理')
+  })
+
+  it('作用域不可编辑：页面无任何勾选框，也不展示 IP 清单概念', async () => {
+    const wrapper = mountSection()
+    await flushPromises()
+
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('白名单')
+    expect(wrapper.text()).not.toContain('允许的 IP')
+  })
 })

@@ -451,13 +451,18 @@ go run ./cmd/related-events --experiment --board <boardId>              # 只读
 
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `http_proxy_url` | *(空)* | 全局出站代理地址；**仅抓取链路**（feed 拉取、正文提取、文章外链图片）经此转发，AI 调用、数据增强、目录同步等强制直连（narrow-outbound-proxy-scope）。支持 `http`/`https`/`socks5`。空=直连 |
+| `http_proxy_url` | *(空)* | 全局出站代理地址；**仅外部内容抓取**（feed 拉取、正文提取、文章外链图片、**订阅源创建校验与预览**、**发现页候选可用性检测**）经此转发，AI 调用、数据增强、目录同步等强制直连（narrow-outbound-proxy-scope + unify-outbound-egress-policy）。支持 `http`/`https`/`socks5`。空=直连 |
 
 - **回环地址自动直连**：即使配置了代理，目标为回环地址（`localhost` / `127.0.0.0/8` / `::1` / 空 host）的请求一律绕过代理直连（NO_PROXY 惯例）——本地托管模型（llama-server）的探测/推理不被代理 502 拦截（2026-08-19 修复，见 ai-health-reprobe）。
 
 - **代理不可达熔断直连回退**（2026-09-17，见 outbound-proxy-failover）：拨代理本身失败（连接拒绝/拨号超时，如 Clash 进程退出）时，该请求立即直连重试（dial 阶段失败请求未发出，重试无副作用），并打开熔断 60 秒——窗口内所有请求直接直连零等待；到期放行单个请求试探代理（单飞，并发其余直连），代理路径通则自动接回、仍不通则续期。仅「拨代理失败」触发：代理活着但目标侧失败（502/CONNECT 拒绝/目标超时）不熔断也不直连重试（那类站点可能正是依赖代理的）。
 - **保存真正即时生效**：代理 URL 原子存储、包级 failover transport 每请求动态读取——`httpclient.SetProxy` 运行时变更（换址/清空）对**所有抓取作用域内已构造 client**（含启动时建好的单例）立即生效，无需重启；换址同时重置熔断状态（新地址按健康对待）。重启后由 `cmd/server/main.go` 从该配置注入，无需重设。
 - 与 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量的关系：本配置优先；当 `http_proxy_url` 为空时，抓取链路回落标准库 `ProxyFromEnvironment`（即环境变量作兜底）；非抓取链路强制直连，不读环境变量（narrow-outbound-proxy-scope）；代理故障降级直连的重试同样保留该兑底。
+- **外部 URL 抓取的作用域与校验分层**（2026-12-03，见 unify-outbound-egress-policy）：用户/外部提供 URL 的抓取（建源校验、订阅源预览、候选可用性检测、信号页抓取）走 `internal/platform/safefetch` 的**策略层**——URL scheme 限制、DNS 解析后按 IP 策略判定、响应上限 2MiB、整体超时 10s、重定向逐跳校验；**通道层**由调用方按作用域注入（零值=直连）。
+  - **`safefetch` 本身不读取本配置、也不读取环境变量**；它的出站通道只有两个来源：调用方不注入（=直连），或调用方注入抓取域通道（=本配置）。会随环境变量变化的是**抓取链路的既有客户端**（feed 拉取/正文/外链图：`http_proxy_url` 为空时回落 `ProxyFromEnvironment`，见上一条）；`safefetch` 这条路径不受环境变量影响。
+  - **私有目标强制直连**：目标解析结果全部落在封禁网段（仅用户已授权的内网端点可放行）时走直连——代理位于另一网络位置，到不了本机局域网。
+  - **拨号竞速**：直连拨 hostname（标准库双栈并行竞速、单地址超时独立于整单预算），并在每次真正连接前校验目标 IP；严格预检「任一解析地址为私有即整单拒绝」不放松。
+  - **残余风险（如实记录）**：走代理时只有本地预检生效——代理会自行解析 DNS 并连接，逐连接 IP 校验只覆盖直连与回退直连。该窗口仅在运维显式配置代理时存在；不配置代理则与直连路径完全一致。
 - 实现入口：`internal/platform/httpclient/`（`httpclient.go` 的 `SetProxy` 原子 URL + `failover.go` 的包级 failover transport：熔断器 3 态状态机 + `proxyDialContext` 拨号层错误打标，回环直连 `isLoopbackHost` 在路由函数内）；复用 `aisettings` 通用配置存储，与 RSSHub/Firecrawl 配置同机制。
 
 ### 订阅源发现（Feed Discovery）

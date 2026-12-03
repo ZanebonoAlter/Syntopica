@@ -175,7 +175,7 @@ func TestCreateFeedWithVerificationRejectsNonRSSBody(t *testing.T) {
 	_, _, err := svc.CreateFeedWithVerification(context.Background(), "https://example.com/page.html", FeedCreateOptions{})
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrFeedVerification)
-	require.ErrorContains(t, err, "not a parseable RSS/Atom")
+	require.ErrorContains(t, err, "不是 RSS 或 Atom 订阅源")
 	require.Equal(t, int64(0), countFeeds(t, db))
 }
 
@@ -186,7 +186,7 @@ func TestCreateFeedWithVerificationRejectsNonSuccessStatus(t *testing.T) {
 
 	_, _, err := svc.CreateFeedWithVerification(context.Background(), "https://example.com/feed", FeedCreateOptions{})
 	require.ErrorIs(t, err, ErrFeedVerification)
-	require.ErrorContains(t, err, "HTTP 500")
+	require.ErrorContains(t, err, "无法访问订阅站点")
 	require.Equal(t, int64(0), countFeeds(t, db))
 }
 
@@ -202,7 +202,7 @@ func TestCreateFeedWithVerificationRejectsOverlongURLBeforeFetch(t *testing.T) {
 	require.Equal(t, int64(0), countFeeds(t, db))
 }
 
-// 私网拒绝的错误必须脱敏：只暴露被拒 IP，不回显完整（含 path/query 的）订阅地址。
+// 私网拒绝的错误不得回显被拒 IP 或完整订阅地址。
 func TestVerifySubscriptionURLSanitizesPrivateAddressError(t *testing.T) {
 	db := setupFeedCreateTestDB(t)
 	target := "http://192.168.1.50/internal/feed.xml?token=secret"
@@ -213,7 +213,7 @@ func TestVerifySubscriptionURLSanitizesPrivateAddressError(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, safefetch.ErrPrivateAddress)
 	require.NotContains(t, err.Error(), target)
-	require.NotContains(t, err.Error(), "http://192.168.1.50")
+	require.NotContains(t, err.Error(), "192.168.1.50")
 	require.NotContains(t, err.Error(), "token=secret")
 }
 

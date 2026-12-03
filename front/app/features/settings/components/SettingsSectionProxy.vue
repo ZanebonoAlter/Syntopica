@@ -47,8 +47,21 @@ onMounted(() => {
       <div>
         <h3 class="font-semibold" style="color: var(--color-text-primary)">出站代理</h3>
         <p class="text-sm mt-0.5" style="color: var(--color-text-secondary)">
-          feed 抓取、Firecrawl、LLM 等所有外部请求经此代理转发。留空=直连（重启后仍生效）。
+          覆盖订阅源抓取类请求（feed 拉取、正文提取、文章外链图、添加订阅源、发现页检测）。留空=全部直连（重启后仍生效）。
         </p>
+      </div>
+
+      <!-- 作用域只读说明（unify-outbound-egress-policy D8）：只解释，不提供任何作用域开关 -->
+      <div data-testid="proxy-scope-note" class="text-xs leading-relaxed" style="color: var(--color-text-muted)">
+        <p v-if="!proxyConfigured" data-testid="proxy-scope-idle">
+          当前未配置代理，全部出站直连。
+        </p>
+        <template v-else>
+          <p class="font-medium" style="color: var(--color-text-secondary)">经代理：</p>
+          <p>feed 拉取 · 正文提取 · 文章外链图 · 添加订阅源校验 · 发现页用例检测</p>
+          <p class="font-medium mt-2" style="color: var(--color-text-secondary)">始终直连：</p>
+          <p>AI 调用（打标/向量/摘要） · 数据增强 · 订阅目录同步 · 内网地址</p>
+        </template>
       </div>
 
       <div>

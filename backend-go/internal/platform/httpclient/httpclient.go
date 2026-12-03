@@ -43,6 +43,22 @@ func currentProxyURL() *url.URL {
 	return u
 }
 
+// ProxyConfigured reports whether an explicit crawl-scope proxy is set.
+func ProxyConfigured() bool { return currentProxyURL() != nil }
+
+// CrawlRoundTrip uses the shared crawl-scope proxy and breaker, but delegates
+// all direct requests to the caller's validated transport. It never uses
+// environment proxies and leaves redirect and response handling to the caller.
+//
+// 用 owner 的拨号预算（f.proxy）而不是 boundedProxy：boundedProxy 的 2s 预算
+// 是抓取链路自己的取舍，借用方若拿它开熔断，一个「2s 内没拨完但健康」的代理
+// 会把 60s 熔断窗口碎到 feed 拉取/正文提取上（review R-3 跨作用域耦合）。
+// 借用方的整体预算由调用方 ctx/Timeout 封顶（当前 10s），不会因此无限拖长。
+func CrawlRoundTrip(req *http.Request, direct http.RoundTripper) (*http.Response, error) {
+	f := packageTransport()
+	return f.roundTrip(req, f.proxy, direct, true)
+}
+
 // SetProxy configures the global outbound proxy applied to crawl-scoped
 // clients (WithCrawlScope: feed fetching, article extraction, upstream image
 // pulls) — unless the caller overrides Transport via WithTransport. An empty
@@ -58,8 +74,7 @@ func currentProxyURL() *url.URL {
 func SetProxy(rawURL string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		proxyURLValue.Store((*url.URL)(nil))
-		packageTransport().breaker.reset()
+		packageTransport().breaker.setProxy(nil)
 		return nil
 	}
 	u, err := url.Parse(rawURL)
@@ -71,8 +86,7 @@ func SetProxy(rawURL string) error {
 	default:
 		return fmt.Errorf("unsupported proxy scheme %q: only http/https/socks5 are allowed", u.Scheme)
 	}
-	proxyURLValue.Store(u)
-	packageTransport().breaker.reset()
+	packageTransport().breaker.setProxy(u)
 	return nil
 }
 

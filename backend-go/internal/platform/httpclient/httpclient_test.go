@@ -2,7 +2,7 @@ package httpclient
 
 import (
 	"net/http"
-	"net/url"
+	"net/http/httptest"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -79,15 +79,6 @@ func TestSetInstrumentation_TogglesGlobally(t *testing.T) {
 	}
 }
 
-func mustParseURL(t *testing.T, raw string) *url.URL {
-	t.Helper()
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("parse %q: %v", raw, err)
-	}
-	return u
-}
-
 // TestSetProxy_AppliesToNewClients 验证 SetProxy 后路由函数按当前配置返回代理。
 // 注：WithCrawlScope 标记的 client 返回包级 failover transport（所有 scope
 // client 共享、每请求动态读 URL）；未标记 scope 的默认 client 强制直连，
@@ -99,20 +90,24 @@ func TestSetProxy_AppliesToNewClients(t *testing.T) {
 		SetProxy("")
 		SetInstrumentation(true)
 	})
-	if err := SetProxy("http://proxy.example.com:8080"); err != nil {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "target.example.com" {
+			t.Errorf("unexpected proxy target %q", r.URL.Host)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxy.Close()
+	if err := SetProxy(proxy.URL); err != nil {
 		t.Fatalf("SetProxy: %v", err)
 	}
-	c := New(WithCrawlScope())
-	w, ok := c.Transport.(*failoverTransport)
-	if !ok {
-		t.Fatalf("expected *failoverTransport, got %T", c.Transport)
-	}
-	got, err := w.proxy.Proxy(&http.Request{URL: mustParseURL(t, "http://target.example.com/")})
+	c := New(WithCrawlScope(), WithTimeout(time.Second))
+	resp, err := c.Get("http://target.example.com/")
 	if err != nil {
-		t.Fatalf("Proxy() error: %v", err)
+		t.Fatalf("crawl client: %v", err)
 	}
-	if got == nil || got.Host != "proxy.example.com:8080" {
-		t.Fatalf("expected proxy host proxy.example.com:8080, got %v", got)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("proxy response status = %d, want %d", resp.StatusCode, http.StatusNoContent)
 	}
 }
 

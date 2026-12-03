@@ -18,6 +18,7 @@ import (
 
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/database"
+	"syntopica-backend/internal/platform/httpclient"
 	"syntopica-backend/internal/platform/safefetch"
 	"syntopica-backend/internal/reader/repository"
 	"syntopica-backend/internal/reader/service"
@@ -170,7 +171,7 @@ func TestCreateFeedHandlerRejectsNonRSSBody(t *testing.T) {
 
 	rec := callCreateFeed(t, `{"url":"https://example.com/page"}`)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "not a parseable RSS/Atom")
+	require.Contains(t, rec.Body.String(), `"error_code":"not_a_feed"`)
 
 	var count int64
 	require.NoError(t, db.Model(&models.Feed{}).Count(&count).Error)
@@ -208,5 +209,21 @@ func TestCreateFeedHandlerMapsVerificationError(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.False(t, body.Success)
-	require.Contains(t, body.Error, "feed verification failed")
+	// 未配代理时的超时一律提示「可能需要代理」：境外站点被丢包表现为超时而不是
+	// ENETUNREACH，只认 errno 会让这一类实际不可达（review R-1）。
+	require.Contains(t, body.Error, "可能需要在设置 → 代理中配置出站代理")
+	require.Contains(t, rec.Body.String(), `"error_code":"proxy_required"`)
+}
+
+// 已配代理时的超时仍归类为目标不可达（代理已在用，不是缺代理）。
+func TestCreateFeedHandlerTimeoutWithProxyIsTargetUnreachable(t *testing.T) {
+	setupCreateFeedHandlerTestDB(t)
+	gin.SetMode(gin.TestMode)
+	mockHandlerFetch(t, 0, "", safefetch.ErrTimeout)
+	require.NoError(t, httpclient.SetProxy("http://127.0.0.1:1"))
+	t.Cleanup(func() { require.NoError(t, httpclient.SetProxy("")) })
+
+	rec := callCreateFeed(t, `{"url":"https://example.com/slow"}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"error_code":"target_unreachable"`)
 }

@@ -10,10 +10,10 @@
 //     resolved IPs must pass IsAllowed — loopback/RFC1918/link-local (incl.
 //     cloud metadata 169.254.169.254)/multicast/unspecified and their IPv6
 //     counterparts are rejected unless explicitly whitelisted via AllowedIPs;
-//   - the TCP connection dials the exact validated IP (not the hostname),
-//     closing the DNS-rebinding TOCTOU window between validation and dial;
-//   - environment proxies are ignored (Transport.Proxy = nil) so a proxy
-//     cannot bypass the IP checks;
+//   - strict preflight plus net.Dialer.Control validation on every actual
+//     connect; hostname dialing retains standard-library Happy Eyeballs racing;
+//   - direct transport disables environment proxies; an injected channel owns
+//     proxy routing and failover without weakening the policy above;
 //   - redirects are validated and counted per hop, exceeding MaxRedirects
 //     fails with ErrTooManyRedirects;
 //   - response bodies are capped at MaxBytes (ErrBodyTooLarge beyond);
@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -40,6 +41,34 @@ const (
 	DefaultMaxBytes     = int64(2 << 20) // 2 MiB
 	DefaultMaxRedirects = 3
 )
+
+// Channel decides how a policy-validated request leaves the process. A nil
+// Channel always means direct; safefetch never reads proxy configuration or
+// environment variables.
+// A channel that falls back to direct must use the supplied validated transport.
+type Channel func(req *http.Request, direct http.RoundTripper) (*http.Response, error)
+
+const maxDialTimeout = 5 * time.Second
+
+func newPolicyDialer(cfg Options) *net.Dialer {
+	return &net.Dialer{
+		Timeout:       min(maxDialTimeout, cfg.Timeout/2),
+		FallbackDelay: max(time.Nanosecond, min(300*time.Millisecond, cfg.Timeout/4)),
+		KeepAlive:     30 * time.Second,
+		ControlContext: func(_ context.Context, _, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			host, _, _ = strings.Cut(host, "%") // Strip the zone on scoped IPv6 addresses.
+			ip := net.ParseIP(host)
+			if !IsAllowed(ip, cfg.AllowedIPs) {
+				return &PrivateAddressError{IP: ip}
+			}
+			return nil
+		},
+	}
+}
 
 // Options configures a single Fetch call. Zero values select the defaults
 // above; AllowedIPs is the explicit opt-in for otherwise-blocked ranges
@@ -57,9 +86,14 @@ type Options struct {
 	// AllowedIPs explicitly whitelists network ranges that the default policy
 	// would reject (loopback, RFC1918, link-local, ...).
 	AllowedIPs []*net.IPNet
-	// TLSClientConfig, when non-nil, replaces the default TLS config
-	// (used by tests to trust self-signed httptest certificates).
+	// Channel is injected by the caller according to its egress scope. Nil
+	// preserves the historical direct-only behaviour.
+	Channel Channel
+	// TLSClientConfig overrides TLS for the direct route, including fallback.
 	TLSClientConfig *tls.Config
+
+	lookupIPAddr func(context.Context, string) ([]net.IPAddr, error)
+	dialHostname func(context.Context, string, string, *net.Dialer) (net.Conn, error)
 }
 
 // Result is the bounded response of a successful fetch. Any HTTP status —
@@ -103,6 +137,14 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxRedirects <= 0 {
 		o.MaxRedirects = DefaultMaxRedirects
+	}
+	if o.lookupIPAddr == nil {
+		o.lookupIPAddr = net.DefaultResolver.LookupIPAddr
+	}
+	if o.dialHostname == nil {
+		o.dialHostname = func(ctx context.Context, network, address string, dialer *net.Dialer) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, address)
+		}
 	}
 	return o
 }
@@ -156,6 +198,8 @@ func IsAllowed(ip net.IP, allowed []*net.IPNet) bool {
 // See the package comment for the enforced guarantees.
 func Fetch(ctx context.Context, rawURL string, opts Options) (*Result, error) {
 	cfg := opts.withDefaults()
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
 
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -166,19 +210,23 @@ func Fetch(ctx context.Context, rawURL string, opts Options) (*Result, error) {
 	}
 
 	redirects := 0
-	transport := &http.Transport{
-		// 显式 Proxy(nil)：置 nil 覆盖默认的 ProxyFromEnvironment，环境代理
-		// 不得把连接转交代理服务器而绕过本包的 IP 校验（design.md D7）。
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialValidated(ctx, network, addr, cfg)
-		},
-		TLSClientConfig: cfg.TLSClientConfig,
+	finalURL := u.String()
+	transport := directTransport(cfg)
+	defer transport.CloseIdleConnections()
+
+	policy := policyTransport{cfg: cfg, direct: transport}
+	if len(cfg.AllowedIPs) != 0 {
+		// An authorized endpoint cannot grant its IP exceptions to another origin.
+		policy.origin = originOf(u)
+		publicCfg := cfg
+		publicCfg.AllowedIPs = nil
+		public := directTransport(publicCfg)
+		defer public.CloseIdleConnections()
+		policy.public = public
 	}
 
 	client := &http.Client{
-		Timeout:   cfg.Timeout,
-		Transport: transport,
+		Transport: policy,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 				return ErrUnsupportedScheme
@@ -187,6 +235,7 @@ func Fetch(ctx context.Context, rawURL string, opts Options) (*Result, error) {
 				return ErrTooManyRedirects
 			}
 			redirects = len(via)
+			finalURL = req.URL.String()
 			return nil
 		},
 	}
@@ -214,7 +263,7 @@ func Fetch(ctx context.Context, rawURL string, opts Options) (*Result, error) {
 	return &Result{
 		StatusCode:  resp.StatusCode,
 		Body:        body,
-		FinalURL:    resp.Request.URL.String(),
+		FinalURL:    finalURL,
 		ContentType: resp.Header.Get("Content-Type"),
 		Redirects:   redirects,
 
@@ -222,43 +271,80 @@ func Fetch(ctx context.Context, rawURL string, opts Options) (*Result, error) {
 	}, nil
 }
 
-// dialValidated implements the per-hop safety gate: resolve the hostname,
-// require every resolved IP to pass IsAllowed, then dial one of the validated
-// IPs directly. Dialing the already-validated IP (instead of the hostname,
-// which would re-resolve DNS at connect time) closes the classic DNS-rebinding
-// race where the first lookup returns a public IP and the second a private one.
-// TLS handshake/SNI/certificate validation stay keyed on the original hostname
-// because the http.Transport still believes it dialed the hostname.
-func dialValidated(ctx context.Context, network, addr string, cfg Options) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, fmt.Errorf("safefetch: invalid dial address: %w", err)
+func directTransport(cfg Options) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialValidated(ctx, network, addr, cfg)
+		},
+		TLSClientConfig: cfg.TLSClientConfig,
 	}
+}
 
-	resolver := net.DefaultResolver
-	ips, err := resolver.LookupIPAddr(ctx, host)
+type policyTransport struct {
+	cfg    Options
+	direct http.RoundTripper
+	origin string
+	public http.RoundTripper
+}
+
+func originOf(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+func (p policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	cfg, direct := p.cfg, p.direct
+	if p.public != nil && originOf(req.URL) != p.origin {
+		cfg.AllowedIPs = nil
+		direct = p.public
+	}
+	private, err := validateTarget(req.Context(), req.URL, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("safefetch: DNS lookup %q: %w", host, err)
+		return nil, err
+	}
+	if private || cfg.Channel == nil {
+		return direct.RoundTrip(req)
+	}
+	return cfg.Channel(req, direct)
+}
+
+// validateTarget performs the strict preflight: one blocked address rejects the
+// whole request. Its bool result is true only when every address is blocked
+// (and therefore explicitly allowed); such intranet targets bypass the proxy.
+func validateTarget(ctx context.Context, u *url.URL, cfg Options) (bool, error) {
+	ips, err := cfg.lookupIPAddr(ctx, u.Hostname())
+	if err != nil {
+		return false, fmt.Errorf("safefetch: DNS lookup %q: %w", u.Hostname(), err)
 	}
 	if len(ips) == 0 {
-		return nil, fmt.Errorf("safefetch: no addresses resolved for %q", host)
+		return false, fmt.Errorf("safefetch: no addresses resolved for %q", u.Hostname())
 	}
+	allPrivate := true
 	for _, ia := range ips {
 		if !IsAllowed(ia.IP, cfg.AllowedIPs) {
-			return nil, &PrivateAddressError{IP: ia.IP}
+			return false, &PrivateAddressError{IP: ia.IP}
+		}
+		if IsAllowed(ia.IP, nil) {
+			allPrivate = false
 		}
 	}
+	return allPrivate, nil
+}
 
-	dialer := &net.Dialer{Timeout: cfg.Timeout, KeepAlive: 30 * time.Second}
-	var lastErr error
-	for _, ia := range ips {
-		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ia.IP.String(), port))
-		if dialErr == nil {
-			return conn, nil
-		}
-		lastErr = dialErr
+// dialValidated dials the hostname so net.Dialer provides parallel IPv4/IPv6
+// racing and a per-address timeout independent of the whole-request budget.
+// Control validates every actual connect, closing the DNS-rebinding window.
+func dialValidated(ctx context.Context, network, addr string, cfg Options) (net.Conn, error) {
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		return nil, fmt.Errorf("safefetch: invalid dial address: %w", err)
 	}
-	return nil, lastErr
+	return cfg.dialHostname(ctx, network, addr, newPolicyDialer(cfg))
 }
 
 // normalizeError unwraps *url.Error (and friends) into the typed sentinel
@@ -279,12 +365,9 @@ func normalizeError(err error, timeout time.Duration) error {
 	if errors.Is(err, ErrUnsupportedScheme) {
 		return ErrUnsupportedScheme
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w (after %s)", ErrTimeout, timeout)
-	}
 	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return fmt.Errorf("%w (after %s)", ErrTimeout, timeout)
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return &timeoutError{cause: err, budget: timeout}
 	}
 	return err
 }

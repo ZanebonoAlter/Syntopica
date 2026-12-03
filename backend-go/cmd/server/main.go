@@ -241,7 +241,7 @@ func run() int {
 				traceCfg.InstrumentHTTP = config.AppConfig.Tracing.InstrumentHTTP
 			}
 			httpclient.SetInstrumentation(traceCfg.InstrumentHTTP)
-			// 启动时把已保存的全局出站代理注入 httpclient，使 feed 抓取 / Firecrawl / LLM 等外部请求走代理。
+			// 启动与运行期共用 SetProxy；仅抓取域消费此配置，AI 与数据增强直连。
 			if cfg, _, err := aisettings.LoadProxyConfig(); err == nil {
 				if u, ok := cfg["http_proxy_url"].(string); ok {
 					if perr := httpclient.SetProxy(u); perr != nil {
