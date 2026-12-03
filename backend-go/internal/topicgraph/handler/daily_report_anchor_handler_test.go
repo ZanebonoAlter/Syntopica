@@ -164,11 +164,11 @@ func TestUpdateTopicAnchor_HandlerSuccess(t *testing.T) {
 	assert.Equal(t, repository.TopicAnchorSourceSelectedSections, resp.Data.Source)
 	assert.Equal(t, []uint{s1.ID, s2.ID}, resp.Data.Selected)
 	assert.Equal(t, 1, resp.Data.OverrideCount)
-	assert.Equal(t, repository.AnchorEffectiveFromNextReport, resp.Data.EffectiveFrom)
+	assert.Equal(t, repository.AnchorEffectiveFromImmediate, resp.Data.EffectiveFrom)
 
 	var reloaded repository.BoardPersistentTopic
 	require.NoError(t, db.First(&reloaded, topic.ID).Error)
-	assert.True(t, reloaded.CentroidPendingRecompute)
+	assert.False(t, reloaded.CentroidPendingRecompute, "提交后立即重算成功 → 待重算标记已清")
 }
 
 // TestUpdateTopicAnchor_RejectsNonSectionIDBodies covers the input variants:

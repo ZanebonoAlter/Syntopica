@@ -522,6 +522,7 @@ watch(boardIdRef, () => {
       :refreshing="consoleRefreshing"
       :active-view="activeView"
       :is-narrow="isNarrow"
+      :selected-date="selectedDate"
       :stage="stageBinding"
       :rail="railBinding"
       @set-view="handleSetView"
@@ -634,6 +635,8 @@ watch(boardIdRef, () => {
     <DailyReportGenerateDialog
       :visible="generateOpen"
       :boards="boards"
+      :initial-date="selectedDate ?? undefined"
+      :initial-board-id="boardId"
       @completed="refreshConsole"
       @cancel="generateOpen = false; refreshConsole()"
     />

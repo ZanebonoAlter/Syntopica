@@ -6,7 +6,7 @@
  * - 形态照抄同目录 `LaneAnchorScope`：`panel` 骨架 + 块头（标题 + 计数徽标 + 生效徽标）
  *   + 块内列表；**默认折叠**（左栏已有「本泳道成员 / 更早成员 / 已移出 / 首义范围」四块，
  *   常态不再加高）。折叠只收列表，**计数徽标仍需真实值**，所以挂载即拉一次约束集。
- * - 写操作**逐条即时落库**，没有全局保存按钮；生效时机由块头「次日日报生效」承担。
+ * - 写操作**逐条即时落库**，没有全局保存按钮；生效时机由块头「立即生效」承担。
  * - 界面文字只允许三类：动作标签（按钮/表头）、状态结论（徽标/空态/错误/计数）、
  *   必要反馈（toast/错误行）。**不写派生机制解释**（如「约束只影响吸附不影响生命周期」）
  *   —— `lane-correction-surface`「产品界面不承载解说性长句」。
@@ -110,7 +110,7 @@ async function submit() {
         <h3 class="lcs-title">辅助标签</h3>
       </button>
       <span class="lcs-count" data-testid="lane-constraint-count">{{ count ?? '—' }}</span>
-      <span class="lcs-timing">次日日报生效</span>
+      <span class="lcs-timing">立即生效</span>
     </header>
 
     <div v-if="expanded" class="lcs-body">

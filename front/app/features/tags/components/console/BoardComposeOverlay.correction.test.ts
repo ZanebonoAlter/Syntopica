@@ -162,7 +162,7 @@ describe('BoardComposeOverlay · 修正模式三栏（unify-lane-workbench 3.3 /
         source: 'manual',
         section_ids: [101],
         override_count: 1,
-        effective_from: 'next_report',
+        effective_from: 'immediate',
       },
     })
     const w = await mountCorrection()
@@ -172,12 +172,12 @@ describe('BoardComposeOverlay · 修正模式三栏（unify-lane-workbench 3.3 /
     expect(effective.length).toBeGreaterThan(0)
   })
 
-  it('生效时机常驻顶部标题行：三枚结论型徽标；底部页脚不再承载', async () => {
+  it('生效时机常驻顶部标题行：两枚结论型徽标；底部页脚不再承载', async () => {
     const w = await mountCorrection()
     const badges = w.find('[data-testid="lane-correction-effect-badges"]')
     expect(badges.exists()).toBe(true)
-    // 精确断言：徽标组只由三段结论构成（追加任何科普/解释句即红）
-    expect(badges.text()).toBe('立即生效次日日报生效无需保存')
+    // 精确断言：徽标组只由两段结论构成（追加任何科普/解释句即红）
+    expect(badges.text()).toBe('立即生效无需保存')
     // 每项 ≤6 字：结论型徽标不得长成解说句
     for (const badge of badges.findAll('span')) {
       expect(badge.text().length).toBeLessThanOrEqual(6)

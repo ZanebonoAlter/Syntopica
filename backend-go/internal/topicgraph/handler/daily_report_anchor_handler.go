@@ -23,9 +23,9 @@ import (
 // shows.
 //
 // Response: topic_id / source / selected_sections / override_count /
-// effective_from. effective_from is always "next_report": the fact layer
-// changes now, the centroid (and therefore the matching) moves on the next
-// daily report (D1 — no "recompute now" endpoint exists).
+// effective_from. effective_from is always "immediate": the fact layer changes
+// now and the centroid is recomputed right after the write commits, so the
+// next lane judgement already uses the new anchor.
 func updateTopicAnchor(c *gin.Context) {
 	topicID, err := parseTopicID(c)
 	if err != nil {

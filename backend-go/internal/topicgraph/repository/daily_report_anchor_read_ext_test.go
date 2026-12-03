@@ -64,7 +64,7 @@ func TestAnchorReadExt_ManualAnchorResolvesOriginNode(t *testing.T) {
 	assert.Equal(t, TopicAnchorSourceManual, state.Source)
 	assert.Equal(t, []uint{s1.ID, s2.ID}, state.SectionIDs)
 	assert.Equal(t, 1, state.OverrideCount)
-	assert.Equal(t, AnchorEffectiveFromNextReport, state.EffectiveFrom)
+	assert.Equal(t, AnchorEffectiveFromImmediate, state.EffectiveFrom)
 
 	assert.True(t, state.AnchorOrigin.Resolved)
 	require.NotNil(t, state.AnchorOrigin.SectionID)

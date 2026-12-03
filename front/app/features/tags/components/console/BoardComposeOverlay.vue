@@ -370,7 +370,6 @@ onBeforeUnmount(() => {
         <!-- 修正模式：生效时机结论型徽标，常驻标题行右侧（只给结论，不解释机制） -->
         <div v-if="isCorrection" class="bco__effect-badges" data-testid="lane-correction-effect-badges">
           <span class="bco__timing bco__timing--now">立即生效</span>
-          <span class="bco__timing bco__timing--next">次日日报生效</span>
           <span class="bco__timing bco__timing--plain">无需保存</span>
         </div>
       </header>
@@ -959,10 +958,6 @@ onBeforeUnmount(() => {
 .bco__timing--now {
   border-color: var(--color-accent);
   color: var(--color-accent);
-}
-
-.bco__timing--next {
-  border-style: dashed;
 }
 
 .bco__timing--plain {

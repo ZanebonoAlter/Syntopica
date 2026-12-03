@@ -127,7 +127,7 @@ describe('useDailyReportsApi — 人工修正三个写端点（lane-manual-corre
     getMock.mockReset()
     getMock.mockResolvedValue({
       success: true,
-      data: { topic_id: 42, source: 'manual', section_ids: [7, 9], override_count: 2, effective_from: 'next_report' },
+      data: { topic_id: 42, source: 'manual', section_ids: [7, 9], override_count: 2, effective_from: 'immediate' },
     })
     const api = useDailyReportsApi()
     const res = await api.getTopicAnchor(42)

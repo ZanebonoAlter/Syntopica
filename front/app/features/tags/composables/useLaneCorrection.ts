@@ -12,7 +12,7 @@
  *   ——不弹去处选择器；内容仍在，仍可再参与候选（D4）。
  * - **加回 / 加入 = 归回本泳道**：body `{topic_id: 本泳道}`；只对「当前无归属」的节点有效。
  * - **首义 = 人工选定的节点范围**：`PATCH /daily-reports/topics/:id/anchor` body `{section_ids}`；
- *   写事实、**次日**日报生效（派生重心由算法次日重算，前端不做立即重算，D1）。
+ *   写事实、**立即**生效（服务端在提交后立即重算重心，所以「改首义→重生成」一次到位）。
  * - **接近度 = 1 − 余弦距离**（两把尺子，来源不同、必须可区分）：
  *   成员取 `daily_report_sections.topic_match_distance` 换算（**归属快照**，日报
  *   生成时冻结）；候选取对「本泳道成员向量均值」的实时距离换算（**实时估算**，与
@@ -837,7 +837,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
       const selection = new Set(anchorSelection.value)
       if (selection.delete(id)) anchorSelection.value = selection
       void reloadCurve() // 写后重取本泳道曲线（失败不影响写结果）
-      notifySuccess('已移除，该内容不再归属任何泳道，仍可再参与候选；归属立即生效，重心次日日报生效')
+      notifySuccess('已移除，该内容不再归属任何泳道，仍可再参与候选；归属与重心立即生效')
       return true
     } catch (e) {
       actionError.value = e instanceof Error ? e.message : '移除失败'
@@ -936,7 +936,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
       // 靠清 anchorError 把「不可考」伪造成「可考」——只能重新读。
       // 重读失败不影响写入结论（来源标签已确定），下面仍照常报成功。
       void reloadAnchor()
-      notifySuccess('首义已更新，次日日报生效')
+      notifySuccess('首义已更新，立即生效')
       return true
     } catch (e) {
       actionError.value = e instanceof Error ? e.message : '重设首义失败'

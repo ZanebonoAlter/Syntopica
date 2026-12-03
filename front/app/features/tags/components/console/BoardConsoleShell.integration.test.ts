@@ -729,4 +729,25 @@ describe('BoardConsoleShell 集成 — 覆盖组 / 就地改名 / 其他话题�
     expect(wrapper.find('[data-testid="matrix-other-row"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="matrix-lane-10"]').exists()).toBe(true)
   })
+
+  it('选中历史日期后打开生成对话框：预填该选中日与当前板块（不锁今天/全板块）', async () => {
+    mature()
+    const wrapper = await mountReady()
+
+    await wrapper.find(`[data-testid="matrix-dayhead-${EARLIER}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(ObservationMatrix).props('selectedDate')).toBe(EARLIER)
+
+    // 顶栏「重生成选中日」入口（add-daily-report-regenerate-entry）：选中日后出现，点击复用生成对话框并预填该日
+    const generateBtn = wrapper.find('[data-testid="console-generate"]')
+    expect(generateBtn.exists()).toBe(true)
+    expect(generateBtn.text()).toContain('重生成')
+    await generateBtn.trigger('click')
+    await flushPromises()
+
+    const stub = wrapper.find('[data-testid="generate-stub"]')
+    expect(stub.attributes('data-visible')).toBe('true')
+    expect(stub.attributes('data-date')).toBe(EARLIER)
+    expect(stub.attributes('data-board')).toBe('1974')
+  })
 })

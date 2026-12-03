@@ -25,7 +25,7 @@ import (
 //	  "source": "auto" | "manual",
 //	  "section_ids": [101, 109],   // 当前首义节点集；自动首义为空数组（不虚构）
 //	  "override_count": 2,          // 首义留痕条数（含手动建泳道的建话题留痕）
-//	  "effective_from": "next_report", // 人工留痕的生效时机；自动首义为空串
+//	  "effective_from": "immediate", // 人工留痕的生效时机；自动首义为空串
 //	  "anchor_origin": {            // 首义来源节点（可考 / 不可考）
 //	    "resolved": true,
 //	    "section_id": 101,

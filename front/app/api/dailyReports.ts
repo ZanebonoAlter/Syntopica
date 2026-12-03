@@ -101,7 +101,7 @@ export interface TopicAnchorState {
   section_ids: number[]
   /** 人工改写次数（留痕条数）。 */
   override_count: number
-  /** 生效时机；人工改写为 `next_report`，自动首义为空串。 */
+  /** 生效时机；人工改写为 `immediate`（提交后质心立即重算），自动首义为空串。 */
   effective_from: string
   /**
    * 首义来源节点（可考性三态）。
@@ -177,7 +177,7 @@ export interface TopicAnchorWriteResult {
   selected_sections: number[]
   /** 该话题首义被人工改写的累计次数（留痕行数）。 */
   override_count: number
-  /** 生效时机；恒为 `next_report`。 */
+  /** 生效时机；恒为 `immediate`。 */
   effective_from: string
 }
 
@@ -413,6 +413,8 @@ export interface DailyReport {
   dynamics: string
   sections: DailyReportSection[]
   created_at: string
+  /** 重建会刷新它：轮询判定「确实换了一版」的指纹来源（旧响应可能无此字段）。 */
+  updated_at?: string
   /** Active watch hits returned with the report detail when available. */
   activeWatchHits?: DailyReportWatchHit[]
 }
@@ -701,7 +703,8 @@ export function useDailyReportsApi() {
    * 人工重设首义范围（lane-manual-correction-loop）：写入该话题的**人工首义节点集**。
    *
    * 语义边界（契约见 `specs/lane-manual-correction`）：首义 = 一组被选中的节点的 embedding 均值；
-   * 改首义改的是**事实**，派生的重心 / 真空标记 / 泳道快照由算法次日重算，前端不做立即重算。
+   * 改首义改的是**事实**，派生的重心在写入事务提交后由服务端立即重算（真空标记 / 泳道快照仍等日报生成）；
+   * 前端不做任何重算请求。
    */
   async function updateTopicAnchor(topicId: number, sectionIds: number[]): Promise<ApiResponse<TopicAnchorWriteResult>> {
     return apiClient.patch(`/daily-reports/topics/${topicId}/anchor`, { section_ids: sectionIds })

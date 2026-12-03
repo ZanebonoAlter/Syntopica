@@ -472,7 +472,7 @@ Response `data`：新建的话题对象（结构同 PATCH）。
 
 ## 泳道人工修正（lane-manual-correction-loop）
 
-> 四个写 / 读端点 + 两个只读历史端点共同构成「人工修正闭环」：首义只由**选定节点范围**定义（不收自然语言描述），归属变更是双向的（移除 / 加回，不接受改挂），一切修正只写**事实层**，派生缓存（质心 / 吸尘器标记 / 泳道快照）由算法在**下一次日报生成**统一重算——不存在「立即重算」端点。
+> 四个写 / 读端点 + 两个只读历史端点共同构成「人工修正闭环」：首义只由**选定节点范围**定义（不收自然语言描述），归属变更是双向的（移除 / 加回，不接受改挂），一切修正只写**事实层**；质心在写入事务提交后**立即重算**（不再等下一次日报生成），吸尘器标记与泳道快照仍由算法在下一次日报生成统一刷新——不新增「立即重算某话题」的人工触发端点（既有存量入口 `POST /daily-reports/recompute-topic-centroids` 保留）。
 
 ### PATCH `/daily-reports/topics/:id/anchor`
 
@@ -496,16 +496,16 @@ Response `data`：
   "source": "selected_sections",
   "selected_sections": [101, 105, 110],
   "override_count": 2,
-  "effective_from": "next_report"
+  "effective_from": "immediate"
 }
 ```
 
 - `source` 恒为 `selected_sections`（首义的输入模式）。
 - `selected_sections` = 去重后的选定节点 id。
 - `override_count` = 该话题首义被人工改写的累计次数（`topic_anchor_overrides` 行数）。
-- `effective_from` 恒为 `next_report`：事实层立即改，匹配锚点（质心）由下一次日报生成重算。
+- `effective_from` 恒为 `immediate`：事实层（首义向量）在事务内立即改；质心在**事务提交成功后立即重算**并清 `centroid_pending_recompute`（复用 `RefreshBoardCentroids` 单话题路径，失败保留标记供下一次日报生成重试），因此随后触发的同板块日报重生成会直接使用新锚点。
 
-副作用（单事务）：写 `board_persistent_topics.embedding` + 追加一行 `topic_anchor_overrides` 留痕（改前向量 / 改后向量 / 输入模式 / 选定节点 id / 操作者 / 时间，只追加）+ 置 `centroid_pending_recompute=true`。**不改写质心**（`centroid` 列只由下一次日报生成刷新）。
+副作用（单事务）：写 `board_persistent_topics.embedding` + 追加一行 `topic_anchor_overrides` 留痕（改前向量 / 改后向量 / 输入模式 / 选定节点 id / 操作者 / 时间，只追加）+ 置 `centroid_pending_recompute=true`。**事务内不改写质心**；提交成功后由 `refreshCentroidsAfterCommit` 立即重算 `centroid` 并清标记（失败仅记日志并保留标记，不回滚首义写入、不中断响应）。
 
 错误码：
 
@@ -527,7 +527,7 @@ Response `data`：
   "source": "manual",
   "section_ids": [101, 109],
   "override_count": 2,
-  "effective_from": "next_report",
+  "effective_from": "immediate",
   "anchor_origin": {
     "resolved": true,
     "section_id": 101,
@@ -551,7 +551,7 @@ Response `data`：
 - `source`：`auto` = 首义是创建话题时写入的（无节点集）/ `manual` = 首义由人工选定的节点范围定义，**或由手动建泳道在创建时留痕**（align-lane-correction-workface 起：建话题事务内追加一行留痕，故手动建的泳道读出来是 `manual` 且节点集可解）。
 - `section_ids`：当前首义节点集（取 `topic_anchor_overrides` 最新一行反解，可能含当前取数窗口之外的节点）；`source=auto` 时**恒为空数组**——自动首义只有一条向量，没有对应节点列表，接口不得虚构。
 - `override_count`：**该话题的首义留痕条数**（`topic_anchor_overrides` 行数，含手动建泳道时那一条）；0 行即 `auto`。
-- `effective_from`：`manual` 为 `next_report`；`auto` 为空串（已在用）。
+- `effective_from`：`manual` 为 `immediate`；`auto` 为空串（已在用）。
 - `anchor_origin`：**首义来源节点**（只读）。`resolved=true` 时给出 `section_id` / `title` / `period_date`，取最新留痕行里第一个仍存在的节点；`resolved=false` 时三者**均为 `null`**（`source=auto` 且无留痕、或留痕节点已被删除）——**接口不得用「最早成员」等推测值顶替**。`source` 与 `anchor_origin.resolved` 是两件事：前者说「谁写的」，后者说「写的是哪条节点、现在还查得到吗」。
 - `centroid`：**当前质心的口径与输入**（只读）。`window_size` = 滚动窗口大小（`persistent_topic_centroid_window`，默认 30）、`anchor_weight` = 首义权重 α（`persistent_topic_centroid_anchor_weight`，默认 0.5）、`section_ids` / `members[]` = 参与滚动均值计算的 section（与质心计算**同一份取数实现**，谓词/排序/上限完全等价）、`degraded` = 当前质心是否处于退化口径（可解析向量 < 2 → 退回首义向量；首义不可用 → 退化为纯滚动均值）。**`degraded` 是单一布尔标记，两种退化分支的落点不同，消费方 MUST NOT 把它断言为「退回首义向量」。**
 - **纯读边界**：本端点 SHALL NOT 写表、SHALL NOT 触碰 `centroid` / `embedding`、SHALL NOT 置 `centroid_pending_recompute`、SHALL NOT 触发重算或回填快照。

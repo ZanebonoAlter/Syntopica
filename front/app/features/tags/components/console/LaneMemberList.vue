@@ -158,7 +158,7 @@ function proximityText(node: LaneCorrectionNode): string {
         data-testid="lane-early-toggle"
         @click="earlyOpen = !earlyOpen"
       >{{ earlyOpen ? '收起' : '展开' }}</button>
-      <span class="lml-timing lml-timing--next">重心 · 次日重算</span>
+      <span class="lml-timing lml-timing--now">重心 · 立即重算</span>
     </header>
     <div v-if="earlyOpen" class="lml-early-body">
       <div
@@ -276,10 +276,6 @@ function proximityText(node: LaneCorrectionNode): string {
 .lml-timing--now {
   border-color: var(--color-accent);
   color: var(--color-accent);
-}
-
-.lml-timing--next {
-  border-style: dashed;
 }
 
 .lml-body {

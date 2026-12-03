@@ -6,7 +6,7 @@ import LaneConstraintScope from './LaneConstraintScope.vue'
  * 左栏 · 辅助标签约束（topic-lane-auxiliary-label-constraint 第 6 组）。
  *
  * 判据（机械断言，见 change 的 ui-design.md「验收映射」）：
- * - 块头常驻：标题 + 计数徽标 + 生效徽标「次日日报生效」；**默认折叠**（aria-expanded=false）
+ * - 块头常驻：标题 + 计数徽标 + 生效徽标「立即生效」；**默认折叠**（aria-expanded=false）
  * - 折叠时**不发请求**（懒加载：展开才 load），展开后渲染空态
  * - 添加 → 提交全量覆盖载荷 → 行出现、计数同步
  * - required / preferred 切换走同一 PUT（term 未变，后端复用锚）
@@ -62,7 +62,7 @@ describe('LaneConstraintScope', () => {
 
     expect(wrapper.find('[data-testid="lane-constraint-panel"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('辅助标签')
-    expect(wrapper.text()).toContain('次日日报生效')
+    expect(wrapper.text()).toContain('立即生效')
     expect(wrapper.find('[data-testid="lane-constraint-toggle"]').attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('[data-testid="lane-constraint-count"]').text()).toBe('0')
     // 折叠态徽标要能显示真实条数 → 挂载即加载（不装载的话徽标永远是 0）。

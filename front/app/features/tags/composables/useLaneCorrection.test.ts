@@ -9,7 +9,7 @@ import { ref } from 'vue'
  * - 取数：窗口内成员、无归属候选、当前首义来源与节点集；
  * - 移除：写 `{topic_id: null}`（直接解除归属，不选去处）+ 节点进「已移出（本次）」；
  * - 加回：写 `{topic_id: 本泳道}` + toast「已加回」；
- * - 定首义：写 `{section_ids}` + 来源变「人工（选定的 N 个节点）」+ toast 含「次日」；
+ * - 定首义：写 `{section_ids}` + 来源变「人工（选定的 N 个节点）」+ toast 含「立即生效」；
  * - 选择池边界：窗口内本泳道节点 + **全部更早成员**（数据全量、展示分层）；
  *   未属本话题的候选不入池；
  * - 自动首义无节点集 → 无「更早」节点（不虚构）。
@@ -281,7 +281,7 @@ describe('useLaneCorrection · 移除与加回（故事 B）', () => {
 })
 
 describe('useLaneCorrection · 首义范围（故事 A）', () => {
-  it('提交选定节点 → 写 section_ids，来源变「人工（选定的 N 个节点）」，toast 含「次日」', async () => {
+  it('提交选定节点 → 写 section_ids，来源变「人工（选定的 N 个节点）」，toast 含「立即生效」', async () => {
     const { state } = makeComposable()
     await state.load()
     state.toggleAnchorNode('101')
@@ -294,7 +294,7 @@ describe('useLaneCorrection · 首义范围（故事 A）', () => {
         source: 'manual',
         section_ids: [101, 102],
         override_count: 1,
-        effective_from: 'next_report',
+        effective_from: 'immediate',
         anchor_origin: { resolved: true, section_id: 101, title: '成员一', period_date: '2026-11-10' },
       },
     })
@@ -303,7 +303,7 @@ describe('useLaneCorrection · 首义范围（故事 A）', () => {
     expect(reportsMock.updateTopicAnchor).toHaveBeenCalledWith(7, [101, 102])
     expect(state.anchorSource.value).toBe('manual')
     expect(state.anchorSourceLabel.value).toBe('人工（选定的 2 个节点）')
-    expect(notifyMock.success.mock.calls.at(-1)![0]).toContain('次日日报生效')
+    expect(notifyMock.success.mock.calls.at(-1)![0]).toContain('立即生效')
     // 写后重读一次（load 一次 + 写后一次），让只读块反映真实结果而不是写前的旧值
     expect(reportsMock.getTopicAnchor).toHaveBeenCalledTimes(2)
     expect(state.anchorOriginKind.value).toBe('resolved')
@@ -324,7 +324,7 @@ describe('useLaneCorrection · 首义范围（故事 A）', () => {
   it('已有首义时先出画布内确认条（不叠弹窗）', async () => {
     reportsMock.getTopicAnchor.mockResolvedValue({
       success: true,
-      data: { topic_id: 7, source: 'manual', section_ids: [109], override_count: 1, effective_from: 'next_report' },
+      data: { topic_id: 7, source: 'manual', section_ids: [109], override_count: 1, effective_from: 'immediate' },
     })
     const { state } = makeComposable()
     await state.load()
@@ -350,7 +350,7 @@ describe('useLaneCorrection · 选择池边界（故事 D）', () => {
   it('人工首义集含窗外节点 → 进「更早」分组（日期如实），选择池 = 窗口内节点 + 当前首义集', async () => {
     reportsMock.getTopicAnchor.mockResolvedValue({
       success: true,
-      data: { topic_id: 7, source: 'manual', section_ids: [109, 101], override_count: 1, effective_from: 'next_report' },
+      data: { topic_id: 7, source: 'manual', section_ids: [109, 101], override_count: 1, effective_from: 'immediate' },
     })
     const { state } = makeComposable()
     await state.load()

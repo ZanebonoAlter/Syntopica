@@ -167,7 +167,7 @@ const centroidCountText = computed(() => {
     <header class="las-head">
       <h3 class="las-title">首义范围</h3>
       <span class="las-count">{{ poolCountText }}</span>
-      <span class="las-timing">次日日报生效</span>
+      <span class="las-timing">立即生效</span>
     </header>
     <div class="las-body">
       <!--

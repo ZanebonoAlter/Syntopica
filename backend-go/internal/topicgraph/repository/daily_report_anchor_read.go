@@ -102,8 +102,8 @@ type TopicAnchorState struct {
 	// creation-trail row, so it counts here too (design D9).
 	OverrideCount int `json:"override_count"`
 	// EffectiveFrom marks when the current anchor took effect on the matching
-	// side. "next_report" for a manual rewrite (the centroid is recomputed by
-	// the next daily-report round); empty for an auto anchor (already in use).
+	// side. "immediate" for a manual rewrite (the centroid is recomputed right
+	// after the write commits); empty for an auto anchor (already in use).
 	EffectiveFrom string `json:"effective_from"`
 	// AnchorOrigin is the source node of the current 首义 (可考 / 不可考).
 	AnchorOrigin TopicAnchorOrigin `json:"anchor_origin"`
@@ -152,7 +152,7 @@ func (r *TopicGraphRepository) GetTopicAnchorState(topicID uint) (*TopicAnchorSt
 		}
 		state.Source = TopicAnchorSourceManual
 		state.SectionIDs = parseAnchorInputSummary(latest.InputSummary)
-		state.EffectiveFrom = AnchorEffectiveFromNextReport
+		state.EffectiveFrom = AnchorEffectiveFromImmediate
 	}
 
 	if err := r.resolveAnchorOrigin(state); err != nil {

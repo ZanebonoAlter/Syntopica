@@ -85,6 +85,7 @@ centroid = α·首义 embedding + (1-α)·最近 centroid_window 条命中 secti
 ```
 
 - **首义向量** = `board_persistent_topics.embedding`（manual 话题 = 创建时所选 section 的均值；auto 话题 = 首条命中 section 的内容 embedding；watch 物化话题 = 检索句向量）。创建时写入，**算法不得改写**；人工可按「手动选定的话题节点范围」显式改写（`PATCH /api/daily-reports/topics/:id/anchor`，mean pooling 与手动建话题同口径），每次改写只追加一行留痕（`topic_anchor_overrides`）——首义是话题的「定义面」。
+- **修正立即生效（add-daily-report-regenerate-entry 起）**：首义与归属变更（移除/加回/按日批量移除）仍在事务内只写事实列并置 `centroid_pending_recompute=true`；**事务提交成功后立即**调 `RefreshBoardCentroids(board, 受影响话题)` 重算质心并清标记（失败保留标记、不回滚写入、不中断响应）。`effective_from` 恒为 `immediate`，修正工作面徽标不再出现「次日日报生效」。真空统计（`is_vacuum` / `vacuum_*`）与泳道快照（`topic_lane_snapshots`）仍由下一次日报生成整板刷新，不随修正提前。动机：原「次日算法重算重心」时序导致「改首义 → 重生成一次」用的仍是旧质心（质心刷新排在 `SaveReport` 提交之后、泳道判定之前），2026-12-02 实测必须重跑第二次才生效。
 - **滚动均值** = 最近 `persistent_topic_centroid_window`（默认 30）条命中 section 的 embedding 等权平均（同日多条 section 逐条计入，不去重）。
 - **α** = `persistent_topic_centroid_anchor_weight`（默认 **0.5**，`ai_settings` 可配；非法值回退默认并告警）：`0` = 退化纯滚动（旧行为），`1` = 纯首义（话题冻结）。
 - **不做 L2 归一化**：匹配全走 cosine（只看方向），混合后模长无意义。

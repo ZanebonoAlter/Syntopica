@@ -52,7 +52,7 @@ function proximityText(node: LaneCorrectionNode): string {
     <header class="lrl-head">
       <h3 class="lrl-title">关联推荐</h3>
       <span class="lrl-count" data-testid="lane-recommend-count">{{ countText }}</span>
-      <span class="lrl-timing">重心 · 次日重算</span>
+      <span class="lrl-timing">重心 · 立即重算</span>
     </header>
 
     <div class="lrl-body">
@@ -125,8 +125,8 @@ function proximityText(node: LaneCorrectionNode): string {
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 3px;
-  border: 1px dashed var(--color-border-medium);
-  color: var(--color-text-secondary);
+  border: 1px solid var(--color-accent);
+  color: var(--color-accent);
   white-space: nowrap;
 }
 

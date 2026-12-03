@@ -22,6 +22,13 @@ const api = vi.hoisted(() => ({
   deleteAnnotation: vi.fn(),
   rebucketSection: vi.fn(),
   generateDailyReport: vi.fn(),
+  getDailyReportGaps: vi.fn().mockResolvedValue({
+    success: true,
+    data: {
+      window_start: '2026-06-14', window_end: '2026-06-20', days: 7, retention_days: 7,
+      gaps: [], missing_days: 0, total_missing: 0,
+    },
+  }),
   getThreadRelations: vi.fn().mockResolvedValue({
     success: true,
     data: {
@@ -48,6 +55,7 @@ vi.mock('~/api/dailyReports', () => ({
     getTopicLifeline: api.getTopicLifeline,
     rebucketSection: api.rebucketSection,
     generateDailyReport: api.generateDailyReport,
+    getDailyReportGaps: api.getDailyReportGaps,
     getThreadRelations: api.getThreadRelations,
     getReportKeyEvents: api.getReportKeyEvents,
     getTopicKeyEvents: api.getTopicKeyEvents,

@@ -4,11 +4,21 @@ import { Icon } from '@iconify/vue'
 import { useSemanticBoardsApi, type SemanticBoard } from '~/api/semanticBoards'
 import { useDailyReportsApi } from '~/api/dailyReports'
 import { useDailyReportProgress } from '~/composables/useDailyReportProgress'
+import { useConfirm } from '~/composables/useConfirm'
+import { useNotify } from '~/composables/useNotify'
+import { rebuildWindowFloorKey, toPeriodDateKey } from '~/utils/rebuildWindow'
 import { todayKey } from '~/utils/todayKey'
 
 const props = defineProps<{
   visible: boolean
   boards: SemanticBoard[]
+  /**
+   * 预填日期（控制台矩阵当前选中的那天）。
+   * 缺省仍为今天：既有「空态生成」入口不传这个 prop，行为不变。
+   */
+  initialDate?: string
+  /** 预填板块（当前板块）；缺省 `null` = 全部板块。 */
+  initialBoardId?: number
 }>()
 
 const emit = defineEmits<{
@@ -22,8 +32,10 @@ const show = computed({
   set: (val: boolean) => { if (!val) handleClose() }
 })
 
-const { generateDailyReport } = useDailyReportsApi()
+const { generateDailyReport, getDailyReportGaps, getBoardDailyReports } = useDailyReportsApi()
 const { progress, done, totalSaved, totalBoards, reset } = useDailyReportProgress()
+const { confirm } = useConfirm()
+const notify = useNotify()
 
 watch(done, (value, previous) => {
   if (value && !previous) emit('completed')
@@ -31,26 +43,76 @@ watch(done, (value, previous) => {
 
 // 默认日期用**本地**日（todayKey）——`toISOString()` 是 UTC 截断，在 UTC+8 的
 // 00:00–08:00 会得到「昨天」（默认日期落在昨天 = 生成窗口错一天）。
-const selectedDate = ref(todayKey())
-const selectedBoardId = ref<number | null>(null) // null = all
+// 控制台传入 initialDate 时以「矩阵里选中的那一天」为准（不再是锁死的今天）。
+const selectedDate = ref(toPeriodDateKey(props.initialDate) || todayKey())
+const selectedBoardId = ref<number | null>(props.initialBoardId ?? null) // null = all
 const generating = ref(false)
 const jobId = ref<string | null>(null)
 
 const progressEntries = computed(() => Array.from(progress.value.values()))
 
+/**
+ * 重建窗口天数（服务端真值，默认 7，可由 ai_settings 改）。取不到时为 null：
+ * 不猜具体天数，把兜底文案换成「早于保留窗口的日期由服务端拒绝」。
+ */
+const retentionDays = ref<number | null>(null)
+/** 日期输入下界：`today - retention_days`；未知时不设 min（交给后端守卫）。 */
+const dateMin = computed(() => (retentionDays.value == null ? undefined : rebuildWindowFloorKey(retentionDays.value)))
+
+async function loadRetentionWindow(): Promise<void> {
+  const response = await getDailyReportGaps()
+  const days = response?.success && response.data ? response.data.retention_days : null
+  retentionDays.value = typeof days === 'number' && days > 0 ? days : null
+}
+
+/**
+ * 目标日期是否已有该板块的日报（决定要不要弹整份覆盖确认）。
+ *
+ * 只查单个板块：选「全部板块」时逐板判定会变成 N 次请求，因此批量一律按破坏性动作
+ * 直接确认（批量覆盖多板日报比单板更危险，反而更不能静默执行）。
+ */
+async function targetReportExists(): Promise<boolean> {
+  const boardId = selectedBoardId.value
+  if (boardId == null) return true
+  const days = (retentionDays.value ?? 7) + 1
+  const response = await getBoardDailyReports(boardId, { days })
+  if (!response?.success || !response.data) return false
+  const date = toPeriodDateKey(selectedDate.value)
+  return (response.data.reports ?? []).some(report => toPeriodDateKey(report.period_date) === date)
+}
+
 async function handleGenerate() {
+  const boardId = selectedBoardId.value
+  const date = toPeriodDateKey(selectedDate.value)
+  if (!date) return
+  if (await targetReportExists()) {
+    const bulk = boardId === null
+    const ok = await confirm({
+      title: bulk ? `重新生成 ${date} 全部板块的日报？` : `重新生成 ${date} 的日报？`,
+      message: bulk
+        ? '将重建该日期全部板块的日报；已有日报会被整份覆盖，页边注与人工锚定可能错位，重跑也可能没有可见变化。'
+        : '既有章节与线索会被整份覆盖，页边注与人工锚定可能错位；重跑也可能没有可见变化（候选池已变）。',
+      confirmText: '重新生成',
+      cancelText: '取消',
+      danger: true,
+    })
+    if (!ok) return
+  }
   generating.value = true
   reset()
   jobId.value = null
   try {
-    const params: { date: string; board_id?: number } = { date: selectedDate.value }
-    if (selectedBoardId.value !== null) {
-      params.board_id = selectedBoardId.value
+    const params: { date: string; board_id?: number } = { date }
+    if (boardId !== null) {
+      params.board_id = boardId
     }
     const res = await generateDailyReport(params)
-    if (res.success && res.data) {
-      jobId.value = res.data.job_id
+    if (!res.success) {
+      // 超窗 / 409 闸占用：原样透出后端文案（用户需要看到具体原因）。
+      notify.error(res.error || '日报生成失败')
+      return
     }
+    jobId.value = res.data?.job_id ?? null
   } finally {
     generating.value = false
   }
@@ -62,6 +124,15 @@ function handleClose() {
   reset()
   emit('cancel')
 }
+
+// 弹层只有一个实例（壳层常驻挂载）：每次打开都按**当时的**选中日/当前板块预填，
+// 并重读一次重建窗口（ai_settings 可在会话中被改）。
+watch(() => props.visible, (open) => {
+  if (!open) return
+  selectedDate.value = toPeriodDateKey(props.initialDate) || todayKey()
+  selectedBoardId.value = props.initialBoardId ?? null
+  void loadRetentionWindow()
+}, { immediate: true })
 </script>
 
 <template>
@@ -69,7 +140,16 @@ function handleClose() {
     <div class="ngd-form">
       <label class="form-field">
         <span class="form-label">日期</span>
-        <AppInput v-model="selectedDate" type="date" />
+        <AppInput v-model="selectedDate" type="date" :min="dateMin" />
+        <!--
+          窗口下界文案：只陈述结论，不解释机制。天数取不到时说通用口径，
+          不编一个具体天数（配置可改，猜错就是错提示）。
+        -->
+        <span class="form-hint" data-testid="generate-window-hint">
+          {{ retentionDays == null
+            ? '早于保留窗口的日期由服务端拒绝（标签边已按窗口回收）'
+            : `可选范围：最近 ${retentionDays} 天（更早的标签边已按窗口回收）` }}
+        </span>
       </label>
 
       <label class="form-field">
@@ -146,6 +226,11 @@ function handleClose() {
 .form-label {
   font-size: 0.75rem;
   color: var(--color-text-secondary);
+}
+
+.form-hint {
+  font-size: 0.68rem;
+  color: var(--color-text-muted);
 }
 
 .native-select {

@@ -192,10 +192,10 @@ func TestUpdateSectionAssignment_AttachSuccess(t *testing.T) {
 	assert.Nil(t, reloaded.ManualAssignmentFromTopicID)
 	assert.Equal(t, repository.ManualAssignmentActionAttach, reloaded.ManualAssignmentAction)
 
-	// 目标话题进入待重算队列（质心窗口重新纳入该节点）。
+	// 目标话题提交后立即重算质心并清掉待重算标记（窗口重新纳入该节点）。
 	var reloadedTopic repository.BoardPersistentTopic
 	require.NoError(t, db.First(&reloadedTopic, topic.ID).Error)
-	assert.True(t, reloadedTopic.CentroidPendingRecompute)
+	assert.False(t, reloadedTopic.CentroidPendingRecompute)
 }
 
 // TestUpdateSectionAssignment_RejectsCrossBoardAttach covers spec「加回目标
