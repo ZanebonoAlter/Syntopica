@@ -231,7 +231,7 @@ describe('AIRouterCapabilityRoutes 行式泳道（U7，tasks 8.3）', () => {
     expect(cards[0]!.find('.swim-card__rank--first').exists()).toBe(true)
     expect(summary.find('.swimlane__name').text()).toBe('文章总结')
     // 初始继承/覆盖态
-    expect((cards[0]!.find('select').element as HTMLSelectElement).value).toBe('')
+    expect((cards[0]!.find('select').element as HTMLSelectElement).value).toBe('inherit')
     expect((cards[1]!.find('select').element as HTMLSelectElement).value).toBe('low')
     expect(cards[1]!.find('.swim-card__badge--override').exists()).toBe(true)
     expect(cards[0]!.find('.swim-card__badge--override').exists()).toBe(false)
@@ -286,7 +286,7 @@ describe('AIRouterCapabilityRoutes 行式泳道（U7，tasks 8.3）', () => {
     expect(values).not.toContain('xhigh')
     expect(values).not.toContain('max')
 
-    await cards[0]!.find('select').setValue('')
+    await cards[0]!.find('select').setValue('inherit')
     cards = laneCards(section(wrapper, 'summary'))
     expect(cards[0]!.find('.swim-card__badge--override').exists()).toBe(false)
   })
@@ -330,18 +330,18 @@ describe('AIRouterCapabilityRoutes 行式泳道（U7，tasks 8.3）', () => {
     expect(cards).toHaveLength(2)
 
     // 第二张卡 ← 前移 → rank 1
-    await cards[1]!.findAll('.swim-icon-btn').find(b => b.attributes('title') === '前移')!.trigger('click')
+    await cards[1]!.findAll('.swim-icon-btn').find(b => b.attributes('aria-label') === '前移')!.trigger('click')
     cards = laneCards(section(wrapper, 'summary'))
     expect(cards[0]!.text()).toContain('deepseek-flash')
     expect(cards[0]!.find('.swim-card__rank--first').exists()).toBe(true)
 
     // 第一张卡 → 后移回去
-    await cards[0]!.findAll('.swim-icon-btn').find(b => b.attributes('title') === '后移')!.trigger('click')
+    await cards[0]!.findAll('.swim-icon-btn').find(b => b.attributes('aria-label') === '后移')!.trigger('click')
     cards = laneCards(section(wrapper, 'summary'))
     expect(cards[0]!.text()).toContain('qwythos')
 
     // × 移除第二张
-    await cards[1]!.find('.swim-icon-btn--danger').trigger('click')
+    await cards[1]!.get('button[aria-label="移除"]').trigger('click')
     cards = laneCards(section(wrapper, 'summary'))
     expect(cards).toHaveLength(1)
     expect(cards[0]!.text()).toContain('qwythos')

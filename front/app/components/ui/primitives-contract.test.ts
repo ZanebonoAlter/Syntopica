@@ -31,8 +31,8 @@ const TEST_FILE_RE = /\.(test|spec)\.tsx?$/
  * 以实测为准）。下调时机：试点页收口一批、或某批存量迁移合入。
  */
 const BASELINE = {
-  rawButton: 453, // 裸 `<button`（基线 2026-12-03 试点页收口后下调：588 → 453；规划期 628）
-  rawSelect: 27, // 裸 `<select`（2026-12-03 下调：35 → 27；规划期 39）
+  rawButton: 437, // 裸 `<button`（588 → 453 → 437）
+  rawSelect: 21, // 裸 `<select`（35 → 27 → 21）
   nativeDate: 1, // 原生 `type="date"`（2026-12-03 下调：3 → 1；剩日报生成对话框一处，另开 change）
   keyframes: 54, // `@keyframes`（2026-12-03 下调：59 → 54；试点页自写 spin / shimmer 已并入 Tailwind 内置与 --animate-skeleton）
   transitionAll: 0, // `transition-all`（2026-12-03 下调：6 → 0）
@@ -97,6 +97,29 @@ const PILOT_FILES = [
   'features/settings/components/DegradationPanel.vue',
   'features/ai/components/EmbeddingQueuePanel.vue',
   'features/ai/components/AIRouterCapabilityRoutes.vue',
+  'features/ai/components/AIProviderManagement.vue',
+  'features/ai/components/CapabilitySwimlane.vue',
+  'features/ai/components/ModelPoolStrip.vue',
+  'features/ai/components/ThinkingLevelSelect.vue',
+  'features/ai/components/VendorCard.vue',
+  'features/ai/components/VendorDialog.vue',
+  'features/articles/components/ArticleContentPreviewPanel.vue',
+  'features/articles/components/ArticleTagList.vue',
+  'features/settings/components/SettingsSectionFeeds.vue',
+  'features/shell/components/TagQueueProgressChip.vue',
+  'components/FeedLayout.css',
+  'components/common/AppTooltip.vue',
+  'components/dialog/WebSearchConfigPanel.vue',
+  'components/feed/FeedIcon.vue',
+  'features/ai/components/VendorLogo.vue',
+  'features/settings/components/FeedSourceQualityPill.vue',
+  'features/settings/components/SettingsSectionAiHealth.vue',
+  'features/settings/components/SettingsSectionCapabilityRoutes.vue',
+  'features/settings/components/SettingsSectionDatasourcesNetwork.vue',
+  'features/settings/components/SettingsSectionRuntimeStatus.vue',
+  'features/shell/components/AppHeaderShell.vue',
+  'features/shell/components/AppSidebarShell.vue',
+  'features/shell/components/ArticleListPanelShell.vue',
 ] as const
 
 /**
@@ -106,6 +129,7 @@ const PILOT_FILES = [
  * 每收口一个文件就把它的数字下调到 0（留在表里）或挪进 `PILOT_FILES_WITH_NO_LITERAL_Z`。
  */
 const PILOT_Z_INDEX_BASELINE: Record<string, number> = {
+  'components/FeedLayout.css': 1, // 1（阅读窄屏 sticky 返回条，非浮层）
   'components/layout/AppSidebar.css': 1, // 10（侧栏拖拽条：流内定位元素，不是浮层——同 sticky 列头的豁免口径，D9）
 }
 
@@ -113,49 +137,9 @@ const PILOT_Z_INDEX_BASELINE: Record<string, number> = {
  * 已清零的试点文件（严格清单，2026-12-03 起为全部试点文件）：进这里 = 该文件一处字面量层级都不许有。
  * 迁移子线程收口完一个文件后，把它的基线下调到 0 并挪进本清单，锁死回退。
  */
-const PILOT_FILES_WITH_NO_LITERAL_Z: readonly string[] = [
-  // 2026-12-03 试点页收口完成：除上面登记的拖拽条外，试点文件清一色零字面量层级，锁死回退。
-  'features/shell/components/AppHeaderView.vue',
-  'features/shell/components/AppSidebarView.vue',
-  'features/shell/components/ArticleListPanelView.vue',
-  'features/shell/components/FeedLayoutShell.vue',
-  'features/articles/components/ArticleCardView.vue',
-  'features/articles/components/RowStatusPopover.vue',
-  'features/articles/components/ArticleContentToolbar.vue',
-  'features/articles/components/ArticleStatusMenu.vue',
-  'features/articles/components/ArticleContentView.vue',
-  'features/feeds/components/FeedEmptyGuide.vue',
-  'components/ui/NotificationPanel.vue',
-  'components/ui/AppSidebarDrawer.vue',
-  'components/feed/FeedActionMenu.vue',
-  'components/dialog/AddFeedDialog.vue',
-  'components/dialog/EditCategoryDialog.vue',
-  'components/dialog/AddCategoryDialog.vue',
-  'components/dialog/ImportOpmlDialog.vue',
-  'components/dialog/FirecrawlConfigPanel.vue',
-  'components/dialog/BochaConfigPanel.vue',
-  'components/dialog/SchedulerStatusPanel.vue',
-  'components/layout/ArticleListPanel.css',
-  'components/article/ArticleCard.css',
-  'components/layout/AppHeader.css',
-  'features/settings/components/SettingsWorkspace.vue',
-  'features/settings/components/SettingsSidebar.vue',
-  'features/settings/components/SettingsTabsNav.vue',
-  'features/settings/components/SettingsSectionPreferences.vue',
-  'features/settings/components/SettingsSectionProxy.vue',
-  'features/settings/components/SettingsSectionRsshub.vue',
-  'features/settings/components/SettingsSectionSchedulers.vue',
-  'features/settings/components/SettingsSectionQueues.vue',
-  'features/settings/components/SettingsSectionDatasources.vue',
-  'features/settings/components/SettingsSectionMarginNotes.vue',
-  'features/settings/components/FeedDetailEditor.vue',
-  'features/settings/components/FeedMasterList.vue',
-  'features/settings/components/FeedSourceQualityBlock.vue',
-  'features/settings/components/TagQueuePanel.vue',
-  'features/settings/components/DegradationPanel.vue',
-  'features/ai/components/EmbeddingQueuePanel.vue',
-  'features/ai/components/AIRouterCapabilityRoutes.vue',
-]
+const PILOT_FILES_WITH_NO_LITERAL_Z = PILOT_FILES.filter(
+  file => !(file in PILOT_Z_INDEX_BASELINE),
+)
 
 /**
  * 「字面量层级」判定：只认写死的数字，`var(--z-*)` 与 `:style="{ zIndex }"`
@@ -315,6 +299,21 @@ describe('试点页文件清单（层级字面量只降不升）', () => {
       .map(({ file, actual, baseline }) => `  ${file}: ${actual} > 基线 ${baseline}`)
       .join('\n')
     expect(over, `字面量 z-index 只降不升，层级一律取 Z_INDEX / nestedOverlayZ()：\n${detail}`).toEqual([])
+  })
+
+  it('试点文件不使用裸按钮、裸下拉或原生日期控件', () => {
+    const dirty = PILOT_FILES.filter(file => /<(?:button|select)\b|type="date"/.test(readAppSource(file)))
+    expect(dirty).toEqual([])
+  })
+
+  it('试点与公用外壳使用共享动效时长', () => {
+    const checked = new Set([
+      ...PILOT_FILES,
+      ...[...scannedSources().keys()].filter(file => file.startsWith('components/ui/') && file.endsWith('.vue')),
+    ])
+    const literalDuration = /\b(?:transition|animation)(?:-duration|-delay)?\s*:[^;\n]*?(?:[1-9]\d*|\d*\.\d*[1-9]\d*)(?:ms|s)\b|\bduration-\d+\b/
+    const dirty = [...checked].filter(file => literalDuration.test(readAppSource(file)))
+    expect(dirty).toEqual([])
   })
 
   it('已清零清单（严格）里一处字面量层级都没有', () => {

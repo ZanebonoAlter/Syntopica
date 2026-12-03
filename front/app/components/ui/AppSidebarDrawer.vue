@@ -18,7 +18,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   side: 'left',
-  label: '导航',
+  label: '侧栏',
 })
 
 const emit = defineEmits<{
@@ -72,7 +72,7 @@ onUnmounted(() => {
   inset: 0;
   visibility: hidden;
   /* 关闭时延迟挂起 visibility：等遮罩淡出走完再隐藏，防止关闭动效被截断闪烁 */
-  transition: visibility 0s linear 260ms;
+  transition: visibility 0s linear var(--duration-base);
 }
 
 .app-sidebar-drawer.is-open {
@@ -85,7 +85,7 @@ onUnmounted(() => {
   inset: 0;
   background: var(--color-bg-overlay);
   opacity: 0;
-  transition: opacity 260ms ease-out;
+  transition: opacity var(--duration-base) ease-out;
 }
 
 .app-sidebar-drawer.is-open .app-sidebar-drawer__scrim {
@@ -103,7 +103,7 @@ onUnmounted(() => {
   box-shadow: var(--shadow-strong);
   overflow-y: auto;
   transform: translateX(-100%);
-  transition: transform 260ms ease-out;
+  transition: transform var(--duration-base) ease-out;
 }
 
 .app-sidebar-drawer.is-open .app-sidebar-drawer__panel {

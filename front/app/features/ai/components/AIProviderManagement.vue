@@ -93,49 +93,62 @@ async function onRefresh(vendor: AIVendor) {
 // ---- 新增/编辑弹窗 ----
 const dialogOpen = ref(false)
 const dialogVendor = ref<AIVendor | null>(null)
-const dialogSaving = ref(false)
+const dialogVendorId = ref<number | null>(null)
+const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const saveError = ref('')
+const saveNote = ref('')
+
+function resetSaveFeedback() {
+  if (saveStatus.value === 'saving') return
+  saveStatus.value = 'idle'
+  saveError.value = ''
+  saveNote.value = ''
+}
 
 function openCreate() {
   dialogVendor.value = null
+  dialogVendorId.value = null
+  resetSaveFeedback()
   dialogOpen.value = true
 }
 
 function openEdit(vendor: AIVendor) {
   dialogVendor.value = vendor
+  dialogVendorId.value = vendor.id
+  resetSaveFeedback()
   dialogOpen.value = true
 }
 
+function showSaveError(fallback: string) {
+  saveError.value = vendorsError.value || fallback
+  vendorsError.value = null
+  saveStatus.value = 'error'
+}
+
 async function onSave(payload: AIVendorUpsertRequest) {
-  dialogSaving.value = true
-  try {
-    if (dialogVendor.value) {
-      const ok = await vendorsCtx.updateVendor(dialogVendor.value.id, payload)
-      if (!ok) {
-        notify.error(vendorsCtx.error.value || '更新供应商失败')
-        return
-      }
-      dialogOpen.value = false
-      notify.success('已保存')
-      await modelsCtx.fetchModels()
-    } else {
-      const result = await vendorsCtx.createVendor(payload)
-      if (!result) {
-        notify.error(vendorsCtx.error.value || '新增供应商失败')
-        return
-      }
-      dialogOpen.value = false
-      await modelsCtx.fetchModels()
-      // 保存成功自动展开新卡片（模型清单全部未启用，等用户勾选）
-      expandedIds.value = [...expandedIds.value, result.id]
-      if (result.models_refreshed) {
-        notify.success(`已保存，拉取到 ${result.added ?? 0} 个模型`)
-      } else {
-        notify.warn(`已保存（清单拉取失败：${result.refresh_error ?? '未知错误'}）`)
-      }
+  if (saveStatus.value === 'saving') return
+  resetSaveFeedback()
+  saveStatus.value = 'saving'
+  const vendorId = dialogVendorId.value
+  const fallback = vendorId === null ? '新增供应商失败' : '更新供应商失败'
+  if (vendorId === null) {
+    const result = await vendorsCtx.createVendor(payload)
+    if (!result) {
+      showSaveError(fallback)
+      return
     }
-  } finally {
-    dialogSaving.value = false
+    dialogVendorId.value = result.id
+    dialogVendor.value = vendors.value.find(vendor => vendor.id === result.id) ?? null
+    expandedIds.value = [...expandedIds.value, result.id]
+    saveNote.value = result.models_refreshed
+      ? `拉取到 ${result.added ?? 0} 个模型`
+      : `清单拉取失败：${result.refresh_error ?? '未知错误'}`
+  } else if (!await vendorsCtx.updateVendor(vendorId, payload)) {
+    showSaveError(fallback)
+    return
   }
+  saveStatus.value = 'saved'
+  void modelsCtx.fetchModels()
 }
 
 // ---- 删除（级联确认在 VendorCard 内；这里执行删除 + 路由链重载） ----
@@ -194,7 +207,7 @@ onMounted(() => {
     <div v-else-if="listError && vendors.length === 0" class="error-bar">
       <Icon icon="mdi:alert-circle" width="14" height="14" class="shrink-0" />
       <span class="min-w-0 flex-1">{{ listError }}</span>
-      <button class="retry-btn" type="button" @click="reload">重试</button>
+      <AppButton variant="secondary" size="sm" class="retry-btn" @click="reload">重试</AppButton>
     </div>
 
     <!-- empty：还没有供应商（FB-6：入口唯一在 section 头部右上角，这里只引导） -->
@@ -223,7 +236,9 @@ onMounted(() => {
       />
     </template>
 
-    <VendorDialog v-model="dialogOpen" :vendor="dialogVendor" :saving="dialogSaving" @save="onSave" />
+    <VendorDialog v-model="dialogOpen" :vendor="dialogVendor" :saved-vendor="dialogVendorId !== null"
+      :save-status="saveStatus" :save-error="saveError" :save-note="saveNote"
+      @save="onSave" @edit="resetSaveFeedback" />
   </div>
 </template>
 

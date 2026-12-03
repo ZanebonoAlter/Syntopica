@@ -250,7 +250,7 @@ describe('VendorCard 清单行 diff 与刷新锁（U3/U2）', () => {
     await row.find('select.model-kind-select').setValue('embedding')
     expect(wrapper.emitted('update-model')![1]).toEqual([models[0], { model_kind: 'embedding', thinking_level: '' }])
 
-    await row.find('select.model-level-select').setValue('')
+    await row.find('select.model-level-select').setValue('inherit')
     expect(wrapper.emitted('update-model')![2]).toEqual([models[0], { thinking_level: '' }])
 
     await row.find('select.model-level-select').setValue('high')

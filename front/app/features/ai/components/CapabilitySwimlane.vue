@@ -7,6 +7,9 @@
  * 「24h 失败 N」、接管卡「接管 N」、发生迁移的箭头高亮标次数（useRouteHealth 聚合）。
  * 卡内控件不溢出（FB-7：208px 卡 + select flex 收缩）。
  */
+import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import type { ThinkingLevel } from '~/types'
 import ThinkingLevelSelect from './ThinkingLevelSelect.vue'
 import VendorLogo from './VendorLogo.vue'
@@ -140,7 +143,9 @@ function arrowDegraded(prev: SwimCard, next: SwimCard): number | null {
 
           <div class="swim-card__top">
             <span class="swim-card__name">{{ card.name }}</span>
-            <button class="swim-icon-btn swim-icon-btn--danger" title="移除" @click="emit('remove', card.modelId)">×</button>
+            <AppTooltip content="移除">
+              <AppButton variant="ghost" size="sm" class="swim-icon-btn swim-icon-btn--danger" aria-label="移除" @click="emit('remove', card.modelId)">×</AppButton>
+            </AppTooltip>
             <span class="fanout-tip"><template v-if="card.fanoutOthers > 0">{{ card.name }} 另承载 <b>{{ card.fanoutOthers }}</b> 个能力（单点依赖注意）</template><template v-else>未承载其他能力</template><template v-if="card.lastErr"><br>近期错误：{{ card.lastErr }}</template></span>
           </div>
 
@@ -162,8 +167,12 @@ function arrowDegraded(prev: SwimCard, next: SwimCard): number | null {
               @update:model-value="(v: ThinkingLevel | null) => emit('level-change', card.modelId, v)"
             />
             <span v-else class="swim-card__dash" title="embedding 绑定不携带思考档">—</span>
-            <button class="swim-icon-btn" :disabled="index === 0" title="前移" @click="emit('move', card.modelId, -1)">←</button>
-            <button class="swim-icon-btn" :disabled="index === cards.length - 1" title="后移" @click="emit('move', card.modelId, 1)">→</button>
+            <AppTooltip content="前移">
+              <AppButton variant="ghost" size="sm" class="swim-icon-btn" :disabled="index === 0" aria-label="前移" @click="emit('move', card.modelId, -1)">←</AppButton>
+            </AppTooltip>
+            <AppTooltip content="后移">
+              <AppButton variant="ghost" size="sm" class="swim-icon-btn" :disabled="index === cards.length - 1" aria-label="后移" @click="emit('move', card.modelId, 1)">→</AppButton>
+            </AppTooltip>
           </div>
         </div>
       </template>
@@ -190,7 +199,7 @@ function arrowDegraded(prev: SwimCard, next: SwimCard): number | null {
 }
 
 .swimlane--pulse {
-  animation: swimlane-pulse 1.2s ease;
+  animation: swimlane-pulse calc(var(--duration-base) * 6) ease;
 }
 
 @keyframes swimlane-pulse {
@@ -361,7 +370,7 @@ function arrowDegraded(prev: SwimCard, next: SwimCard): number | null {
   border-radius: 8px;
   background: var(--color-bg-base);
   overflow: hidden;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
   cursor: grab;
 }
 
@@ -450,7 +459,7 @@ function arrowDegraded(prev: SwimCard, next: SwimCard): number | null {
   color: var(--color-text-secondary);
   padding: 4px 10px;
   white-space: nowrap;
-  z-index: 10;
+  z-index: v-bind('Z_INDEX.popover');
 }
 
 .fanout-tip b {

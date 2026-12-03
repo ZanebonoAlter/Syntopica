@@ -67,7 +67,7 @@ function onInput(event: Event) {
   background: var(--color-input-bg);
   color: var(--color-text-primary);
   outline: none;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
   font-family: inherit;
 }
 .app-input::placeholder {

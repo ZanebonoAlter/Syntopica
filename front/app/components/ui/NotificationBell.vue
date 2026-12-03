@@ -5,6 +5,7 @@ import { useNotifications } from '~/composables/useNotifications'
 import { useSchedulerStatus } from '~/composables/useSchedulerStatus'
 
 const open = ref(false)
+const confirmingClear = ref(false)
 const { unreadCount, openPanel, closePanel } = useNotifications()
 
 const { analysisPaused, aiHealthy } = useSchedulerStatus()
@@ -17,6 +18,7 @@ const badgeText = computed(() => {
 })
 
 async function handleOpenChange(value: boolean) {
+  if (confirmingClear.value || open.value === value) return
   open.value = value
   if (value) {
     await openPanel()
@@ -26,7 +28,7 @@ async function handleOpenChange(value: boolean) {
 }
 
 function onOutsideClick(e: MouseEvent) {
-  if (!open.value) return
+  if (!open.value || confirmingClear.value) return
   const target = e.target
   if (!(target instanceof Element)) return
   if (target.closest('.notif-bell-wrap, .notif-panel')) return
@@ -35,7 +37,7 @@ function onOutsideClick(e: MouseEvent) {
 }
 
 function onEscape(e: KeyboardEvent) {
-  if (e.key === 'Escape' && open.value) {
+  if (e.key === 'Escape' && open.value && !confirmingClear.value) {
     open.value = false
     closePanel()
   }
@@ -79,7 +81,7 @@ onUnmounted(() => {
         </AppTooltip>
       </template>
       <template #content>
-        <NotificationPanel @close="handleOpenChange(false)" />
+        <NotificationPanel @close="handleOpenChange(false)" @confirming="confirmingClear = $event" />
       </template>
     </AppPopover>
   </div>

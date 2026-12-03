@@ -6,6 +6,7 @@ interface Props {
   size?: 'sm' | 'md' | 'lg'
   disabled?: boolean
   loading?: boolean
+  iconOnly?: boolean
   type?: 'button' | 'submit' | 'reset'
 }
 
@@ -33,6 +34,13 @@ const LIB_VARIANT: Record<NonNullable<Props['variant']>, { color: LibColor, vari
   danger: { color: 'error', variant: 'solid' },
 }
 const libStyle = computed(() => LIB_VARIANT[props.variant])
+
+const PRESS_BACKGROUND = {
+  primary: 'active:bg-primary/90',
+  secondary: 'active:bg-[color-mix(in_srgb,var(--ui-bg-elevated),var(--ui-text)_12%)]',
+  ghost: 'active:bg-[color-mix(in_srgb,var(--ui-bg-elevated),var(--ui-text)_12%)]',
+  danger: 'active:bg-error/90',
+} as const
 </script>
 
 <template>
@@ -43,6 +51,7 @@ const libStyle = computed(() => LIB_VARIANT[props.variant])
     :size="size"
     :disabled="disabled || loading"
     :loading="loading"
+    :class="[PRESS_BACKGROUND[variant], variant !== 'ghost' && !iconOnly && 'active:scale-[.98]']"
   >
     <template #leading>
       <span

@@ -417,7 +417,7 @@ function formatStatus(feed: RssFeed): string {
   color: var(--color-text-secondary);
   font-size: 13px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background var(--duration-fast), color var(--duration-fast);
   flex-shrink: 0;
 }
 
@@ -449,7 +449,7 @@ function formatStatus(feed: RssFeed): string {
   background: var(--color-bg-elevated);
   color: var(--color-error);
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background var(--duration-fast), border-color var(--duration-fast);
 }
 
 .feed-detail__delete-btn:hover:not(:disabled) {
@@ -484,7 +484,7 @@ function formatStatus(feed: RssFeed): string {
   background: var(--color-input-bg);
   color: var(--color-text-primary);
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color var(--duration-fast);
 }
 
 .feed-detail__input:focus {
@@ -499,7 +499,7 @@ function formatStatus(feed: RssFeed): string {
   background: var(--color-bg-elevated);
   color: var(--color-text-secondary);
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background var(--duration-fast);
   flex-shrink: 0;
 }
 
@@ -585,7 +585,7 @@ function formatStatus(feed: RssFeed): string {
   background: var(--color-input-bg);
   color: var(--color-text-primary);
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color var(--duration-fast);
 }
 
 .feed-detail__select:focus {

@@ -19,7 +19,7 @@
   width: 0.375rem;
   height: 100%;
   cursor: col-resize;
-  transition: background-color 0.2s ease;
+  transition: background-color var(--duration-base) ease;
   z-index: 10;
 }
 
@@ -34,7 +34,7 @@
   background: var(--color-input-focus);
   border-radius: 9999px;
   opacity: 0;
-  transition: opacity 0.2s ease;
+  transition: opacity var(--duration-base) ease;
 }
 
 .resize-handle:hover {
@@ -63,7 +63,7 @@
   gap: 0.75rem;
   padding: 0.625rem 0.75rem;
   border-radius: 0.5rem;
-  transition: all 0.2s ease;
+  transition: all var(--duration-base) ease;
   margin-bottom: 0.25rem;
   background: transparent;
   border: none;
@@ -123,7 +123,7 @@
   gap: 0.25rem;
   padding: 0.5rem 0.75rem;
   border-radius: 0.5rem;
-  transition: all 0.2s ease;
+  transition: all var(--duration-base) ease;
 }
 
 .category-item:hover {
@@ -156,7 +156,7 @@
   align-items: center;
   gap: 0.25rem;
   opacity: 0;
-  transition: opacity 0.2s ease;
+  transition: opacity var(--duration-base) ease;
 }
 
 .category-item:hover .category-actions {
@@ -166,7 +166,7 @@
 .action-btn {
   padding: 0.375rem;
   border-radius: 0.375rem;
-  transition: all 0.2s ease;
+  transition: all var(--duration-base) ease;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -193,7 +193,7 @@
   gap: 0.375rem;
   padding: 0.5rem 0.75rem;
   border-radius: 0.5rem;
-  transition: all 0.2s ease;
+  transition: all var(--duration-base) ease;
   font-size: 0.875rem;
 }
 

@@ -52,7 +52,7 @@ const iconSize = computed(() => {
   background: none;
   color: var(--color-text-secondary);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: color var(--duration-fast), background-color var(--duration-fast), border-color var(--duration-fast);
 }
 
 .theme-toggle:hover {

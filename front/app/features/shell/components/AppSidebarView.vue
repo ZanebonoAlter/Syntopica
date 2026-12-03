@@ -144,7 +144,7 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
   color: var(--color-accent);
   font-size: 0.72rem;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: all var(--duration-fast) ease;
 }
 .watched-tags-go-btn:hover {
   background: var(--color-bg-hover);

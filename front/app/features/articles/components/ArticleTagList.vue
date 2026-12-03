@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import { Icon } from '@iconify/vue'
 import { computed, ref } from 'vue'
 import type { ArticleTag } from '~/types'
@@ -91,26 +93,29 @@ function handleWatchClick(tag: ArticleTag) {
       <Icon :icon="resolveIcon(tag)" width="12" />
       <span>{{ tag.label }}</span>
       <span v-if="formatCount(tag)" class="article-tag__count">{{ formatCount(tag) }}</span>
-      <button
-        v-if="showWatch && tag.id != null"
-        class="article-tag__watch"
-        :title="tag.isWatched ? '取消关注' : '关注标签'"
-        @click.stop="handleWatchClick(tag)"
-      >
-        <Icon :icon="tag.isWatched ? 'mdi:heart' : 'mdi:heart-outline'" width="13" />
-      </button>
+      <AppTooltip v-if="showWatch && tag.id != null" :content="tag.isWatched ? '取消关注' : '关注标签'">
+        <AppButton
+          variant="ghost"
+          size="sm"
+          class="article-tag__watch"
+          :aria-label="tag.isWatched ? '取消关注' : '关注标签'"
+          @click.stop="handleWatchClick(tag)"
+        >
+          <Icon :icon="tag.isWatched ? 'mdi:heart' : 'mdi:heart-outline'" width="13" />
+        </AppButton>
+      </AppTooltip>
     </span>
 
-    <button
+    <AppButton variant="ghost" size="sm"
       v-if="hiddenCount"
       type="button"
       class="article-tag article-tag--more"
       :aria-expanded="expanded"
-      :title="expanded ? '收起标签' : `展开剩余 ${hiddenCount} 个标签`"
+      :aria-label="expanded ? '收起标签' : `展开剩余 ${hiddenCount} 个标签`"
       @click="toggleExpanded"
     >
       {{ expanded ? '−' : `+${hiddenCount}` }}
-    </button>
+    </AppButton>
   </div>
 </template>
 
@@ -179,7 +184,7 @@ function handleWatchClick(tag: ArticleTag) {
   margin-left: -0.1rem;
   color: inherit;
   opacity: 0.75;
-  transition: opacity 0.15s;
+  transition: opacity var(--duration-fast);
 }
 
 .article-tag__watch:hover {
@@ -192,7 +197,7 @@ function handleWatchClick(tag: ArticleTag) {
   color: var(--color-text-muted);
   cursor: pointer;
   font-family: inherit;
-  transition: background 0.15s;
+  transition: background var(--duration-fast);
 }
 
 .article-tag--more:hover {

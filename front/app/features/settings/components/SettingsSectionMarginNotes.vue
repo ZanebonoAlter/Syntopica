@@ -233,7 +233,7 @@ function formatDate(periodDate?: string): string {
   border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-bg-active);
-  animation: mgPulse 1.3s ease-in-out infinite;
+  animation: mgPulse calc(var(--duration-slow) * 4) ease-in-out infinite;
 }
 
 .mg-section__error {

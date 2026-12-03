@@ -1,9 +1,9 @@
-<!-- stage: implement -->
+<!-- stage: verify -->
 <!-- constraint-domains: daily-report, reading, semantic-board -->
 
 # standardize-ui-primitives-and-motion — 阶段载体
 
-- 当前阶段：**implement**（2026-12-02 23:30 开工；planning 五制品全 done，`openspec validate` 有效，intent-check 三阶段全绿，`doc-impact` 声明 `standard architecture`）。派发波次：① 基建 1.1–1.9 ∥ 3.0 补测试 → ② 组件家族 2.1–2.6 ∥ 4.0 补测试 → ③ 试点一 / 试点二分 4 组并行（守卫基线由主线程统一下调）→ ④ 主线程 lint/typecheck/build 一次 → review 5.1 → 文档 7.x → 实机验收 8.3/8.4 → 部署。改动前构建基线：约 2 分钟（`/tmp/deploy-fe.out` 2026-12-01 22:55:35–22:57:20，nice 19）。
+- 当前阶段：**verify**（2026-12-03 收尾：47 条任务 46 条完成，仅剩 8.6 归档自查；planning 五制品全 done，`openspec validate` 有效，intent-check 三阶段全绿，`doc-impact` 声明 `standard architecture`）。派发波次：① 基建 1.1–1.9 ∥ 3.0 补测试 → ② 组件家族 2.1–2.6 ∥ 4.0 补测试 → ③ 试点一 / 试点二分 4 组并行（守卫基线由主线程统一下调）→ ④ 主线程 lint/typecheck/build 一次 → review 5.1 → 文档 7.x → 实机验收 8.3/8.4 → 部署。改动前构建基线：约 2 分钟（`/tmp/deploy-fe.out` 2026-12-01 22:55:35–22:57:20，nice 19）。
 - 做什么：接入 @nuxt/ui（库管行为）+ 动效 token（token 管手感）+ App* 外壳收口（页面只用外壳）+ 3 处日期输入换日历 + 「数个数」守卫；存量按热点迁，不全量。
 - 用户拍板记录（2026-12-02）：
   - 路线 C「混着来」；浏览器基线 = 桌面 Chromium 为主、近两年 iOS / 安卓认真支持、Firefox 不特别照顾。

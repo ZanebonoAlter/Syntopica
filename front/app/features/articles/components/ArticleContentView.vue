@@ -180,7 +180,7 @@ const previewProps = computed(() => ({
     <AppTooltip v-if="viewMode === 'preview'" content="回到顶部" placement="left">
       <AppButton
         class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
-        variant="primary" size="sm" aria-label="回到顶部"
+        variant="primary" size="sm" icon-only aria-label="回到顶部"
         @click="scrollToTop"
       >
         <Icon icon="mdi:chevron-up" width="20" height="20" />
@@ -221,7 +221,7 @@ const previewProps = computed(() => ({
       <AppTooltip v-if="viewMode === 'preview'" content="回到顶部" placement="left">
         <AppButton
           class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
-          variant="primary" size="sm" aria-label="回到顶部"
+          variant="primary" size="sm" icon-only aria-label="回到顶部"
           @click="scrollToTop"
         >
           <Icon icon="mdi:chevron-up" width="20" height="20" />

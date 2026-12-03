@@ -3,6 +3,8 @@ import { useGlobalSettings } from './useGlobalSettings'
 
 const mocks = vi.hoisted(() => ({
   updateFeed: vi.fn(),
+  deleteFeed: vi.fn(),
+  confirm: vi.fn(),
   fetchFeeds: vi.fn(),
   notifyError: vi.fn(),
   updateFeedRefresh: vi.fn(),
@@ -14,7 +16,7 @@ vi.mock('vue', async (importOriginal) => ({
 }))
 
 vi.mock('~/stores/api', () => ({
-  useApiStore: () => ({ updateFeed: mocks.updateFeed, fetchFeeds: mocks.fetchFeeds }),
+  useApiStore: () => ({ updateFeed: mocks.updateFeed, fetchFeeds: mocks.fetchFeeds, deleteFeed: mocks.deleteFeed }),
 }))
 vi.mock('~/stores/feeds', () => ({
   useFeedsStore: () => ({ categories: [] }),
@@ -26,9 +28,24 @@ vi.mock('~/composables/useNotify', () => ({
   useNotify: () => ({ error: mocks.notifyError }),
 }))
 
+vi.mock('~/composables/useConfirm', () => ({
+  useConfirm: () => ({ confirm: mocks.confirm }),
+}))
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.fetchFeeds.mockResolvedValue(undefined)
+})
+
+it('取消危险确认时不删除订阅源，并保留连带删除文案', async () => {
+  mocks.confirm.mockResolvedValueOnce(false)
+  expect(await useGlobalSettings().deleteFeed('7', '日报', 12)).toBe(false)
+  expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith({
+    title: '删除订阅源',
+    message: '确定删除「日报」？将同时删除其下 12 篇文章，此操作不可撤销。',
+    danger: true,
+  })
+  expect(mocks.deleteFeed).not.toHaveBeenCalled()
 })
 
 describe('useGlobalSettings 订阅源即时保存反馈', () => {

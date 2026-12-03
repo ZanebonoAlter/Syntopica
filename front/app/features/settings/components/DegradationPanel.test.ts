@@ -71,7 +71,7 @@ describe('DegradationPanel（U6）', () => {
 
     expect(apiMocks.getDegradations).toHaveBeenCalledWith('7d')
     expect(apiMocks.getDegradations).toHaveBeenCalledTimes(2)
-    expect(windowAction(wrapper, '7d').attributes('data-variant')).toBe('primary')
+    expect(windowAction(wrapper, '7d').attributes('data-color')).toBe('primary')
   })
 
   it('事件行渲染：时间形态/能力/顺位迁移（from→to）全链失败标记/模型/错误码 + title', async () => {

@@ -349,7 +349,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
   background: none;
   color: var(--color-text-secondary);
   white-space: nowrap;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
+  transition: color var(--duration-fast), border-color var(--duration-fast), background var(--duration-fast);
 }
 
 .feed-master__filter-chip--on {
@@ -402,7 +402,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
   font-weight: 600;
   cursor: pointer;
   text-align: left;
-  transition: background 0.15s;
+  transition: background var(--duration-fast);
 }
 
 .feed-master__category:hover {
@@ -433,7 +433,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
   background: transparent;
   cursor: pointer;
   text-align: left;
-  transition: background 0.15s;
+  transition: background var(--duration-fast);
   border-left: 2px solid transparent;
 }
 

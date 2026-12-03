@@ -8,7 +8,7 @@ import { useHealthReprobe } from '~/composables/useHealthReprobe'
 import { useConfirm } from '~/composables/useConfirm'
 import type { AppNotification } from '~/api/notifications'
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; confirming: [value: boolean] }>()
 const { confirm: confirmDialog } = useConfirm()
 
 const {
@@ -65,14 +65,19 @@ async function onMarkAllRead() {
 }
 
 async function onClear() {
-  emit('close')
-  const confirmed = await confirmDialog({
-    title: '清空全部通知',
-    message: '确认清空全部通知？此操作不可恢复。',
-    confirmText: '清空',
-    danger: true,
-  })
-  if (confirmed) await clearAll()
+  emit('confirming', true)
+  let confirmed: boolean
+  try {
+    confirmed = await confirmDialog({
+      title: '清空全部通知',
+      message: '确认清空全部通知？此操作不可恢复。',
+      confirmText: '清空',
+      danger: true,
+    })
+  } finally {
+    emit('confirming', false)
+  }
+  if (confirmed && await clearAll()) emit('close')
 }
 
 function onItemClick(item: AppNotification) {

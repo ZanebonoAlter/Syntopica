@@ -646,6 +646,7 @@ import '~/components/FeedLayout.css'
     <!-- 窄屏导航抽屉（任务 2.3）：同一份 AppSidebarView 信息结构（design.md D3），
          选中态 props 单向传递；v-if 窄屏——宽屏渲染路径完全不挂载（宽屏零变化红线） -->
     <AppSidebarDrawer
+      label="阅读导航"
       v-if="isNarrowViewport"
       :open="drawerOpen"
       @close="drawerOpen = false"

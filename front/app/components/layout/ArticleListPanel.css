@@ -59,7 +59,7 @@
   background: transparent;
   color: var(--color-text-muted);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--duration-fast) ease;
 }
 
 .header-icon-btn:hover {
@@ -236,7 +236,7 @@
 .feed-dot-spin {
   border: 2px solid var(--color-border-medium);
   border-top-color: var(--color-info);
-  animation: spin 1s linear infinite;
+  animation: spin calc(var(--duration-base) * 5) linear infinite;
   width: 9px;
   height: 9px;
 }

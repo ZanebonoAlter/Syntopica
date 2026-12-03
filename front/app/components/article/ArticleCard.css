@@ -13,7 +13,7 @@
   padding: 14px 40px 14px 16px;
   border-bottom: 1px solid var(--color-border-subtle);
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: background var(--duration-fast) ease;
   gap: 14px;
 }
 
@@ -121,7 +121,7 @@
   background: transparent;
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 0.15s ease, opacity 0.15s ease;
+  transition: color var(--duration-fast) ease, opacity var(--duration-fast) ease;
 }
 
 .article-row .row-state-icon:hover,
@@ -149,7 +149,7 @@
   border: 2px solid var(--color-border-medium);
   border-top-color: var(--color-info);
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+  animation: spin calc(var(--duration-base) * 5) linear infinite;
   cursor: pointer;
 }
 
@@ -172,7 +172,7 @@
   cursor: pointer;
   flex-shrink: 0;
   border-radius: 6px;
-  transition: color 0.15s ease;
+  transition: color var(--duration-fast) ease;
 }
 
 .article-row .row-favorite:hover {

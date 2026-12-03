@@ -65,7 +65,7 @@ const groups = computed<SectionGroup[]>(() => {
   </aside>
 
   <!-- Mobile overlay + drawer -->
-  <AppSidebarDrawer :open="mobileOpen" @close="emit('close')">
+  <AppSidebarDrawer :open="mobileOpen" label="设置导航" @close="emit('close')">
     <div v-if="mobileOpen" class="settings-sidebar-drawer">
       <nav class="settings-sidebar__nav settings-sidebar__nav--drawer">
         <template v-for="group in groups" :key="group.group">

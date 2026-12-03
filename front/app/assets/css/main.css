@@ -3,8 +3,12 @@
 @import "tw-animate-css";
 
 @theme inline {
+  --radius-xs: .125rem;
   --radius-sm: .25rem;
   --radius-md: .375rem;
+  --radius-lg: .5rem;
+  --radius-xl: .75rem;
+  --radius-2xl: 1rem;
   --radius-3xl: 1.5rem;
 }
 
@@ -13,7 +17,7 @@
   --duration-fast: 120ms;
   --duration-base: 200ms;
   --duration-slow: 320ms;
-  --default-transition-duration: 200ms;
+  --default-transition-duration: var(--duration-base);
   --default-transition-timing-function: var(--ease-out);
   --animate-skeleton: skeleton var(--duration-slow) ease-in-out infinite;
 }
@@ -244,7 +248,8 @@ body {
   color-scheme: dark;
 
   --ui-bg: var(--color-bg-base);
-  --ui-bg-elevated: var(--color-bg-elevated);
+  /* Keep legacy elevated surfaces translucent while Nuxt UI overlays are opaque. */
+  --ui-bg-elevated: #111b26;
   --ui-bg-muted: var(--color-bg-sunken);
   --ui-bg-accented: var(--color-bg-hover);
   --ui-bg-inverted: var(--color-text-primary);

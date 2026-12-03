@@ -78,6 +78,7 @@ import AppButton from './AppButton.vue'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppPopover from './AppPopover.vue'
 import NotificationBell from './NotificationBell.vue'
+import { useConfirm } from '~/composables/useConfirm'
 
 import type { VueWrapper } from '@vue/test-utils'
 
@@ -145,6 +146,22 @@ describe('NotificationBell — 开关与外点关闭（H2 回归锚）', () => {
     head.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await nextTick()
     expect(panelEl()).toBeTruthy()
+    expect(closePanel).not.toHaveBeenCalled()
+  })
+
+  it('取消清空后面板仍打开，确认期间的外点与 Escape 不关闭面板', async () => {
+    const wrapper = mountBell()
+    const { state, settle } = useConfirm()
+    await clickBell(wrapper)
+    panelEl()?.querySelector<HTMLButtonElement>('[data-testid="panel-clear"]')?.click()
+    expect(state.value?.open).toBe(true)
+
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    settle(state.value!.id, false)
+    await nextTick()
+    expect(panelEl()).toBeTruthy()
+    expect(panelMocks.clearAll).not.toHaveBeenCalled()
     expect(closePanel).not.toHaveBeenCalled()
   })
 

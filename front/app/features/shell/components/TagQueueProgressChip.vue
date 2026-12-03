@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppButton from '~/components/ui/AppButton.vue'
 import { Icon } from '@iconify/vue'
 import { useTagQueueProgress } from '~/composables/useTagQueueProgress'
 
@@ -25,12 +26,12 @@ function goToQueues() {
 </script>
 
 <template>
-  <button
+  <AppButton variant="ghost" size="sm"
     v-if="visible"
     class="queue-chip"
     :class="{ 'queue-chip--failed': isFailedState }"
     data-testid="tag-queue-progress-chip"
-    title="查看标签队列详情"
+    aria-label="查看标签队列详情"
     @click="goToQueues"
   >
     <span class="queue-chip__icon" :class="{ 'is-spinning': !isFailedState }">
@@ -44,7 +45,7 @@ function goToQueues() {
     <span class="queue-chip__bar" aria-hidden="true">
       <i :style="{ width: `${progressPercent}%` }" />
     </span>
-  </button>
+  </AppButton>
 </template>
 
 <style scoped>
@@ -61,7 +62,7 @@ function goToQueues() {
   cursor: pointer;
   font-size: 0.75rem;
   color: var(--color-text-secondary);
-  transition: border-color 0.15s ease;
+  transition: border-color var(--duration-fast) ease;
   white-space: nowrap;
 }
 
@@ -75,7 +76,7 @@ function goToQueues() {
 }
 
 .queue-chip__icon.is-spinning {
-  animation: chip-spin 1.2s linear infinite;
+  animation: chip-spin calc(var(--duration-base) * 6) linear infinite;
 }
 
 @keyframes chip-spin {
@@ -128,6 +129,6 @@ function goToQueues() {
   height: 100%;
   background: var(--color-info);
   border-radius: 3px;
-  transition: width 0.3s ease;
+  transition: width var(--duration-slow) ease;
 }
 </style>

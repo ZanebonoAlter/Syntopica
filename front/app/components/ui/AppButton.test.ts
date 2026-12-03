@@ -49,6 +49,28 @@ describe('AppButton', () => {
     })
   })
 
+  it.each([
+    ['primary', 'active:bg-primary/90', true],
+    ['secondary', 'active:bg-[color-mix(in_srgb,var(--ui-bg-elevated),var(--ui-text)_12%)]', true],
+    ['ghost', 'active:bg-[color-mix(in_srgb,var(--ui-bg-elevated),var(--ui-text)_12%)]', false],
+    ['danger', 'active:bg-error/90', true],
+  ] as const)('variant=%s 使用对应按压背景和缩放', (variant, background, scales) => {
+    const button = mountButton({ variant }).get('button')
+    expect(button.classes()).toContain(background)
+    expect(button.classes().includes('active:scale-[.98]')).toBe(scales)
+  })
+
+  it('带可访问名的纯图标按钮只改变按压背景', () => {
+    const wrapper = mount(AppButton, {
+      props: { iconOnly: true },
+      attrs: { 'aria-label': '关闭' },
+      slots: { default: () => h('svg') },
+      global: { components: { UButton: UButtonStub } },
+    })
+    expect(wrapper.get('button').classes()).toContain('active:bg-primary/90')
+    expect(wrapper.get('button').classes()).not.toContain('active:scale-[.98]')
+  })
+
   it('透传 type 与 aria/data/class，并转发点击', async () => {
     const wrapper = mountButton({ type: 'submit' }, {
       class: 'caller-class',
@@ -60,6 +82,7 @@ describe('AppButton', () => {
     expect(button.attributes('aria-label')).toBe('保存')
     expect(button.attributes('data-testid')).toBe('save-button')
     expect(button.classes()).toContain('caller-class')
+    expect(button.classes()).toContain('active:scale-[.98]')
     await button.trigger('click')
     expect(wrapper.emitted('click')).toHaveLength(1)
   })

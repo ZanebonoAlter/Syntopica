@@ -49,7 +49,7 @@ describe('ThinkingLevelSelect（U4）', () => {
   it('未声明 xhigh/max 的模型只有到 high 的选项（钳制不出现 xhigh·max）', () => {
     const wrapper = mountSelect({ supportsXhighMax: false })
     const values = wrapper.findAll('option').map(o => o.element.value)
-    expect(values).toEqual(['', 'off', 'minimal', 'low', 'medium', 'high'])
+    expect(values).toEqual(['inherit', 'off', 'minimal', 'low', 'medium', 'high'])
     expect(values).not.toContain('xhigh')
     expect(values).not.toContain('max')
   })
@@ -70,7 +70,7 @@ describe('ThinkingLevelSelect（U4）', () => {
   it('选回继承（空值）→ 只 emit update:modelValue(null)，不 emit override', async () => {
     const wrapper = mountSelect({ modelValue: 'high' })
 
-    await wrapper.find('select').setValue('')
+    await wrapper.find('select').setValue('inherit')
     expect(wrapper.emitted('update:modelValue')![0]).toEqual([null])
     expect(wrapper.emitted('override')).toBeUndefined()
   })

@@ -298,7 +298,7 @@ function reloadFeeds() {
   color: var(--color-text-primary);
   font-size: 13px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background var(--duration-fast), border-color var(--duration-fast);
 }
 
 .feeds-toolbar__btn:hover {

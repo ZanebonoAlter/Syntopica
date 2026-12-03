@@ -6,7 +6,7 @@ const overlayMotion = [
   'data-[state=open]:ease-out',
   'data-[state=closed]:animate-out',
   'data-[state=closed]:fade-out',
-  'data-[state=closed]:slide-in-from-top-1.5',
+  'data-[state=closed]:slide-out-to-bottom-1.5',
   'data-[state=closed]:duration-(--duration-fast)',
   'data-[state=closed]:ease-in',
 ].join(' ')

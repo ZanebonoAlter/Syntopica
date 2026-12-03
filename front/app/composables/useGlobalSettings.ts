@@ -2,6 +2,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useGlobalAutoRefresh } from '~/features/feeds/public'
 import { useApiStore } from '~/stores/api'
 import { useFeedsStore } from '~/stores/feeds'
+import { useConfirm } from '~/composables/useConfirm'
 import { useNotify } from '~/composables/useNotify'
 import type { RssFeed } from '~/types'
 
@@ -9,6 +10,7 @@ export function useGlobalSettings() {
   const apiStore = useApiStore()
   const feedsStore = useFeedsStore()
   const notify = useNotify()
+  const { confirm } = useConfirm()
 
   // ---- Dialog state ----
   const activeTab = ref<'feeds' | 'general' | 'queues' | 'firecrawl' | 'schedulers'>('feeds')
@@ -108,7 +110,11 @@ export function useGlobalSettings() {
   }
 
   async function deleteFeed(feedId: string, title: string, articleCount: number): Promise<boolean> {
-    const ok = window.confirm(`确定删除「${title}」？将同时删除其下 ${articleCount} 篇文章，此操作不可撤销。`)
+    const ok = await confirm({
+      title: '删除订阅源',
+      message: `确定删除「${title}」？将同时删除其下 ${articleCount} 篇文章，此操作不可撤销。`,
+      danger: true,
+    })
     if (!ok) return false
     loading.value = true
     error.value = null
