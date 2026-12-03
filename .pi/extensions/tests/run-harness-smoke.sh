@@ -60,6 +60,8 @@ npx -y esbuild ../lib/stage.ts --bundle --platform=node --format=cjs \
   --outfile=./.stage.cjs >/dev/null
 npx -y esbuild ../dev-process-guard.ts --bundle --platform=node --format=cjs \
   --outfile=./.dpg.cjs >/dev/null
+npx -y esbuild ../subagent-question-guard.ts --bundle --platform=node --format=cjs \
+  --outfile=./.subagent-question-guard.cjs >/dev/null
 
 rc=0
 node harness-log.smoke.cjs || rc=$?
@@ -89,5 +91,6 @@ node telemetry-dispatch.smoke.cjs || rc=$?
 # 用户意图制品 grammar + 建档摘抄（add-intent-pin-checkpoints 1.1/1.2）：lib/intent 纯函数 + telemetry 配对 `openspec new change` 写模板
 node intent.smoke.cjs || rc=$?
 node dev-process-guard.smoke.cjs || rc=$?
-rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.qgate.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.gcmd.cjs ./.stage.cjs
+node subagent-question-guard.smoke.cjs || rc=$?
+rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.qgate.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.gcmd.cjs ./.stage.cjs ./.subagent-question-guard.cjs
 exit $rc
