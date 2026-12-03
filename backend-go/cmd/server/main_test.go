@@ -126,8 +126,8 @@ func TestProcessLifecycle(t *testing.T) {
 	require.True(t, dialFails(base), "退出后端口必须已释放")
 }
 
-func TestProcessEmbeddedShutdownDuringInitDB(t *testing.T) {
-	requireServerBin(t)
+func stalledEmbeddedInitDB(t *testing.T) (dir string, env []string) {
+	t.Helper()
 	dir, bin := t.TempDir(), t.TempDir()
 	script := `#!/bin/sh
 pw="$(cat "${7#--pwfile=}")"
@@ -137,13 +137,23 @@ exec sleep 300
 	for name, content := range map[string]string{"initdb": script, "postgres": "#!/bin/sh\nexit 9\n", "pg_ctl": "#!/bin/sh\nexit 9\n"} {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(content), 0o700))
 	}
-	p := spawnServer(t, "SERVER_LISTEN_ADDR=127.0.0.1:0", "DATABASE_MODE=embedded",
-		"SYNTOPICA_PG_BIN="+bin, "SYNTOPICA_DATA_DIR="+dir)
+	return dir, []string{"SERVER_LISTEN_ADDR=127.0.0.1:0", "DATABASE_MODE=embedded",
+		"SYNTOPICA_PG_BIN=" + bin, "SYNTOPICA_DATA_DIR=" + dir}
+}
+
+func TestProcessEmbeddedShutdownDuringInitDB(t *testing.T) {
+	requireServerBin(t)
+	dir, env := stalledEmbeddedInitDB(t)
+	p := spawnServer(t, env...)
 	listening := p.waitFor(t, "listening", 10*time.Second)
-	stage := p.waitFor(t, "stage", 10*time.Second)
+	names := p.eventNames()
+	require.GreaterOrEqual(t, len(names), 2)
+	require.Equal(t, []string{"stage", "listening"}, names[:2])
+	stage := p.eventsOf("stage")[0]
 	require.Equal(t, "pg_initdb", stage["stage"])
 	logPath, ok := stage["log_path"].(string)
 	require.True(t, ok)
+	require.NotEmpty(t, logPath)
 	require.Equal(t, filepath.Join(dir, "logs"), filepath.Dir(logPath))
 	require.Eventually(t, func() bool {
 		b, err := os.ReadFile(logPath)
@@ -173,6 +183,31 @@ exec sleep 300
 	require.NoError(t, err)
 	require.NotContains(t, string(b), strings.TrimSpace(string(secret)))
 	require.NotContains(t, fmt.Sprint(stage), strings.TrimSpace(string(secret)))
+}
+
+func TestProcessEmbeddedMissingPostgresLogsBeforeExit(t *testing.T) {
+	requireServerBin(t)
+	dir, bin := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "postgres"), []byte("#!/bin/sh\nexit 9\n"), 0o700))
+	p := spawnServer(t, "SERVER_LISTEN_ADDR=127.0.0.1:0", "DATABASE_MODE=embedded",
+		"SYNTOPICA_PG_BIN="+bin, "SYNTOPICA_DATA_DIR="+dir)
+
+	code, err := p.waitExit(t, 10*time.Second)
+	require.Error(t, err)
+	require.Equal(t, 1, code)
+	require.Equal(t, []string{"stage"}, p.eventNames())
+	stage := p.eventsOf("stage")[0]
+	require.Equal(t, "pg_initdb", stage["stage"])
+	logPath, ok := stage["log_path"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, logPath)
+	files, err := filepath.Glob(filepath.Join(dir, "logs", "sidecar-*.log"))
+	require.NoError(t, err)
+	require.Equal(t, []string{logPath}, files)
+	b, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.Contains(t, string(b), "Failed to locate embedded PostgreSQL")
+	require.NotContains(t, p.stderr.String(), "Failed to locate embedded PostgreSQL")
 }
 
 func TestBundledPostgresSource(t *testing.T) {
@@ -219,7 +254,7 @@ func TestBundledPostgresSource(t *testing.T) {
 // 树莓派上 automigrate / domain 阶段要数秒，listening 后立刻打请求稳定落在 degraded 期。
 func TestProcessShutdownWhileDegraded(t *testing.T) {
 	requireServerBin(t)
-	p := spawnServer(t,
+	p := spawnServerWithShell(t,
 		"SERVER_LISTEN_ADDR=127.0.0.1:0",
 		dbDSNEnv(t),
 	)
@@ -241,13 +276,26 @@ func TestProcessShutdownWhileDegraded(t *testing.T) {
 	require.NotEmpty(t, body["stage"], "degraded 期 /health 必须带所处阶段名")
 	t.Logf("degraded /health: stage=%v (%s after spawn)", body["stage"], time.Since(p.startedAt))
 
-	// degraded：业务 API 与静态页一律 503 + Retry-After: 1。
-	for _, path := range []string{"/api/tasks/status", "/"} {
+	// degraded：业务 API 与写请求 503 + Retry-After: 1；页面与静态资源放行，前端才能在初始化
+	// 期间显示启动屏（包内库首启要等 initdb，embedded-postgres-runtime D11）。
+	for _, path := range []string{"/api/tasks/status", "/api/feeds"} {
 		code, header, body := getJSON(t, base+path)
 		require.Equal(t, http.StatusServiceUnavailable, code, path)
 		require.Equal(t, "1", header.Get("Retry-After"), path)
 		require.Equal(t, "starting", body["error"], path)
+		require.NotEmpty(t, body["stage"], path)
 	}
+	code, _, page := getJSON(t, base+"/")
+	require.Equal(t, http.StatusOK, code, "未就绪期页面要放行: %v", page)
+	require.Contains(t, page["raw"], "SHELL_MARKER")
+	code, header, body := postJSON(t, base+"/", "application/json", `{}`)
+	require.Equal(t, http.StatusServiceUnavailable, code, "未就绪期写请求照拦")
+	require.Equal(t, "1", header.Get("Retry-After"))
+	require.Equal(t, "starting", body["error"])
+
+	// SPA 兜底挂着时系统路由也不能被吞（review R-14）：非 JSON 的关停请求必须 415，而不是拿到 index.html 的 200。
+	code, _, _ = postJSON(t, base+"/admin/shutdown", "text/plain", "")
+	require.Equal(t, http.StatusUnsupportedMediaType, code, "SPA 兜底不得吞掉 /admin/shutdown")
 
 	// degraded：关停端点不被就绪门拦 → 200；main 跑完当前阶段后才到 SetupGracefulShutdown，
 	// 所以退出上界比 ready 后关停（10s）宽。
@@ -347,6 +395,28 @@ func TestProcessParentWatch(t *testing.T) {
 	require.True(t, dialFails(base))
 }
 
+func TestProcessParentPipeShutdownDuringInitDB(t *testing.T) {
+	requireServerBin(t)
+	_, env := stalledEmbeddedInitDB(t)
+	stdin, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = stdin.Close(); _ = writer.Close() }()
+	p := spawnServerIn(t, false, stdin, append(env, fmt.Sprintf("SYNTOPICA_PARENT_PID=%d", os.Getpid()))...)
+	listening := p.waitFor(t, "listening", 10*time.Second)
+
+	// 模拟壳在 initdb 期间退出。真实父进程还活着，PID 比较不能触发这次关停。
+	require.NoError(t, writer.Close())
+	code, err := p.waitExit(t, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	require.Empty(t, p.eventsOf("ready"))
+	require.Equal(t, []string{"start", "done"}, p.shutdownSteps())
+	for _, ev := range p.eventsOf("shutdown") {
+		require.Equal(t, "parent-exited", ev["reason"])
+	}
+	require.True(t, dialFails(fmt.Sprintf("http://127.0.0.1:%d", portOf(t, listening))))
+}
+
 // ── 子进程装置 ──
 
 // sidecarProc 是被 spawn 的 server 子进程：stdout 逐行解析，带 event 字段的 JSON 行是
@@ -383,15 +453,35 @@ func dbDSNEnv(t *testing.T) string {
 }
 
 // spawnServer 在临时 cwd（configs/ 软链到 backend-go/configs）里以给定 env 起一个 server。
-// 测试结束前若进程仍在，Cleanup 强杀，不留孤儿。
+// 测试结束前若进程仍在，Cleanup 强杀，不留孤儿。现有用例 stdin 不是管道，不走 EOF 监视。
 func spawnServer(t *testing.T, env ...string) *sidecarProc {
+	t.Helper()
+	return spawnServerIn(t, false, nil, env...)
+}
+
+// spawnServerWithShell 同 spawnServer，但临时 cwd 里放一份最小前端壳（frontend/index.html）。
+// 没有 frontend/ 时服务端不挂 SPA 兜底，「未就绪期页面放行」「兜底不吞系统路由」这些分支走不到。
+func spawnServerWithShell(t *testing.T, env ...string) *sidecarProc {
+	t.Helper()
+	return spawnServerIn(t, true, nil, env...)
+}
+
+func spawnServerIn(t *testing.T, withShell bool, stdin *os.File, env ...string) *sidecarProc {
 	t.Helper()
 	cwd := t.TempDir()
 	require.NoError(t, os.Symlink(filepath.Join(backendRoot(), "configs"), filepath.Join(cwd, "configs")))
+	if withShell {
+		require.NoError(t, os.MkdirAll(filepath.Join(cwd, "frontend"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(cwd, "frontend", "index.html"),
+			[]byte("<!doctype html><title>shell</title><div id=app>SHELL_MARKER</div>"), 0o600))
+	}
 
 	cmd := exec.Command(serverBin)
 	cmd.Dir = cwd
 	cmd.Env = childEnv(env...)
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
 	// 自建管道而非 StdoutPipe：os/exec 的 Wait 会关掉 StdoutPipe 的读端，进程退出后内核缓冲里
 	// 剩下的最后几行（如 shutdown done，是退出前最后一行）可能还没被读走就丢；自己建的管道
 	// Wait 不碰，读端一定能读到 EOF。代价是父子两端都得自己关。
@@ -535,6 +625,17 @@ func (p *sidecarProc) eventsOf(event string) []map[string]any {
 		}
 	}
 	return out
+}
+
+func (p *sidecarProc) eventNames() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	names := make([]string, 0, len(p.seen))
+	for _, ev := range p.seen {
+		name, _ := ev["event"].(string)
+		names = append(names, name)
+	}
+	return names
 }
 
 // shutdownSteps 按出现顺序返回 shutdown 事件的 step 字段。

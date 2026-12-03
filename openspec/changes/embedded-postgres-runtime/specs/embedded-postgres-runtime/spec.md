@@ -33,7 +33,7 @@
 #### Scenario: 声称 embedded 却没有二进制
 
 - **WHEN** `mode: embedded` 而 `pgsql/bin/postgres` 不存在
-- **THEN** 启动失败，错误信息包含缺失的二进制定位，而不是静默连本机 5432
+- **THEN** 进程以退出码 1 退出，不静默连本机 5432；退出前发出带 `log_path` 的 `stage` 事件，所指日志记下缺失的二进制路径
 
 ### Requirement: 首启初始化幂等
 
@@ -69,12 +69,27 @@ PostgreSQL SHALL 只监听 `127.0.0.1`；端口 SHALL 从 `49152–65535` 随机
 
 ### Requirement: 优雅停止与残留恢复
 
-正常关停 SHALL 在既有四步关停序列之后执行：关闭连接池 → `pg_ctl stop -m fast -w`（上限 30s）→ 超时降级 `-m immediate`。启动前 SHALL 检查 `pgdata/postmaster.pid`：PID 存活且指向本项目二进制时先 `immediate` 清场再启动。
+正常关停 SHALL 在既有四步关停序列之后执行：关闭连接池 → `pg_ctl stop -m fast -w`（上限 12s）→ 超时降级 `-m immediate`（上限 5s）。启动前 SHALL 检查 `pgdata/postmaster.pid`：PID 存活且指向本项目二进制时先 `immediate` 清场再启动；PID 存活但不属于本项目二进制时 SHALL 拒绝处理并报错退出，MUST NOT 停止或删除它。启动中途失败时的清理 SHALL 只停止本次启动亲自拉起、或经 PID 校验确认归属的数据库。`pg_ctl start` 等待被取消或超时、未报成功但 postmaster 已经起来时，边车 SHALL 按 `postmaster.pid` 校验归属、认领进程，并在失败清理时停掉它。
 
 #### Scenario: 上次被强制结束
 
 - **WHEN** 上次运行被任务管理器/`kill -9` 强杀，数据目录留有存活的 `postmaster.pid`
 - **THEN** 本次启动自动清场并恢复，不要求用户手工删文件
+
+#### Scenario: pid 文件指向别的进程
+
+- **WHEN** `postmaster.pid` 里记的 PID 还活着，但不是本项目二进制的 postgres
+- **THEN** 启动报错退出并指出该 PID，既不停它也不删 pid 文件
+
+#### Scenario: 启动中途失败不留也不误停
+
+- **WHEN** 本次拉起的数据库在就绪前失败（如端口冲突重试用尽）
+- **THEN** 只停止本次拉起的那一份；拿不到数据目录锁或拒绝陌生 PID 的场合不发出任何停库命令
+
+#### Scenario: pg_ctl 等待未成功但 postmaster 已起
+
+- **WHEN** `pg_ctl start -w` 等待中被取消或超时，`postmaster.pid` 指向本包仍在运行的 postmaster
+- **THEN** 边车认领该进程并在退出前停库，不留下本次拉起的 postgres 进程
 
 #### Scenario: 正常关窗
 

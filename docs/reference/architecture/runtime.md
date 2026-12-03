@@ -2,12 +2,12 @@
 
 ## 先看启动主线
 
-当前 Go 后端真实启动顺序在 `backend-go/cmd/server/main.go`，顺序是「连接 → 监听 → 初始化 → 置 ready」（change add-desktop-sidecar-bootstrap 重排；此前是初始化全部跑完才 `ListenAndServe`）：
+启动入口是 `backend-go/cmd/server/main.go`。外部库走「连接 → 监听 → 初始化 → 置 ready」；包内库先监听，再起库和连库：
 
-1. `config.LoadConfig("./configs")` 读取配置；按 `database.mode` 决定库来源（见下方「包内自带数据库」）
-2. `database.Connect(config.AppConfig)` 只建 PostgreSQL 连接、不跑迁移——连不上直接非零退出，此时**还没开始监听**
-3. `net.Listen` 开始监听（`ResolveListenAddr()`：`SERVER_LISTEN_ADDR` 优先，否则 `:<SERVER_PORT>`），先只挂 **bootstrap 路由**（`/health`、`/admin/shutdown` + 就绪门 + 静态页），并向 stdout 打 `{"event":"listening","port":N}`
-   - 包内库模式下，**起库在建库之前**：`localpg.Ensure`（initdb → 起 postgres → 建库 → `CREATE EXTENSION vector`）会在这条「监听之后、连库之前」执行，阶段通过 `{"event":"stage",...}` 与 `/health` 的 `stage` 字段对外可见。
+1. `config.LoadConfig("./configs")` 读取配置；按 `database.mode` 决定库来源（见下方「包内自带数据库」）。尝试用包内库时先打开日志并发 `stage` 事件，再查找 pgsql。
+2. 外部库走 `database.Connect(config.AppConfig)`，只连 PostgreSQL、不跑迁移。连不上就非零退出，不开始监听。
+3. `net.Listen` 开始监听（`ResolveListenAddr()`：`SERVER_LISTEN_ADDR` 优先，否则 `:<SERVER_PORT>`），先挂 **bootstrap 路由**（`/health`、`/admin/shutdown` + 就绪门 + 静态页），并向 stdout 打 `{"event":"listening","port":N}`
+   - 包内库模式在 `listening` 后启动父进程监视，再执行 `localpg.Ensure`（initdb → 起 postgres → 建库 → `CREATE EXTENSION vector`）和 `database.Connect`。起库阶段通过 `stage` 事件与 `/health` 对外可见。
 4. `database.RunAutoMigrate` + `RunMigrations` 建表与版本化迁移（监听之后才跑；失败语义不变：AutoMigrate 失败只 warn，版本化迁移失败致命）
 5. 各业务域 `InitRepository(database.DB)`：`admin`、`reader`、`taggingdomain`、`topicgraph`
 6. `taggingdomain.EnsureVectorDimensionOnce()` 校正 `semantic_labels.embedding` 向量维度与 embedder 一致
@@ -17,7 +17,7 @@
 10. `app.StartRuntime()` 启动后台 scheduler 与内容补全服务（`DEMO_READ_ONLY=1` 时跳过，`runtime` 传 nil）
 11. `app.SetupGracefulShutdown(runtime, srv)` 注册优雅退出（所有模式都注册；这一步同时标记「初始化结束」，degraded 期挂起的关停请求从这里才能开跑）
 12. 置 ready：`gate.SetReady()` + `{"event":"ready","port":N,"stages":{...}}`
-13. `SYNTOPICA_PARENT_PID` 为正整数时启动父进程监视
+13. 外部库模式在这时启动父进程监视（需设置有效的 `SYNTOPICA_PARENT_PID`）
 14. `app.RunServer(srv, done)` 等关停序列完成；main 正常 return（不再 `os.Exit`，`tracer Shutdown` / `logging.Close` 等 defer 真实执行）
 
 所以 `cmd/server` 现在只是薄入口，真正的运行时装配已经集中在 `internal/app/`。
@@ -32,23 +32,24 @@
 | 首启 | `pgdata/PG_VERSION` 缺失才 `initdb`（UTF-8 / locale C / 随机口令）；之后只复用，不删目录 |
 | 端口 | `49152–65535` 随机候选，让 PostgreSQL 自己 bind，失败换下一个（≤5） |
 | 建库 | 连 `postgres` 库 `CREATE DATABASE syntopica`（42P04 忽略），随后 `CREATE EXTENSION IF NOT EXISTS vector` |
-| 关停 | 既有四步之后第⑤步：关连接池 → `pg_ctl stop -m fast`（12s）→ 超时 `-m immediate`；汇总行 `pg=<ms>` |
-| 残留 | 启动前读 `postmaster.pid`，活着的本项目 postmaster 先 `immediate` 清场 |
+| 关停 | 既有四步之后第⑤步：关连接池 → `pg_ctl stop -m fast`（12s）→ 超时 `-m immediate`（5s）；汇总行 `pg=<ms>` |
+| 残留 | 启动前读 `postmaster.pid`，活着的本项目 postmaster 先 `immediate` 清场；`pg_ctl start` 等待被取消或超时，也会按 PID 文件认领本次拉起的进程并清理 |
 
-`/health` 在未就绪期返回 `503 {"status":"starting","stage":"pg_initdb|pg_start|pg_database|migrate","pg":"embedded","stage_elapsed_ms":N}`；就绪返回 `200 {"status":"ready","database":"connected","pg":"embedded|external"}`。未就绪期**放行页面与静态 GET**（前端据此显示启动屏），`/api` 与写请求仍 503，直到 ready。
+包内库首启期间，前端靠 `/health` 的 `pg=embedded`、`status=starting` 和 `stage` 显示启动屏，等 ready 再进入应用。
 
 ### 两态健康检查与就绪门
 
 把监听提到初始化之前，是为了让壳（或任何拉起这个进程的人）**1 秒内**拿到端口，而不是等初始化全部跑完：
 
-- 监听后先只挂两条路由 + 就绪门，此时 `/health` 回 503 + `{"status":"starting","database":"connected","state":"degraded","stage":"<阶段名>"}`
-- 初始化完成、`StartRuntime` 返回之后才置 ready：`/health` 变 200 + `{"status":"healthy","database":"connected","state":"ready"}`，其余路径（含静态页与 `/api`）同时放行
-- degraded 期间除了这两条路由，所有请求都是 503 + `Retry-After: 1`，不触达任何业务 handler（就绪门挂在 Compress / CORS / Recovery 之内、紧贴路由）
+- 监听后、初始化完成前，`/health` 返回 503：`status=starting`、`state=degraded`，带 `stage`、`stage_elapsed_ms` 和库来源 `pg`；连上库后才带 `database=connected`。
+- 初始化完成后才置 ready：`/health` 返回 200，含 `status=ready`、`state=ready`、`database=connected`、`pg=embedded|external`，不再带阶段字段。
+- 未就绪期放行 `/health`、`POST /admin/shutdown` 以及页面和静态资源（GET/HEAD 且不在 `/api` 下）。`/api` 和其他写请求返回 503 + `Retry-After: 1`，不执行业务逻辑（就绪门挂在 Compress / CORS / Recovery 之内、紧贴路由）。
 
-stdout 生命周期事件（每行一个 JSON，始终输出，中间可以夹普通日志）：
+stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）：
 
 | 事件 | 何时输出 | 字段 |
 | --- | --- | --- |
+| `stage` | 尝试使用包内库时，查找 pgsql 和监听之前先报一次；包内库启动阶段变化后再报，同一阶段每 15 秒重报，直到就绪 | `stage`、`log_path`（边车日志路径） |
 | `listening` | 监听成功 | `port`（系统分配的实际端口） |
 | `ready` | 初始化完成、置 ready 时 | `port`、`stages`（`db-connect` / `listen` / `automigrate` / `migrate` / `domain` / `runtime` 各阶段毫秒） |
 | `shutdown` | 关停序列开始与结束时各一行 | `step`（`start` / `done`）、`reason`（`signal` / `http:<原因>` / `parent-exited`） |
@@ -110,7 +111,7 @@ stdout 生命周期事件（每行一个 JSON，始终输出，中间可以夹�
 监听地址与进程级开关（都只走环境变量）：
 
 - **监听地址**：`SERVER_LISTEN_ADDR`（`host:port`）优先于 `:<SERVER_PORT>`；端口写 `0` 由系统分配，实际端口看 `listening` 事件。不设则与以前完全一样，监听全接口。
-- **父进程监视**：`SYNTOPICA_PARENT_PID` 为正整数时每秒比较自身父进程号，不一致即优雅关停（`reason=parent-exited`）；不设则不监视（服务器装法必须不设）。
+- **父进程监视**：`SYNTOPICA_PARENT_PID` 为正整数并且边车 stdin 是管道时，读到 EOF 即优雅关停（`reason=parent-exited`）。Unix 还每秒比较父进程号；Windows 的父进程号不随父进程退出改变，靠管道检测。服务器装法不设这个变量。
 - **阶段耗时**：上面每个启动阶段都单独计时，随 `ready` 事件的 `stages` 字段输出——它是「ready 到底慢在哪」的唯一数据源。
 
 ## 当前路由面
@@ -120,7 +121,7 @@ stdout 生命周期事件（每行一个 JSON，始终输出，中间可以夹�
 ### 基础入口
 
 - `GET /`：API 概览
-- `GET /health`：健康检查，两态——启动期 503（`state=degraded` + `stage`），就绪后 200（`state=ready`）；启动期除本端点与 `POST /admin/shutdown` 外，所有路径都 503 + `Retry-After: 1`
+- `GET /health`：启动期 503（`state=degraded` + `stage`），就绪后 200（`state=ready`）。启动期放行本端点、`POST /admin/shutdown` 和非 `/api` 的页面与静态资源 GET/HEAD；`/api` 和其他写请求返回 503 + `Retry-After: 1`。
 - `POST /admin/shutdown`：环回关停入口（仅 `Content-Type: application/json`），先回 `200 {"accepted":true}` 再跑与 SIGTERM 相同的序列；未就绪期间同样可用。详见 [api/system.md](../api/system.md)
 - `GET /api/tasks/status`：聚合 summary queue、content completion、firecrawl 的实时任务概览
 - `GET /ws`：WebSocket 连接入口
@@ -255,7 +256,7 @@ stdout 生命周期事件（每行一个 JSON，始终输出，中间可以夹�
 | --- | --- | --- |
 | 信号 | `SIGINT` / `SIGTERM`（`SetupGracefulShutdown` 注册） | `signal` |
 | HTTP | `POST /admin/shutdown`（仅环回 + JSON；先回 200 再 `go` 关停） | `http:<请求体 reason>`，空则 `http:unspecified` |
-| 父进程监视 | `SYNTOPICA_PARENT_PID` 为正整数时每秒比较父进程号 | `parent-exited` |
+| 父进程监视 | `SYNTOPICA_PARENT_PID` 为正整数时，壳接入的 stdin 管道关闭；Unix 上父进程号变化也会触发 | `parent-exited` |
 
 序列开始与结束各往 stdout 打一行 `shutdown` 事件（`step` 分别是 `start` 与 `done`，`reason` 带触发原因），壳据此知道「已经在下线」还是「已经下完」。序列本身按**固定五步**执行（graceful-shutdown-hardening change 重构、board-health-triage-advice 插入 repair 步；实现见 `backend-go/internal/app/runtime.go`）：
 
@@ -263,16 +264,16 @@ stdout 生命周期事件（每行一个 JSON，始终输出，中间可以夹�
 2. **② 描述修复 worker 停止（外包 10s 上限）**：先 `appCancel()` 取消应用生命周期 ctx，再在独立 goroutine 里 `stopRepairExecutorFn()` join worker（DB 释放前不允许还有 worker 在写）；超时只告警、不谎称已 join，也不阻断后续步骤。demo 模式（`runtime == nil`）时 worker 从未启动，本步为 no-op
 3. **③ `Registry.StopAll(30s)`**（`runtime != nil` 时）：逐个停调度器，上限保持历史值；超时只记 warn
 4. **④ 工作队列停止（外包 10s 上限）**：`tagging.StopAllWorkers()`（tag queue / embedding / merge-reembedding 三队列）在独立 goroutine 里跑，外层 `select` + 10s 兜底；超时只告警不重试（卡死的 worker 随进程退出，队列持久化保证可恢复）。`workers.go` 本体零改动
-5. **⑤ 耗时汇总**：单行日志 `shutdown steps: http=…s repair=…s registry=…s workers=…s total=…s`，一次关停即可看清各步构成
+5. **⑤ 停包内库**：先关闭连接池，再用 `pg_ctl stop -m fast`（12s），超时再用 `-m immediate`（5s）。外部库跳过此步。
 
-任一步 panic / 异常 / 超时都**不阻断后续步骤**（每步独立 recover，失败记 warn）；序列结束 `close(done)` → main 正常 return → defer 链（tracer flush、`logging.Close()`）真实执行。`DEMO_READ_ONLY=1`（`runtime == nil`）跳过 ② 但仍做 HTTP 摘端口与 ③；端口占用等真实启动错误仍走 `logging.Fatalf`（非 0 退出码）。
+关停耗时汇总一行：`shutdown steps: http=…s repair=…s registry=…s workers=…s total=…s pg=…ms`。任一步 panic / 异常 / 超时都**不阻断后续步骤**（每步独立 recover，失败记 warn）；序列结束 `close(done)` → main 正常 return → 执行 tracer flush、`logging.Close()` 等 defer。`DEMO_READ_ONLY=1` 不启动调度器，但仍会摘 HTTP 端口；端口占用等启动错误仍以非零退出码结束。
 
 两个边界值得记住：
 
-- **degraded 期收到关停**（迁移途中用户关窗、或初始化阶段 `curl` 一下）：当前阶段跑完后跳过后续阶段——不置 ready、不发 `ready` 事件——到 `SetupGracefulShutdown` 注册点才执行序列。这样序列拿到的是完整 runtime，不会出现「刚起的 registry / workers 没被停」；domain 阶段关停时 runtime 可能仍为 nil，四步对 nil 安全。
+- **degraded 期收到关停**：先取消包内库启动；其他初始化步骤在当前步骤返回后跳过后续阶段。不置 ready、不发 `ready` 事件，到 `SetupGracefulShutdown` 登记好已经启动的组件后再执行关停序列。
 - **幂等**：信号、HTTP、父进程监视各触发几次，序列都只跑一次；但 HTTP 端点每次都回 `200 {"accepted":true}`（不告诉你「已经关过了」）。
 
-关停预算：http 5s + repair 10s + registry 30s + workers 10s，但**端口在第一步就释放**（通常 1~2s），容器编排的 SIGTERM 宽限期与 `scripts/dev/start-dev.sh stop` 的观察窗都只关心端口与进程存活。
+关停各步预算：http 5s + repair 10s + registry 30s + workers 10s，包内库另计 fast 12s + immediate 5s，合计 72s，在壳的 90s 等待窗内。**端口在第一步就释放**，不必等到进程退出。
 
 ## 读代码建议
 

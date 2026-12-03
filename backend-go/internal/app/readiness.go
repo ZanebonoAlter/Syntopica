@@ -11,9 +11,8 @@ import (
 	"syntopica-backend/internal/platform/localpg"
 )
 
-// ReadinessGate 是两态健康检查的就绪门：未就绪（degraded）期间除 /health 与
-// /admin/shutdown 外一律 503 + Retry-After，就绪后放行全部路由。置 ready 必须
-// 在 StartRuntime 返回之后（放行时不存在半初始化的单例）。
+// ReadinessGate 记录启动进度。未就绪时可读页面和静态资源，也可查健康状态或请求关停；
+// 业务 API 和其他写请求返回 503。StartRuntime 返回后才置 ready，避免访问半初始化的单例。
 type ReadinessGate struct {
 	mu        sync.RWMutex
 	ready     bool

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -131,7 +132,12 @@ func (r *Runtime) stopChild(ctx context.Context, graceful bool) error {
 }
 
 // stopManaged 在没有子进程句柄时（Windows）用 pg_ctl 停库；不在运行就当作成功。
+// 只对本次启动流程确认过归属的库执行（见 Runtime.owned）：拿不到锁、拒绝陌生 PID 这些路径
+// 即使 pg_ctl status 说在跑也不能动，那可能是另一个实例正在用的库。
 func (r *Runtime) stopManaged(ctx context.Context, graceful bool) error {
+	if !r.owned {
+		return nil
+	}
 	if !r.running(ctx) {
 		return nil
 	}
@@ -230,6 +236,32 @@ func (w *commandLog) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// redactSecrets 把错误文本里夹带的口令与 PostgreSQL URL 打码后再对外返回：这是调用方
+// （main.go 会把错误写进日志、壳会显示到失败页）之前的最后一道闸。工具输出另由
+// commandLog 逐行打码；驱动的连接错误按设计不含口令，这里兜住「万一」。
+func redactSecrets(err error, password string) error {
+	if err == nil {
+		return nil
+	}
+	text := postgresURL.ReplaceAllString(err.Error(), "[redacted DSN]")
+	if password != "" {
+		text = strings.ReplaceAll(text, password, "[redacted password]")
+	}
+	if text == err.Error() {
+		return err
+	}
+	return &redactedError{err: err, message: text}
+}
+
+// redactedError 只换文案，errors.Is / errors.As 仍能拆到原错误。
+type redactedError struct {
+	err     error
+	message string
+}
+
+func (e *redactedError) Error() string { return e.message }
+func (e *redactedError) Unwrap() error { return e.err }
 
 func (w *commandLog) flush() {
 	switch {

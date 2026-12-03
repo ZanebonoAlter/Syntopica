@@ -1,6 +1,6 @@
 <!-- complexity: complex -->
 <!-- ui-impact: minor -->
-<!-- diagrams: full(本地库的生命周期是一条有状态、有失败分支的链：首启 initdb、复用已有数据目录、端口被占换端口、残留 postmaster 恢复、正常停与强杀后恢复；另有一条从 shell 到 ready 的启动时序。)
+<!-- diagrams: full(本地库的生命周期是一条有状态、有失败分支的链：首启 initdb、复用已有数据目录、端口被占换端口、残留 postmaster 恢复、正常停与强杀后恢复；另有一条从 shell 到 ready 的启动时序。) -->
 <!-- constraint-domains: scheduler -->
 
 ## Why
@@ -15,13 +15,13 @@ S0 已经证明「壳能把 Go 后端拉起来、关得干净」，但那个冒�
 - **Go sidecar 托管本地库**：定位二进制 → 首启 `initdb` → 随机环回端口启动 → 建库 → 走既有迁移（`CREATE EXTENSION vector` 已在 20260403_0001）。关停时在既有四步序列之后优雅停 PG。
 - **`DATABASE_DSN` 显式设置时行为不变**（服务器装法、测试、逃生口都用它）；未设置时自动启用包内库，不再需要任何数据库参数。
 - **数据与日志落用户目录**：Windows `%LOCALAPPDATA%\Syntopica\`，Unix `~/.syntopica/`，`SYNTOPICA_DATA_DIR` 可覆盖；`pgdata/`、`logs/` 分开放。
-- **首启有进度、失败有话说**：壳在初始化期间显示极简「正在准备本地数据库」页面，完成后揭窗；起不来时给出日志路径与原因。启动超时从固定 60 秒改为**按阶段续期**。
-- **一键启动脚本不再询问数据库地址**：双击即出窗口。
+- **首启有进度、失败有话说**：壳在 `listening` 后导航揭窗，前端在初始化期间显示「正在准备本地数据库」，就绪后直接进入应用；起不来时给出缺失文件、日志路径与原因。启动超时从固定 60 秒改为**按阶段续期**。
+- **删除启动脚本，壳自动进本地模式**：解压后双击即出窗口，不再询问数据库地址。
 
 ## Impact
 
 - 能力：新增 `embedded-postgres-runtime`；修改 `desktop-shell`（本地启动零配置 + 首启进度 + 超时续期）；修改 `sidecar-process-contract`（新增 `stage` 事件供进度使用）。
-- 代码：新增 Go 包（PG 二进制定位 / 数据目录 / initdb / 起停 / 残留恢复）；`cmd/server/main.go` 启动序列前置「确保本地库」；`desktop/shell` 去掉数据库询问、加进度页与超时续期；`desktop/launcher` 简化。
+- 代码：新增 Go 包（PG 二进制定位 / 数据目录 / initdb / 起停 / 残留恢复）；`cmd/server/main.go` 启动序列前置「确保本地库」；`desktop/shell` 去掉数据库询问、加进度页与超时续期；`desktop/launcher` 删除。
 - 打包：CI 新增「下载 PG + 编译 pgvector + 收集 VC 运行库」步骤；包从 68MB 涨到约 115–120MB。
 - 文档：`docs/reference/configuration.md`、`deployment.md`、`architecture/runtime.md`、`desktop/README.md`。
 
@@ -29,7 +29,7 @@ S0 已经证明「壳能把 Go 后端拉起来、关得干净」，但那个冒�
 
 - **不动 `testutil`**：182 个 `_test.go` 依赖它的 testcontainers 建库路径，换来源收益为零、风险极高。
 - **不做 AutoMigrate 快路径**（S0 实测 ready≈4.8s，automigrate≈4.7s）——另开 change，别和「换数据库来源」混在一起。
-- **不做 Windows Job Object**（父进程被强杀后 sidecar 残留的根治）——留给打包片；S1 对 PG 用「启动前检测残留 `postmaster.pid` → `immediate` 停 → 重启」兜底。
+- **不做 Windows Job Object**——壳被结束时靠 stdin 管道让边车自行优雅关停；若边车自身被强杀，S1 对 PG 用「启动前检测残留 `postmaster.pid` → `immediate` 停 → 重启」兜底。
 - **不做数据目录备份/迁移界面**（FR-G4 后续切片）。
 - **不改 docker-compose 装法**：服务器上继续用容器 PG。
 

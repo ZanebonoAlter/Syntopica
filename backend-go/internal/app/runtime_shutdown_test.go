@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1159,6 +1160,9 @@ func TestSetupGracefulShutdown_SignalPath(t *testing.T) {
 // 不得触发第二次关停序列（workers 恰一次）。禁 t.Parallel（signal.Notify 进程级），
 // t.Cleanup signal.Reset 还原默认处置。
 func TestSetupGracefulShutdown_RealSignalDoubleFire(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持向进程发送 SIGTERM")
+	}
 	f := newShutdownTestFixture(t)
 
 	ts := startTestHTTPServer(t, okHandler)
@@ -1168,8 +1172,11 @@ func TestSetupGracefulShutdown_RealSignalDoubleFire(t *testing.T) {
 	done := SetupGracefulShutdown(nil, ts.srv)
 	t.Cleanup(func() { signal.Reset(syscall.SIGINT, syscall.SIGTERM) })
 
-	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
-	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	self, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+	defer func() { _ = self.Release() }()
+	require.NoError(t, self.Signal(syscall.SIGTERM))
+	require.NoError(t, self.Signal(syscall.SIGTERM))
 
 	limit := httpShutdownTimeout + registryShutdownTimeout + workersShutdownTimeout + time.Second
 	select {

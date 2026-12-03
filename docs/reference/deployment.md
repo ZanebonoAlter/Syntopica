@@ -137,7 +137,7 @@ bash deploy/init.sh
 
 ### 优雅停机与启动期健康检查
 
-**停机入口**：`POST /admin/shutdown`（change add-desktop-sidecar-bootstrap）。只接受**本机直连** + `Content-Type: application/json`，通过后立即回 `200 {"accepted":true}`，再跑与 `SIGTERM` 相同的四步关停序列；非环回 403、非 JSON 415、体非法 400。
+**停机入口**：`POST /admin/shutdown`。只接受**本机直连** + `Content-Type: application/json`，通过后立即回 `200 {"accepted":true}`，再走与 `SIGTERM` 相同的优雅关停序列；包内库模式最后关连接池并停库。非环回 403、非 JSON 415、体非法 400。
 
 ```bash
 # 裸跑（非 Docker）实例的标准停法；Windows 没有 SIGTERM 语义，只能用这条
@@ -149,7 +149,7 @@ curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
 - 幂等：重复发、期间再送 SIGTERM，序列都只跑一次，进程仍退出码 0。
 - Docker 装法不用管它：`docker compose stop/down` 发 SIGTERM，走同一条序列。端口映射进容器后，连接对端是 Docker 网关地址而不是环回，在宿主 `curl` 这个端点会拿到 403（闸门就是这么设计的）；它的用户是桌面壳和裸跑进程（`scripts/dev/start-dev.sh` 拉起的那个）。
 
-**启动期 `/health` 是 503**：重排后服务**先监听、后迁移与初始化**，这段时间 `/health` 返回 503 + `{"state":"degraded","stage":"<阶段名>"}`，其余路径（含页面）一律 503 + `Retry-After: 1`。含义是「进程已经起来了、还在初始化」，不是故障。
+**启动期 `/health` 是 503**：服务先监听、后跑迁移与初始化；`/health` 返回 503，带 `state=degraded` 和当前 `stage`。这时可打开页面和静态资源（GET/HEAD 且不在 `/api` 下），也可请求 `POST /admin/shutdown`；`/api` 和其他写请求返回 503 + `Retry-After: 1`。503 在这里表示还在启动，不是进程故障。
 
 - 既有脚本（`scripts/dev/start-dev.sh`、`scripts/dev/deploy-frontend.sh`、`deploy/init.sh`、`scripts/deploy/deploy-remote.sh`）都按状态码轮询到 200：重启窗口内以前拿到的是「连接被拒」，现在会先拿到一串 503，到 200 为止——语义等价，无需改脚本。
 - 自己写检查脚本时：**看到 503 不要判死**，看 `state` 字段；`degraded` + `stage` 就是还在启动。
@@ -186,7 +186,7 @@ deploy/compose/docker-compose.yml            deploy/compose/docker-compose.firec
 
 ## 桌面壳（远程模式 / 本地模式）
 
-桌面壳是 Tauri 2 应用（`desktop/shell/`），有**远程模式**（默认）与**本地模式**（`--local`）两种。远程模式：窗口装载服务端已托管的 SPA，所有请求走同一 origin 的 `/api`，**不启动本地后端、不需要本地数据库**。本地模式：壳自己拉起一个 Go sidecar，等它就绪再导航到本机随机端口（见下方「本地模式」），目前**只用于开发验证、不出安装包**。自 change `embedded-postgres-runtime` 起，本地模式默认**自带数据库**（`pgsql/`）：首启 initdb、建库、建 `vector` 扩展、迁移全在边车里完成，用户不用提供 `DATABASE_DSN`；服务器装法不受影响。
+桌面壳是 Tauri 2 应用（`desktop/shell/`），支持**远程模式**和**本地模式**。远程模式加载服务端托管的页面，请求走同源 `/api`，不启动本地后端或数据库。Windows 发布包解压后双击顶层 `Syntopica.exe`，自动进本地模式，不需要启动脚本或安装器。壳拉起 Go 边车，首启 initdb、建库、建 `vector` 扩展和迁移都由边车完成，不需要配置 `DATABASE_DSN`。
 
 下表是**远程模式**的配置，本地模式见下方「本地模式」。
 
@@ -200,27 +200,22 @@ deploy/compose/docker-compose.yml            deploy/compose/docker-compose.firec
 
 ### 构建与打包
 
-开发验证在 Linux 本机（`cargo run -- --server-url http://127.0.0.1:5100/`）；**Windows 安装包在 Windows 本机构建**（官方推荐路径，MSI 亦只能在 Windows 生成）：
+Linux 开发验证用 `cargo run -- --server-url http://127.0.0.1:5100/`，需要 `libwebkit2gtk-4.1-dev` 等开发包。Windows 便携 ZIP 由 GitHub Actions 的 `desktop-shell-windows` 工作流构建。包顶层只有 `Syntopica.exe` 和 `app\`；`app\` 内有 `syntopica-server.exe`、`configs\`、`frontend\` 和 `pgsql\`。
 
-```bash
-cd desktop/shell
-cargo tauri build        # 产出 target/release/bundle/nsis/*-setup.exe（per-user，免管理员）
-```
-
-平台前置：Windows 需 Rust（MSVC 目标）+ VS Build Tools C++ + WebView2 Runtime（Win11 自带；缺失时安装包会走 Evergreen 引导）；Linux 需 `libwebkit2gtk-4.1-dev` 等 dev 包。
+运行 Windows 发布包需要 WebView2 Runtime（Win11 通常自带，缺失时壳会提示安装），不需要 Rust、VS Build Tools 或预装 PostgreSQL。
 
 ### 平台差异
 
 - **Linux**：启动时强制 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（壳内置，无需用户设置）——2026-11-02 实测：默认 GL 路径在 Pi/Mesa 上整窗花屏，关闭后阅读页/日报页/矩阵页均正常（62fps、p95 17ms）。
 - **Windows**：WebView2（Chromium）默认渲染，无额外开关；关窗走进程退出（无 SIGTERM 语义）。
 
-### 本地模式（`--local`，开发验证用）
+### 本地模式
 
-壳 spawn 一个 Go 服务端二进制（sidecar）：固定注入 `SERVER_LISTEN_ADDR=127.0.0.1:0` 与 `SYNTOPICA_PARENT_PID=<壳 pid>`，按行读它的 stdout 事件，收到 `ready` 才显示窗口并导航到 `http://127.0.0.1:<port>/`；关窗时先隐藏窗口、`POST /admin/shutdown`、等它退出（30s 无事件即强杀进程组）。数据库默认用**包内 PG**（`database.mode=auto` 且能找到 `<exe目录>/pgsql/bin/postgres`）：首启 initdb 到 `SYNTOPICA_DATA_DIR`、随机环回端口、建库并 `CREATE EXTENSION vector`，之后复用。开发机上没有包内二进制时回落外部 DSN（`docker-compose.pg.yml` 或既有 DSN），行为与以前一致。
+壳启动 Go 边车时，注入 `SERVER_LISTEN_ADDR=127.0.0.1:0`、`SYNTOPICA_PARENT_PID=<壳 pid>` 和 `DATABASE_MODE=embedded`，并把边车 stdin 接成管道。壳收到 stdout 的 `listening` 就导航到 `http://127.0.0.1:<port>/`，页面可显示数据库启动屏；`ready` 不重载页面。首启在用户数据目录下初始化 PostgreSQL，随机选环回端口、建库并执行 `CREATE EXTENSION vector`；下次启动复用原数据。
 
-包内库的实测（树莓派 5 / SD 卡 / 2026-12-01）：首启 initdb 28.8s、到 ready 32.1s、日常复启 8.5s、数据目录 48MiB、关停 5.6s 无残留。Windows 包（`syntopica-desktop-s0-windows-x64`）已含 `pgsql/`，整包 129.0MB。
+包内库的实测（树莓派 5 / SD 卡 / 2026-12-01）：首启 initdb 28.8s、到 ready 32.1s、日常复启 8.5s、数据目录 48MiB、关停 5.6s 无残留。Windows 包（`syntopica-desktop-s0-windows-x64`）已含 `app\pgsql\`，整包 129.0MB。
 
-1. 现编服务端二进制（别覆盖既有基线，另存一个名字）：
+1. 开发时可另编一个服务端二进制，不覆盖既有基线：
 
 ```bash
 cd backend-go && go build -p 2 -o ~/.syntopica/bench/server-bin-s0 ./cmd/server
@@ -235,35 +230,32 @@ SYNTOPICA_SIDECAR_CWD=~/software/Syntopica/backend-go \
 cargo run -j 2 -- --local
 ```
 
-`SYNTOPICA_SIDECAR_CWD` 是必须盯住的一项：服务端的 `configs/`、`frontend/`、`logs/` 全是 cwd 相对路径，仓库里对应 `backend-go/`（里面已有 `configs/` 与铺好的 `frontend/`）；缺省值「二进制所在目录」在开发态通常不对。参数与环境变量的完整优先级见[配置指南](configuration.md)「桌面壳」。
+开发态的 `SYNTOPICA_SIDECAR_CWD` 指向放有 `configs/` 和 `frontend/` 的目录，例如 `backend-go/`。PG 二进制默认从边车同目录的 `pgsql/bin/` 找，也可用 `SYNTOPICA_PG_BIN` 指定。数据与 `logs/sidecar-YYYYMMDD.log` 在 `SYNTOPICA_DATA_DIR` 下；不设置时默认 Windows `%LOCALAPPDATA%\Syntopica`、Unix `~/.syntopica`。参数优先级见[配置指南](configuration.md)「桌面壳」。
 
 **异常与关窗行为**：
 
 | 场景 | 壳的行为 |
 | --- | --- |
-| 关窗 | 先隐藏窗口 → `POST /admin/shutdown`（5s 超时）→ 等 sidecar 退出（≤20s）→ 超时强杀进程组 → 壳退出 0 |
-| sidecar 就绪前退出 | 失败页「启动失败（退出码 N）」；二进制找不到 / 起不来时提示具体原因 |
-| 60s 未就绪 | 强杀进程组，失败页「启动超时」 |
-| 就绪后 sidecar 退出 | 转失败页「本地服务已退出」，点「重试」重新拉起（新随机端口） |
-| 壳被强杀 | sidecar 靠父进程监视自行退出（Unix）；Windows 上这条**未做**（Job Object 归打包片） |
+| 关窗 | 先隐藏窗口，有端口就发 `POST /admin/shutdown`（5s 超时），最多等边车退出 90s，覆盖各关停步骤和停库。超时强制结束边车（Unix 上结束进程组），壳以退出码 0 退出 |
+| 边车就绪前退出 | 失败页显示退出码；包文件不全会指出缺项，收到过 `stage` 事件则附上边车日志路径 |
+| 启动超时 | 60s 没收到新事件即超时，每收到一条事件就续期，但总等待不超过 180s。超时结束边车并显示失败页 |
+| 就绪后边车退出 | 转失败页「本地服务已退出」，点「重试」重新启动（新随机端口） |
+| 壳被强杀 | 边车 stdin 管道读到 EOF 后走优雅关停并停库；Unix 还会检测父进程号变化，Windows 靠管道 |
 
 **已知限制**：
 
-- **窗口要等 ready 才出现**：树莓派上 ready 约 4~5 秒（`automigrate` ≈4s 是大头），这段时间屏幕上什么都没有；进度页属 S1。
-- 启动超时写死 60s——embedded PG 首启 initdb 可能不够，S1 要改成按阶段续期。
 - 失败页的「修改地址」在本地模式被拒绝（不写 `shell.json`）；模式切换界面属首启页切片。
-- 不自动重启 sidecar（防崩循环），只能手动点「重试」。
-- sidecar 的非事件输出只转发到壳的 stderr，不落盘；日志落盘目录归 S1 数据目录布局。
+- 不自动重启边车，只能手动点「重试」。
 
 树莓派上的工具链注意（rustup shim 挂起 / `CARGO_TARGET_DIR` 外置 / `-j 2`）见 [`desktop/README.md`](../../desktop/README.md)「开发」。
 
 ### 卸载与回滚
 
-卸载应用即可，服务器与数据完全未涉及：无迁移、无回滚脚本、不产生服务端残留（远程模式本来就不带本地进程；本地模式不写 `shell.json`，sidecar 的日志只落在它 cwd 下的 `logs/`）。
+远程模式卸载壳不会改服务器。Windows 便携包退出后可直接删除解压目录；本地模式的数据和日志保留在用户数据目录，不随应用文件删除。升级或回滚前先备份数据目录。
 
 ## 构建流水线
 
-没有配置 CI/CD 流水线 — 仓库中没有 `.github/workflows/` 文件。构建和部署为手动步骤。
+Windows 桌面包由 `desktop-shell-windows` 工作流构建；下面是服务器的手动构建与部署步骤。
 
 ### 容器构建过程
 

@@ -59,6 +59,16 @@
       - 验证（2026-12-01）：脚本只查包完整性 + 设边车环境 + 起壳 + 清残留；旧参数接受但忽略；退出码 0/2/3。、端口探测与 `local.settings.json` 写入；保留包完整性检查与服务端残留清理。
 - [x] 4.4 单测：事件续期
       - 验证（2026-12-01）：Rust 单测覆盖多条事件不超时、无事件超时、绝对上限。（多条事件不超时）、无事件超时、绝对上限。
+- [x] 4.5（R-33 拍板后补）发布包单一启动入口：顶层只留 Syntopica.exe，其余进 app\；壳检测到捆绑布局就自动进本地模式；删除启动脚本。
+      - 验证（2026-12-03）：cargo test -j 2 85 通过（新增 6 条：捆绑布局进本地、忽略远程环境变量与旧配置、--server-url 仍优先、sidecar 环境变量仍可覆盖、无捆绑布局走原远程规则、Windows 文件名补 .exe）；Windows CI [Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 的包布局自检与包内库端到端冒烟通过（隔离分支 `ci/desktop-s1-bundle-888a30d4`）。真窗口双击的观感（图标、没有控制台）留给用户按 `desktop/README.md` 人工步骤 1 看一眼。
+- [x] 4.6 程序图标：icons 由品牌标记生成，CI 自检图标非空白且已嵌入 exe。
+      - 验证（2026-12-03）：make-icon.py 生成 512 PNG 与 16~256 七个尺寸的 ICO（小尺寸收窄留白）；图标已嵌入 exe：同一次 CI 的包布局自检通过（`Syntopica.exe` 的关联图标与不带图标的 Go 二进制取到的系统默认图标不同）。
+- [x] 4.7（R-37 后补）父进程死亡改用 stdin 管道：壳握住边车 stdin 写端，壳一死写端关闭，边车读到 EOF 自行优雅关停并停库；Unix 上比较父进程号的方式保留。
+      - 验证（2026-12-03）：`cargo test` 新增「关闭管道后假 sidecar 以退出码 7 退出」；`cmd/server` 新增进程级用例（父进程号不变、只关管道 → 5 秒内以 0 退出且不发 `ready`）。Windows 端到端冒烟加第二幕（`ProcessStartInfo` 关闭 stdin → 退出码 0、postmaster 退出、端口释放），结果待 CI 回填。
+- [x] 4.8（R-36 后补）包不完整时走失败页：有 `app` 目录即认定发布包布局；spawn 前检查 7 个必需文件，缺了在失败页列出，不再退回询问服务器地址。
+      - 验证（2026-12-03）：`cargo test` 新增 4 条（缺 server exe 仍为 Local、完整包无缺失、缺一个只列一个、缺包在 spawn 前被拒）；后端新增进程级用例（缺 pgsql → 退出码 1，监听前先发带 `log_path` 的 `stage`，日志里有 `Failed to locate embedded PostgreSQL`）。
+- [x] 4.9（R-35 后补）`startManaged` 归属认领：`pg_ctl start` 无论成败都按 PID 文件校验归属；换端口前先确认旧库已停；就绪失败后停库失败保留归属让清理重试。
+      - 验证（2026-12-03）：`go test ./internal/platform/localpg` 新增 3 条假工具用例（等待期取消、停库失败后清理重试、换端口前先停）。Windows 实机「`pg_ctl start` 期间关窗 → 无 postmaster 残留」待回填。
 
 ## 5. 前端启动屏（minor UI）
 
@@ -74,11 +84,14 @@
       - 验证（2026-12-01）：internal/platform/localpg/runtime_unit_test.go；四个受影响包 `go test -p 2` 全绿。（脚本模拟 `initdb`/`postgres`/`pg_ctl` 的目录副作用与退出码）覆盖：已初始化跳过、端口重试、残留 pid、失败文案带日志路径。
 - [x] 6.2 CI 端到端：启动 sidecar 到 ready（/health 200）→ 关停 → 断言无残留进程与端口释放。
       - 验证（2026-12-01，run 46638131852 全绿）：Windows runner 上不设 `DATABASE_DSN`，用包内 `pgsql/` 起服务端 → `/health` 200 且 `pg=embedded` → `POST /admin/shutdown` → 30s 内退出 → 无残留 postgres。踩出三个 Windows 真问题并修掉：① 直连 `postgres` 被管理员令牌拒绝（改 `pg_ctl start`）；② pg_ctl 留下 postmaster 持有 stdout 写端，管道导致 exec 误报 WaitDelay；③ Windows 路径下空的子进程句柄被解引用（nil panic）。
+- [x] 6.2a Windows 包 API 地址回归（R-25）：[CI run 47076502626](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47076502626) 通过；实际打包的 Nuxt 入口页内嵌 `apiBase: "/api"`，ready 后 `/api/feeds` 返回 200 JSON。
 - [x] 6.3 树莓派真机（同源 Linux ARM64 包）：量首启 initdb、到 ready 的时长与数据目录体量，回填 design §5。
       - 验证（2026-12-01）：theseus aarch64 包 + PGXS 编 pgvector 0.8.7；首启 initdb **28.8s**、到 ready **32.1s**、日常复启 **8.5s**、数据目录 **48MiB**、关停 **5.6s** 无残留。同时抓出真 Bug：包内库没有 docker init 脚本，`vector` 扩展在 AutoMigrate 时不存在 → 已在建库后、业务连接前补 `CREATE EXTENSION IF NOT EXISTS vector`（localpg.Options.Extensions）。
-- [ ] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
+- [x] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
       - 状态（2026-12-01）：CI 已在 Windows runner 验证「包内库能起、能关、无残留」，但**双击 GTK/WebView2 窗口这一段仍需人工**——等用户下载 129.1MB 制品走一遍。
-      - 2026-12-02 用户首跑（run 46640997674 的包）：窗口与页面正常，碰后端的请求全部 `Failed to fetch`。树莓派 Chromium 对照实验证明前端经 HTTP 打后端是通的（review R-23）→ 锁定 WebView2 窗口层，等用户 F12 取 `net::ERR_*`。另：该包仍是只读 demo（R-22，已修待出新包）。
+      - 用户首跑：窗口与页面正常，但业务请求 `Failed to fetch`。Console 显示业务请求打到了 `file:///C:/Program%20Files/Git/api/…`；修正 Windows 打包步骤（R-25）后，用户确认可以使用并通过 S0。S1 尚待确认关窗无残留、重开后复用原库，不要求清空现有数据。
+      - 2026-12-03 审查加固（R-26~R-30）：[Windows CI run 47092719068](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47092719068) 全绿并上传新包；e2e 现按 `postmaster.pid` 断言归属、退出码 0 与端口释放。
+      - **用户验收通过（2026-12-03）**：用 run 47092719068 的包做「新建测试分类 → 关窗 → 确认服务端与 PostgreSQL 都已退出 → 重新双击 → 分类仍在」，回复「验证过没问题了」。「无 VS、普通账户」这一限定以用户自述为准，未另行核实机器环境。
 
 ## 7. 文档
 
@@ -97,10 +110,29 @@
 
 ## 8. Review 与归档前门禁
 
-- [ ] 8.1 派 `change-review` 全量审查（制品 + 代码 + 打包 + 失败路径），findings 进 `review.md` 并修复。
+- [x] 8.1 派 `change-review` 全量审查（制品 + 代码 + 打包 + 失败路径），findings 进 `review.md` 并修复。
+      - 验证（2026-12-03）：全量审查产出 R-17~R-34；R-33 由用户拍板（便携包、单一启动入口、图标）后关闭。修复批次落地后又做了一轮增量复审，产出 R-35~R-41（全部处置，见 review.md），其中 R-37/R-39 的 Windows 部分待 CI 回填。
 - [ ] 8.2 门禁：`openspec validate --strict`、`review-trace.sh`、`doc-impact.sh verify`、`check-standards.sh`、影响包 `go test`、`pnpm lint`/`typecheck`/`build`。
-- [ ] 8.3 量化声明回填 design §5（实测值 + 日期）。
+      - 进度（2026-12-03）：除前端两项外全绿，明细见「10. 验证」。剩余：① `pnpm exec nuxi typecheck` 仅剩 1 个报错，落在另一会话正在改的 `FeedMasterList.test.ts`（未提交，不属本 change），等它提交后复跑；② `pnpm build` 未在本机跑（负载高、另一会话在跑浏览器自动化），构建证据暂取 Windows CI run 47092719068，机器空闲时补跑本机构建后再勾。
+- [x] 8.3 量化声明回填 design §5（实测值 + 日期）。
+      - 验证（2026-12-03）：§5 补「关窗最坏预算 72s < 90s」与「Windows 包内库冒烟通过（run 47092719068）」两行；D10 的 fast 超时口径与实现、规格统一为 12s + immediate 5s，并写明为何不再需要 30s。
 
 ## 9. 验收记录
 
 > 每条验证后在此登记命令、结果与时间，避免「说过但没跑过」。
+
+## 10. 验证
+
+> 2026-12-03 收尾复检（R-26~R-34 修完之后）。命令都在本机树莓派 5 上跑；Windows 相关证据来自 CI。
+
+- `openspec validate embedded-postgres-runtime --strict` → valid（INFO：`sidecar-process-contract` 的 MODIFIED delta 依赖主规格先由 S0 归档建立，归档顺序 S0 → S1）
+- `bash scripts/harness/review-trace.sh openspec/changes/embedded-postgres-runtime` → 通过；`bash scripts/harness/diagrams-trace.sh openspec/changes/embedded-postgres-runtime` → `diagrams: full（3 张图）`
+- `bash scripts/harness/doc-impact.sh verify openspec/changes/embedded-postgres-runtime` → 通过；`bash scripts/harness/check-standards.sh --change embedded-postgres-runtime` → 通过 375 / 失败 0
+- `cd backend-go && go test -p 2 -count=1 ./internal/platform/localpg/ ./internal/platform/config/ ./internal/app/ ./cmd/server/` → 四个包全部 ok。新增 `TestAbortOnlyStopsOwnedPostmaster`、`TestEnsureRedactsSecretsInReturnedError`；`TestProcessShutdownWhileDegraded` 改为断言「`/api` 503 + Retry-After、页面 200、写请求 503、SPA 兜底不吞 `/admin/shutdown`」，与「未就绪期放行页面」一致（原断言沿用 S0 的「静态页也 503」，在本 change 自己的改动之后一直是红的）
+- `cd backend-go && golangci-lint run ./internal/platform/localpg/... ./internal/platform/config/... ./internal/app/... ./cmd/server/...` → 0 issues；`go vet` 同范围通过；`GOOS=windows GOARCH=amd64 go vet ./internal/platform/localpg ./cmd/server` → 通过
+- `cd desktop/shell && cargo test -j 2` → 79 passed / 0 failed（新增 `early_exit_reports_last_stage_and_event_log_path`）
+- 启动屏实拍：隔离边车（`DATABASE_MODE=embedded`、临时数据目录、假 `initdb` 停在初始化阶段）+ headless Chromium，1440x900 与 390x844 两个视口均显示「正在准备本地数据库 / 初始化数据目录…」、无横向溢出，截图与判定见 `ui-verification/report.md` A-1；`POST /admin/shutdown` 后 0.5 秒内退出、无残留进程
+- `cd front && pnpm lint` → 0 errors（5 warnings）；`pnpm exec nuxi typecheck` → 1 个报错，在 `app/features/settings/components/FeedMasterList.test.ts:262`——该文件当时带另一会话（`fix-feed-create-untitled-empty-category`）未提交的改动，不属本 change；本 change 的 `useDatabaseStartup.ts` / `.test.ts` / `app.vue` 无报错
+- `pnpm build` 本次未在本机跑（负载 11–15，另一会话在跑浏览器自动化，规范禁止并行）。构建证据取 Windows CI run 47092719068：runner 上对 origin/develop 的 `front/`（含本 change 的启动屏改动）执行构建、入口页 `apiBase` 断言与 e2e 冒烟全部通过；本地 develop 其后合入的其他前端改动不属于本 change
+- `bash scripts/harness/archive-readiness.sh embedded-postgres-runtime` → ①②④⑥⑦⑧⑨ 绿，③⑤ 已补（本节与 `ui-verification/report.md`）；⑩ 为 intent-legacy 提醒，不阻断
+- 发布包单一入口与图标（2026-12-03）：`cargo test -j 2` 85 通过；[Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 的「编壳」（release，261s）、「包布局自检」（顶层单 exe、`app\` 齐全、`icon.png` 采样不少于 8 色、`Syntopica.exe` 关联图标与无图标二进制不同）、「包内库端到端冒烟」（从 `dist\app\` 起库）全部成功

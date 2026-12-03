@@ -17,6 +17,14 @@
 - 无动效、无新色值；沿用既有 `loading` 态的视觉。
 - 桌面壳侧零 UI 改动：不新增 splash 页、不改揭窗门与失败页。
 
+## 验收
+
+| 场景（复用契约表） | 验收方式 | 证据 |
+| --- | --- | --- |
+| 本地库初始化中：启动屏文案与阶段名 | 组件测试 + headless Chromium 截图 | `front/app/composables/useDatabaseStartup.test.ts`；`ui-verification/report.md` A-1（`startup-screen-desktop.png` 1440x900、`startup-screen-mobile.png` 390x844） |
+| 初始化完成：自动进入应用 | 组件测试 + 用户实机验证 | 同上测试文件（ready 后自动进入）；`ui-verification/report.md` A-2（Windows 桌面包：关窗无残留、重开数据在） |
+| 初始化失败：失败页带日志路径 | 壳单测 | `desktop/shell/src/main.rs` 的 `early_exit_reports_last_stage_and_event_log_path`；真窗口见 `ui-verification/report.md` A-3 |
+
 ## 依据
 
 `proposal.md` 头部 `ui-impact: minor` → 本 change 必经 `ui-design.md`，按「复用契约」档填写（无原型、无需用户审批）。

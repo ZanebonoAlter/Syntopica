@@ -12,7 +12,7 @@ import (
 // 生产固定 os.Stdout——壳按行解析、只认带 event 字段的 JSON 行，其余转发日志。
 var lifecycleWriter io.Writer = os.Stdout
 
-// EmitLifecycle 向 stdout 输出一行 JSON 生命周期事件（listening / ready / shutdown）。
+// EmitLifecycle 向原 stdout 输出一行 JSON 生命周期事件（stage / listening / ready / shutdown）。
 // 每个事件 MUST 独占一行且为合法 JSON；事件行之间允许夹杂其他普通输出，消费方
 // 按行解析、忽略非事件行。
 func EmitLifecycle(event string, fields map[string]any) {
