@@ -33,7 +33,6 @@ superpowers 流程型 skill 在本仓库一律按下表替代执行，**不做�
 - 和用户沟通使用中文，开发环境 **Linux（树莓派 arm64 / Debian 13）**，返回的回答尽量用大白话，接地气，能让用户理解（判据与正反例见 [`standard/shared/doc-authoring.md`](docs/reference/standard/shared/doc-authoring.md) §汇报叙事）。
 - **所有改动默认走 openspec**（代码/功能/接口/数据模型必须先开 change）；豁免清单与编排见 `docs/reference/开发执行规范.md` §0.6「准入总则」
 - **UI 分档速查**（默认 schema `syntopica-ui`，make-ui-design-first-class）：新 change proposal 头声明 `<!-- ui-impact: none|minor|major -->`（与 complexity 正交）→ `ui-design.md` 必经制品（none=最小 N/A / minor=复用契约 / major=八节+`ui-prototype/` 原型）；**major 原型须用户明确批准（ui-approval: approved）才可进实现**，否则 ui-design-gate 拦截；旧 spec-driven change 不硬阻断（触及前端提醒一次迁移）。布局契约（page shell 四模式/dialog 四档/双视口验收）→ `docs/reference/standard/frontend/layout.md`
-- **前端控件与动效规范（2026-12 起强制，`standardize-ui-primitives-and-motion`）**：页面 MUST 只用 `App*` 外壳使用控件（按钮/输入/开关/下拉/日期/标签页/分段/骨架/分页/保存状态/浮层/tooltip/对话框/抽屉），MUST NOT 新写裸 `<button>`/`<select>`/`type="date"`/自绘弹层；缺控件就新建 `App*` 外壳（根元素 `v-bind="scopeAttrs"`），别在页面里手搓。动效 MUST 只用 `--duration-fast|base|slow` token。组件速查 + 「表里没有怎么办」三步 → `docs/reference/standard/frontend/theming.md`「统一组件」；交互模式词表 → `interaction.md`；红线 → `code-style.md` §12；守卫 `front/app/components/ui/primitives-contract.test.ts` 基线**只降不升**（改代码前先看它，改完按实跑结果下调，别放宽）
 
 ## 开发环境 (Development Environment)
 
