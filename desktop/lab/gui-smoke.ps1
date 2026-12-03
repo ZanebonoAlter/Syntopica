@@ -6,7 +6,7 @@
     失败时把 node 输出与 sidecar 日志尾部写进 ::error 注解（CI 日志未登录拿不到，注解公开可读）。
     退出码：0 通过；1 冒烟失败；2 包不完整。
 .PARAMETER PkgDir
-    解压后的包目录（含 syntopica-shell.exe / syntopica-server.exe / frontend / pgsql）。
+    解压后的包目录（顶层 Syntopica.exe，app\ 下是 syntopica-server.exe / frontend / pgsql）。
 .PARAMETER RepoRoot
     仓库根（找 desktop/lab/cdp-smoke.mjs）。
 #>
@@ -21,9 +21,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $pkg = (Resolve-Path -LiteralPath $PkgDir).Path
 $repo = (Resolve-Path -LiteralPath $RepoRoot).Path
-$shellExe = Join-Path $pkg 'syntopica-shell.exe'
+$shellExe = Join-Path $pkg 'Syntopica.exe'
 $script = Join-Path $repo 'desktop\lab\cdp-smoke.mjs'
-foreach ($f in @($shellExe, (Join-Path $pkg 'syntopica-server.exe'), $script)) {
+foreach ($f in @($shellExe, (Join-Path $pkg 'app\syntopica-server.exe'), $script)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "缺少 $f" }
 }
 
@@ -51,7 +51,7 @@ $nodeOut = Join-Path $env:RUNNER_TEMP "gui-node-$Port.log"
 
 $shellOut = Join-Path $env:RUNNER_TEMP "gui-shell-$Port.out.log"
 $shellErr = Join-Path $env:RUNNER_TEMP "gui-shell-$Port.err.log"
-$shell = Start-Process -FilePath $shellExe -ArgumentList '--local' -WorkingDirectory $pkg -PassThru `
+$shell = Start-Process -FilePath $shellExe -WorkingDirectory $pkg -PassThru `
     -RedirectStandardOutput $shellOut -RedirectStandardError $shellErr
 Push-Location $repo
 try {

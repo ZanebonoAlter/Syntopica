@@ -15,6 +15,8 @@ pub const SIDECAR_CWD_ENV: &str = "SYNTOPICA_SIDECAR_CWD";
 pub const DEFAULT_URL: &str = "http://127.0.0.1:5100/";
 const CONFIG_FILE: &str = "shell.json";
 const SIDECAR_BIN_NAME: &str = "syntopica-server";
+/// 发布包布局：顶层只有壳这一个 exe，服务端、pgsql、configs、frontend 都在 `app\` 下。
+pub const BUNDLE_APP_DIR: &str = "app";
 #[cfg(target_os = "windows")]
 const APP_DIR: &str = "Syntopica";
 #[cfg(not(target_os = "windows"))]
@@ -147,22 +149,48 @@ pub fn has_local_flag(args: &[String]) -> bool {
     args.iter().any(|a| a == "--local")
 }
 
+/// sidecar 可执行文件名（Windows 带 `.exe`）。
+pub fn sidecar_file_name() -> String {
+    let mut name = String::from(SIDECAR_BIN_NAME);
+    if cfg!(windows) {
+        name.push_str(".exe");
+    }
+    name
+}
+
+/// `base` 是壳所在目录时，按发布包布局摆放的 sidecar 路径（`app\syntopica-server[.exe]`）。
+pub fn bundled_sidecar(base: &Path) -> PathBuf {
+    base.join(BUNDLE_APP_DIR).join(sidecar_file_name())
+}
+
 /// 解析最终装载模式。`saved` 为本地配置里的原始文本。
 ///
 /// 合法 `--server-url` 优先于本地模式；否则 `--local` 或 `SYNTOPICA_LOCAL=1` 进本地；
 /// 再否则沿用既有远程链路（env / saved / default）。
 pub fn resolve(args: &[String], env: Env, saved: Option<String>) -> Mode {
+    resolve_in(args, env, saved, &exe_dir())
+}
+
+/// `base` 是壳所在目录：它决定 sidecar 的默认位置，也决定是否按发布包布局自动进本地模式。
+///
+/// 发布包顶层只有壳这一个 exe，用户双击时不会带任何参数。检测到 `app\` 下捆着 sidecar 就
+/// 直接进本地模式，环境变量与旧配置文件里的远程地址都不认——桌面包是自成一体的客户端，
+/// 要连远程服务器必须显式写 `--server-url`。
+pub fn resolve_in(args: &[String], env: Env, saved: Option<String>, base: &Path) -> Mode {
     if let Some(raw) = arg_value(args) {
         if let Ok(Some(url)) = normalize(&raw) {
             return Mode::Remote(Resolved { url, source: Source::Arg });
         }
     }
-    if has_local_flag(args) || env.local.as_deref() == Some("1") {
+    let bundled = bundled_sidecar(base);
+    let bundled_here = bundled.is_file();
+    if has_local_flag(args) || env.local.as_deref() == Some("1") || bundled_here {
         let bin = env
             .sidecar_bin
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| exe_dir().join(SIDECAR_BIN_NAME));
+            .or_else(|| bundled_here.then_some(bundled.clone()))
+            .unwrap_or_else(|| base.join(sidecar_file_name()));
         let cwd = env
             .sidecar_cwd
             .filter(|s| !s.trim().is_empty())
@@ -331,7 +359,7 @@ mod tests {
         let mode = resolve(&args(&["--local"]), Env::default(), Some("http://file:5100/".into()));
         match mode {
             Mode::Local(spec) => {
-                assert_eq!(spec.bin, exe_dir().join(SIDECAR_BIN_NAME));
+                assert_eq!(spec.bin, exe_dir().join(sidecar_file_name()));
                 assert_eq!(spec.cwd, exe_dir());
             }
             other => panic!("expected Local, got {other:?}"),
@@ -412,9 +440,91 @@ mod tests {
             None,
         );
         match mode {
-            Mode::Local(spec) => assert_eq!(spec.bin, exe_dir().join(SIDECAR_BIN_NAME)),
+            Mode::Local(spec) => assert_eq!(spec.bin, exe_dir().join(sidecar_file_name())),
             other => panic!("expected Local, got {other:?}"),
         }
+    }
+
+    /// 造一个按发布包布局摆放的临时目录（`app\syntopica-server[.exe]` 是个空文件）。
+    fn bundle(tag: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("syntopica-shell-{tag}-{}", std::process::id()));
+        let bin = bundled_sidecar(&base);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"").unwrap();
+        (base, bin)
+    }
+
+    #[test]
+    fn bundled_package_enters_local_mode_without_flags() {
+        let (base, bin) = bundle("plain");
+        let mode = resolve_in(&[], Env::default(), Some("http://file:5100/".into()), &base);
+        match mode {
+            Mode::Local(spec) => {
+                assert_eq!(spec.bin, bin);
+                assert_eq!(spec.cwd, base.join(BUNDLE_APP_DIR));
+            }
+            other => panic!("expected Local, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bundled_package_ignores_remote_env_and_saved_config() {
+        let (base, _) = bundle("ignore-remote");
+        let mode = resolve_in(
+            &[],
+            env(Some("http://env:5100/")),
+            Some("http://file:5100/".into()),
+            &base,
+        );
+        assert!(matches!(mode, Mode::Local(_)), "发布包里的远程地址不得把双击带偏: {mode:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn explicit_server_url_still_wins_in_bundled_package() {
+        let (base, _) = bundle("explicit-url");
+        let mode = resolve_in(
+            &args(&["--server-url", "http://explicit:5100/"]),
+            Env::default(),
+            None,
+            &base,
+        );
+        assert_eq!(as_remote(mode).url, "http://explicit:5100/");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sidecar_env_still_overrides_bundled_location() {
+        let (base, _) = bundle("sidecar-env");
+        let mode = resolve_in(
+            &[],
+            Env { sidecar_bin: Some("/opt/other/server".into()), ..Env::default() },
+            None,
+            &base,
+        );
+        match mode {
+            Mode::Local(spec) => assert_eq!(spec.bin, PathBuf::from("/opt/other/server")),
+            other => panic!("expected Local, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn without_bundled_sidecar_remote_rules_apply() {
+        let base = std::env::temp_dir().join(format!("syntopica-shell-no-bundle-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let mode = resolve_in(&[], env(Some("http://env:5100/")), None, &base);
+        assert_eq!(as_remote(mode).url, "http://env:5100/");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sidecar_file_name_has_exe_suffix_only_on_windows() {
+        #[cfg(windows)]
+        assert_eq!(sidecar_file_name(), "syntopica-server.exe");
+        #[cfg(not(windows))]
+        assert_eq!(sidecar_file_name(), "syntopica-server");
     }
 
     #[test]

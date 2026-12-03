@@ -5,7 +5,7 @@ Syntopica 桌面装法（Tauri 壳）的工程家。
 - **一份代码两种装法**：产品代码共享 `backend-go/` 与 `front/`，本目录只放桌面壳特有的东西。
 - **两种运行模式**：**远程模式**（change `add-desktop-shell-remote`）窗口装载服务端已托管的 SPA、同源 `/api`，不起本地进程；**本地模式**（`--local`，change `add-desktop-sidecar-bootstrap`）壳自己 spawn Go 服务端（sidecar），等它就绪再导航到本机随机端口。本地模式目前只用于开发验证，不出安装包。
 - `shell/`：Tauri 2 应用（Rust）。
-- `launcher/`：Windows 冒烟包的一键启动脚本（`start.cmd` + `start-local.ps1`），由 CI 打进包里。
+- `shell/icons/`：程序图标，由 `shell/icons/make-icon.py` 从 `front/public/brand-mark.png` 生成（`icon.png` 给窗口、`icon.ico` 嵌进 exe）。
 - `lab/`：迭代 0 的验证区——sidecar 进程协议（0-3）的模拟壳与时序实测脚本、embedded PG 真实负载验证实验台（0-7，结论见 `docs/srs/syntopica-client/iter0-findings.md`），均可复跑。
 - 运行时数据目录不在仓库：Linux/macOS `~/.syntopica/`、Windows `%LOCALAPPDATA%\Syntopica\`（见 `docs/srs/syntopica-client/iter0-findings.md`）。
 
@@ -121,42 +121,42 @@ cargo run -j 2 -- --local
 
 ### 在 Windows 上试本地模式
 
-这是解压即用的测试包，不是安装程序。
+这是解压即用的便携包，不是安装程序（安装器另行排期）。
 
 **不用在 Windows 上装编译工具**。仓库的 GitHub Actions 工作流 `desktop-shell-windows` 在 Windows 机器上编好壳、服务端和前端静态产物，打成一个包：打开仓库的 Actions 页面 → 最新一次 `desktop-shell-windows` → 页面底部 Artifacts 下载 `syntopica-desktop-s0-windows-x64`。公开仓库的产物任何登录 GitHub 的人都能下载，所以包里只有公开源码的构建结果和仓库默认配置。
 
-解压后是一个目录：`syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置）、`frontend\`（同源静态页面）、`pgsql\`（包内数据库运行时）、`start.cmd` + `start-local.ps1`（一键启动）。
+解压后**顶层只有一个 `Syntopica.exe`**，其余都在 `app\` 下：`app\syntopica-server.exe`（服务端）、`app\configs\`（仓库默认配置）、`app\frontend\`（同源静态页面）、`app\pgsql\`（包内数据库运行时）。壳看到旁边有 `app\syntopica-server.exe` 就自动用包内数据库，双击不用带任何参数，也不会走错成「连远程服务器」。
 
-工作流在 `develop` / `master` 上改到 `desktop/shell/**`、`desktop/launcher/**`、`front/**`、`backend-go/**/*.go`、`backend-go/configs/**` 时运行，也可手动 Run workflow。
+工作流在 `develop` / `master` 上改到 `desktop/shell/**`、`front/**`、`backend-go/**/*.go`、`backend-go/configs/**` 时运行，也可手动 Run workflow。打包后有一步自检：顶层只能有一个 exe、`app\` 里该有的都在、图标不是空白且确实嵌进了 exe。
 
-**一键启动**：完整解压后双击 `start.cmd`。不询问数据库，也不用安装 PostgreSQL；首次启动会初始化本地数据库。关掉应用后，脚本会清理这次启动残留的服务端进程。只想检查包、不启动应用，可运行 `start.cmd -Check`：检查通过返回 `0`，缺少包内运行文件返回 `3`，缺少 `start-local.ps1` 返回 `2`。旧数据库参数（包括 `-SkipDbProbe` 和 `-NoDbProbe`）仍可传入，但会被忽略。
+**一键启动**：完整解压后双击 `Syntopica.exe`。不询问数据库，也不用安装 PostgreSQL；首次启动会初始化本地数据库。关掉应用窗口就退出，服务端和数据库会一并收掉。包不完整时窗口显示失败页，并写明缺哪个文件。
 
-从浏览器下载的压缩包带「来自互联网」标记：**解压前**右键压缩包 → 属性 → 勾「解除锁定」→ 确定，再解压，能免掉后面两个弹窗。没解除的话，首次运行壳会弹 SmartScreen（「更多信息 → 仍要运行」），双击 `start.cmd` 会弹安全警告（点「运行」）。
+从浏览器下载的压缩包带「来自互联网」标记：**解压前**右键压缩包 → 属性 → 勾「解除锁定」→ 确定，再解压，能免掉后面两个弹窗。没解除的话，首次运行壳会弹 SmartScreen（「更多信息 → 仍要运行」）。
 
-手动方式（启动脚本出问题时用；和它做的事等价。PowerShell）：
+手动方式（想看壳的日志时用：自己编的 debug 版带控制台，会打印 `[shell]` 前缀的日志；发布版没有控制台。PowerShell）：
 
 ```powershell
-cd C:\syntopica-lab
-$env:SYNTOPICA_SIDECAR_BIN = "C:\syntopica-lab\syntopica-server.exe"
-$env:SYNTOPICA_SIDECAR_CWD = "C:\syntopica-lab"
+cd C:\syntopica-lab   # 解压后的包目录
+$env:SYNTOPICA_SIDECAR_BIN = "C:\syntopica-lab\app\syntopica-server.exe"
+$env:SYNTOPICA_SIDECAR_CWD = "C:\syntopica-lab\app"
 Remove-Item Env:DEMO_READ_ONLY -ErrorAction Ignore
-.\syntopica-shell.exe --local
+C:\src\Syntopica\desktop\shell\target\debug\syntopica-shell.exe --local
 ```
 
-桌面 `--local` 始终用包内数据库，不继承 `DATABASE_MODE` / `DATABASE_DSN`。连接已有服务器请用 `--server-url`；独立运行服务端仍支持外部库，见[服务端配置说明](../docs/reference/configuration.md)。
+桌面本地模式始终用包内数据库，不继承 `DATABASE_MODE` / `DATABASE_DSN`。发布包里的 exe 默认就是本地模式，`SYNTOPICA_SERVER_URL` 环境变量和旧配置文件里的地址在发布包里不生效；连接已有服务器请显式用 `--server-url`。独立运行服务端仍支持外部库，见[服务端配置说明](../docs/reference/configuration.md)。
 
 没有 GitHub 可用时的本机编法：Rust（rustup 默认 MSVC 目标）+ VS Build Tools「使用 C++ 的桌面开发」→ `cd desktop\shell && cargo build`；服务端可在 Linux 上 `GOOS=windows GOARCH=amd64 go build -o syntopica-server.exe ./cmd/server` 交叉编译。
 
-人工验收（`lab/shell_sim.py` 只支持 Linux/macOS，Windows 上只能人点；壳的日志在双击 `start.cmd` 打开的窗口里）：
+人工验收（`lab/shell_sim.py` 只支持 Linux/macOS，Windows 上只能人点；要看壳的日志用上面手动方式的 debug 版）：
 
 | # | 操作 | 应该看到 |
 | --- | --- | --- |
-| 1 | 启动 | 窗口出现的第一帧就是应用页面，不闪「无法连接服务端」；控制台没有「兜底揭窗」 |
+| 1 | 双击 `Syntopica.exe` | 直接进应用（不问服务器地址）；窗口出现的第一帧就是应用页面，不闪「无法连接服务端」；窗口左上角与任务栏是 Syntopica 图标；没有多出来的黑色控制台窗口 |
 | 2 | 另开窗口 `taskkill /F /IM syntopica-server.exe` | 转失败页「本地服务已退出」；点「重试」回到应用 |
 | 3 | 失败页上快速连点两次「重试」 | 进入应用后 `(Get-Process syntopica-server -ErrorAction SilentlyContinue).Count` 为 `1` |
 | 4 | 关窗 | 几秒内上一条命令为 `0`；控制台有「sidecar 已接受关停请求」，没有强杀日志 |
 | 5 | `$env:SYNTOPICA_SIDECAR_BIN` 改指向一个不存在的路径再启动 | 失败页提示找不到 sidecar 可执行文件 |
-| 6 | 通过 `start.cmd` 启动后，在任务管理器结束 `syntopica-shell.exe` | 启动脚本清理此次启动残留的 `syntopica-server.exe` |
+| 6 | 在任务管理器结束 `Syntopica.exe`（模拟强杀） | 3 秒内 `syntopica-server.exe` 自行退出；再次双击能正常启动（上次强杀留下的 PostgreSQL 由启动前的残留检查收掉） |
 
 Windows 上强制结束 sidecar 不会同时结束它的 PostgreSQL 子进程；正常关窗由 sidecar 先停库再退出。
 

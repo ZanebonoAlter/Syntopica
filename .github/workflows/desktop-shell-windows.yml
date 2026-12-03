@@ -166,10 +166,11 @@ jobs:
         with:
           workspaces: desktop/shell -> target
 
-      # debug 版带控制台：冒烟时看得到壳的日志（关停是否被受理、有没有走到强杀）。
+      # 发 release 版：用户双击的就是这一个 exe，不能再带着黑色控制台窗口；窗口与文件图标靠
+      # tauri-build 把 icons/icon.ico 嵌进 exe（下面「包布局自检」会核对确实嵌上了）。
       - name: 编壳
         working-directory: desktop/shell
-        run: cargo build --locked
+        run: cargo build --locked --release
 
       # Unix 专属用例在 Windows 上自动跳过；这里跑的是跨平台部分（事件解析、超时续期、
       # 关停计划、揭窗门）。
@@ -189,15 +190,16 @@ jobs:
         env:
           CGO_ENABLED: "0"
 
+      # 顶层只放一个启动入口 Syntopica.exe；其余都在 app\ 下。壳看到旁边有 app\syntopica-server.exe
+      # 就自动进本地模式，不再需要启动脚本，双击不会走错成「连远程服务器」。
       - name: 收集壳 + 服务端 + 默认配置
         shell: bash
         run: |
-          mkdir -p dist/configs
-          cp desktop/shell/target/debug/syntopica-shell.exe dist/
-          cp backend-go/syntopica-server.exe dist/
-          cp backend-go/configs/config.yaml dist/configs/
-          cp desktop/launcher/windows/start.cmd desktop/launcher/windows/start-local.ps1 dist/
-          cp -r pgsql dist/pgsql
+          mkdir -p dist/app/configs
+          cp desktop/shell/target/release/syntopica-shell.exe dist/Syntopica.exe
+          cp backend-go/syntopica-server.exe dist/app/
+          cp backend-go/configs/config.yaml dist/app/configs/
+          cp -r pgsql dist/app/pgsql
 
       - name: 装 pnpm（版本取 front/package.json 的 packageManager）
         uses: pnpm/action-setup@v4
@@ -222,35 +224,58 @@ jobs:
         run: |
           pnpm generate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Path ../dist/frontend -Force | Out-Null
-          Get-ChildItem -LiteralPath .output/public -Force | Copy-Item -Destination ../dist/frontend -Recurse -Force
-          $html = Get-Content -LiteralPath ../dist/frontend/index.html -Raw
+          New-Item -ItemType Directory -Path ../dist/app/frontend -Force | Out-Null
+          Get-ChildItem -LiteralPath .output/public -Force | Copy-Item -Destination ../dist/app/frontend -Recurse -Force
+          $html = Get-Content -LiteralPath ../dist/app/frontend/index.html -Raw
           if ($html -cnotmatch 'window\.__NUXT__\.config\s*=\s*\{\s*public\s*:\s*\{[^{}]*\bapiBase\s*:\s*"/api"\s*[,}]') {
             throw '桌面包的 Nuxt 运行时 apiBase 必须是同源相对地址 /api'
           }
 
-      # 走与双击相同的入口（Windows PowerShell 5.1），不启动壳或数据库。
-      - name: 启动脚本自检
+      # 用户拿到包只做一件事：双击顶层那个 exe。这里核对「顶层只有一个 exe」「app\ 里该有的都在」
+      # 「图标不是空白、也确实嵌进了 exe」，不启动壳或数据库。
+      - name: 包布局自检
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $false
-          & ./dist/start.cmd -Check
-          $code = $LASTEXITCODE
-          if ($code -ne 0) { throw "start.cmd -Check 应通过，实际退出码 $code" }
-          & ./dist/start.cmd -Check -NoDbProbe -DbHost 127.0.0.1
-          $code = $LASTEXITCODE
-          if ($code -ne 0) { throw "旧参数应被接受并忽略，实际退出码 $code" }
-
-          Rename-Item -LiteralPath './dist/syntopica-server.exe' -NewName 'syntopica-server.exe.bak'
-          try {
-            & ./dist/start.cmd -Check
-            $code = $LASTEXITCODE
-            if ($code -ne 3) { throw "缺少服务端时应返回 3，实际退出码 $code" }
-          } finally {
-            Rename-Item -LiteralPath './dist/syntopica-server.exe.bak' -NewName 'syntopica-server.exe'
+          $exes = @(Get-ChildItem -LiteralPath ./dist -Filter *.exe -File)
+          if ($exes.Count -ne 1 -or $exes[0].Name -ine 'Syntopica.exe') {
+            throw "顶层必须只有一个启动入口 Syntopica.exe，实际：$($exes.Name -join '、')"
           }
-          Write-Host '启动脚本自检通过'
+          $needed = @(
+            'app\syntopica-server.exe',
+            'app\configs\config.yaml',
+            'app\frontend\index.html',
+            'app\pgsql\bin\postgres.exe',
+            'app\pgsql\bin\initdb.exe',
+            'app\pgsql\bin\pg_ctl.exe',
+            'app\pgsql\share\extension\vector.control'
+          )
+          $missing = @($needed | Where-Object {
+            -not (Test-Path -LiteralPath (Join-Path './dist' $_) -PathType Leaf)
+          })
+          if ($missing.Count -gt 0) { throw ('包不完整，缺少：' + ($missing -join '、')) }
+          Add-Type -AssemblyName System.Drawing
+          $source = [System.Drawing.Bitmap]::FromFile((Resolve-Path ./desktop/shell/icons/icon.png).Path)
+          try {
+            $colors = New-Object 'System.Collections.Generic.HashSet[int]'
+            for ($y = 0; $y -lt $source.Height; $y += 16) {
+              for ($x = 0; $x -lt $source.Width; $x += 16) { [void]$colors.Add($source.GetPixel($x, $y).ToArgb()) }
+            }
+            if ($colors.Count -lt 8) { throw "icons/icon.png 采样只有 $($colors.Count) 种颜色，疑似空白图" }
+          } finally { $source.Dispose() }
+          function Get-AssociatedIconPng([string]$exe) {
+            $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+            $bmp = $ico.ToBitmap()
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $png = [Convert]::ToBase64String($ms.ToArray())
+            $ms.Dispose(); $bmp.Dispose(); $ico.Dispose()
+            return $png
+          }
+          $shellIcon = Get-AssociatedIconPng((Resolve-Path ./dist/Syntopica.exe).Path)
+          $bareIcon = Get-AssociatedIconPng((Resolve-Path ./dist/app/syntopica-server.exe).Path)
+          if ($shellIcon -eq $bareIcon) { throw 'Syntopica.exe 没有嵌入图标（与不带图标的 Go 二进制取到同一张系统默认图标）' }
+          Write-Host '包布局自检通过：顶层只有 Syntopica.exe，app\ 齐全，图标已嵌入'
           exit 0
 
       # 包内库端到端：不设 DATABASE_DSN，服务端应自己 initdb、起库、建库、建扩展、迁移到 ready。
@@ -280,7 +305,7 @@ jobs:
             Write-Output "::error title=包内库冒烟失败::$detail"
           }
           try {
-            $p = Start-Process -FilePath .\dist\syntopica-server.exe -WorkingDirectory .\dist -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+            $p = Start-Process -FilePath .\dist\app\syntopica-server.exe -WorkingDirectory .\dist\app -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
             $deadline = (Get-Date).AddSeconds(180)
             $body = $null
             while ((Get-Date) -lt $deadline) {
@@ -300,7 +325,7 @@ jobs:
             $pgPid = [int]$pidFile[0]
             $pgPort = [int]$pidFile[3]
             if ($pgPid -le 0 -or $pgPort -lt 1 -or $pgPort -gt 65535) { throw 'postmaster.pid 缺少有效 PID 或端口' }
-            $pgExe = (Resolve-Path -LiteralPath './dist/pgsql/bin/postgres.exe').Path
+            $pgExe = (Resolve-Path -LiteralPath './dist/app/pgsql/bin/postgres.exe').Path
             $pgProcess = Get-Process -Id $pgPid
             if ($pgProcess.Path -ine $pgExe) { throw 'postmaster.pid 指定的进程不是本包 postgres.exe' }
             $shutdown = Invoke-RestMethod 'http://127.0.0.1:5199/admin/shutdown' -Method Post -ContentType 'application/json' -Body '{"reason":"ci"}' -TimeoutSec 5
@@ -320,7 +345,7 @@ jobs:
             if ($p -and -not $p.HasExited) { $p.Kill() }
           }
 
-      # 一个包解压即用：壳 + 服务端 + 默认配置 + 页面 + 一键启动脚本 + 包内数据库。
+      # 一个包解压即用：顶层 Syntopica.exe 双击就进应用；app\ 里是服务端 + 默认配置 + 页面 + 包内数据库。
       # （desktop/README.md「在 Windows 上试本地模式」）
       - name: 上传 syntopica-desktop-s0-windows-x64
         uses: actions/upload-artifact@v4
