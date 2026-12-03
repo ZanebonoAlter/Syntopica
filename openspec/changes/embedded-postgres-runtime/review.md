@@ -113,14 +113,25 @@
 
 ### R-31 2026-12-03【Medium】S1 缺少边车进程协议的增量规格
 
-- **状态**：待处理
+- **状态**：已修复
 - **证据**：S0 规定连库后监听、静态页未就绪返回 503、ready 的 `status=healthy`；S1 包内库先监听、提前放行静态页、增加 `stage` 事件并返回 `status=ready`。需补 delta，按 S0 后 S1 的顺序同步。
+- **修复**：新增 `specs/sidecar-process-contract/spec.md`（4 条 MODIFIED：先监听后初始化 / 未就绪期间拒绝业务请求 / stdout 生命周期事件 / 环回优雅关停端点），design D11 记录改动范围与归档顺序。`status=ready` 自 S0 起实现即如此（S0 的 `bootstrap_test.go` 断言 `ready`），S0 规格里的 `healthy` 是文字错误，由本 delta 在同步时一并纠正。
+- **复核**：`openspec validate --strict` 通过；validate 提示该 delta 依赖主规格先由 S0 建立——归档顺序必须 S0 → S1。新增场景均有既有测试对应：`TestProcessEmbeddedShutdownDuringInitDB`（初始化期间关停、`stage` 事件、`log_path`、口令不外泄）、`bootstrap_test.go`（`/health` 两态）。
 
 ### R-32 2026-12-03【Medium】普通启动失败页不显示日志路径，Windows 日志脱敏覆盖不足
 
-- **状态**：待处理
+- **状态**：已修复
 - **证据**：`StartupWait` 里的日志路径只用于超时；`pg_ctl -l` 写独立文件，不经过 `commandLog`，驱动错误也需核对。未观察到实际口令或 DSN 泄露。
 - **验收**：提前退出时展示已知阶段和日志路径；公开诊断只允许脱敏摘要，补失败路径证据。
+- **修复**：
+  - 失败页：Go 在开始监听之前先发一条带 `log_path` 的 `stage` 事件（`main.go` 把 `reportStartup` 提到 `startHTTP` 之前），此后任何一步失败壳都知道日志在哪；壳在就绪前退出的失败页文案改为「启动失败（退出码 N）；最后阶段或事件：…；sidecar 日志：…」，就绪后退出只补日志路径。单测 `early_exit_reports_last_stage_and_event_log_path`。
+  - 错误脱敏：`localpg.ensure` 对外返回的错误统一过 `redactSecrets`（口令 + `postgres://` URL），`errors.Is/As` 仍可拆到原错误；单测 `TestEnsureRedactsSecretsInReturnedError` 用「话痨驱动」覆盖（原来只有 `CREATE DATABASE` 一条路径有保护）。
+- **日志脱敏核对（证据）**：
+  - 口令只存在于 `pgpass`（0600）与进程内 DSN，不出现在任何子进程命令行：`initdb --pwfile=<路径>`，`postgres` / `pg_ctl` 的参数只有数据目录、端口与 `listen_addresses`（`runtime.go` `start` / `startManaged`）。
+  - 经 Go 转发的工具输出（`initdb`、`pg_ctl stop/status`）走 `commandLog` 逐行打码，`TestEnsureReportsLogAndRedactsSecrets` 与进程级 `TestProcessEmbeddedShutdownDuringInitDB` 覆盖。
+  - `pg_ctl -l` 直写的 `postgres.log` 是 PostgreSQL 自己的服务端日志，不经过 Go；它只可能记录执行失败的语句（`log_min_error_statement=error`），本流程只有 `CREATE DATABASE` / `CREATE EXTENSION`，不含秘密；认证失败只记「password authentication failed for user」，不记口令。PG 自身不会把口令写进日志，故不在 Go 侧二次处理。
+- **复核**：`go test ./internal/platform/localpg`（新增 1 条）与 `./cmd/server -run TestProcessEmbeddedShutdownDuringInitDB`（监听前的 `stage` 事件后仍通过）绿；`cargo test -j 2` 79 通过；golangci-lint 0 issues，`GOOS=windows` vet 通过。
+- **已知限制**：「包不完整（`pgsql` 缺失）」「数据目录或日志建不出来」这两种失败发生在日志打开之前，失败页只有退出码，原因只在继承的 stderr（`start.cmd` 的控制台）。壳不转述原始 stderr（无法保证脱敏）；留给打包完整性检查处理。
 
 ### R-33 2026-12-03【Medium】便携包不等于规格中的按用户安装器
 

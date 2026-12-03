@@ -77,10 +77,11 @@
 - [x] 6.2a Windows 包 API 地址回归（R-25）：[CI run 47076502626](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47076502626) 通过；实际打包的 Nuxt 入口页内嵌 `apiBase: "/api"`，ready 后 `/api/feeds` 返回 200 JSON。
 - [x] 6.3 树莓派真机（同源 Linux ARM64 包）：量首启 initdb、到 ready 的时长与数据目录体量，回填 design §5。
       - 验证（2026-12-01）：theseus aarch64 包 + PGXS 编 pgvector 0.8.7；首启 initdb **28.8s**、到 ready **32.1s**、日常复启 **8.5s**、数据目录 **48MiB**、关停 **5.6s** 无残留。同时抓出真 Bug：包内库没有 docker init 脚本，`vector` 扩展在 AutoMigrate 时不存在 → 已在建库后、业务连接前补 `CREATE EXTENSION IF NOT EXISTS vector`（localpg.Options.Extensions）。
-- [ ] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
+- [x] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
       - 状态（2026-12-01）：CI 已在 Windows runner 验证「包内库能起、能关、无残留」，但**双击 GTK/WebView2 窗口这一段仍需人工**——等用户下载 129.1MB 制品走一遍。
       - 用户首跑：窗口与页面正常，但业务请求 `Failed to fetch`。Console 显示业务请求打到了 `file:///C:/Program%20Files/Git/api/…`；修正 Windows 打包步骤（R-25）后，用户确认可以使用并通过 S0。S1 尚待确认关窗无残留、重开后复用原库，不要求清空现有数据。
-      - 2026-12-03 审查加固（R-26~R-30）：[Windows CI run 47092719068](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47092719068) 全绿并上传新包；e2e 现按 `postmaster.pid` 断言归属、退出码 0 与端口释放。待用户用该包做关窗/重开人工验收。
+      - 2026-12-03 审查加固（R-26~R-30）：[Windows CI run 47092719068](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47092719068) 全绿并上传新包；e2e 现按 `postmaster.pid` 断言归属、退出码 0 与端口释放。
+      - **用户验收通过（2026-12-03）**：用 run 47092719068 的包做「新建测试分类 → 关窗 → 确认服务端与 PostgreSQL 都已退出 → 重新双击 → 分类仍在」，回复「验证过没问题了」。「无 VS、普通账户」这一限定以用户自述为准，未另行核实机器环境。
 
 ## 7. 文档
 

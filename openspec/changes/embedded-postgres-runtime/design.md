@@ -70,8 +70,9 @@
 ### D11 进度：走 `/health` + 前端启动屏，不新增壳侧 splash
 
 - 壳侧揭窗门（R-9）已稳定，不去动它。首启的等待画面由**前端**负责：SPA 一加载就轮询 `/health`，503 且带 `stage` 时显示「正在准备本地数据库（首次约 10–30 秒）」，200 后自动进入。
-- `/health` 在 degraded 期多带 `stage`/`stage_elapsed_ms`，取值：`pg_initdb` / `pg_start` / `pg_database` / `migrate` / `ready`。
+- `/health` 在 degraded 期多带 `stage`/`stage_elapsed_ms`，取值：`pg_initdb` / `pg_start` / `pg_database` / `migrate`；就绪后 `status=ready`、不再带 `stage`。
 - 好处：Windows/macOS/Linux 同一套；壳被强杀重启后前端也能显示真实阶段。
+- 对 S0 进程协议的改动只在包内库模式：先监听再起库、未就绪期放行页面与静态资源（`/api` 与写请求仍 503）、`listening` 与 `ready` 之间多一类 `stage` 事件（同一阶段每 15 秒重复一次供壳续期）。逐条见 `specs/sidecar-process-contract/spec.md`；该 delta 是 MODIFIED，归档必须排在 S0 之后（主规格得先由 S0 建立，否则 archive 拒收）。
 
 ### D12 启动超时按阶段续期
 
