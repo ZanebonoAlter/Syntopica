@@ -1,3 +1,5 @@
+<!-- domain: ui -->
+
 # ui-primitives Specification
 
 ## Purpose

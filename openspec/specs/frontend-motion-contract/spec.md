@@ -1,3 +1,5 @@
+<!-- domain: ui -->
+
 # frontend-motion-contract Specification
 
 ## Purpose
