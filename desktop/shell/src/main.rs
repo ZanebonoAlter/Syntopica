@@ -12,7 +12,7 @@ mod config;
 mod nav;
 mod sidecar;
 
-use std::process::Child;
+use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -50,10 +50,12 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 const THEME_BG_LIGHT: tauri::window::Color = tauri::window::Color(0xfa, 0xf7, 0xf2, 0xff);
 const THEME_BG_DARK: tauri::window::Color = tauri::window::Color(0x08, 0x0c, 0x12, 0xff);
 
-/// 运行中的 sidecar 在壳状态里的句柄：关停序列按 `port` 发请求、经 `child` 等退出 / 强杀。
+/// 运行中的 sidecar 在壳状态里的句柄：关停序列按 `port` 发请求、经 `child` 等退出 / 强杀；
+/// `_parent_pipe` 在整个生命周期里握住边车 stdin 写端，壳退出时关闭它触发优雅关停。
 struct SidecarHandle {
     port: Option<u16>,
     child: Arc<Mutex<Child>>,
+    _parent_pipe: Option<ChildStdin>,
 }
 
 /// 本地模式揭窗门：ready 后的导航是异步的，首帧前屏上还是建窗占位的 `error.html`；
@@ -223,14 +225,18 @@ fn start_sidecar(
             if slot.is_some() {
                 return;
             }
-            let launched = sidecar::spawn_local(&spec.bin, &spec.cwd);
-            if let Ok(launched) = &launched {
-                *slot = Some(SidecarHandle {
-                    port: None,
-                    child: launched.child.clone(),
-                });
+            let launched = sidecar::spawn_local(&spec.bin, &spec.cwd, spec.bundle_app.as_deref());
+            match launched {
+                Ok(mut launched) => {
+                    *slot = Some(SidecarHandle {
+                        port: None,
+                        child: launched.child.clone(),
+                        _parent_pipe: launched.parent_pipe.take(),
+                    });
+                    Ok(launched)
+                }
+                Err(error) => Err(error),
             }
-            launched
             // 锁到此释放：fail 要再拿锁摘句柄
         };
         match launched {
@@ -874,7 +880,11 @@ mod tests {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
         let child = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
-        Arc::new(Mutex::new(Some(SidecarHandle { port: None, child: Arc::new(Mutex::new(child)) })))
+        Arc::new(Mutex::new(Some(SidecarHandle {
+            port: None,
+            child: Arc::new(Mutex::new(child)),
+            _parent_pipe: None,
+        })))
     }
 
     #[cfg(unix)]

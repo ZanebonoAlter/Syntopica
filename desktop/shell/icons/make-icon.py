@@ -3,7 +3,8 @@
 
 用法（仓库根）：uv run --with pillow desktop/shell/icons/make-icon.py
 源图：front/public/brand-mark.png（调色板索引里的洋红 = 透明）。
-底色取应用页面的 --color-bg-base（stone-50），描边取 --color-border-medium。
+底色取应用页面的 --color-bg-base（front/app/assets/css/main.css 的 --raw-stone-50，#faf7f2），
+描边取 --color-border-medium（rgba(26,26,26,.15)）叠在这个底色上的结果。
 """
 
 from pathlib import Path
@@ -15,8 +16,8 @@ SRC = ROOT / "front/public/brand-mark.png"
 OUT = Path(__file__).resolve().parent
 
 SIZE = 1024
-PAPER = (250, 250, 249)
-BORDER = (217, 217, 216)
+PAPER = (250, 247, 242)
+BORDER = (216, 214, 210)
 RADIUS = 0.22
 LOGO_RATIO = 0.70
 # 小尺寸（任务栏 16~32px）按原比例缩完只剩一团模糊：留白收窄、去掉描边，把像素让给图形本身。

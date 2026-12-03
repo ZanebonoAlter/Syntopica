@@ -7,7 +7,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -44,6 +44,7 @@ pub enum Signal {
 #[derive(Debug)]
 pub enum LaunchError {
     NotFound(PathBuf),
+    IncompleteBundle(Vec<String>),
     Spawn(std::io::Error),
 }
 
@@ -53,6 +54,10 @@ impl LaunchError {
             LaunchError::NotFound(path) => {
                 format!("启动失败（未找到 sidecar 二进制：{}）", path.display())
             }
+            LaunchError::IncompleteBundle(missing) => format!(
+                "包不完整，缺少：{}。请完整解压后再试。",
+                missing.join("、")
+            ),
             LaunchError::Spawn(e) => format!("启动失败（无法启动：{e}）"),
         }
     }
@@ -155,10 +160,32 @@ pub fn exit_reason(state: &LoopState, code: Option<i32>) -> String {
     }
 }
 
-/// 运行中的 sidecar：`Child` 由退出监视线程与关停序列共享。
+/// 发布包 `app\` 下必须存在的文件；缺任何一项都在 spawn 前报失败页。
+pub fn missing_bundle_files(app: &Path) -> Vec<String> {
+    let executable = |name: &str| {
+        if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }
+    };
+    let required = [
+        crate::config::sidecar_file_name(),
+        "configs/config.yaml".to_string(),
+        "frontend/index.html".to_string(),
+        format!("pgsql/bin/{}", executable("postgres")),
+        format!("pgsql/bin/{}", executable("initdb")),
+        format!("pgsql/bin/{}", executable("pg_ctl")),
+        "pgsql/share/extension/vector.control".to_string(),
+    ];
+    required
+        .into_iter()
+        .filter(|relative| !app.join(relative).is_file())
+        .collect()
+}
+
+/// 运行中的 sidecar：`Child` 由退出监视线程与关停序列共享；`parent_pipe` 必须一直活到壳退出。
 pub struct Sidecar {
     pub child: Arc<Mutex<Child>>,
     pub events: Receiver<Signal>,
+    /// 壳握住的 stdin 写端。丢弃/关闭后边车读到 EOF，自行优雅关停并停库。
+    pub parent_pipe: Option<ChildStdin>,
 }
 
 fn local_command(bin: &Path, cwd: &Path) -> Command {
@@ -169,6 +196,7 @@ fn local_command(bin: &Path, cwd: &Path) -> Command {
         .env(PARENT_PID_ENV, std::process::id().to_string())
         .env("DATABASE_MODE", "embedded")
         .env_remove("DATABASE_DSN")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     #[cfg(unix)]
@@ -179,8 +207,19 @@ fn local_command(bin: &Path, cwd: &Path) -> Command {
     command
 }
 
-/// 启动边车后，两条后台线程分别解析 stdout 和轮询退出，经 events 回报。
-pub fn spawn_local(bin: &Path, cwd: &Path) -> Result<Sidecar, LaunchError> {
+/// 启动边车前检查发布包完整性，再启动两条后台线程解析 stdout / 轮询退出。
+/// `bundle_app = None` 表示开发态本地模式，不按发布包布局检查。
+pub fn spawn_local(
+    bin: &Path,
+    cwd: &Path,
+    bundle_app: Option<&Path>,
+) -> Result<Sidecar, LaunchError> {
+    if let Some(app) = bundle_app {
+        let missing = missing_bundle_files(app);
+        if !missing.is_empty() {
+            return Err(LaunchError::IncompleteBundle(missing));
+        }
+    }
     if !bin.is_file() {
         return Err(LaunchError::NotFound(bin.to_path_buf()));
     }
@@ -191,13 +230,19 @@ pub fn spawn_local(bin: &Path, cwd: &Path) -> Result<Sidecar, LaunchError> {
         let _ = child.wait();
         return Err(LaunchError::Spawn(std::io::Error::other("stdout 管道不可用")));
     };
+    let parent_pipe = child.stdin.take();
+    if parent_pipe.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(LaunchError::Spawn(std::io::Error::other("stdin 管道不可用")));
+    }
     let child = Arc::new(Mutex::new(child));
     let (tx, rx) = mpsc::channel::<Signal>();
     let tx_reader = tx.clone();
     let waiter = child.clone();
     std::thread::spawn(move || read_stdout(stdout, tx_reader));
     std::thread::spawn(move || watch_exit(waiter, tx));
-    Ok(Sidecar { child, events: rx })
+    Ok(Sidecar { child, events: rx, parent_pipe })
 }
 
 fn read_stdout(stdout: std::process::ChildStdout, tx: Sender<Signal>) {
@@ -544,6 +589,105 @@ pub fn shutdown_followup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bundle_fixture(tag: &str) -> PathBuf {
+        let app = std::env::temp_dir().join(format!(
+            "syntopica-shell-bundle-{tag}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&app).unwrap();
+        app
+    }
+
+    fn write_bundle_files(app: &Path, skip: Option<&str>) {
+        let executable = |name: &str| {
+            if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }
+        };
+        let required = [
+            crate::config::sidecar_file_name(),
+            "configs/config.yaml".to_string(),
+            "frontend/index.html".to_string(),
+            format!("pgsql/bin/{}", executable("postgres")),
+            format!("pgsql/bin/{}", executable("initdb")),
+            format!("pgsql/bin/{}", executable("pg_ctl")),
+            "pgsql/share/extension/vector.control".to_string(),
+        ];
+        for relative in required {
+            if skip == Some(relative.as_str()) {
+                continue;
+            }
+            let path = app.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+    }
+
+    #[test]
+    fn complete_bundle_has_no_missing_files() {
+        let app = bundle_fixture("complete");
+        write_bundle_files(&app, None);
+        assert!(missing_bundle_files(&app).is_empty());
+        let _ = std::fs::remove_dir_all(&app);
+    }
+
+    #[test]
+    fn bundle_missing_one_file_lists_only_that_file() {
+        let app = bundle_fixture("one-missing");
+        write_bundle_files(&app, Some("frontend/index.html"));
+        assert_eq!(missing_bundle_files(&app), vec!["frontend/index.html".to_string()]);
+        let _ = std::fs::remove_dir_all(&app);
+    }
+
+    #[test]
+    fn incomplete_bundle_is_rejected_before_spawn() {
+        let app = bundle_fixture("rejected-before-spawn");
+        write_bundle_files(&app, Some("pgsql/share/extension/vector.control"));
+        let bin = app.join(crate::config::sidecar_file_name());
+        match spawn_local(&bin, &app, Some(&app)) {
+            Err(LaunchError::IncompleteBundle(missing)) => {
+                assert_eq!(missing, vec!["pgsql/share/extension/vector.control".to_string()]);
+            }
+            Err(other) => panic!("expected IncompleteBundle, got {}", other.reason()),
+            Ok(_) => panic!("包不完整时不得 spawn"),
+        }
+        let _ = std::fs::remove_dir_all(&app);
+    }
+
+    #[test]
+    fn incomplete_bundle_error_names_every_missing_file() {
+        let app = bundle_fixture("error");
+        let error = LaunchError::IncompleteBundle(vec![
+            "configs/config.yaml".into(),
+            "pgsql/bin/postgres.exe".into(),
+        ]);
+        assert_eq!(
+            error.reason(),
+            "包不完整，缺少：configs/config.yaml、pgsql/bin/postgres.exe。请完整解压后再试。"
+        );
+        let _ = std::fs::remove_dir_all(&app);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_parent_stdin_lets_sidecar_exit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "syntopica-shell-stdin-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-sidecar");
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null\nexit 7\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut sidecar = spawn_local(&script, &dir, None).unwrap();
+        assert!(sidecar.parent_pipe.is_some());
+        drop(sidecar.parent_pipe.take());
+        assert_eq!(
+            sidecar.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Signal::Exited(Some(7))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn local_sidecar_overrides_inherited_database_settings() {

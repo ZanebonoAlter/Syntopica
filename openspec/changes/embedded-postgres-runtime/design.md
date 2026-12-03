@@ -27,7 +27,7 @@
 
 - 壳保持薄（只管窗口与进程）；数据库是业务侧资源，和迁移、连接池、关停序列在一起才不会两头对不上。
 - 服务器装法、CI、测试都跑同一个 Go 二进制，逻辑只有一份。
-- 壳对本地模式的新增知识仅两项：不再注入 DB 环境变量；等待超时按阶段续期（D12）。
+- 壳对本地模式的新增知识：不再注入 DB 环境变量；等待超时按阶段续期（D12）；发布包缺文件时在 spawn 前报失败页；握住边车 stdin 写端，壳退出时以 EOF 触发优雅关停。
 
 ### D5 何时用包内库：显式 `database.mode`，不靠「DSN 是否为空」猜
 
@@ -81,7 +81,8 @@
 
 ### D13 壳与启动入口
 
-- `--local` 不再需要/不再注入 `DATABASE_DSN`。启动脚本已删除，职责归位——包不完整由壳的失败页说明缺什么，壳被强杀后的残留由 sidecar 的父进程监视与下次启动的残留检查收掉。
+- `--local` 不再需要/不再注入 `DATABASE_DSN`。启动脚本已删除，职责归位：壳旁边只要有 `app\` 目录就按发布包本地模式处理，spawn 前检查 7 个必需文件，缺文件就在失败页列出，绝不退回远程地址询问。命令行只要出现 `--server-url`（合法或非法）就不参与自动本地判定；显式 `--local` / `SYNTOPICA_LOCAL=1` 仍可强制本地。
+- 壳被结束时的清理靠 stdin 管道：壳在整个生命周期里握住边车 stdin 写端，进程死亡后写端关闭，边车读到 EOF 自行优雅关停并停库（D16）。
 - **揭窗时机前移**：S0 是「收到 `ready` 才导航并揭窗」，首启 initdb 要几十秒，窗口会一直隐着——前端启动屏根本没机会显示。改为 `listening` 就导航（未就绪期页面与静态资源已放行），`ready` 只收敛状态、不重载页面。`LoopState` 加 `navigated` 保证只导航一次。
 
 ### D14 测试与验收
@@ -94,11 +95,18 @@
 
 - **不做安装器，就发便携包。** 规格（desktop-shell「Windows 分发约束」）原写的是 per-user 安装器 + 开始菜单，但 CI 实际产出一直是 ZIP，R-33 指出了这个口子。用户 2026-12-03 拍板：就用解压包，安装器以后另行排期。规格已按便携包改写；「不要求管理员权限」这条保留——解压到任意可写目录就能用。
 - **包布局：顶层只留一个启动入口。** 解压后顶层只有 `Syntopica.exe`（Tauri 壳——用系统 WebView2 显示前端页面的桌面外壳程序），其余全在 `app\` 下：`app\syntopica-server.exe`（Go 服务端）、`app\configs\`、`app\frontend\`、`app\pgsql\`。启动脚本 `desktop/launcher/windows/start.cmd` 与 `start-local.ps1` 已删除——用户要的是「一个 exe，双击就开」，顶层多一个脚本就多一个误会。壳改 `cargo build --locked --release`：`main.rs` 的 `windows_subsystem = "windows"` 只在非 debug 构建生效，debug 版双击会多带一个黑色控制台窗口，release 版只有应用窗口。
-- **自动进本地模式的优先级。** `config.rs::resolve_in(args, env, saved, base)`：合法 `--server-url` 最优先；否则只要带 `--local`、或 `SYNTOPICA_LOCAL=1`、或检测到 `<壳所在目录>\app\syntopica-server.exe` 存在，就进本地模式——sidecar（随壳启动的 Go 服务端进程）默认取这个捆绑路径，工作目录取它所在目录，`SYNTOPICA_SIDECAR_BIN` / `SYNTOPICA_SIDECAR_CWD` 环境变量仍可覆盖。发布包布局下，`SYNTOPICA_SERVER_URL` 环境变量与 `shell.json` 旧配置里的远程地址**不生效**——否则用户机器上残留的旧地址会把双击带偏；要连远程必须显式传 `--server-url`。非发布包布局（开发自己编的壳，旁边没有 `app\`）行为不变，仍走原远程规则。Windows 下 sidecar 默认文件名补上 `.exe`（`sidecar_file_name()`）。
+- **自动进本地模式的优先级。** `config.rs::resolve_in(args, env, saved, base)`：合法 `--server-url` 最优先；否则显式 `--local` / `SYNTOPICA_LOCAL=1`，或命令行没出现 `--server-url` 且检测到 `<壳所在目录>\app\` 是目录，就进本地模式——sidecar（随壳启动的 Go 服务端进程）默认取 `<壳所在目录>\app\syntopica-server[.exe]`，工作目录取它所在目录，`SYNTOPICA_SIDECAR_BIN` / `SYNTOPICA_SIDECAR_CWD` 环境变量仍可覆盖。`app\` 在但 server exe 缺失时仍是本地模式，由包完整性检查报缺失文件。命令行只要出现 `--server-url`（哪怕值非法）就不触发自动本地，落回远程链路的失败页；显式本地开关仍优先。发布包布局下，`SYNTOPICA_SERVER_URL` 环境变量与 `shell.json` 旧配置里的远程地址**不生效**——否则用户机器上残留的旧地址会把双击带偏；要连远程必须显式传 `--server-url`。非发布包布局（开发自己编的壳，旁边没有 `app\`）行为不变，仍走原远程规则。Windows 下 sidecar 默认文件名补上 `.exe`（`sidecar_file_name()`）。
 - **图标。** 原来的 `desktop/shell/icons/` 是一张纯白空白图。现在 `icon.png`（512×512）与 `icon.ico`（16/24/32/48/64/128/256 七个尺寸）由 `desktop/shell/icons/make-icon.py` 从 `front/public/brand-mark.png`（文章空态里那个「S 形波纹长成知识图谱」的品牌标记）生成：底色是应用页面的纸白圆角方块，小尺寸收窄留白。再生成跑 `python3 desktop/shell/icons/make-icon.py`。`desktop/shell/build.rs` 里的 `tauri_build::build()` 负责把 ico 嵌进 exe，所以文件图标和窗口图标是同一张。
-- **CI 自检落在哪一步。** `.github/workflows/desktop-shell-windows.yml`：壳改 release 构建；原「启动脚本自检」换成「包布局自检」——顶层只能有一个 `Syntopica.exe`、`app\` 必需文件齐全、`icon.png` 采样颜色不少于 8 种（防空白图回归）、`Syntopica.exe` 的关联图标不得与不带图标的 Go 二进制取到同一张系统默认图标（防 ico 没嵌进去）；端到端冒烟改从 `dist\app\` 起服务端。
+- **CI 自检落在哪一步。** `.github/workflows/desktop-shell-windows.yml`：壳改 release 构建；原「启动脚本自检」换成「包布局自检」——顶层只能有一个 `Syntopica.exe`、`app\` 必需文件齐全、`icon.png` 与 `icon.ico` 采样颜色各不少于 8 种、`Syntopica.exe` 关联图标解码后采样不少于 16 色且不得与不带图标的 Go 二进制取到同一张系统默认图标（防空白图或 ico 没嵌进去）；端到端冒烟从 `dist\app\` 起服务端，正常 `/admin/shutdown` 之后再起一幕，关闭 stdin 写端验证边车自行退出、postmaster 退出与端口释放。
 
-**Windows CI 已回填（2026-12-03）。** [Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 全绿：release 版壳 261 秒编完，包布局自检通过（顶层只有 `Syntopica.exe`、`app\` 齐全、图标非空白且已嵌入 exe），包内库端到端冒烟通过。 本地 `cargo test -j 2` 85 条通过（新增 6 条）已跑过；包布局自检与端到端冒烟的 Windows CI 结果还没出来，
+**Windows CI 已回填（2026-12-03）。** [Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 全绿：release 版壳 261 秒编完，包布局自检通过（顶层只有 `Syntopica.exe`、`app\` 齐全、图标非空白且已嵌入 exe），包内库端到端冒烟通过。
+
+### D16 父进程死亡：Windows 靠 stdin 管道（R-37）
+
+- **为什么 `os.Getppid()` 不够**：Windows 上父进程结束后，子进程记录的父进程号不会变成 0 或失效值；边车继续运行时那个比较永远成立。任务管理器结束壳之后，sidecar 与 PostgreSQL 会留在后台，sidecar 还握着数据目录锁，下次双击会撞「数据目录被占用」。
+- **协议**：壳用 `Stdio::piped()` 起边车，并把 `ChildStdin` 写端存进 `SidecarHandle`，随句柄存活；边车 stdin 是管道，读到 EOF 就走既有优雅关停序列（含停 PG）并以 0 退出。壳正常关窗仍先发 `/admin/shutdown`，管道只是任何退出方式下的兜底。
+- **生命周期**：spawn 成功即把写端移入句柄；失败页摘句柄、重试重拉、关窗收尾与 `RunEvent::Exit` 都随句柄释放写端。重试只在新边车 spawn 成功后才替换/登记，旧管道不会交接到新进程。
+- **CI 验证**：包内库端到端冒烟第二幕用 `ProcessStartInfo` 重定向 stdin/stdout/stderr，等 `/health` 200 且 `pg=embedded` 后关闭 stdin，断言 30 秒内边车退出码 0、`postmaster.pid` 对应进程退出、本包 postgres 无残留、服务端与数据库端口释放。
 
 ## 2. 核心逻辑（伪代码）
 
@@ -153,7 +161,7 @@ pg.Stop():
 | --- | --- | --- | --- |
 | R1 | pgvector 0.8.7 在 Windows + PG18 用 MSVC 编译/加载未验证 | **P0** | CI 第一步就做「编译 → `CREATE EXTENSION` → 向量查询」；失败则依次降级（社区预编译 → PG17） |
 | R2 | Windows 缺 VC 运行库，用户机起不来 | **P0** | app-local CRT + 干净机器验证（无 VS、普通账户） |
-| R3 | 父进程被强杀留孤儿 PG | P1 | 启动前 `postmaster.pid` 检测 + `immediate` 清场（D9）；根治留打包片 |
+| R3 | 边车自身被强杀留孤儿 PG | P1 | 壳被结束靠 stdin EOF 让边车优雅停库（D16）；边车自身被强杀时由启动前 `postmaster.pid` 检测 + `immediate` 清场兜底（D9） |
 | R4 | 首次 initdb 被中断，留下半初始化目录 | P1 | 只认 `PG_VERSION`；失败保留现场 + 日志指路，不自动删 |
 | R5 | `config.yaml` 默认 DSN 让 embedded 永不生效 | P1 | 显式 `database.mode`（D5） |
 | R6 | 前端启动屏把 503 当错误页，闪失败 | P1 | 启动屏只认 `status=starting`；`ready` 才放行，其余走既有错误态 |

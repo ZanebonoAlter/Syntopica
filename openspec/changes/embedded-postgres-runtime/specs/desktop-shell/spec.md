@@ -57,6 +57,8 @@
 
 壳等待边车退出的上限 SHALL 不小于边车各关停步骤的有界超时之和加上停库时间（HTTP 5s + repair 10s + 调度器 30s + workers 10s + 停库 17s），当前为 90 秒；不得在边车还没走到停库步骤前就把边车杀掉。
 
+壳 SHALL 把边车 stdin 接成管道，并在壳的整个生命周期里握住写端。壳被强制结束时，写端 SHALL 随进程结束关闭；边车读到 EOF 后 SHALL 自行优雅关停，本地 PostgreSQL 也 SHALL 随之退出，不得继续占用数据目录锁。
+
 #### Scenario: 调度器关停卡满 30 秒
 
 - **WHEN** 边车的调度器停止步骤用满其 30 秒上限后才继续停库
@@ -72,17 +74,18 @@
 - **WHEN** 优雅停库在 12 秒内没有完成（`fast` 超时）
 - **THEN** 降级为立即停止并记录，壳仍然退出
 
+#### Scenario: Windows 上壳被任务管理器结束
+
+- **WHEN** 用户在 Windows 任务管理器里结束 `Syntopica.exe`
+- **THEN** 壳的 stdin 写端关闭，边车在数秒内自行优雅关停并停止 PostgreSQL；再次双击能正常启动，不报数据目录被占用
+
 ### Requirement: Windows 分发约束
 
-Windows 交付物 SHALL 是解压即用的便携包，不要求管理员权限；安装器不在本规格约定之内（另行排期）。
+Windows 交付物 SHALL 是解压即用的便携包，不要求管理员权限，不做安装器。
 
-解压后顶层 MUST 只有 `Syntopica.exe`（壳）一个可执行文件，其余 MUST 在 `app\` 下；双击 MUST 直接进入本地模式，MUST NOT 询问服务器地址或数据库、不得附带控制台窗口。
+解压后顶层 MUST 只有 `Syntopica.exe`，其余 MUST 在 `app\` 下；双击 MUST 直接进入本地模式，不询问服务器或数据库，不带控制台。发布包布局下，`SYNTOPICA_SERVER_URL` 与旧 `shell.json` MUST NOT 偏离本地；连远程 MUST 显式传 `--server-url`，出现该参数（含非法值）MUST NOT 自动进本地，显式本地开关仍可强制本地。
 
-发布包布局（壳所在目录带 `app\`）下，`SYNTOPICA_SERVER_URL` 与旧 `shell.json` 的远程地址 MUST NOT 使壳偏离本地模式；连远程 MUST 显式传 `--server-url`。
-
-壳 MUST 自带程序图标：exe 文件图标与窗口图标一致，取自项目品牌标记，MUST NOT 是空白图。
-
-壳 MUST 在缺少 WebView2 Runtime 时给出可执行的安装引导而不是静默失败，MUST NOT 内嵌固定版本 WebView2。包 MUST 自带数据库运行时（`pgsql/`）与 VC++ 运行库，MUST NOT 要求用户另外安装 PostgreSQL 或 Visual C++ 可再发行组件。
+壳 MUST 在 spawn 前检查必需文件；缺失时 SHALL 在失败页列出缺失项，MUST NOT 退回询问地址。包 MUST 自带非空且 exe/窗口一致的程序图标、数据库运行时与 VC 运行库；缺少 WebView2 时 SHALL 给出安装引导，不要求用户另装 PostgreSQL 或 VC 运行库。
 
 #### Scenario: 普通用户账户安装
 
@@ -103,6 +106,16 @@ Windows 交付物 SHALL 是解压即用的便携包，不要求管理员权限�
 
 - **WHEN** 机器上设置了 `SYNTOPICA_SERVER_URL`，或机器上留着含远程地址的旧 `shell.json`（`%LOCALAPPDATA%\Syntopica\shell.json`）
 - **THEN** 双击 `Syntopica.exe` 仍进入本地模式，启动的是包内 `app\syntopica-server.exe`
+
+#### Scenario: 显式远程地址写错
+
+- **WHEN** 用户在发布包里传入非法 `--server-url`，且没有显式 `--local` / `SYNTOPICA_LOCAL=1`
+- **THEN** 壳不自动进入本地模式，而是显示远程失败页并提供「修改地址」
+
+#### Scenario: 发布包缺文件
+
+- **WHEN** 壳旁边有 `app\` 目录，但缺少服务端、配置、前端页面或 PostgreSQL 运行时中的任一必需文件
+- **THEN** 壳在启动边车前显示失败页，列出全部缺失文件，并提示完整解压后再试；不退回远程地址询问
 
 #### Scenario: 缺少 WebView2 Runtime
 

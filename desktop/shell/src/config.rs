@@ -2,8 +2,9 @@
 //!
 //! 远程优先级（spec: 窗口按配置地址装载现有 SPA）：
 //!   启动参数 --server-url > 环境变量 SYNTOPICA_SERVER_URL > 用户本地配置 > 默认值。
-//! 本地模式：`--local` 或 `SYNTOPICA_LOCAL=1` 且无合法 `--server-url` 时进入，
-//!   sidecar 二进制取 `SYNTOPICA_SIDECAR_BIN`（缺省壳同目录 `syntopica-server`），
+//! 本地模式：`--local` / `SYNTOPICA_LOCAL=1`，或壳旁边有发布包 `app\` 目录时进入；
+//!   显式 `--server-url`（哪怕非法）不触发发布包自动本地模式。
+//!   sidecar 二进制取 `SYNTOPICA_SIDECAR_BIN`（缺省发布包 `app\syntopica-server[.exe]`），
 //!   工作目录取 `SYNTOPICA_SIDECAR_CWD`（缺省二进制所在目录）。
 
 use std::path::{Path, PathBuf};
@@ -53,6 +54,8 @@ pub struct Resolved {
 pub struct SidecarSpec {
     pub bin: PathBuf,
     pub cwd: PathBuf,
+    /// 发布包的 `app\` 目录；开发态本地模式为 `None`，不做包完整性检查。
+    pub bundle_app: Option<PathBuf>,
 }
 
 /// 壳的装载模式：远程（既有）或本地（spawn sidecar）。
@@ -158,14 +161,19 @@ pub fn sidecar_file_name() -> String {
     name
 }
 
+/// `base` 是壳所在目录时，发布包的 `app\` 目录。
+pub fn bundled_app_dir(base: &Path) -> PathBuf {
+    base.join(BUNDLE_APP_DIR)
+}
+
 /// `base` 是壳所在目录时，按发布包布局摆放的 sidecar 路径（`app\syntopica-server[.exe]`）。
 pub fn bundled_sidecar(base: &Path) -> PathBuf {
-    base.join(BUNDLE_APP_DIR).join(sidecar_file_name())
+    bundled_app_dir(base).join(sidecar_file_name())
 }
 
 /// 解析最终装载模式。`saved` 为本地配置里的原始文本。
 ///
-/// 合法 `--server-url` 优先于本地模式；否则 `--local` 或 `SYNTOPICA_LOCAL=1` 进本地；
+/// 合法 `--server-url` 优先于本地模式；否则显式本地开关或发布包布局进本地；
 /// 再否则沿用既有远程链路（env / saved / default）。
 pub fn resolve(args: &[String], env: Env, saved: Option<String>) -> Mode {
     resolve_in(args, env, saved, &exe_dir())
@@ -173,30 +181,39 @@ pub fn resolve(args: &[String], env: Env, saved: Option<String>) -> Mode {
 
 /// `base` 是壳所在目录：它决定 sidecar 的默认位置，也决定是否按发布包布局自动进本地模式。
 ///
-/// 发布包顶层只有壳这一个 exe，用户双击时不会带任何参数。检测到 `app\` 下捆着 sidecar 就
-/// 直接进本地模式，环境变量与旧配置文件里的远程地址都不认——桌面包是自成一体的客户端，
-/// 要连远程服务器必须显式写 `--server-url`。
+/// 发布包顶层只有壳这一个 exe，用户双击时不会带任何参数。只要 `app\` 目录在就按本地模式处理，
+/// 缺文件由 spawn 前的完整性检查报到失败页；环境变量与旧配置文件里的远程地址都不认。
+/// 命令行只要出现 `--server-url` 就不参与自动本地判定，非法值也落回远程失败页；显式 `--local` /
+/// `SYNTOPICA_LOCAL=1` 仍可强制本地。
 pub fn resolve_in(args: &[String], env: Env, saved: Option<String>, base: &Path) -> Mode {
     if let Some(raw) = arg_value(args) {
         if let Ok(Some(url)) = normalize(&raw) {
             return Mode::Remote(Resolved { url, source: Source::Arg });
         }
     }
-    let bundled = bundled_sidecar(base);
-    let bundled_here = bundled.is_file();
-    if has_local_flag(args) || env.local.as_deref() == Some("1") || bundled_here {
+    let explicit_server_url = args
+        .iter()
+        .any(|arg| arg == "--server-url" || arg.starts_with("--server-url="));
+    let app_dir = bundled_app_dir(base);
+    let bundled_here = app_dir.is_dir();
+    let auto_local = bundled_here && !explicit_server_url;
+    if has_local_flag(args) || env.local.as_deref() == Some("1") || auto_local {
         let bin = env
             .sidecar_bin
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .or_else(|| bundled_here.then_some(bundled.clone()))
+            .or_else(|| bundled_here.then_some(bundled_sidecar(base)))
             .unwrap_or_else(|| base.join(sidecar_file_name()));
         let cwd = env
             .sidecar_cwd
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| bin.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")));
-        return Mode::Local(SidecarSpec { bin, cwd });
+        return Mode::Local(SidecarSpec {
+            bin,
+            cwd,
+            bundle_app: bundled_here.then_some(app_dir),
+        });
     }
     let candidates = [(env.server_url, Source::Env), (saved, Source::File)];
     for (value, source) in candidates {
@@ -454,6 +471,13 @@ mod tests {
         (base, bin)
     }
 
+    /// 只造 `app\` 目录，不造 sidecar：模拟解压不完整或被杀毒隔离。
+    fn empty_bundle(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("syntopica-shell-empty-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(bundled_app_dir(&base)).unwrap();
+        base
+    }
+
     #[test]
     fn bundled_package_enters_local_mode_without_flags() {
         let (base, bin) = bundle("plain");
@@ -462,6 +486,21 @@ mod tests {
             Mode::Local(spec) => {
                 assert_eq!(spec.bin, bin);
                 assert_eq!(spec.cwd, base.join(BUNDLE_APP_DIR));
+            }
+            other => panic!("expected Local, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bundled_package_without_server_exe_still_enters_local_mode() {
+        let base = empty_bundle("missing-server");
+        let mode = resolve_in(&[], Env::default(), Some("http://file:5100/".into()), &base);
+        match mode {
+            Mode::Local(spec) => {
+                assert_eq!(spec.bin, bundled_sidecar(&base));
+                assert_eq!(spec.cwd, bundled_app_dir(&base));
+                assert_eq!(spec.bundle_app, Some(bundled_app_dir(&base)));
             }
             other => panic!("expected Local, got {other:?}"),
         }
@@ -491,6 +530,34 @@ mod tests {
             &base,
         );
         assert_eq!(as_remote(mode).url, "http://explicit:5100/");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn invalid_explicit_server_url_does_not_auto_enter_bundled_local_mode() {
+        let (base, _) = bundle("invalid-url");
+        let mode = resolve_in(
+            &args(&["--server-url", "10.0.0.5:5100"]),
+            env(Some("http://env:5100/")),
+            Some("http://file:5100/".into()),
+            &base,
+        );
+        let remote = as_remote(mode);
+        assert_eq!(remote.url, "http://env:5100/");
+        assert_eq!(remote.source, Source::Env);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn explicit_local_still_wins_over_invalid_server_url_in_bundle() {
+        let (base, _) = bundle("invalid-url-local");
+        let mode = resolve_in(
+            &args(&["--local", "--server-url", "10.0.0.5:5100"]),
+            Env::default(),
+            None,
+            &base,
+        );
+        assert!(matches!(mode, Mode::Local(_)), "显式 --local 仍应进入本地模式: {mode:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
