@@ -112,8 +112,8 @@
 
 - [x] 8.1 派 `change-review` 全量审查（制品 + 代码 + 打包 + 失败路径），findings 进 `review.md` 并修复。
       - 验证（2026-12-03）：全量审查产出 R-17~R-34；R-33 由用户拍板（便携包、单一启动入口、图标）后关闭。修复批次落地后又做了一轮增量复审，产出 R-35~R-41（全部处置，见 review.md），其中 R-37/R-39 的 Windows 部分待 CI 回填。
-- [ ] 8.2 门禁：`openspec validate --strict`、`review-trace.sh`、`doc-impact.sh verify`、`check-standards.sh`、影响包 `go test`、`pnpm lint`/`typecheck`/`build`。
-      - 进度（2026-12-03）：除前端两项外全绿，明细见「10. 验证」。剩余：① `pnpm exec nuxi typecheck` 仅剩 1 个报错，落在另一会话正在改的 `FeedMasterList.test.ts`（未提交，不属本 change），等它提交后复跑；② `pnpm build` 未在本机跑（负载高、另一会话在跑浏览器自动化），构建证据暂取 Windows CI run 47092719068，机器空闲时补跑本机构建后再勾。
+- [x] 8.2 门禁：`openspec validate --strict`、`review-trace.sh`、`doc-impact.sh verify`、`check-standards.sh`、影响包 `go test`、`pnpm lint`/`typecheck`/`build`。
+      - 验证（2026-12-03）：`openspec validate --strict` valid；`review-trace.sh` 22 条通过；`doc-impact.sh verify` 与 `check-standards.sh` 通过（375/0）；`go test ./internal/platform/localpg ./internal/app ./cmd/server` 三包全绿；`golangci-lint` 0 issues；`go vet` Linux 与 `GOOS=windows` 均通过；`pnpm lint` 0 error；`pnpm exec nuxi typecheck` 退出码 0；`pnpm build` 退出码 0（Client 81.7s / Server 0.5s / 总产物 7.39MB；首次因 8G 内存 + 近满 swap 触发 node 堆 OOM，加 `--max-old-space-size=5120` 且机器空闲后通过——构建本身无代码问题）。前端构建的打包口径另由 Windows CI run 47137528124 的 `pnpm generate` + 入口页 apiBase 断言覆盖。
 - [x] 8.3 量化声明回填 design §5（实测值 + 日期）。
       - 验证（2026-12-03）：§5 补「关窗最坏预算 72s < 90s」与「Windows 包内库冒烟通过（run 47092719068）」两行；D10 的 fast 超时口径与实现、规格统一为 12s + immediate 5s，并写明为何不再需要 30s。
 
