@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync, execSync } = require('child_process');
+const { execFileSync, execSync, spawnSync } = require('child_process');
 const { scanAcceptanceWording } = require('./.sgate.cjs');
 
 const priorWarn = process.listeners('warning');
@@ -951,6 +951,127 @@ const majorEvidence = (dir) => {
 			&& customReason.reason.includes('未读域清单：reading')
 			&& customReason.reason.includes('bash tools/hooks/constraint-digest.sh --brief --domains reading')
 			&& !customReason.reason.includes('scripts/harness/constraint-digest.sh'), customReason?.reason);
+
+		const intentRepo = mktmp(); tmps.push(intentRepo);
+		const intentScript = path.join(intentRepo, 'ops/pin-audit.sh');
+		fs.mkdirSync(path.dirname(intentScript));
+		fs.writeFileSync(intentScript, '');
+		fs.mkdirSync(path.join(intentRepo, '.pi'));
+		fs.writeFileSync(path.join(intentRepo, '.pi/project.json'), JSON.stringify({
+			intentGate: { cutoverDate: '2026-12-01' },
+			harness: { scripts: { overrides: { 'intent-check.sh': { from: 'package', script: 'ops/pin-audit.sh' } } } },
+		}));
+		const changeDir = 'openspec/changes/intent-probe';
+		fs.mkdirSync(path.join(intentRepo, changeDir), { recursive: true });
+		const intentCalls = [];
+		let intentResponse = (phase) => phase === 'propose'
+			? { code: 0, stdout: '[propose] intent-legacy：旧 change', stderr: '' }
+			: { code: 1, stdout: `[${phase}] intent-unmet：缺目标对账\n  修法：补齐 G1`, stderr: '' };
+		const intentGate = makeGatePi(async (cmd, args, opts) => {
+			if (cmd === 'bash' && args[0] === intentScript) {
+				intentCalls.push({ args, cwd: opts.cwd });
+				return intentResponse(args[3]);
+			}
+			return passExec(cmd, args);
+		});
+		require('./.sgate.cjs').default(intentGate.pi);
+		const intentRows = () => policyRows(intentRepo).filter((r) => r.payload.policy === 'intent-gate');
+		const archiveIntent = () => runGate(intentGate, 'openspec archive intent-probe', intentRepo, 'sgs-intent');
+		const firstIntent = await archiveIntent();
+		check('13 归档按 propose/archive 顺序消费覆盖路径上的脚本，cwd 仍在消费仓库',
+			firstIntent?.block === true && firstIntent.reason.includes('修法：补齐 G1')
+			&& intentCalls.map(({ args }) => args[3]).join(',') === 'propose,archive'
+			&& intentCalls.every(({ args, cwd }) => args[1] === changeDir && args[2] === '--phase' && cwd === intentRepo)
+			&& firstIntent.reason.includes(`--script intent-check.sh '${intentScript}'`));
+		const intentDecisions = intentRows();
+		check('13 账本：intent-gate 使用脚本原因码分别 warn/block，不重复写通用归档失败',
+			JSON.stringify(intentDecisions.map(({ change, payload }) => [change, payload.action, payload.reasonCode, payload.target]))
+			=== JSON.stringify([['intent-probe', 'warn', 'intent-legacy', 'propose'], ['intent-probe', 'block', 'intent-unmet', 'archive']])
+			&& policyRows(intentRepo).length === 2);
+		const repeatIntent = await archiveIntent();
+		check('13 同会话重查仍拦，不重复提示或记账', repeatIntent?.block === true
+			&& intentCalls.length === 4 && intentRows().length === 2 && intentGate.messages.length === 2);
+		const otherIntent = await runGate(intentGate, 'openspec archive another-intent', intentRepo, 'sgs-intent');
+		check('13 同会话另一 change 的同码照常提示、记账', otherIntent?.block === true
+			&& intentRows().filter((r) => r.change === 'another-intent').length === 2 && intentGate.messages.length === 4);
+
+		intentResponse = () => ({ code: 0, stdout: '', stderr: '' });
+		intentCalls.length = 0;
+		const applyIntent = await runGate(intentGate, 'openspec instructions apply --change "intent-probe" --json', intentRepo, 'sgs-intent');
+		check('13 apply 入口依次 propose/chain/apply；干净通过不写账', applyIntent === undefined
+			&& intentCalls.map(({ args }) => args[3]).join(',') === 'propose,chain,apply' && intentRows().length === 4);
+		intentCalls.length = 0;
+		const chainIntent = await runGate(intentGate, `bash ops/pin-audit.sh ${changeDir} --phase chain`, intentRepo, 'sgs-intent');
+		await intentGate.handlers.tool_result({ toolName: 'bash', toolCallId: 'sg1', isError: true,
+			structuredContent: { exit_code: 1, output: '[chain] intent-chain-unlinked：上游目标缺失' } },
+		{ cwd: intentRepo, sessionManager: { getSessionId: () => 'sgs-intent' } });
+		check('13 正式接续先查 propose，chain 的配对回执复用脚本原因码', chainIntent === undefined
+			&& intentCalls.map(({ args }) => args[3]).join(',') === 'propose'
+			&& intentRows().at(-1)?.payload.reasonCode === 'intent-chain-unlinked');
+
+		intentResponse = (phase) => ({ code: 0, stdout: `[${phase}] intent-legacy：旧 change`, stderr: '' });
+		const legacyArchive = await runGate(intentGate, 'openspec archive intent-probe', intentRepo, 'sgs-intent-legacy');
+		const legacyArchiveRows = intentRows().filter((r) => r.session_id === 'sgs-intent-legacy');
+		check('13 两个 phase 均为 legacy：另一个会话只提醒一次，归档放行', legacyArchive === undefined
+			&& legacyArchiveRows.length === 1 && legacyArchiveRows[0].payload.action === 'warn');
+
+		intentResponse = (phase) => phase === 'archive'
+			? { code: 2, stdout: `[${phase}] intent-legacy：不应消费`, stderr: '无法判定：日期未知' }
+			: { code: 0, stdout: '', stderr: '' };
+		const beforeUnknown = intentRows().length;
+		const unknownIntent = await archiveIntent();
+		check('13 退出 2 单列检查故障，不消费 intent-* 文本', unknownIntent?.block === true
+			&& /无法判定（exit 2）/.test(unknownIntent.reason) && intentRows().length === beforeUnknown + 1
+			&& intentRows().at(-1)?.payload.reasonCode === 'check-error' && intentRows().at(-1)?.payload.action === 'block');
+		fs.unlinkSync(intentScript);
+		intentCalls.length = 0;
+		const missingIntent = await runGate(intentGate, 'openspec archive intent-probe', intentRepo, 'sgs-intent-missing');
+		check('13 未解析到 intent 脚本时归档 fail-closed，明确提示且不启动脚本', missingIntent?.block === true
+			&& missingIntent.reason.includes('intent 脚本不可用') && intentCalls.length === 0
+			&& intentGate.messages.at(-1)?.content.includes('intent 脚本不可用')
+			&& intentRows().at(-1)?.payload.reasonCode === 'check-error');
+
+		const readiness = path.resolve(__dirname, '../../../scripts/harness/archive-readiness.sh');
+		const ready = (extra = []) => spawnSync('bash', [readiness, 'intent-probe', ...extra], {
+			cwd: intentRepo, env: { ...process.env, HARNESS_REPO_ROOT: intentRepo }, encoding: 'utf8',
+		});
+		const missingReady = ready();
+		check('14 自查按配置解析 intent 路径：脚本缺失列红', missingReady.status === 1
+			&& /✗ ⑩ 目标对账：intent 脚本不可用/.test(missingReady.stdout));
+		const docCheck = path.join(intentRepo, 'scripts/harness/doc-impact.sh');
+		fs.writeFileSync(docCheck, 'echo "另一项 doc-impact 失败"; exit 1\n');
+		fs.writeFileSync(intentScript, [
+			`[[ "$PWD" == '${intentRepo}' && "$1" == '${changeDir}' && "$2" == --phase ]] || exit 2`,
+			'if [[ "$3" == propose ]]; then echo "[propose] intent-marker-missing：补标记"; else echo "[archive] intent-unmet：补对账"; fi',
+			'exit 1',
+		].join('\n'));
+		const rowsBeforeReadiness = policyRows(intentRepo).length;
+		const redReady = ready(['--script', 'intent-check.sh', intentScript]);
+		check('14 自查一次汇总其它红项及两个 phase 诊断，聚合仍退出 1', redReady.status === 1
+			&& ['✗ ① doc-impact', '另一项 doc-impact 失败', '✗ ⑩ 目标对账', 'intent-marker-missing', 'intent-unmet']
+				.every((text) => redReady.stdout.includes(text)));
+		fs.writeFileSync(docCheck, '');
+		fs.writeFileSync(intentScript, 'echo "[$3] intent-legacy：旧 change"\n');
+		const legacyReady = ready();
+		check('14 两个 phase 的 legacy 都展示，提醒不计红且自查不记账', legacyReady.status === 0
+			&& /⚠ ⑩ 目标对账：legacy 提醒/.test(legacyReady.stdout)
+			&& /\[propose\] intent-legacy[\s\S]+\[archive\] intent-legacy/.test(legacyReady.stdout)
+			&& policyRows(intentRepo).length === rowsBeforeReadiness);
+		fs.writeFileSync(intentScript, 'echo "日期未知" >&2; exit 2\n');
+		const unknownReady = ready();
+		check('14 自查把检查退出 2 明确列红，不当通过', unknownReady.status === 1
+			&& /✗ ⑩ 目标对账[\s\S]+意图检查无法判定（exit 2）[\s\S]+日期未知/.test(unknownReady.stdout));
+
+		intentCalls.length = 0;
+		const bypassIntent = await runGate(intentGate, 'openspec archive intent-probe --force', intentRepo, 'sgs-intent-bypass');
+		check('13 显式豁免不运行脚本，沿用 bypass 裁决', bypassIntent === undefined && intentCalls.length === 0
+			&& intentRows().at(-1)?.payload.action === 'bypass' && intentRows().at(-1)?.payload.reasonCode === 'explicit-bypass');
+		const harnessDir = path.join(intentRepo, '.pi/harness');
+		fs.rmSync(harnessDir, { recursive: true });
+		fs.writeFileSync(harnessDir, 'not a directory');
+		const unwritableIntent = await runGate(intentGate, 'openspec archive intent-probe', intentRepo, 'sgs-intent-unwritable');
+		check('13 账本不可写不改变 intent 裁决', unwritableIntent?.block === true
+			&& unwritableIntent.reason.includes('意图检查无法判定') && intentGate.messages.at(-1)?.content.includes('日期未知'));
 	} finally {
 		for (const t of tmps) fs.rmSync(t, { recursive: true, force: true });
 	}
