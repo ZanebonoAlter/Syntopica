@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useScopeAttrs } from './useScopeAttrs'
 import { nestedOverlayZ, Z_INDEX } from './layout-contract'
 
 type SelectItem = { label: string, value: string } | string
+
+const scopeAttrs = useScopeAttrs()
 
 const props = withDefaults(defineProps<{
   modelValue?: string | null
@@ -39,6 +42,7 @@ function onUpdate(value: string) {
 
 <template>
   <USelect
+    v-bind="scopeAttrs"
     :model-value="modelValue"
     :items="normalizedItems"
     value-key="value"

@@ -93,6 +93,11 @@
   --raw-warning: #c4883c;
   --raw-error:   #c42f3c;
   --raw-info:    #3d7a8a;
+
+  /* Tooltip 表面：两主题都用深底浅字（沿用改版前 .app-tooltip 的观感），
+     不用 --ui-bg-inverted——暗色主题下它映射到半透明白，会糊在内容上 */
+  --color-tooltip-bg:   #0f172a;
+  --color-tooltip-text: #ffffff;
 }
 
 @theme {

@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import { useScopeAttrs } from './useScopeAttrs'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 
 export interface TabItem {
   label: string
   value: string
 }
+
+const scopeAttrs = useScopeAttrs()
 
 const props = withDefaults(defineProps<{
   modelValue?: string
@@ -31,6 +34,7 @@ function onChange(value: string | number) {
 
 <template>
   <TabsRoot
+    v-bind="scopeAttrs"
     :model-value="modelValue"
     orientation="horizontal"
     activation-mode="automatic"

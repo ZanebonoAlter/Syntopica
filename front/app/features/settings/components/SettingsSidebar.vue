@@ -135,6 +135,12 @@ const groups = computed<SectionGroup[]>(() => {
   white-space: nowrap;
 }
 
+/* 悬停：库的 ghost 悬停用的是 --ui-bg-elevated，和侧栏背景同色看不出来，这里显式给一层 */
+.settings-sidebar__item:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
 .settings-sidebar__item--active {
   background: var(--color-accent-subtle);
   color: var(--color-accent);

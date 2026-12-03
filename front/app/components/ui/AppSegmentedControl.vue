@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import { useScopeAttrs } from './useScopeAttrs'
 import { RadioGroupItem, RadioGroupRoot } from 'reka-ui'
 
 export interface SegmentedItem {
   label: string
   value: string
 }
+
+const scopeAttrs = useScopeAttrs()
 
 const props = withDefaults(defineProps<{
   modelValue?: string
@@ -32,6 +35,7 @@ function onChange(value: string) {
 
 <template>
   <RadioGroupRoot
+    v-bind="scopeAttrs"
     :model-value="modelValue"
     orientation="horizontal"
     :disabled="disabled"

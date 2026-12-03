@@ -26,7 +26,7 @@ const tooltipContent = { sideOffset: 8, style: { zIndex: Z_INDEX.toast } }
     :placement="placement"
     :delay-duration="delay"
     :content="tooltipContent"
-    :ui="{ content: 'max-w-[280px] truncate rounded-lg bg-default px-2.5 py-1.5 text-xs text-inverted shadow-lg' }"
+    :ui="{ content: 'max-w-[280px] truncate rounded-md bg-(--color-tooltip-bg) px-2.5 py-1.5 text-[13px] text-(--color-tooltip-text) shadow-lg ring-1 ring-white/10' }"
   >
     <slot />
   </UTooltip>

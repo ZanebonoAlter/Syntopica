@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useAttrs } from 'vue'
+import { useScopeAttrs } from './useScopeAttrs'
 
 interface Props {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
@@ -35,6 +36,25 @@ const LIB_VARIANT: Record<NonNullable<Props['variant']>, { color: LibColor, vari
 }
 const libStyle = computed(() => LIB_VARIANT[props.variant])
 
+/**
+ * 方形图标按钮：调用点写 `class="size-9"` / `w-7 h-7` 表示固定方形，此时库的尺寸档
+ * padding（md = px-3.5 py-1.5）会把 20px 图标挤成 8px（2026-12-03 实机：设置页顶栏图标
+ * 被压成一条竖线）。识别到方形尺寸就清掉内边距，再兜底禁止图标被 flex 压缩。
+ */
+const attrs = useAttrs()
+const scopeAttrs = useScopeAttrs()
+const hasSquareSize = computed(() => {
+  const cls = String(attrs.class ?? '')
+  return /(^|\s)size-\d/.test(cls)
+    || /(^|\s)w-\d.*\sh-\d/.test(cls)
+    || /(^|\s)h-\d.*\sw-\d/.test(cls)
+})
+
+const isIconOnly = computed(() => props.iconOnly || hasSquareSize.value)
+const uiSlots = computed(() => ({
+  base: `[&>svg]:shrink-0${isIconOnly.value ? ' px-0! py-0! justify-center' : ''}`,
+}))
+
 const PRESS_BACKGROUND = {
   primary: 'active:bg-primary/90',
   secondary: 'active:bg-[color-mix(in_srgb,var(--ui-bg-elevated),var(--ui-text)_12%)]',
@@ -45,6 +65,7 @@ const PRESS_BACKGROUND = {
 
 <template>
   <UButton
+    v-bind="scopeAttrs"
     :type="type"
     :color="libStyle.color"
     :variant="libStyle.variant"
@@ -52,6 +73,7 @@ const PRESS_BACKGROUND = {
     :disabled="disabled || loading"
     :loading="loading"
     :class="[PRESS_BACKGROUND[variant], variant !== 'ghost' && !iconOnly && 'active:scale-[.98]']"
+    :ui="uiSlots"
   >
     <template #leading>
       <span

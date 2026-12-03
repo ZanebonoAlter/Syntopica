@@ -61,3 +61,19 @@
 
 ## 四、结论
 `Acceptance` 的三条主链路在正式托管上可走通，五个实机问题已修（B-1…B-5）并有截图与单测双证据；与批准原型的差异都在「配色微调 / 平台默认」级别，不涉及信息架构、主流程与布局模式，**不触发重新审批**。
+
+## 第二轮实机（2026-12-03 下午，用户上手后报障）
+
+用户在实际使用时报了四类问题，前三个都是「单测绿、实机烂」的同一类：**外壳把页面的
+scoped 样式截断了**。
+
+| 编号 | 现象 | 根因 | 修法 |
+| --- | --- | --- | --- |
+| B-6 | 顶栏/toolbar 图标被压成 8px 窄条（设置页左上返回键几乎看不见） | `AppButton` → `UButton` 带上库的尺寸档内边距（md = `px-3.5 py-1.5`），调用点又写死 `class="size-9"`，36px 宽的按钮里只剩 8px 给 20px 图标（svg 参与 flex 收缩） | 识别方形尺寸类（`size-*` / `w-* h-*`）时清掉内边距（`px-0! py-0! justify-center`），并给 base 加 `[&>svg]:shrink-0` |
+| B-7 | tooltip 只有一块白底、文字看不见 | 内容槽写 `bg-default`（= 页面底色）配 `text-inverted`（≈ 白色），白底白字 | 改用专用 token `--color-tooltip-bg/text`（深底浅字，与改版前 `.app-tooltip` 一致），两主题同值 |
+| B-8 | 设置侧栏当前项没有选中效果、订阅源分组行两个挤一行 | 外壳根节点（`UButton` / `USelect` / reka 组件）**拿不到调用方的 `data-v-*` 作用域属性**（Vue 的 scopeId 在这条「外壳根再包库组件 + reka Primitive 克隆」链路上会断），页面 `<style scoped>` 里所有针对该 class 的规则全部落空 | 新增 `useScopeAttrs()`：把调用方作用域属性显式 `v-bind` 到外壳根元素；`AppButton` / `AppSelect` / `AppTabs` / `AppSegmentedControl` 接上；加回归用例（父组件 `__scopeId` → 根按钮必须带 `data-v-*`） |
+| B-9 | 侧栏项 hover 无反馈 | 库的 ghost 悬停背景是 `--ui-bg-elevated`，与侧栏自身背景同色 | `.settings-sidebar__item:hover` 显式给 `--color-bg-hover` |
+
+验证：设置页分组行 `width:319px`（整行一个）、`.feed-master__category` 恢复 `6px 12px`
+内边距；侧栏当前项 `background: rgba(217,74,74,.08)` + accent 文字 + 600 字重；tooltip
+实拍深底白字（`tt2.png`）；全页无 <16px 的图标（仅 14px 折叠箭头为设计值）。

@@ -100,4 +100,15 @@ describe('AppButton', () => {
     expect(wrapper.findComponent(UButtonStub).props('disabled')).toBe(true)
     expect((wrapper.find('button').element as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('把调用方的 scoped 作用域属性转发到根按钮（否则页面 BEM 样式全部失效）', () => {
+    const Parent = defineComponent({
+      setup: () => () => h(AppButton, { variant: 'ghost', class: 'page__item' }, () => '项'),
+    })
+    ;(Parent as unknown as { __scopeId?: string }).__scopeId = 'data-v-page-scope'
+    const wrapper = mount(Parent, { global: { components: { UButton: UButtonStub } } })
+    const button = wrapper.find('button')
+    expect(button.classes()).toContain('page__item')
+    expect(button.attributes()).toHaveProperty('data-v-page-scope')
+  })
 })
