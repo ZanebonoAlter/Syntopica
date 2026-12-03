@@ -219,7 +219,7 @@ func TestBundledPostgresSource(t *testing.T) {
 // 树莓派上 automigrate / domain 阶段要数秒，listening 后立刻打请求稳定落在 degraded 期。
 func TestProcessShutdownWhileDegraded(t *testing.T) {
 	requireServerBin(t)
-	p := spawnServer(t,
+	p := spawnServerWithShell(t,
 		"SERVER_LISTEN_ADDR=127.0.0.1:0",
 		dbDSNEnv(t),
 	)
@@ -241,13 +241,26 @@ func TestProcessShutdownWhileDegraded(t *testing.T) {
 	require.NotEmpty(t, body["stage"], "degraded 期 /health 必须带所处阶段名")
 	t.Logf("degraded /health: stage=%v (%s after spawn)", body["stage"], time.Since(p.startedAt))
 
-	// degraded：业务 API 与静态页一律 503 + Retry-After: 1。
-	for _, path := range []string{"/api/tasks/status", "/"} {
+	// degraded：业务 API 与写请求 503 + Retry-After: 1；页面与静态资源放行，前端才能在初始化
+	// 期间显示启动屏（包内库首启要等 initdb，embedded-postgres-runtime D11）。
+	for _, path := range []string{"/api/tasks/status", "/api/feeds"} {
 		code, header, body := getJSON(t, base+path)
 		require.Equal(t, http.StatusServiceUnavailable, code, path)
 		require.Equal(t, "1", header.Get("Retry-After"), path)
 		require.Equal(t, "starting", body["error"], path)
+		require.NotEmpty(t, body["stage"], path)
 	}
+	code, _, page := getJSON(t, base+"/")
+	require.Equal(t, http.StatusOK, code, "未就绪期页面要放行: %v", page)
+	require.Contains(t, page["raw"], "SHELL_MARKER")
+	code, header, body := postJSON(t, base+"/", "application/json", `{}`)
+	require.Equal(t, http.StatusServiceUnavailable, code, "未就绪期写请求照拦")
+	require.Equal(t, "1", header.Get("Retry-After"))
+	require.Equal(t, "starting", body["error"])
+
+	// SPA 兜底挂着时系统路由也不能被吞（review R-14）：非 JSON 的关停请求必须 415，而不是拿到 index.html 的 200。
+	code, _, _ = postJSON(t, base+"/admin/shutdown", "text/plain", "")
+	require.Equal(t, http.StatusUnsupportedMediaType, code, "SPA 兜底不得吞掉 /admin/shutdown")
 
 	// degraded：关停端点不被就绪门拦 → 200；main 跑完当前阶段后才到 SetupGracefulShutdown，
 	// 所以退出上界比 ready 后关停（10s）宽。
@@ -386,8 +399,25 @@ func dbDSNEnv(t *testing.T) string {
 // 测试结束前若进程仍在，Cleanup 强杀，不留孤儿。
 func spawnServer(t *testing.T, env ...string) *sidecarProc {
 	t.Helper()
+	return spawnServerIn(t, false, env...)
+}
+
+// spawnServerWithShell 同 spawnServer，但临时 cwd 里放一份最小前端壳（frontend/index.html）。
+// 没有 frontend/ 时服务端不挂 SPA 兜底，「未就绪期页面放行」「兜底不吞系统路由」这些分支走不到。
+func spawnServerWithShell(t *testing.T, env ...string) *sidecarProc {
+	t.Helper()
+	return spawnServerIn(t, true, env...)
+}
+
+func spawnServerIn(t *testing.T, withShell bool, env ...string) *sidecarProc {
+	t.Helper()
 	cwd := t.TempDir()
 	require.NoError(t, os.Symlink(filepath.Join(backendRoot(), "configs"), filepath.Join(cwd, "configs")))
+	if withShell {
+		require.NoError(t, os.MkdirAll(filepath.Join(cwd, "frontend"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(cwd, "frontend", "index.html"),
+			[]byte("<!doctype html><title>shell</title><div id=app>SHELL_MARKER</div>"), 0o600))
+	}
 
 	cmd := exec.Command(serverBin)
 	cmd.Dir = cwd
