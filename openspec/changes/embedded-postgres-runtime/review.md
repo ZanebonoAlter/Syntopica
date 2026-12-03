@@ -177,9 +177,9 @@
 
 ### R-37 2026-12-03【Medium】README 的 Windows 人工验收第 6 条写的是 Windows 上没有实现的行为
 
-- **状态**：已修复（待 Windows CI 回填）
+- **状态**：已修复
 - **修复（2026-12-03）**：改用 stdin 管道判存活——壳 spawn 边车时 `.stdin(Stdio::piped())` 并把写端存在 `SidecarHandle._parent_pipe` 里跨整个生命周期；边车 `WatchParentPipe()` 只在「设了 `SYNTOPICA_PARENT_PID` 且 stdin 是命名管道」时读 stdin，读到 EOF 即 `RequestShutdown("parent-exited")`（TTY 与 `/dev/null` 不监视，服务器装法不受影响）。Unix 上比较父进程号的方式保留。README 的人工验收第 6 条与行为表改成目标行为；CI 端到端冒烟加第二幕专验这条。
-- **复核**：`cargo test` 新增 1 条（关闭管道后假 sidecar 以退出码 7 退出）；`cmd/server` 新增进程级用例（父进程号不变、只关管道 → 5 秒内以 0 退出且不发 `ready`）。Windows 真机与 CI 第二幕待回填。
+- **复核**：`cargo test` 新增 1 条（关闭管道后假 sidecar 以退出码 7 退出）；`cmd/server` 新增进程级用例（父进程号不变、只关管道 → 5 秒内以 0 退出且不发 `ready`）。[Windows CI run 47137528124](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47137528124)（隔离分支 `ci/desktop-s1-pipe-7e88d016`）的端到端冒烟第二幕通过：重定向 stdin 起边车 → `/health` 200 且 `pg=embedded` → 关闭 stdin → 30 秒内退出码 0、postmaster 退出、本包 postgres 无残留、端口释放。任务管理器强杀真机仍待用户顺手验一次（见 tasks 4.7）。
 - **位置**：`desktop/README.md:159`
 - **证据**：第 6 条：「在任务管理器结束 `Syntopica.exe` → 3 秒内 `syntopica-server.exe` 自行退出；再次双击能正常启动（上次强杀留下的 PostgreSQL 由启动前的残留检查收掉）」。同一 README 的行为表（:113）与已知限制（:120）、`docs/reference/deployment.md:248` 都写明 Windows 没有父进程监视（`watchParent` 靠 `os.Getppid()` 变化判定，Windows 的父进程号不随父进程死亡而改变），也没有 Job Object。实际：sidecar 与 postgres 都留在后台，且 sidecar 仍持有 `pg.lock`；再次双击的新 sidecar 在 `ensure` 的 `lockFile` 就失败（「another sidecar may be using it」），根本走不到 `recoverPostmaster`。按表验收必然「不符合」。
 - **建议**：第 6 条改成 Windows 实际行为——强杀壳后 sidecar/PG 残留，需 `taskkill /F /IM syntopica-server.exe` 后再双击（此时 PostgreSQL 由残留检查收掉），或标「待 Job Object 切片」，与 :113/:120 对齐；tasks 6.4 的用户验收记录不要把第 6 条算作已覆盖。
@@ -195,9 +195,9 @@
 
 ### R-39 2026-12-03【Low】CI「图标非空白」只采样源 PNG，没检查真正嵌进 exe 的那张
 
-- **状态**：已修复（待 Windows CI 回填）
+- **状态**：已修复
 - **修复（2026-12-03）**：包布局自检补两道——`icons/icon.ico` 转成 256px 位图后采样（颜色数 ≥8），`Syntopica.exe` 的关联图标解码成位图后逐像素采样（≥16），并保留「不等于无图标二进制的系统默认图标」的比较。
-- **复核**：workflow 结构校验通过；实际效果待 Windows CI 回填。
+- **复核**：[Windows CI run 47137528124](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47137528124) 的「包布局自检」通过：`icon.ico` 与 `Syntopica.exe` 关联图标的颜色采样都在阈值之上，且与无图标二进制的系统默认图标不同。
 - **位置**：`.github/workflows/desktop-shell-windows.yml:258-277`
 - **证据**：颜色采样读的是 `desktop/shell/icons/icon.png`（:258-264）；嵌入检查只比较 `Syntopica.exe` 与无图标 Go 二进制的 `ExtractAssociatedIcon` PNG 是否相同（:277）。若 `icon.ico` 被生成为空白而 `icon.png` 正常，两关都过——空白 ico 仍是一张与系统默认不同的图标。D15 :99 / tasks 4.6 / `10 写的「图标非空白且已嵌入 exe」实际是两个独立检查，没覆盖「嵌入的是空白图」。另：阈值 8 对当前图标（本机按 16px 网格采样 140 色）很宽。
 - **建议**：对 `$shellIcon` 解码后做同样的采样（`ExtractAssociatedIcon` 取 32px 帧，空白帧只有 1 色）；阈值可提到 32。

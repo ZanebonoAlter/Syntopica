@@ -64,11 +64,11 @@
 - [x] 4.6 程序图标：icons 由品牌标记生成，CI 自检图标非空白且已嵌入 exe。
       - 验证（2026-12-03）：make-icon.py 生成 512 PNG 与 16~256 七个尺寸的 ICO（小尺寸收窄留白）；图标已嵌入 exe：同一次 CI 的包布局自检通过（`Syntopica.exe` 的关联图标与不带图标的 Go 二进制取到的系统默认图标不同）。
 - [x] 4.7（R-37 后补）父进程死亡改用 stdin 管道：壳握住边车 stdin 写端，壳一死写端关闭，边车读到 EOF 自行优雅关停并停库；Unix 上比较父进程号的方式保留。
-      - 验证（2026-12-03）：`cargo test` 新增「关闭管道后假 sidecar 以退出码 7 退出」；`cmd/server` 新增进程级用例（父进程号不变、只关管道 → 5 秒内以 0 退出且不发 `ready`）。Windows 端到端冒烟加第二幕（`ProcessStartInfo` 关闭 stdin → 退出码 0、postmaster 退出、端口释放），结果待 CI 回填。
+      - 验证（2026-12-03）：`cargo test` 新增「关闭管道后假 sidecar 以退出码 7 退出」；`cmd/server` 新增进程级用例（父进程号不变、只关管道 → 5 秒内以 0 退出且不发 `ready`）。Windows 端到端冒烟第二幕（`ProcessStartInfo` 关闭 stdin → 退出码 0、postmaster 退出、端口释放）在 [run 47137528124](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47137528124) 通过；任务管理器强杀真机仍待用户顺手验一次。
 - [x] 4.8（R-36 后补）包不完整时走失败页：有 `app` 目录即认定发布包布局；spawn 前检查 7 个必需文件，缺了在失败页列出，不再退回询问服务器地址。
       - 验证（2026-12-03）：`cargo test` 新增 4 条（缺 server exe 仍为 Local、完整包无缺失、缺一个只列一个、缺包在 spawn 前被拒）；后端新增进程级用例（缺 pgsql → 退出码 1，监听前先发带 `log_path` 的 `stage`，日志里有 `Failed to locate embedded PostgreSQL`）。
 - [x] 4.9（R-35 后补）`startManaged` 归属认领：`pg_ctl start` 无论成败都按 PID 文件校验归属；换端口前先确认旧库已停；就绪失败后停库失败保留归属让清理重试。
-      - 验证（2026-12-03）：`go test ./internal/platform/localpg` 新增 3 条假工具用例（等待期取消、停库失败后清理重试、换端口前先停）。Windows 实机「`pg_ctl start` 期间关窗 → 无 postmaster 残留」待回填。
+      - 验证（2026-12-03）：`go test ./internal/platform/localpg` 新增 3 条假工具用例（等待期取消、停库失败后清理重试、换端口前先停）。同一次 CI（[run 47137528124](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47137528124)）的包内库端到端冒烟通过：包内库能起、能关、postmaster 与端口都收干净。
 
 ## 5. 前端启动屏（minor UI）
 
