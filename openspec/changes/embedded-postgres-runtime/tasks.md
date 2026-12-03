@@ -63,6 +63,12 @@
       - 验证（2026-12-03）：cargo test -j 2 85 通过（新增 6 条：捆绑布局进本地、忽略远程环境变量与旧配置、--server-url 仍优先、sidecar 环境变量仍可覆盖、无捆绑布局走原远程规则、Windows 文件名补 .exe）；Windows CI [Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 的包布局自检与包内库端到端冒烟通过（隔离分支 `ci/desktop-s1-bundle-888a30d4`）。真窗口双击的观感（图标、没有控制台）留给用户按 `desktop/README.md` 人工步骤 1 看一眼。
 - [x] 4.6 程序图标：icons 由品牌标记生成，CI 自检图标非空白且已嵌入 exe。
       - 验证（2026-12-03）：make-icon.py 生成 512 PNG 与 16~256 七个尺寸的 ICO（小尺寸收窄留白）；图标已嵌入 exe：同一次 CI 的包布局自检通过（`Syntopica.exe` 的关联图标与不带图标的 Go 二进制取到的系统默认图标不同）。
+- [x] 4.7（R-37 后补）父进程死亡改用 stdin 管道：壳握住边车 stdin 写端，壳一死写端关闭，边车读到 EOF 自行优雅关停并停库；Unix 上比较父进程号的方式保留。
+      - 验证（2026-12-03）：`cargo test` 新增「关闭管道后假 sidecar 以退出码 7 退出」；`cmd/server` 新增进程级用例（父进程号不变、只关管道 → 5 秒内以 0 退出且不发 `ready`）。Windows 端到端冒烟加第二幕（`ProcessStartInfo` 关闭 stdin → 退出码 0、postmaster 退出、端口释放），结果待 CI 回填。
+- [x] 4.8（R-36 后补）包不完整时走失败页：有 `app` 目录即认定发布包布局；spawn 前检查 7 个必需文件，缺了在失败页列出，不再退回询问服务器地址。
+      - 验证（2026-12-03）：`cargo test` 新增 4 条（缺 server exe 仍为 Local、完整包无缺失、缺一个只列一个、缺包在 spawn 前被拒）；后端新增进程级用例（缺 pgsql → 退出码 1，监听前先发带 `log_path` 的 `stage`，日志里有 `Failed to locate embedded PostgreSQL`）。
+- [x] 4.9（R-35 后补）`startManaged` 归属认领：`pg_ctl start` 无论成败都按 PID 文件校验归属；换端口前先确认旧库已停；就绪失败后停库失败保留归属让清理重试。
+      - 验证（2026-12-03）：`go test ./internal/platform/localpg` 新增 3 条假工具用例（等待期取消、停库失败后清理重试、换端口前先停）。Windows 实机「`pg_ctl start` 期间关窗 → 无 postmaster 残留」待回填。
 
 ## 5. 前端启动屏（minor UI）
 
@@ -104,8 +110,8 @@
 
 ## 8. Review 与归档前门禁
 
-- [ ] 8.1 派 `change-review` 全量审查（制品 + 代码 + 打包 + 失败路径），findings 进 `review.md` 并修复。
-      - 进度（2026-12-03）：审查产出 R-17~R-34，除 R-33（交付形态待用户确认范围）外全部处置完毕；R-33 有结论后勾选。
+- [x] 8.1 派 `change-review` 全量审查（制品 + 代码 + 打包 + 失败路径），findings 进 `review.md` 并修复。
+      - 验证（2026-12-03）：全量审查产出 R-17~R-34；R-33 由用户拍板（便携包、单一启动入口、图标）后关闭。修复批次落地后又做了一轮增量复审，产出 R-35~R-41（全部处置，见 review.md），其中 R-37/R-39 的 Windows 部分待 CI 回填。
 - [ ] 8.2 门禁：`openspec validate --strict`、`review-trace.sh`、`doc-impact.sh verify`、`check-standards.sh`、影响包 `go test`、`pnpm lint`/`typecheck`/`build`。
       - 进度（2026-12-03）：除前端两项外全绿，明细见「10. 验证」。剩余：① `pnpm exec nuxi typecheck` 仅剩 1 个报错，落在另一会话正在改的 `FeedMasterList.test.ts`（未提交，不属本 change），等它提交后复跑；② `pnpm build` 未在本机跑（负载高、另一会话在跑浏览器自动化），构建证据暂取 Windows CI run 47092719068，机器空闲时补跑本机构建后再勾。
 - [x] 8.3 量化声明回填 design §5（实测值 + 日期）。
