@@ -32,7 +32,10 @@ const KILL_GRACE: Duration = Duration::from_secs(5);
 /// 关窗时给 sidecar 发关停请求的超时（失败只记日志）。
 const SHUTDOWN_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 /// 关窗时等 sidecar 优雅退出的上限，超时强杀进程组。
-const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 要盖住 Go 侧全部有界步骤的最坏情况再加余量：HTTP 5s + repair 10s + 调度器 30s + workers 10s
+/// = 55s，之后才轮到停库（fast 12s + immediate 5s）。按原来的 30s，调度器那步一卡满，壳就会
+/// 杀掉 Go 而数据库还留在后台（review R-27）。
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(90);
 /// 端口未知时轮询句柄等 `listening` 补上端口的间隔。
 const PORT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// ready 导航后等页面加载完成事件的上限：到期即兜底揭窗（显示 WebView 当前样子），

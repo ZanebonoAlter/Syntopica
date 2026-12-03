@@ -106,7 +106,7 @@ cargo run -j 2 -- --local
 
 | 场景 | 行为 |
 | --- | --- |
-| 关窗 | 隐藏窗口 → `POST /admin/shutdown`（5s 超时）→ 等 sidecar 退出（≤30s）→ 超时强制结束 → 壳退出 |
+| 关窗 | 隐藏窗口 → `POST /admin/shutdown`（5s 超时）→ 等 sidecar 退出（≤90s，盖住 Go 侧各步上限 + 停库）→ 超时强制结束 → 壳退出 |
 | 就绪前退出 | 失败页「启动失败（退出码 N）」；二进制找不到 / 起不来时提示具体原因 |
 | 60s 无启动事件，或启动满 180s 仍未就绪 | 强制结束 sidecar；失败页标明最后收到的阶段或事件，以及已知的日志路径 |
 | 就绪后退出 | 失败页「本地服务已退出」，点「重试」重新拉起（新随机端口） |
@@ -127,7 +127,7 @@ cargo run -j 2 -- --local
 
 解压后是一个目录：`syntopica-shell.exe`（debug 版，带控制台）、`syntopica-server.exe`、`configs\`（仓库默认配置）、`frontend\`（同源静态页面）、`pgsql\`（包内数据库运行时）、`start.cmd` + `start-local.ps1`（一键启动）。
 
-工作流在改到 `desktop/shell/**`、`desktop/launcher/**`、`backend-go/**/*.go`、`backend-go/configs/**` 或手动 Run workflow 时运行；只改了前端想刷新包，手动跑一次。
+工作流在 `develop` / `master` 上改到 `desktop/shell/**`、`desktop/launcher/**`、`front/**`、`backend-go/**/*.go`、`backend-go/configs/**` 时运行，也可手动 Run workflow。
 
 **一键启动**：完整解压后双击 `start.cmd`。不询问数据库，也不用安装 PostgreSQL；首次启动会初始化本地数据库。关掉应用后，脚本会清理这次启动残留的服务端进程。只想检查包、不启动应用，可运行 `start.cmd -Check`：检查通过返回 `0`，缺少包内运行文件返回 `3`，缺少 `start-local.ps1` 返回 `2`。旧数据库参数（包括 `-SkipDbProbe` 和 `-NoDbProbe`）仍可传入，但会被忽略。
 
@@ -139,11 +139,11 @@ cargo run -j 2 -- --local
 cd C:\syntopica-lab
 $env:SYNTOPICA_SIDECAR_BIN = "C:\syntopica-lab\syntopica-server.exe"
 $env:SYNTOPICA_SIDECAR_CWD = "C:\syntopica-lab"
-$env:DATABASE_MODE = "embedded"   # 包内库、完整功能（start.cmd 缺省就是它；不要再设 DEMO_READ_ONLY）
+Remove-Item Env:DEMO_READ_ONLY -ErrorAction Ignore
 .\syntopica-shell.exe --local
 ```
 
-只有服务器装法才需要配置外部数据库连接（如 `DATABASE_DSN`），见[服务端配置说明](../docs/reference/configuration.md)。
+桌面 `--local` 始终用包内数据库，不继承 `DATABASE_MODE` / `DATABASE_DSN`。连接已有服务器请用 `--server-url`；独立运行服务端仍支持外部库，见[服务端配置说明](../docs/reference/configuration.md)。
 
 没有 GitHub 可用时的本机编法：Rust（rustup 默认 MSVC 目标）+ VS Build Tools「使用 C++ 的桌面开发」→ `cd desktop\shell && cargo build`；服务端可在 Linux 上 `GOOS=windows GOARCH=amd64 go build -o syntopica-server.exe ./cmd/server` 交叉编译。
 

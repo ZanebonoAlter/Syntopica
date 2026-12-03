@@ -161,17 +161,14 @@ pub struct Sidecar {
     pub events: Receiver<Signal>,
 }
 
-/// spawn sidecar：独立进程组（Unix）、注入随机环回端口与父进程号、stdout 走管道、stderr 继承。
-/// 返回时两条后台线程已在跑：stdout 逐行解析转发、进程退出轮询；二者都经 `events` 回报。
-pub fn spawn_local(bin: &Path, cwd: &Path) -> Result<Sidecar, LaunchError> {
-    if !bin.is_file() {
-        return Err(LaunchError::NotFound(bin.to_path_buf()));
-    }
+fn local_command(bin: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(bin);
     command
         .current_dir(cwd)
         .env(LISTEN_ADDR_ENV, LISTEN_ADDR)
         .env(PARENT_PID_ENV, std::process::id().to_string())
+        .env("DATABASE_MODE", "embedded")
+        .env_remove("DATABASE_DSN")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     #[cfg(unix)]
@@ -179,7 +176,15 @@ pub fn spawn_local(bin: &Path, cwd: &Path) -> Result<Sidecar, LaunchError> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command.spawn().map_err(LaunchError::Spawn)?;
+    command
+}
+
+/// 启动边车后，两条后台线程分别解析 stdout 和轮询退出，经 events 回报。
+pub fn spawn_local(bin: &Path, cwd: &Path) -> Result<Sidecar, LaunchError> {
+    if !bin.is_file() {
+        return Err(LaunchError::NotFound(bin.to_path_buf()));
+    }
+    let mut child = local_command(bin, cwd).spawn().map_err(LaunchError::Spawn)?;
     let Some(stdout) = child.stdout.take() else {
         // 拿不到管道就无法发现就绪：立刻收掉，不留孤儿
         let _ = child.kill();
@@ -539,6 +544,15 @@ pub fn shutdown_followup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_sidecar_overrides_inherited_database_settings() {
+        use std::ffi::OsStr;
+        let command = local_command(Path::new("syntopica-server"), Path::new("."));
+        let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(env.get(OsStr::new("DATABASE_MODE")), Some(&Some(OsStr::new("embedded"))));
+        assert_eq!(env.get(OsStr::new("DATABASE_DSN")), Some(&None));
+    }
 
     // —— stdout 行分类 ——
 
