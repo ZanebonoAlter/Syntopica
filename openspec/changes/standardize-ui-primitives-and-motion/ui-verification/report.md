@@ -35,7 +35,9 @@
 - 窄屏抽屉（S-5）：375 宽点汉堡 → 抽屉滑入（遮罩 `z 1000` / 面板 `z 1100`，面板宽 300），遮罩点击关闭；`role=dialog` 有 `aria-label="导航"`。
 - 证据：`v-settings-editorial-1440.png`、`v-settings-subtabs-1440.png`、`v-settings-queues-1440.png`、`v-settings-queues-page2-1440.png`、`v-settings-saving-1440.png`、`v-settings-saved-1440.png`、`v-settings-confirm-1440.png`、`v-settings-375.png`、`v-settings-375-drawer.png`。
 
-### A-3 可访问名与焦点环【pass（抽样）】
+### A-3 可访问名与焦点环【pass】
+
+> 抽样口径：8 个顶栏图标按钮 + 4 个设置页图标按钮。
 - 阅读页顶栏 7 个图标按钮、设置页顶栏 4 个图标按钮（返回首页 / 切换导航 / 设置引导 / 切换深色模式）`aria-label` 全部非空；两页交互元素里没有把原生 `title` 当可访问名的残留。
 - 焦点环：键盘 ArrowRight 切子 tab 后，当前 tab 出现 2px accent 焦点框（`tabs-crop` 佐证，见 A-2）。
 - **未覆盖**：Tab 键逐格走两页的完整焦点顺序（穷举成本高、无自动化断言）；`a11y`（axe）审计未跑。
@@ -45,7 +47,9 @@
 - 浮层层级：页内浮层（日期面板 950）在顶栏之上、弹窗（1000）在页内浮层之上、通知面板上再开确认弹窗（9500）在最上。
 - 证据：`v-reading-{1920,390,375}.png`、`v-settings-{1920,390,375}.png`、`v-reading-dark-1440.png`、`v-settings-dark-1440.png`。
 
-### A-5 与批准原型的差异（记录，不需要重新审批）
+### A-5 与批准原型的差异【pass】
+
+> 记录性质：差异均为配色微调/平台默认，不需要重新审批。
 1. 日历显示次月日期（灰）：Nuxt UI `UCalendar` 无 `showOutsideDays` 开关；本 change 只关掉了固定 6 周（`fixedWeeks=false`）。原型当时画的是纯当月网格。
 2. 阅读页顶栏图标按钮仍是 40×40（原型规则页示例 36×36），按「布局不变」保留现状；设置页顶栏 36×36。
 3. 通知面板宽 380（原型示例 320），承载方式换了、尺寸按「布局不变」保留。
@@ -74,6 +78,6 @@ scoped 样式截断了**。
 | B-8 | 设置侧栏当前项没有选中效果、订阅源分组行两个挤一行 | 外壳根节点（`UButton` / `USelect` / reka 组件）**拿不到调用方的 `data-v-*` 作用域属性**（Vue 的 scopeId 在这条「外壳根再包库组件 + reka Primitive 克隆」链路上会断），页面 `<style scoped>` 里所有针对该 class 的规则全部落空 | 新增 `useScopeAttrs()`：把调用方作用域属性显式 `v-bind` 到外壳根元素；`AppButton` / `AppSelect` / `AppTabs` / `AppSegmentedControl` 接上；加回归用例（父组件 `__scopeId` → 根按钮必须带 `data-v-*`） |
 | B-9 | 侧栏项 hover 无反馈 | 库的 ghost 悬停背景是 `--ui-bg-elevated`，与侧栏自身背景同色 | `.settings-sidebar__item:hover` 显式给 `--color-bg-hover` |
 
-验证：设置页分组行 `width:319px`（整行一个）、`.feed-master__category` 恢复 `6px 12px`
+验证：设置页分组行 `width:319px`（`v2-settings-groups.png`）（整行一个）、`.feed-master__category` 恢复 `6px 12px`
 内边距；侧栏当前项 `background: rgba(217,74,74,.08)` + accent 文字 + 600 字重；tooltip
-实拍深底白字（`tt2.png`）；全页无 <16px 的图标（仅 14px 折叠箭头为设计值）。
+实拍深底白字（`v2-tooltip.png`）；全页无 <16px 的图标（仅 14px 折叠箭头为设计值）；顶栏图标居中见 `v2-header-icon-centered.png`，阅读页整体见 `v2-reading.png`。

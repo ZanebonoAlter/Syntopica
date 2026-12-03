@@ -94,6 +94,8 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 
 页面布局模式与弹窗尺寸档的完整契约（批准基线、双视口验收、例外登记）→ [layout.md](layout.md)。
 
+**表里没有的控件怎么办（三步，别在页面里手搓）**：① 先查本表与 `layout.md`「组件速查」，能复用就直接复用；② 确实没有 → 在 `front/app/components/ui/` 新建 `App*` 外壳，内胆优先 `@nuxt/ui` / reka-ui（禁引 `@nuxt/ui` 的裸模块：`#build/ui/*` 在 vitest 下不可解析，外壳模板里用 `U*` 让 Nuxt 自动导入）；根元素必须 `v-bind="scopeAttrs"`（`useScopeAttrs()`）把调用方的 `data-v-*` 转出去，否则页面 scoped 样式会静默失效；③ 落地后同步三处：本表加一行（含「它替代了什么」）、`front/app/components/ui/primitives-contract.test.ts` 的试点/基线清单、外壳自己的单测。动效、层级、可访问名按 [interaction.md](interaction.md) 与 `ui/layout-contract.ts` 取值，不另立数值。
+
 ## 动效 token（单一来源 `main.css` `@theme static`）
 
 时长与缓动 MUST 只定义在 `front/app/assets/css/main.css` 的 `@theme static`，组件样式 MUST 只引用 token、MUST NOT 写死时长数值（法条：`openspec/specs/frontend-motion-contract`；`primitives-contract.test.ts` 守 token 与减动兜底块存在）。Tailwind v4 没有 `--duration-*` 命名空间、这三个 token 不产生工具类：模板写 `duration-(--duration-fast)`，CSS 写 `var(--duration-fast)`。取值以 `main.css` 为准，改 token 必须同步本表。

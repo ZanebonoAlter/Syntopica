@@ -9,6 +9,7 @@
 | --- | --- |
 | 后端（AI 日志 / 测试红线 / 代码风格 / lint / 包布局） | [`standard/backend/`](standard/backend/) |
 | 前端（代码风格 / 交互约定 / 测试 / 主题） | [`standard/frontend/`](standard/frontend/) |
+| **前端控件与动效（强制）** | 控件只用 `App*` 外壳、动效只用时长 token：组件速查与禁写对象见 [`theming.md`](standard/frontend/theming.md)「统一组件」；交互模式词表见 [`interaction.md`](standard/frontend/interaction.md)；红线与「新增控件三步」见 [`code-style.md`](standard/frontend/code-style.md) §12；守卫 `front/app/components/ui/primitives-contract.test.ts`（基线只降不升） |
 | 页面布局 · 交互模式 · 原型内容质量 | [`layout.md`](standard/frontend/layout.md) · [`interaction.md`](standard/frontend/interaction.md) · [`prototype-content.md`](standard/frontend/prototype-content.md) |
 | 共享（测试准入 / 提交 PR / 文档规范与汇报叙事） | [`standard/shared/`](standard/shared/) |
 | harness 扩展机制（注入通道 / 门禁分层 / 记账口径） | [`harness/pi-extensions.md`](harness/pi-extensions.md) |
