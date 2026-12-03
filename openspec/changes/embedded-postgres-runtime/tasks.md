@@ -79,7 +79,7 @@
       - 验证（2026-12-01）：theseus aarch64 包 + PGXS 编 pgvector 0.8.7；首启 initdb **28.8s**、到 ready **32.1s**、日常复启 **8.5s**、数据目录 **48MiB**、关停 **5.6s** 无残留。同时抓出真 Bug：包内库没有 docker init 脚本，`vector` 扩展在 AutoMigrate 时不存在 → 已在建库后、业务连接前补 `CREATE EXTENSION IF NOT EXISTS vector`（localpg.Options.Extensions）。
 - [ ] 6.4 Windows 干净机人工冒烟（无 VS、普通账户）：解压 → 双击 → 首启 → 关窗 → 二次启动复用；结果记录在 review.md。
       - 状态（2026-12-01）：CI 已在 Windows runner 验证「包内库能起、能关、无残留」，但**双击 GTK/WebView2 窗口这一段仍需人工**——等用户下载 129.1MB 制品走一遍。
-      - 用户首跑：窗口与页面正常，但业务请求 `Failed to fetch`。Console 显示业务请求打到了 `file:///C:/Program%20Files/Git/api/…`；修正 Windows 打包步骤（R-25），待换包复测。
+      - 用户首跑：窗口与页面正常，但业务请求 `Failed to fetch`。Console 显示业务请求打到了 `file:///C:/Program%20Files/Git/api/…`；修正 Windows 打包步骤（R-25）后，用户确认可以使用并通过 S0。S1 尚待确认关窗无残留、重开后复用原库，不要求清空现有数据。
 
 ## 7. 文档
 

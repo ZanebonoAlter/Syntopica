@@ -71,3 +71,62 @@
 - **证据**：Windows 真机的业务请求指向 `file:///C:/Program%20Files/Git/api/…`，而 `/health` 走应用端口。Git Bash 把传给 Windows Node 的 `/api` 当作磁盘路径，Nuxt 再把转换后的值写进静态页面。前几次 `/health` 返回 503 是包内库启动期的正常响应。
 - **修复**：用 PowerShell 构建，给步骤注入 `NUXT_PUBLIC_API_BASE=/api`；上传前检查打包后的入口页运行时配置必须是 `/api`。端到端冒烟在 ready 后检查 `/api/feeds` 返回 HTTP 200 JSON。
 - **复核**：[Windows CI run 47076502626](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47076502626) 通过并上传桌面包（129 MB）。用户双击验收仍记在 6.4。
+
+### R-26 2026-12-03【High】Windows 启动失败可能误停未归属的数据库
+
+- **状态**：已修复
+- **证据**：`localpg.ensure` 在拿锁、认证残留 PID 之前注册 `abort`。Windows 的 `stopManaged` 只看 `pg_ctl status -D`；锁冲突或拒绝陌生 PID 后，也可能对原来的库发 `immediate`。
+- **验收**：锁冲突和陌生 PID 两条路均不发停库命令；已起的本实例仍能在后续失败时被清理。
+- **修复**：`Runtime.owned` 只在 `pg_ctl start` 成功或 `recoverPostmaster` 校验过归属时置位；`stopManaged` 对未归属的库直接返回。
+- **复核**：`TestAbortOnlyStopsOwnedPostmaster` 三条子用例（未归属不停 / 归属后停 / 拒绝陌生 PID 不取得归属）通过；`go test ./internal/platform/localpg` 绿、`GOOS=windows` vet 通过。
+
+### R-27 2026-12-03【High】关窗的外层等待没有给停库留足时间
+
+- **状态**：已修复（壳侧预算）；Windows 进程完全不响应时的兜底仍留后续 Job Object 切片
+- **证据**：壳只等 30 秒，Go 先等 HTTP、repair、调度器、workers，停库排最后。单个调度步骤即可用完 30 秒；Windows 强杀 Go 不会停掉 PostgreSQL。
+- **验收**：关窗总预算覆盖启动取消、前置退出和停库，Go 卡住时 Windows 只能清理本实例拥有的进程。用阻塞的前置步骤覆盖失败路径。
+- **修复**：壳 `SHUTDOWN_WAIT_TIMEOUT` 30s → 90s（Go 侧 5+10+30+10 = 55s 有界步骤 + 停库 17s + 余量），Go 关停顺序不动（服务器装法共用）；spec 补「调度器卡满 30 秒」场景。
+- **复核**：`cargo test -j 2` 78 通过。Go 各步卡满的真机回归留 Windows 人工验收（6.4）。
+- **口径修正**：design D10 / task 2.7 的 `fast` 以实现为准为 12s，spec 场景改为「优雅停库 12 秒内没完成」。
+
+### R-28 2026-12-03【High】桌面启动可能继承服务器数据库配置
+
+- **状态**：已修复
+- **证据**：Rust 本地模式只钉监听地址和父 PID；脚本仅在 `DATABASE_MODE` 空时钉 `embedded`。继承 `DATABASE_DSN` 且模式是 `auto` 时会连接外部库，照常迁移。
+- **验收**：桌面本地入口只启内置库，不改独立服务端 `auto/external` 的语义。
+- **修复**：Rust `spawn_local` 钉 `DATABASE_MODE=embedded` 并移除继承的 `DATABASE_DSN`；启动脚本不再按「空才钉」；README 同步。
+- **复核**：`local_sidecar_overrides_inherited_database_settings` 单测通过。
+
+### R-29 2026-12-03【Medium】Windows CI 的残留检查比较了错误的路径
+
+- **状态**：已修复（待下次 Windows CI 运行复核）
+- **证据**：`Get-Process.Path` 是 exe 路径，`s1-embedded` 是数据根，不会命中正常打包的 `postgres.exe`。未检查停机响应 `accepted`、退出码和端口释放；旧 CI 绿不能作为无残留的证据。
+- **验收**：记录 `postmaster.pid` 中的 PID 和端口，校验停机回执、退出码、本次进程和端口；匹配包内 exe，不杀其他实例。
+- **修复**：e2e 读 `postmaster.pid` 取 PID/端口，断言该 PID 是包内 `postgres.exe`、关停回执 `accepted`、服务端退出码 0、postmaster 与同 exe 进程均退出、两个端口均释放。
+
+### R-30 2026-12-03【Medium】只改前端不会触发 Windows 打包回归
+
+- **状态**：已修复
+- **证据**：workflow 的 `push.paths` 不含 `front/**`，实际产物检查虽在，但前端单独更新不运行。
+- **修复**：`push.paths` 加 `front/**`。
+
+### R-31 2026-12-03【Medium】S1 缺少边车进程协议的增量规格
+
+- **状态**：待处理
+- **证据**：S0 规定连库后监听、静态页未就绪返回 503、ready 的 `status=healthy`；S1 包内库先监听、提前放行静态页、增加 `stage` 事件并返回 `status=ready`。需补 delta，按 S0 后 S1 的顺序同步。
+
+### R-32 2026-12-03【Medium】普通启动失败页不显示日志路径，Windows 日志脱敏覆盖不足
+
+- **状态**：待处理
+- **证据**：`StartupWait` 里的日志路径只用于超时；`pg_ctl -l` 写独立文件，不经过 `commandLog`，驱动错误也需核对。未观察到实际口令或 DSN 泄露。
+- **验收**：提前退出时展示已知阶段和日志路径；公开诊断只允许脱敏摘要，补失败路径证据。
+
+### R-33 2026-12-03【Medium】便携包不等于规格中的按用户安装器
+
+- **状态**：待确认范围
+- **证据**：CI 只上传 ZIP；未构建或验证 NSIS 安装、开始菜单入口。用户通过的双击验收不能代替安装器验收。
+
+### R-34 2026-12-03【Low】生命周期图声明未闭合且没有图制品
+
+- **状态**：待处理
+- **证据**：proposal 的 `diagrams: full` marker 缺闭合，S1 目录没有 `design-diagram.md`；OpenSpec strict 绿不代表项目门禁已满足。
