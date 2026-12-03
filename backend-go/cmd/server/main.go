@@ -112,6 +112,10 @@ func run() int {
 	if embedded {
 		// Bind before initdb so both health and shutdown work while PG is starting.
 		appbootstrap.WatchShutdownSignals()
+		progress, stopProgress = reportStartup(gate, sidecarLog.Name())
+		defer stopProgress()
+		// 监听之前先把日志路径报给壳：之后任何一步失败，壳的失败页都能指到日志（review R-32）。
+		progress("")
 		if err := startHTTP(); err != nil {
 			logging.Errorf("Failed to start server: %v (log: %s)", err, sidecarLog.Name())
 			return 1
@@ -119,8 +123,6 @@ func run() int {
 		if pid := appbootstrap.ParentPID(); pid > 0 {
 			appbootstrap.WatchParent(pid)
 		}
-		progress, stopProgress = reportStartup(gate, sidecarLog.Name())
-		defer stopProgress()
 		pg, err := localpg.Ensure(appbootstrap.StartupContext(), localpg.Options{
 			BinDir: binDir, DataDir: dataDir, Logger: sidecarLog, OnStage: progress,
 			Extensions: []string{"vector"},

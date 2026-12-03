@@ -94,7 +94,7 @@ func ensure(ctx context.Context, o Options, connect connectFunc) (_ *Runtime, re
 			// Startup may have been canceled; cleanup must get its own deadline.
 			cleanupErr := r.abort()
 			if result != nil {
-				result = r.withLog(errors.Join(result, cleanupErr))
+				result = redactSecrets(r.withLog(errors.Join(result, cleanupErr)), r.password)
 			}
 		}
 	}()

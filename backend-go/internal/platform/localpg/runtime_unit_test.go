@@ -264,6 +264,30 @@ esac
 	})
 }
 
+// R-32：驱动错误若夹带 DSN 或口令，对外返回的错误（也就是 main.go 会写进日志、壳可能展示的那条）
+// 必须已打码，且仍能按文本定位到失败步骤。
+func TestEnsureRedactsSecretsInReturnedError(t *testing.T) {
+	o := fakeOptions(t)
+	o.Extensions = []string{"vector"}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db := &fakeDB{}
+	connect := func(_ context.Context, dsn string) (maintenanceConn, error) {
+		u, err := url.Parse(dsn)
+		if err == nil && u.Path == "/syntopica" {
+			return nil, fmt.Errorf("chatty driver: connect to %s failed", dsn)
+		}
+		return db, nil
+	}
+	_, err := ensure(ctx, o, connect)
+	require.ErrorContains(t, err, "connect to enable extension vector")
+	require.ErrorContains(t, err, "chatty driver: connect to [redacted DSN] failed")
+	require.NotContains(t, err.Error(), "postgres://")
+	pw := strings.TrimSpace(readText(t, filepath.Join(o.DataDir, "pgpass")))
+	require.NotEmpty(t, pw)
+	require.NotContains(t, err.Error(), pw)
+}
+
 func TestCreateDatabaseErrorDoesNotLeakDriverText(t *testing.T) {
 	db := &fakeDB{err: &pgconn.PgError{Code: "XX000", Message: "top secret DSN"}}
 	err := createDatabase(context.Background(), db, "syntopica")

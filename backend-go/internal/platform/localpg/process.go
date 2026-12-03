@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -235,6 +236,32 @@ func (w *commandLog) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// redactSecrets 把错误文本里夹带的口令与 PostgreSQL URL 打码后再对外返回：这是调用方
+// （main.go 会把错误写进日志、壳会显示到失败页）之前的最后一道闸。工具输出另由
+// commandLog 逐行打码；驱动的连接错误按设计不含口令，这里兜住「万一」。
+func redactSecrets(err error, password string) error {
+	if err == nil {
+		return nil
+	}
+	text := postgresURL.ReplaceAllString(err.Error(), "[redacted DSN]")
+	if password != "" {
+		text = strings.ReplaceAll(text, password, "[redacted password]")
+	}
+	if text == err.Error() {
+		return err
+	}
+	return &redactedError{err: err, message: text}
+}
+
+// redactedError 只换文案，errors.Is / errors.As 仍能拆到原错误。
+type redactedError struct {
+	err     error
+	message string
+}
+
+func (e *redactedError) Error() string { return e.message }
+func (e *redactedError) Unwrap() error { return e.err }
 
 func (w *commandLog) flush() {
 	switch {

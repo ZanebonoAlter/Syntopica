@@ -264,7 +264,7 @@ fn monitor(
     let mut startup = StartupWait::new(Instant::now(), log_path);
     loop {
         let Some(signal) = next_signal(&launched.events, &state, &mut startup) else {
-            let reason = sidecar::exit_reason(&state, None);
+            let reason = startup.exit_reason(&state, None);
             let _ = fail(&window, &app, &sidecar, &local_target(state.port, &bin), &reason);
             return;
         };
@@ -304,6 +304,7 @@ fn monitor(
                 return;
             }
             Decision::Fail(reason) => {
+                let reason = startup.annotate(!state.ready, reason);
                 let _ = fail(&window, &app, &sidecar, &local_target(state.port, &bin), &reason);
                 return;
             }
@@ -354,9 +355,26 @@ impl StartupWait {
         signal
     }
 
+    /// 就绪前边车自己退出的失败页文案：退出码之后带上最后收到的阶段或事件，用户不用翻控制台
+    /// 就知道死在哪一步（review R-32）。
+    fn exit_reason(&self, state: &LoopState, code: Option<i32>) -> String {
+        self.annotate(!state.ready, sidecar::exit_reason(state, code))
+    }
+
     fn timeout_reason(&self) -> String {
         let last_event = self.last_event.as_deref().unwrap_or("无（尚未收到事件）");
         let reason = format!("{}：最后阶段或事件：{last_event}", sidecar::STARTUP_TIMEOUT_REASON);
+        self.annotate(false, reason)
+    }
+
+    /// 失败页的公共尾巴：日志路径只要知道就带上；`with_last_event` 为真时再带上最后收到的阶段
+    /// 或事件（就绪后退出的 `last_event` 恒为 ready，没有信息量，不带）。
+    fn annotate(&self, with_last_event: bool, reason: String) -> String {
+        let mut reason = reason;
+        if with_last_event {
+            let last_event = self.last_event.as_deref().unwrap_or("无（尚未收到事件）");
+            reason = format!("{reason}；最后阶段或事件：{last_event}");
+        }
         match &self.log_path {
             Some(path) => format!("{reason}；sidecar 日志：{path}"),
             None => reason,
@@ -741,6 +759,41 @@ mod tests {
         assert_eq!(
             startup.timeout_reason(),
             "启动超时：最后阶段或事件：pg_start；sidecar 日志：sidecar.log"
+        );
+    }
+
+    #[test]
+    fn early_exit_reports_last_stage_and_event_log_path() {
+        let start = Instant::now();
+        let mut state = LoopState::default();
+        let mut startup = StartupWait::new(start, None);
+        // 还没收到任何事件就退出：只有退出码，不编造阶段与日志路径。
+        assert_eq!(
+            startup.exit_reason(&state, Some(1)),
+            "启动失败（退出码 1）；最后阶段或事件：无（尚未收到事件）"
+        );
+        let listening = startup.receive(start, stdout_event(r#"{"event":"listening","port":5100}"#));
+        sidecar::transition(&mut state, listening);
+        let stage = startup.receive(
+            start + Duration::from_millis(5),
+            stdout_event(r#"{"event":"stage","stage":"pg_database","log_path":"sidecar.log"}"#),
+        );
+        sidecar::transition(&mut state, stage);
+        assert_eq!(
+            startup.exit_reason(&state, Some(2)),
+            "启动失败（退出码 2）；最后阶段或事件：pg_database；sidecar 日志：sidecar.log"
+        );
+        assert_eq!(
+            startup.exit_reason(&state, None),
+            "启动失败（被信号终止）；最后阶段或事件：pg_database；sidecar 日志：sidecar.log"
+        );
+        // 就绪后退出：只补日志路径，不带恒为 ready 的「最后事件」。
+        let ready = startup.receive(start + Duration::from_secs(1), stdout_event(r#"{"event":"ready","port":5100}"#));
+        assert_eq!(sidecar::transition(&mut state, ready), Decision::None);
+        assert!(state.ready);
+        assert_eq!(
+            startup.exit_reason(&state, Some(0)),
+            "本地服务已退出；sidecar 日志：sidecar.log"
         );
     }
 
