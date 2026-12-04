@@ -2534,7 +2534,14 @@ export default function (pi: ExtensionAPI) {
 		if (!rel || !isConstraintDocPath(rel, cfg.domainDir, cfg.docs.standardDir)) return;
 		const state = stateFor(ctx, cfg);
 		const sessionId = realSessionId(state);
-		if (sessionId) logConstraintRead(ctx.cwd, sessionId, rel, state.boundChange);
+		if (sessionId) {
+			// 记账失败不再静默：没记上 = 归档对账（constraint-read-trace.sh）必红且无迹可查
+			if (!logConstraintRead(ctx.cwd, sessionId, rel, state.boundChange)) {
+				console.warn(
+					`[constraint-injection] constraint.read 记账失败：${rel}（change=${state.boundChange ?? "未绑定"}）——归档对账将判该文档未读；请检查 .pi/harness/events.db 可写后重读`,
+				);
+			}
+		}
 	});
 
 	// 2. system prompt 注入（每 turn 重建 → 幂等；前缀缓存 → 便宜；抗 compaction）

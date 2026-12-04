@@ -28,6 +28,7 @@ const {
 	logConstraintRead,
 	queryConstraintReads,
 	queryConstraintReadsByChange,
+	queryImplWindowStart,
 } = require('./.hlog.cjs');
 
 const mktmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hlog-smoke-'));
@@ -224,6 +225,211 @@ function preExistingDb(setup) {
 			'事件 kind 隔离（constraint.read 不混入 stage.set 查询）',
 			queryBySession(t1, 's-stage', ['stage.set']).length === 1,
 		);
+
+		// ---- 2.10 constraint.read 窗外补记（fix-constraint-read-gate-deadlock D1/D2/D3）----
+		// 旧行用「1 小时前」而非更早：仍在 30 天 TTL 内，不会被冷开库清扫掉
+		const t6 = mktmp(); tmps.push(t6);
+		const DOC = 'docs/reference/flow/daily-report.md';
+		const hourAgo = new Date(Date.now() - 3600e3).toISOString();
+		const ageReads = (cwd) => {
+			const db = new DatabaseSync(dbOf(cwd));
+			db.prepare("UPDATE events SET ts = ? WHERE kind = 'constraint.read'").run(hourAgo);
+			db.close();
+		};
+		// (a) 无 implement 族标记 → 无窗口概念：重读纯幂等
+		check('无 implement 族标记 → queryImplWindowStart 为 null', queryImplWindowStart('c-bl', t6) === null);
+		logConstraintRead(t6, 's-bl', DOC, 'c-bl');
+		ageReads(t6);
+		logConstraintRead(t6, 's-bl', DOC, 'c-bl');
+		check('无 implement 族标记：窗外重读维持幂等（仍 1 行）', queryConstraintReads('s-bl', t6).length === 1);
+		// (b) 只有 verify 档 → 脚本不收窄、写侧不补记（口径一致）
+		check('logStageSet(verify) 写入成功', logStageSet(t6, 's-bl', 'verify', 'implementation', 'c-bl', 'command') === true);
+		check('只有 verify 档 stage.set → 实现期窗起点仍为 null（不收窄）', queryImplWindowStart('c-bl', t6) === null);
+		logConstraintRead(t6, 's-bl', DOC, 'c-bl');
+		check('只有 verify 档：窗外重读维持幂等（仍 1 行）', queryConstraintReads('s-bl', t6).length === 1);
+		// (c) 补上 implement 档 → 旧行（1 小时前）落窗外：重读追加新行，旧行 id/ts 不动
+		check('logStageSet(implement) 写入成功', logStageSet(t6, 's-bl', 'implement', 'implementation', 'c-bl', 'command') === true);
+		const implStart = queryImplWindowStart('c-bl', t6);
+		check(
+			'有 implement 档 → 实现期窗起点 = implementation 族首条 stage.set 的 ts（verify 档更早也取族内最早）',
+			typeof implStart === 'string' && implStart > hourAgo && implStart === queryByChange(t6, 'c-bl', ['stage.set'])[0].ts,
+		);
+		const before = queryConstraintReads('s-bl', t6);
+		check('logConstraintRead 窗外重读返回 true', logConstraintRead(t6, 's-bl', DOC, 'c-bl') === true);
+		const after = queryConstraintReads('s-bl', t6);
+		check('窗外重读 → 行数 +1（追加新行）', before.length === 1 && after.length === 2);
+		check('旧行未被改写/删除（id 与 ts 不变）', after[0].id === before[0].id && after[0].ts === hourAgo);
+		check(
+			'新行 ts 为追加时刻、落在实现期窗内（>= 起点）且 id 单调递增',
+			after[1].ts >= implStart && after[1].ts >= hourAgo && after[1].id > after[0].id,
+		);
+		check(
+			'新行记同一 session / change / path',
+			after[1].session_id === 's-bl' && after[1].change === 'c-bl' && JSON.parse(after[1].payload).path === DOC,
+		);
+		// (d) 补记后已有窗内行 → 回到幂等，不再膨胀
+		logConstraintRead(t6, 's-bl', DOC, 'c-bl');
+		check('补记后同会话再读维持幂等（仍 2 行）', queryConstraintReads('s-bl', t6).length === 2);
+		// (e) 未绑定 change → 无窗口概念，重读幂等
+		logConstraintRead(t6, 's-bl', 'docs/reference/flow/scheduler.md', null);
+		logConstraintRead(t6, 's-bl', 'docs/reference/flow/scheduler.md', null);
+		check(
+			'未绑定 change 的重读维持幂等（仍 1 行，change 列为空）',
+			queryConstraintReads('s-bl', t6).filter((r) => JSON.parse(r.payload).path === 'docs/reference/flow/scheduler.md').length === 1,
+		);
+		check('change 名为空 → 起点为 null', queryImplWindowStart('', t6) === null);
+		check('无任何记录的 change → 起点为 null', queryImplWindowStart('c-none', t6) === null);
+		check('他 change 的 stage.set 不串入本 change 的窗口起点', queryImplWindowStart('change-stage', t6) === null);
+
+		// ---- 2.11 两处口径对账（fix-constraint-read-gate-deadlock tasks 1.3 / 2.3）：同一夹具跑真实对账脚本 ----
+		// 写侧判「窗外 → 补记」⇔ 脚本判「未读」；按提示重读（写侧补记）后脚本必须转绿，
+		// 否则就是「补记了但脚本仍判窗外」的二次死锁。脚本经 HARNESS_REPO_ROOT / CONSTRAINT_READ_TRACE_DB
+		// 指向临时仓库与临时库，不碰真库。
+		const REPO = path.resolve(__dirname, '..', '..', '..');
+		const SCRIPT = path.join(REPO, 'scripts', 'harness', 'constraint-read-trace.sh');
+		const t7 = mktmp(); tmps.push(t7);
+		const chDir = path.join(t7, 'openspec', 'changes', 'c-x');
+		fs.mkdirSync(chDir, { recursive: true });
+		fs.mkdirSync(path.join(t7, 'docs', 'reference', 'flow'), { recursive: true });
+		fs.mkdirSync(path.join(t7, '.pi'));
+		fs.writeFileSync(path.join(t7, 'docs', 'reference', 'flow', 'daily-report.md'), '# daily-report\n');
+		fs.writeFileSync(path.join(chDir, '.openspec.yaml'), 'created: 2000-01-01\n');
+		fs.writeFileSync(path.join(chDir, 'stage.md'), '<!-- stage: verify -->\n'); // 窗口只看事实库 stage.set，不看 marker
+		fs.writeFileSync(path.join(chDir, 'proposal.md'), '<!-- constraint-domains: daily-report -->\n');
+		fs.writeFileSync(path.join(t7, '.pi', 'project.json'), JSON.stringify({ harness: { docs: { root: 'docs/reference/flow' } } }));
+		const runTrace = () => {
+			try {
+				return { rc: 0, out: execSync(`bash ${JSON.stringify(SCRIPT)} openspec/changes/c-x`, {
+					cwd: t7, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+					env: { ...process.env, HARNESS_REPO_ROOT: t7, CONSTRAINT_READ_TRACE_DB: dbOf(t7) },
+				}) };
+			} catch (e) {
+				return { rc: e.status, out: `${e.stdout || ''}${e.stderr || ''}` };
+			}
+		};
+		logConstraintRead(t7, 's-x', 'docs/reference/flow/daily-report.md', 'c-x');
+		ageReads(t7);
+		logStageSet(t7, 's-x', 'implement', 'implementation', 'c-x', 'command');
+		const xStart = queryImplWindowStart('c-x', t7);
+		const r1 = runTrace();
+		check(
+			'对账①：旧行在窗外 → 脚本判未读（exit 1），输出带该行 ts 与补记指引',
+			r1.rc === 1 && r1.out.includes(`ts=${hourAgo}`) && r1.out.includes('补记') && r1.out.includes('不作数'),
+		);
+		check(
+			'对账①：脚本印出的实现期窗起点与写侧 queryImplWindowStart 逐字一致',
+			r1.out.includes(`实现期窗：${xStart} ~`),
+		);
+		check('对账①：按提示重读 → 写侧补记返回 true', logConstraintRead(t7, 's-x', 'docs/reference/flow/daily-report.md', 'c-x') === true);
+		const r2 = runTrace();
+		check(
+			'对账②：写侧补记后脚本转绿（exit 0）——两处口径一致，无二次死锁',
+			r2.rc === 0 && r2.out.includes('✓ 通过') && r2.out.includes(`实现期窗：${xStart} ~`),
+		);
+		const xRows = queryConstraintReads('s-x', t7);
+		check('对账②：事实库该（会话, change, 文档）恰两行，旧行 ts 未改写', xRows.length === 2 && xRows[0].ts === hourAgo && xRows[1].ts >= xStart);
+
+		// ---- 2.12 同名 change 复用 / 精确阶段枚举（review R-1 修复轮：实例边界 + 精确阶段枚举 + implement 档门控）----
+		// 行先按真实写入路径落库，再在**临时库**里按 id 改 ts 排出时间线（不动真库；行 id 不变）。ts 先存常量再落库，
+		// 断言一律比常量（现算 ago() 会有毫秒漂移）。
+		const t8 = mktmp(); tmps.push(t8);
+		const setLatestTs = (cwd, kind, ts) => {
+			const db = new DatabaseSync(dbOf(cwd));
+			db.prepare('UPDATE events SET ts = ? WHERE id = (SELECT MAX(id) FROM events WHERE kind = ?)').run(ts, kind);
+			db.close();
+		};
+		const HOUR = 3600e3;
+		const ago = (ms) => new Date(Date.now() - ms).toISOString();
+		const archiveEv = (cwd, name) => logEvent(cwd, { kind: 'change.archive', sessionId: 's-r', change: name, payload: { name } });
+		const illegalStage = (cwd, stage, name) => logEvent(cwd, { kind: 'stage.set', sessionId: 's-r', change: name, payload: { stage, stageFamily: 'implementation', boundChange: name, source: 'command' } });
+		// (a) 同日复用：旧实例 implement=-3h、旧读账=-2h、归档=-1h（同一天内，change.archive 是唯一可辨边界）
+		const A = { oldImpl: ago(3 * HOUR), oldRead: ago(2 * HOUR), boundary: ago(1 * HOUR), verify: ago(30 * 60e3), impl: ago(20 * 60e3) };
+		logStageSet(t8, 's-r', 'implement', 'implementation', 'c-same', 'command'); setLatestTs(t8, 'stage.set', A.oldImpl);
+		logConstraintRead(t8, 's-r', DOC, 'c-same'); setLatestTs(t8, 'constraint.read', A.oldRead);
+		archiveEv(t8, 'c-same'); setLatestTs(t8, 'change.archive', A.boundary);
+		check('同日复用：边界前的旧实例 implement 不参与 → 本实例无 implement 档，起点 null', queryImplWindowStart('c-same', t8) === null);
+		check('同日复用：本实例无 implement 档 → 同会话重读不补记（仍 1 行）', logConstraintRead(t8, 's-r', DOC, 'c-same') === true && queryConstraintReads('s-r', t8).length === 1);
+		// 乱序：本实例 verify=-30m 早于 implement=-20m → 起点 = 族内最早（verify），不是旧实例 implement
+		logStageSet(t8, 's-r', 'verify', 'implementation', 'c-same', 'command'); setLatestTs(t8, 'stage.set', A.verify);
+		check('同日复用：本实例只有 verify（旧实例有 implement）→ 仍不收窄，起点 null', queryImplWindowStart('c-same', t8) === null);
+		logStageSet(t8, 's-r', 'implement', 'implementation', 'c-same', 'command'); setLatestTs(t8, 'stage.set', A.impl);
+		const sameStart = queryImplWindowStart('c-same', t8);
+		check('同日复用 + 乱序：起点 = 本实例族内最早（verify -30m），不是旧实例 implement（-3h）', sameStart === A.verify && sameStart !== A.oldImpl);
+		check('同日复用：旧行早于起点 → 同会话重读补记（1→2），旧行 ts 不变', logConstraintRead(t8, 's-r', DOC, 'c-same') === true && queryConstraintReadsByChange('c-same', t8).length === 2 && queryConstraintReadsByChange('c-same', t8)[0].ts === A.oldRead);
+		// (b) 跨日复用：同一时间线整体推到 3 天前（归档 -1d），本实例无 implement 档
+		const B = { oldImpl: ago(3 * 24 * HOUR), oldRead: ago(2 * 24 * HOUR), boundary: ago(1 * 24 * HOUR) };
+		logStageSet(t8, 's-r', 'implement', 'implementation', 'c-xday', 'command'); setLatestTs(t8, 'stage.set', B.oldImpl);
+		logConstraintRead(t8, 's-r', DOC, 'c-xday'); setLatestTs(t8, 'constraint.read', B.oldRead);
+		archiveEv(t8, 'c-xday'); setLatestTs(t8, 'change.archive', B.boundary);
+		check('跨日复用：边界前的旧实例 implement 不参与 → 起点 null', queryImplWindowStart('c-xday', t8) === null);
+		check('跨日复用：无 implement 档 → 同会话重读不补记（仍 1 行）', logConstraintRead(t8, 's-r', DOC, 'c-xday') === true && queryConstraintReadsByChange('c-xday', t8).length === 1);
+		// (c) 非法阶段值精确匹配（D9）：` verify `（带空白）/ `implement `（尾空白）/ 123 一律不计入——
+		//     旧实现经 stageSetInfoFromRow → stageFamilyOf 会 trim 后把带空白值误判为 implementation 族
+		const C = { ws: ago(50 * 60e3), trail: ago(40 * 60e3), num: ago(35 * 60e3), archive: ago(30 * 60e3), verify: ago(25 * 60e3), impl: ago(15 * 60e3) };
+		illegalStage(t8, ' verify ', 'c-bad'); setLatestTs(t8, 'stage.set', C.ws);
+		illegalStage(t8, 'implement ', 'c-bad'); setLatestTs(t8, 'stage.set', C.trail);
+		illegalStage(t8, 123, 'c-bad'); setLatestTs(t8, 'stage.set', C.num);
+		logStageSet(t8, 's-r', 'archive', 'implementation', 'c-bad', 'command'); setLatestTs(t8, 'stage.set', C.archive);
+		check('非法阶段值：` verify `/`implement `/123 + 精确 archive，无精确 implement → 起点 null', queryImplWindowStart('c-bad', t8) === null);
+		logStageSet(t8, 's-r', 'verify', 'implementation', 'c-bad', 'command'); setLatestTs(t8, 'stage.set', C.verify);
+		logStageSet(t8, 's-r', 'implement', 'implementation', 'c-bad', 'command'); setLatestTs(t8, 'stage.set', C.impl);
+		check('非法阶段值：精确 implement 存在时起点 = 族内最早精确行（archive -30m），带空白的 ` verify `（-50m）/ `implement `（-40m）/ 123 不参与', queryImplWindowStart('c-bad', t8) === C.archive);
+
+		// ---- 2.13 跨夹具对账（tasks 6.3）：同一临时库上脚本与写侧对「实现期窗起点 / 是否补记」的结论必须一致 ----
+		const t9 = mktmp(); tmps.push(t9);
+		const mkChange = (name, created) => {
+			const dir = path.join(t9, 'openspec', 'changes', name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(path.join(dir, '.openspec.yaml'), `created: ${created}\n`);
+			fs.writeFileSync(path.join(dir, 'stage.md'), '<!-- stage: verify -->\n'); // 窗口只看事实库 stage.set，不看 marker
+			fs.writeFileSync(path.join(dir, 'proposal.md'), '<!-- constraint-domains: daily-report -->\n');
+		};
+		fs.mkdirSync(path.join(t9, 'docs', 'reference', 'flow'), { recursive: true });
+		fs.mkdirSync(path.join(t9, '.pi'));
+		fs.writeFileSync(path.join(t9, 'docs', 'reference', 'flow', 'daily-report.md'), '# daily-report\n');
+		fs.writeFileSync(path.join(t9, '.pi', 'project.json'), JSON.stringify({ harness: { docs: { root: 'docs/reference/flow' } } }));
+		const today = new Date().toISOString().slice(0, 10);
+		mkChange('c-sd', '2000-01-01');
+		mkChange('c-xd', today);
+		const runTrace9 = (name) => {
+			try {
+				return { rc: 0, out: execSync(`bash ${JSON.stringify(SCRIPT)} openspec/changes/${name}`, {
+					cwd: t9, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+					env: { ...process.env, HARNESS_REPO_ROOT: t9, CONSTRAINT_READ_TRACE_DB: dbOf(t9) },
+				}) };
+			} catch (e) {
+				return { rc: e.status, out: `${e.stdout || ''}${e.stderr || ''}` };
+			}
+		};
+		// (a) 同日复用 · 收窄分支：旧实例 implement=-3h、旧读账=-2h、归档=-1h；本实例 verify=-30m、implement=-20m
+		const SD = { oldImpl: ago(3 * HOUR), oldRead: ago(2 * HOUR), boundary: ago(1 * HOUR), verify: ago(30 * 60e3), impl: ago(20 * 60e3) };
+		logStageSet(t9, 's-9', 'implement', 'implementation', 'c-sd', 'command'); setLatestTs(t9, 'stage.set', SD.oldImpl);
+		logConstraintRead(t9, 's-9', DOC, 'c-sd'); setLatestTs(t9, 'constraint.read', SD.oldRead);
+		archiveEv(t9, 'c-sd'); setLatestTs(t9, 'change.archive', SD.boundary);
+		logStageSet(t9, 's-9', 'verify', 'implementation', 'c-sd', 'command'); setLatestTs(t9, 'stage.set', SD.verify);
+		logStageSet(t9, 's-9', 'implement', 'implementation', 'c-sd', 'command'); setLatestTs(t9, 'stage.set', SD.impl);
+		const sdStart = queryImplWindowStart('c-sd', t9);
+		const a1 = runTrace9('c-sd');
+		check('对账(a)① 收窄分支：脚本印出的实现期窗起点与写侧 queryImplWindowStart 逐字相等', sdStart === SD.verify && a1.rc === 1 && a1.out.includes(`实现期窗：${sdStart} ~`) && a1.out.includes('已收窄'));
+		check('对账(a)① 脚本印出实例边界（最近一次 change.archive）', a1.out.includes(`实例边界：${SD.boundary}`));
+		check('对账(a)① 写侧将补记的旧行，脚本必判窗外（红）并按早于起点分流承诺补记——无死锁', a1.out.includes(`ts=${SD.oldRead}——早于实现期窗起点`) && a1.out.includes('会补记一条新行、旧行不作数'));
+		const sdBefore = queryConstraintReadsByChange('c-sd', t9).length;
+		check('对账(a)② 写侧补记（1→2），旧行 ts 不变', logConstraintRead(t9, 's-9', DOC, 'c-sd') === true && sdBefore === 1 && queryConstraintReadsByChange('c-sd', t9).length === 2 && queryConstraintReadsByChange('c-sd', t9)[0].ts === SD.oldRead);
+		const a2 = runTrace9('c-sd');
+		check('对账(a)② 补记后脚本转绿（exit 0）且起点不变', a2.rc === 0 && a2.out.includes(`实现期窗：${sdStart} ~`));
+		// (b) 跨日复用 · 回退分支：created=今天，旧实例 implement=-3d、旧读账=-2d、归档=-1d，本实例无 implement 档
+		const XD = { oldImpl: ago(3 * 24 * HOUR), oldRead: ago(2 * 24 * HOUR), boundary: ago(1 * 24 * HOUR) };
+		logStageSet(t9, 's-9', 'implement', 'implementation', 'c-xd', 'command'); setLatestTs(t9, 'stage.set', XD.oldImpl);
+		logConstraintRead(t9, 's-9', DOC, 'c-xd'); setLatestTs(t9, 'constraint.read', XD.oldRead);
+		archiveEv(t9, 'c-xd'); setLatestTs(t9, 'change.archive', XD.boundary);
+		check('对账(b)① 回退分支：写侧起点 null（不补记）', queryImplWindowStart('c-xd', t9) === null);
+		const b1 = runTrace9('c-xd');
+		check('对账(b)① 脚本窗口 = 生命周期起点（created 零点），明示未收窄，不把旧实例 implement 当起点', b1.rc === 1 && b1.out.includes(`实现期窗：${today}T00:00:00.000Z ~`) && b1.out.includes('未收窄') && !b1.out.includes(`实现期窗：${XD.oldImpl}`));
+		check('对账(b)① 旧读账早于起点 → 红，指引开新会话且不承诺同会话补记', b1.out.includes(`ts=${XD.oldRead}——早于实现期窗起点`) && b1.out.includes('开新会话') && !b1.out.includes('会补记一条新行'));
+		check('对账(b)② 写侧同会话重读不补记（仍 1 行）——与脚本「开新会话」指引一致', logConstraintRead(t9, 's-9', DOC, 'c-xd') === true && queryConstraintReadsByChange('c-xd', t9).length === 1);
+		check('对账(b)② 写侧换会话重读 → 新行（1→2）', logConstraintRead(t9, 's-9b', DOC, 'c-xd') === true && queryConstraintReadsByChange('c-xd', t9).length === 2);
+		const b2 = runTrace9('c-xd');
+		check('对账(b)② 新会话读账后脚本转绿（exit 0）', b2.rc === 0 && b2.out.includes('✓ 通过'));
 
 		// ---- 3. 拒绝他人库：app_id=0 且已有用户表 ----
 		const t2 = preExistingDb((db) => db.exec('CREATE TABLE other_app(x)'));
