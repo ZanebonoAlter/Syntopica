@@ -42,7 +42,7 @@
 - [x] 8.1 `docs/reference/configuration.md` 出站代理节：作用域表由三类扩为五类，补「私有目标强制直连」「环境变量不改变外部 URL 抓取出站路径」「走代理时 IP 校验强度降一档（残余 rebinding 窗口限显式配置代理）」 —— 验证：`rg -n "建源校验|候选可用性" docs/reference/configuration.md` 命中
 - [x] 8.2 `docs/reference/flow/discovery.md` 业务约束与不变量：约束 22 补「授权粒度 = 端点、IP 清单永不落库/不可编辑/现解析派生、解析变化不继承放行、判定只依据解析结果」；「代码入口」补通道选择与策略层位置 —— 验证：`rg -n "IP 清单" docs/reference/flow/discovery.md` 命中
 - [x] 8.3 `docs/reference/flow/reading.md`：约束 16 补「建源与预览共用同一策略层」「失败五分类且脱敏」；「代码入口」补 `safefetch` 策略层/通道层与拨号竞速位置 —— 验证：`rg -n "五分类|策略层" docs/reference/flow/reading.md` 命中
-- [ ] 8.4 归档时按 §12.2 在 `docs/reference/flow/reading.md` 与 `configuration.md` 的变更溯源补链接 —— 验证：归档后 `rg -n "unify-outbound-egress-policy" docs/reference/flow/reading.md docs/reference/configuration.md` 命中
+- [x] 8.4 归档时按 §12.2 在 `docs/reference/flow/reading.md` 与 `configuration.md` 的变更溯源补链接 —— 验证：归档后 `rg -n "unify-outbound-egress-policy" docs/reference/flow/reading.md docs/reference/configuration.md` 命中
 
 ## 9. 验证 → G1 G2 G3
 

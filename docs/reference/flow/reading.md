@@ -238,6 +238,7 @@ UI 图标（mdi:*）同为本地化机制：启动时 `app/plugins/iconify-local
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
+| 2026-12-04 | unify-outbound-egress-policy | 出站拆策略层/通道层：`safefetch` 只做 scheme/IP 策略/2MiB/10s/重定向逐跳，通道由调用方注入（零值=直连，不读代理配置与环境变量）；建源校验与预览共用同一策略层（关闭预览接口的 SSRF 缺口）；候选可用性检测归抓取域可走代理、已授权内网端点强制直连、数据增强维持直连；直连改拨 hostname 走双栈竞速 + 逐连接 IP 校验（修 IPv6 黑洞吃满 10s 预算）；失败五分类脱敏文案；代理区仅只读作用域说明 | [`openspec/changes/archive/2026-12-04-unify-outbound-egress-policy`](../../../openspec/changes/archive/2026-12-04-unify-outbound-egress-policy) |
 | 2026-11-21 | add-ai-generated-article-detection | 约束 9 末句更新：列表行允许字段集显式纳入「文章级疑似 AI 标记 `ai_detection_status`」（非正文类小枚举，只给状态、未判定也带键，置信分/来源/时间与判定样本不下发），正文大字段禁令与 excerpt 回退链不变；阅读页列表行封面缩略图右上角新增「AI」紧凑角标（完整文案走 title/aria-label；不占 meta 行宽度、不裁切、不改行高、不新增筛选/隐藏入口） | [`openspec/changes/archive/2026-11-25-add-ai-generated-article-detection`](../../../openspec/changes/archive/2026-11-25-add-ai-generated-article-detection) |
 | 2026-11-06 | enable-unbound-jit-injection | 约束标签辖区补全：补后端漏网目录与前端业务区信号，修 5 条孤儿标签；未激活档编辑路径 JIT 注入见 change（本 flow 无业务行为变更） | [`openspec/changes/archive/2026-11-06-enable-unbound-jit-injection`](../../../openspec/changes/archive/2026-11-06-enable-unbound-jit-injection) |
 | 2026-08-23 | fix-quality-audit-p0 | 修复前端 AI 摘要开关字段错读：stores/api.ts 改读后端真实返回的 `article_summary_enabled`（缺省按 gorm default:false），清理 `aiSummaryEnabled`/`ai_summary_enabled` 死字段与死 key；开关展示从「恒开启」变为真实值 | [`openspec/changes/archive/2026-08-23-fix-quality-audit-p0`](../../../openspec/changes/archive/2026-08-23-fix-quality-audit-p0) |
