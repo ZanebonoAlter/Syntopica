@@ -3,16 +3,20 @@ import {
   computeEventColumnWidth,
   computeKeyEventRequestDays,
   keyEventDayCardRect,
+  keyEventDegradedListEstimateHeight,
   keyEventLabelsCollapsed,
   keyEventLeaderPath,
   keyEventRowHeight,
   keyEventRowHeightWithCards,
+  layoutDegradedLists,
   layoutEventLabels,
   layoutKeyEventBands,
+  layoutKeyEventBandsWithDegrade,
   nodeFanOffset,
   placementLayerCount,
   projectKeyEventDays,
   KEY_EVENT_AXIS_BAND_HEIGHT,
+  KEY_EVENT_CARD_HEIGHT_ESTIMATE,
   KEY_EVENT_BAND_LAYER_STEP,
   KEY_EVENT_BAND_PADDING,
   KEY_EVENT_CARD_WIDTH,
@@ -27,6 +31,7 @@ import {
   KEY_EVENT_NODE_TOP,
 } from './keyEventLayout'
 import type { BoardKeyEventItem } from '~/api/boardKeyEvents'
+import type { KeyEventBandGroup } from './keyEventLayout'
 
 function event(id: string, date: string): BoardKeyEventItem {
   return {
@@ -572,5 +577,290 @@ describe('computeKeyEventRequestDays — 请求窗口覆盖轴起点（MUST NOT 
     const days = computeKeyEventRequestDays([poolStart], today, 365)
     expect(days).toBe(365 + 11)
     expect(days, '跨度有界（池跨度 + 日报滞后），不会无限大').toBeLessThan(365 + 365)
+  })
+})
+
+// ── 逐组降级（key-event-group-degrade）──────────────────────────────────────
+
+/** 造一个同日组：k 条标签各占一层的宽度；圆点按 24px 步长散开。 */
+function bandGroup(date: string, widths: readonly number[], dotXBase = 100): KeyEventBandGroup {
+  return {
+    date,
+    items: widths.map((width, index) => ({ key: `${date}#${index}`, dotX: dotXBase + index * 24, width })),
+  }
+}
+
+describe('layoutKeyEventBandsWithDegrade — 空间不足先降组，整行收起只是兜底', () => {
+  it('放得下时零降级：行为与 layoutKeyEventBands 逐字一致', () => {
+    const groups = [
+      bandGroup('2026-11-21', [120], 100),
+      bandGroup('2026-11-23', [120], 400),
+      bandGroup('2026-11-25', [120], 700),
+    ]
+    const result = layoutKeyEventBandsWithDegrade(groups, 1400, null)
+    expect(result.degradedDates).toEqual([])
+    expect(result.collapsed).toBe(false)
+    expect(result.layout.placements).toHaveLength(3)
+    expect(result.layout.upLayers + result.layout.downLayers).toBeLessThanOrEqual(KEY_EVENT_MAX_LABEL_LAYERS)
+  })
+
+  it('单组放不下只降该组：其余组照常保留完整标题（不连坐撤下整行）', () => {
+    const crowded = bandGroup('2026-12-04', [300, 300, 300, 300, 300], 100)
+    const singles = [
+      bandGroup('2026-11-23', [100], 1000),
+      bandGroup('2026-11-25', [100], 1200),
+      bandGroup('2026-11-27', [100], 1400),
+      bandGroup('2026-11-29', [100], 1600),
+    ]
+    const result = layoutKeyEventBandsWithDegrade([crowded, ...singles], 2000, null)
+    expect(result.degradedDates, '只降放不下的那一组').toEqual(['2026-12-04'])
+    expect(result.collapsed).toBe(false)
+    const keptKeys = result.layout.placements.map(placement => placement.key)
+    for (const group of singles) {
+      for (const item of group.items) expect(keptKeys).toContain(item.key)
+    }
+    expect(keptKeys).toHaveLength(4)
+  })
+
+  it('降级顺序按组占用成本降序：先牺牲「挤一天的多条」，单条宽标签留到最后', () => {
+    const many = bandGroup('2026-12-01', [250, 250], 100)   // cost = 500 + 24
+    const single = bandGroup('2026-11-29', [400], 700)      // cost = 400 + 12
+    const result = layoutKeyEventBandsWithDegrade([single, many], 1600, null, { maxLayers: 1 })
+    expect(result.degradedDates, '成本更大的双条组先降').toEqual(['2026-12-01'])
+    expect(result.layout.placements.map(placement => placement.key)).toEqual(['2026-11-29#0'])
+  })
+
+  it('选中日组不参与降级：它本来就不出标签（名称由日聚焦卡片承接）', () => {
+    const selected = bandGroup('2026-12-04', [300, 300, 300, 300, 300], 100)
+    const other = bandGroup('2026-11-29', [250, 250], 900)
+    const result = layoutKeyEventBandsWithDegrade([selected, other], 1600, null, {
+      maxLayers: 1,
+      selectedDate: '2026-12-04',
+    })
+    expect(result.degradedDates, '选中日组不得被标成降级').not.toContain('2026-12-04')
+    expect(result.degradedDates, '降的是另一组').toEqual(['2026-11-29'])
+    expect(result.layout.placements, '选中日组本来就不出标签').toHaveLength(0)
+    expect(result.collapsed, '候选降完 = 行内已无标签可显示 → 记为收起').toBe(true)
+  })
+
+  it('唯一一组放不下 → 降完即整行收起（层数归 0，行高回落到基础值）', () => {
+    const result = layoutKeyEventBandsWithDegrade([bandGroup('2026-11-12', [300, 300, 300, 300, 300])], 1200, null)
+    expect(result.degradedDates).toEqual(['2026-11-12'])
+    expect(result.collapsed).toBe(true)
+    expect(result.layout.upLayers + result.layout.downLayers, '降级后不占标签层').toBe(0)
+  })
+
+  it('独排即失败的组先降：不让它拖走本来放得下的高成本组（R-1）', () => {
+    // 行宽 1000 / 上限 4 层：12/01 四条 260px 成本更高但真能排 4 层；
+    // 12/02 五条 80px 自身条数就超上限（5 层），属必败组 —— 必须先降它。
+    const rich = bandGroup('2026-12-01', [260, 260, 260, 260], 100)
+    const doomed = bandGroup('2026-12-02', [80, 80, 80, 80, 80], 700)
+    const result = layoutKeyEventBandsWithDegrade([rich, doomed], 1000, null)
+    expect(result.degradedDates, '必败组先降，高成本组保留').toEqual(['2026-12-02'])
+    expect(result.collapsed).toBe(false)
+    expect(result.layout.placements).toHaveLength(4)
+  })
+
+  it('单个标签自然宽超过行体 → 降级而非越界（R-2）', () => {
+    const oversized = bandGroup('2026-12-01', [500], 60)
+    const result = layoutKeyEventBandsWithDegrade([oversized], 192, null)
+    expect(result.degradedDates, '超宽标签 MUST 降级，MUST NOT 越出行体').toEqual(['2026-12-01'])
+    expect(result.layout.placements).toHaveLength(0)
+  })
+
+  it('组内引线穿标签（crossesGroupLabel）也是拒绝条件 → 降级该组', () => {
+    // 行宽 300：组宽 260 右侧放不下、左侧镜像为负 → 贴右缘，圆点落进标签范围 → 穿线。
+    const crossing = bandGroup('2026-12-01', [260, 260], 100)
+    const result = layoutKeyEventBandsWithDegrade([crossing], 300, null)
+    expect(result.degradedDates).toEqual(['2026-12-01'])
+    expect(result.layout.placements, '穿线组不保留标签').toHaveLength(0)
+  })
+
+  it('degradedDates 恒为升序（组件侧按日期 includes 判定，顺序稳定）', () => {
+    const groups = [
+      bandGroup('2026-12-01', [300, 300, 300], 100),
+      bandGroup('2026-11-20', [300, 300, 300], 500),
+      bandGroup('2026-11-25', [300, 300, 300], 900),
+    ]
+    const result = layoutKeyEventBandsWithDegrade(groups, 1200, null, { maxLayers: 1 })
+    expect(result.degradedDates).toEqual([...result.degradedDates].sort())
+    expect(result.degradedDates.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('降级组就地展开的列表并入下带障碍区：保留组 MUST NOT 压住列表文字（D8）', () => {
+    // 列宽 400 / 行体 1200：第 0 列一组 2 条 700px（成本最高，先降）→ 列表 [4, 724]；
+    // 第 1 列单条 200px（左缘 612）与列表横向相交 → 从下带改走上带。
+    const crowded = bandGroup('2026-11-10', [700, 700], 200)
+    const single = bandGroup('2026-11-11', [200], 600)
+    const result = layoutKeyEventBandsWithDegrade([crowded, single], 1200, null, { maxLayers: 2, columnWidth: 400 })
+    expect(result.degradedDates).toEqual(['2026-11-10'])
+    expect(result.collapsed).toBe(false)
+    expect(result.lists).toHaveLength(1)
+    expect(result.lists[0]!.left).toBe(4)
+    expect(result.lists[0]!.width, '内容宽优先：700 + 20 > 列宽 − 8').toBe(720)
+    expect(result.layout.placements[0]!.band, '与列表相交的保留组改走上带').toBe('up')
+    expect(
+      layoutKeyEventBands([single], 1200, null).placements[0]!.band,
+      '对照：没有列表障碍时它本落在下带',
+    ).toBe('down')
+  })
+
+  it('放得下时零降级也零列表（与现状逐像素一致）', () => {
+    const result = layoutKeyEventBandsWithDegrade([bandGroup('2026-11-10', [120], 200)], 1200, null)
+    expect(result.lists).toEqual([])
+    expect(result.degradedDates).toEqual([])
+  })
+})
+
+// ── 降级组就地展开列表（key-event-group-degrade D7/D8/D9）────────────────────
+
+/** 列宽 120 的 8 列行体（960px）；圆点落在列中心。 */
+function columnDot(index: number): number {
+  return index * 120 + 60
+}
+
+/** 两个矩形（行体坐标系）是否相交。 */
+function rectsOverlap(
+  a: { left: number, top: number, width: number, height: number },
+  b: { left: number, top: number, width: number, height: number },
+): boolean {
+  return a.left < b.left + b.width && a.left + a.width > b.left
+    && a.top < b.top + b.height && a.top + a.height > b.top
+}
+
+describe('layoutDegradedLists — 降级组节点下方就地展开（design D7/D8）', () => {
+  it('单列表：左缘 = 列左缘 + 4、顶 = 轴带下缘 + 8、宽 = max(列宽 − 8, 最长标题自然宽 + 20)', () => {
+    const groups = [bandGroup('2026-11-12', [300, 180], columnDot(2))]
+    const [rect] = layoutDegradedLists(['2026-11-12'], groups, 120, 960, { topOffset: 42 })
+    expect(rect!.date).toBe('2026-11-12')
+    expect(rect!.left).toBe(2 * 120 + 4)
+    expect(rect!.top).toBe(42)
+    expect(rect!.width).toBe(300 + 20)
+    expect(rect!.minWidth).toBe(120 - 8)
+    expect(rect!.stackAfter).toBeNull()
+  })
+
+  it('标题都不长时宽度退到「列宽 − 8」；长标题右缘封顶行体（触顶折行，MUST NOT 越行体）', () => {
+    const narrow = [bandGroup('2026-11-12', [60], columnDot(7))]
+    const [rect] = layoutDegradedLists(['2026-11-12'], narrow, 120, 960, { topOffset: 42 })
+    expect(rect!.width, '内容窄 → 至少列宽 − 8').toBe(112)
+
+    const wide = [bandGroup('2026-11-12', [400], columnDot(7))]
+    const [capped] = layoutDegradedLists(['2026-11-12'], wide, 120, 960, { topOffset: 42 })
+    expect(capped!.width).toBe(960 - capped!.left)
+    expect(capped!.left + capped!.width, '右缘 MUST NOT 越行体').toBeLessThanOrEqual(960)
+    expect(capped!.width, '封顶后仍 ≥ 最小可读宽').toBeGreaterThanOrEqual(112)
+  })
+
+  it('两个降级组横向区间重叠 → 右移错开 left = prev.right + 8，同顶、不相交', () => {
+    // 第 2、3 列各一组、标题 300px：第一块 [244, 564]；第二块本该 [364, 684] → 右移到 572
+    const groups = [
+      bandGroup('2026-11-12', [300], columnDot(2)),
+      bandGroup('2026-11-13', [300], columnDot(3)),
+    ]
+    const rects = layoutDegradedLists(['2026-11-13', '2026-11-12'], groups, 120, 960, { topOffset: 42 })
+    expect(rects.map(rect => rect.date), '按 x 升序输出（入参顺序无关）').toEqual(['2026-11-12', '2026-11-13'])
+    const a = rects[0]!
+    const b = rects[1]!
+    expect(b.left).toBe(a.left + a.width + 8)
+    expect(b.top).toBe(a.top)
+    expect(b.stackAfter).toBeNull()
+    expect(rectsOverlap(a, b), '同行多个列表 MUST NOT 重叠').toBe(false)
+    expect(b.left + b.width).toBeLessThanOrEqual(960)
+  })
+
+  it('右移会越行体 → 改纵向堆叠 top = prev.bottom + 8，左缘回到自己那列', () => {
+    // 行体 680：第 2 列一块 [244, 564]；第 3 列右移到 572 后 572 + 112 = 684 > 680 → 压到第一块下方
+    const body = 680
+    const groups = [
+      bandGroup('2026-11-12', [300], columnDot(2)),
+      bandGroup('2026-11-13', [80], columnDot(3)),
+    ]
+    const rects = layoutDegradedLists(['2026-11-12', '2026-11-13'], groups, 120, body, { topOffset: 42 })
+    const a = rects[0]!
+    const b = rects[1]!
+    expect(a.left + a.width + 8 + b.minWidth, '右移后连最小可读宽（列宽 − 8）都放不下').toBeGreaterThan(body)
+    expect(b.stackAfter).toEqual({ kind: 'list', date: '2026-11-12' })
+    expect(b.top).toBe(a.top + a.height + 8)
+    expect(b.left, '堆叠后回到本列左缘 + 4（节点正下方）').toBe(3 * 120 + 4)
+    expect(rectsOverlap(a, b)).toBe(false)
+  })
+
+  it('与卡片列横向相交 → 先左移到卡片左侧（留在节点下方，不压到卡片下面）', () => {
+    // 卡片 [240, 520]；第 3 列的列表 natural 100 → 宽 120，home = 364，与卡片相交。
+    // 左侧 240 − 8 − 120 = 112 放得下 → 左移，节点仍在列表横向范围内（引线竖直直达）。
+    const groups = [bandGroup('2026-11-13', [100], columnDot(3))]
+    const [rect] = layoutDegradedLists(['2026-11-13'], groups, 120, 960, {
+      topOffset: 42, cardRect: { left: 240, right: 520 }, heights: { card: 116 },
+    })
+    expect(rect!.stackAfter, '左移能解决 MUST NOT 下移').toBeNull()
+    expect(rect!.left).toBe(240 - 8 - 120)
+    expect(rect!.top, '留在下带顶（节点正下方的那一带），不下移').toBe(42)
+    expect(rectsOverlap(rect!, { left: 240, top: 42, width: 280, height: 116 }), '列表 MUST NOT 压住卡片列').toBe(false)
+  })
+
+  it('卡片左侧也放不下 → 才压到卡片下方（卡片高取实测 / 估算兜底）', () => {
+    // 卡片贴着行体左边 [40, 320]，第 1 列列表 home = 124 与它相交；
+    // 左侧 40 − 8 − 120 = −88 < 0 → 无处左移 → 下移
+    const groups = [bandGroup('2026-11-13', [100], columnDot(1))]
+    const [rect] = layoutDegradedLists(['2026-11-13'], groups, 120, 960, {
+      topOffset: 42, cardRect: { left: 40, right: 320 }, heights: { card: 116 },
+    })
+    expect(rect!.stackAfter).toEqual({ kind: 'card' })
+    expect(rect!.top).toBe(42 + 116 + 8)
+    expect(rect!.left).toBe(1 * 120 + 4)
+
+    const [fallback] = layoutDegradedLists(['2026-11-13'], groups, 120, 960, {
+      topOffset: 42, cardRect: { left: 40, right: 320 },
+    })
+    expect(fallback!.top, '未给卡片高 → 估算兜底').toBe(42 + KEY_EVENT_CARD_HEIGHT_ESTIMATE + 8)
+  })
+
+  it('与卡片列不相交的列表照常落在轴带下缘 + 8', () => {
+    const groups = [bandGroup('2026-11-13', [100], columnDot(6))]
+    const [rect] = layoutDegradedLists(['2026-11-13'], groups, 120, 960, {
+      topOffset: 42, cardRect: { left: 240, right: 520 },
+    })
+    expect(rect!.stackAfter).toBeNull()
+    expect(rect!.top).toBe(42)
+  })
+
+  it('高度：给了实测用实测，否则按条数估算（条数 × 18 + 间距 × (条数 − 1) + 内边距 × 2）', () => {
+    const groups = [bandGroup('2026-11-12', [100, 100, 100], columnDot(0))]
+    const [estimated] = layoutDegradedLists(['2026-11-12'], groups, 120, 960, { topOffset: 42 })
+    expect(estimated!.height).toBe(keyEventDegradedListEstimateHeight(3))
+    expect(estimated!.height).toBe(3 * 18 + 2 * 2 + 2 * 4)
+    const [measured] = layoutDegradedLists(['2026-11-12'], groups, 120, 960, {
+      topOffset: 42, heights: { lists: new Map([['2026-11-12', 200]]) },
+    })
+    expect(measured!.height, '折行变高后以实测为准').toBe(200)
+  })
+
+  it('不在 groups 里的日期 / 重复日期不产矩形（不造空列表）', () => {
+    const groups = [bandGroup('2026-11-12', [100], columnDot(0))]
+    const rects = layoutDegradedLists(['2026-11-12', '2026-11-12', '2026-11-14'], groups, 120, 960)
+    expect(rects.map(rect => rect.date)).toEqual(['2026-11-12'])
+  })
+})
+
+describe('layoutKeyEventBands — extraObstacles（D8：列表矩形参与下带避让）', () => {
+  const group = { date: '2026-11-10', items: [{ key: 'a', dotX: 200, width: 200 }] }
+
+  it('下带组与任一额外矩形相交即改走上带；既有 4 参调用零变化', () => {
+    expect(layoutKeyEventBands([group], 1200, null).placements[0]!.band, '既有 4 参：无障碍 → 下带').toBe('down')
+    const blocked = layoutKeyEventBands([group], 1200, null, undefined, [{ left: 100, right: 380 }])
+    expect(blocked.placements[0]!.band, '与列表矩形相交 → 上带').toBe('up')
+    expect(blocked.upLayers).toBe(1)
+    expect(blocked.downLayers).toBe(0)
+    const clear = layoutKeyEventBands([group], 1200, null, undefined, [{ left: 500, right: 700 }])
+    expect(clear.placements[0]!.band, '不相交的矩形不挡').toBe('down')
+  })
+
+  it('空数组 = 默认值：与不传逐字一致；与卡片矩形叠加时「任一相交即上带」', () => {
+    expect(layoutKeyEventBands([group], 1200, null, undefined, [])).toEqual(layoutKeyEventBands([group], 1200, null))
+    const both = layoutKeyEventBands([group], 1200, { left: 0, right: 100 }, undefined, [{ left: 300, right: 380 }])
+    expect(both.placements[0]!.band, '卡片 [0,100] 与列表 [300,380] 都与标签 [212,412] 相交').toBe('up')
+    const onlyFar = layoutKeyEventBands([group], 1200, { left: 0, right: 100 }, undefined, [{ left: 900, right: 980 }])
+    expect(onlyFar.placements[0]!.band, '两个矩形都不相交 → 下带').toBe('down')
   })
 })

@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import KeyEventTimelineView from './KeyEventTimelineView.vue'
 import KeyEventLabel from './KeyEventLabel.vue'
-import { layoutKeyEventBands } from './keyEventLayout'
+import { keyEventDegradedListEstimateHeight, layoutKeyEventBands } from './keyEventLayout'
 import type { ObservationLaneRow } from './observationLanes'
 import type { BoardKeyEventItem } from '~/api/boardKeyEvents'
 import type { LaneDayReadingStore } from '~/features/tags/composables/useLaneDayReading'
@@ -38,12 +38,19 @@ vi.mock('./keyEventLayout', async (importOriginal) => {
   const original = await importOriginal<typeof import('./keyEventLayout')>()
   return {
     ...original,
-    layoutKeyEventBands: (...args: Parameters<typeof original.layoutKeyEventBands>) => {
-      bandLayout.calls.push(args)
+    // 组件已改调 `layoutKeyEventBandsWithDegrade`（key-event-group-degrade）：
+    // 包裹它并把前三个参数（groups / bodyWidth / cardRect）录进 `bandLayout.calls`，
+    // 既有用例的「第 3 参传了什么」断言零改动。override 仍在「单次归带」层表达
+    // （测试用它造溢出 / 穿标签场景），结果包成降级外壳：溢出行按既有语义整行收起。
+    layoutKeyEventBandsWithDegrade: (...args: Parameters<typeof original.layoutKeyEventBandsWithDegrade>) => {
+      bandLayout.calls.push([args[0], args[1], args[2], args[3]?.selectedDate ?? null])
       const override = bandLayout.override
-      if (!override) return original.layoutKeyEventBands(...args)
-      const result = override(args[0])
-      return (result ?? original.layoutKeyEventBands(...args)) as ReturnType<typeof original.layoutKeyEventBands>
+      if (!override) return original.layoutKeyEventBandsWithDegrade(...args)
+      const result = override(args[0]) as ReturnType<typeof original.layoutKeyEventBands> | null | undefined
+      if (!result) return original.layoutKeyEventBandsWithDegrade(...args)
+      const collapsed = result.overflowed === true
+        || result.placements.some(placement => placement.crossesGroupLabel === true)
+      return { layout: result, degradedDates: [], collapsed }
     },
   }
 })
@@ -563,14 +570,26 @@ describe('KeyEventTimelineView — 布局与滚动', () => {
 
     const denseRow = wrapper.find('[data-testid="key-event-row-93"]')
     expect(denseRow.findAllComponents(KeyEventLabel), '超上限行不再渲染标签').toHaveLength(0)
-    expect(denseRow.text()).not.toContain('拥挤行第一条')
+    // 逐组降级 + 就地展开（key-event-group-degrade D7）：标题不再只在悬停 title 里，
+    // 而是以只读列表落在节点正下方（完整文本，不是药丸标签）。
+    const list = denseRow.find(`[data-testid="key-event-degraded-93-${longAxis[10]}"]`)
+    expect(list.exists(), '收起兜底行的降级组下方同样展开事件列表').toBe(true)
+    expect(list.findAll('.kev-degraded-item').map(item => item.text())).toEqual([
+      '拥挤行第一条', '拥挤行第二条', '拥挤行第三条', '拥挤行第四条', '拥挤行第五条',
+    ])
     const nodes = denseRow.findAll(`[data-testid="key-event-node-93-${longAxis[10]}"]`)
     // 旧值 5 → 新值 1：64px 窄列装不下 5 个节点（5×18 + 4×4 = 106 > 64），
     // 按 review R-22 该日降级为**单节点 + 当日计数**（MUST NOT 压盖 / 竖向叠放）。
     expect(nodes, '一列装不下 → 该日降级为单个节点').toHaveLength(1)
     expect(nodes[0]!.text(), '当日事件计数落在首个节点上').toContain('★5')
     const denseBody = denseRow.find('.kev-row-body').element as HTMLElement
-    expect(Number.parseFloat(denseBody.style.height), '超限行行高 = 50 + 32 × 5 = 210px（未触 246 封顶）').toBe(210)
+    // 逐组降级（key-event-group-degrade）：这一行只有一个同日组，降它就是整行收起兜底；
+    // 层数归 0 → 标签行高回到基础 70px，但行高还要与列表占位三方取大（轴带下缘 34 + 8 +
+    // 列表高 + 8）—— happy-dom 无布局（offsetHeight = 0）→ 用估算高兜底（5 条 = 102px）。
+    expect(
+      Number.parseFloat(denseBody.style.height),
+      '行高 MUST 放得下节点下方的列表（不压下一行）',
+    ).toBe(34 + 8 + keyEventDegradedListEstimateHeight(5) + 8)
 
     // 逐行判定：同一次渲染里另一行照常显示名称（MUST NOT 整视图连坐收起）
     const looseRow = wrapper.find('[data-testid="key-event-row-95"]')
@@ -1382,7 +1401,7 @@ describe('KeyEventTimelineView — 归带几何无解时该行收起', () => {
     }
   }
 
-  it('归带溢出（overflowed）→ 该行收起：节点 + ★N，不画标签与引线', async () => {
+  it('归带溢出（overflowed）→ 该行收起：节点 + 计数，不画标签与引线', async () => {
     overrideFor('a', { overflowed: true })
     eventsState.events = [event('a', '93', '2026-11-12')]
     const wrapper = mountView({ selectedDate: '2026-11-11' })
@@ -1390,7 +1409,9 @@ describe('KeyEventTimelineView — 归带几何无解时该行收起', () => {
     const row = wrapper.find('[data-testid="key-event-row-93"]')
     expect(row.find('[data-testid="key-event-label-a"]').exists(), '溢出行 MUST NOT 画标签').toBe(false)
     expect(row.findAll('.kev-lead'), '溢出行 MUST NOT 画引线').toHaveLength(0)
-    expect(row.find('[data-testid="key-event-node-93-2026-11-12"]').text()).toContain('★1')
+    const node = row.find('[data-testid="key-event-node-93-2026-11-12"]')
+    expect(node.findAll('.kev-density-dot'), '单条降级 → 1 个计数点').toHaveLength(1)
+    expect(node.text()).toContain('11.12')
   })
 
   it('组内引线穿过组内标签（crossesGroupLabel）→ 该行收起', async () => {
@@ -1401,7 +1422,9 @@ describe('KeyEventTimelineView — 归带几何无解时该行收起', () => {
     const row = wrapper.find('[data-testid="key-event-row-93"]')
     expect(row.find('[data-testid="key-event-label-a"]').exists(), '穿标签行 MUST NOT 画标签').toBe(false)
     expect(row.findAll('.kev-lead'), '穿标签行 MUST NOT 画引线').toHaveLength(0)
-    expect(row.find('[data-testid="key-event-node-93-2026-11-12"]').text()).toContain('★1')
+    const node = row.find('[data-testid="key-event-node-93-2026-11-12"]')
+    expect(node.findAll('.kev-density-dot'), '单条降级 → 1 个计数点').toHaveLength(1)
+    expect(node.text()).toContain('11.12')
   })
 })
 
@@ -1475,14 +1498,20 @@ describe('KeyEventTimelineView — R-22 窄列下节点互压', () => {
 
     const first = nodeRects(wrapper, '93', '2026-11-12', AXIS)
     const second = nodeRects(wrapper, '93', '2026-11-13', AXIS)
-    // 旧值 3 → 新值 1：两组各 3 条 = 6 层 > 4 层上限 → 该行收起；review R-30 规定
-    // 收起行**每天只出一个节点**（承载「★N」计数盒），故不再逐事件扇开。
-    expect(first, '收起行：第一天只出一个节点').toHaveLength(1)
-    expect(second, '收起行：第二天只出一个节点').toHaveLength(1)
-    expect(first[0]!.right - first[0]!.left, '带「MM.DD ★N」计数盒的节点按实测盒宽算（> 18px）')
+    // 逐组降级（key-event-group-degrade）：两组成本相同，按日期升序先降第一天；
+    // 降级组**每天只出一个节点**（承载「日期 + 计数点阵」），被保留的第二天照常扇开。
+    expect(first, '降级组：第一天只出一个节点').toHaveLength(1)
+    expect(second, '放得下的组：第二天照常扇开 3 个节点').toHaveLength(3)
+    expect(first[0]!.right - first[0]!.left, '带「MM.DD + 点阵」计数盒的节点按实测盒宽算（> 18px）')
       .toBe(countBoxWidth(wrapper.find('[data-testid="key-event-node-93-2026-11-12"]').text()))
-    expect(first[0]!.right - first[0]!.left, '收起节点盒宽 MUST ≤ 列宽（64px 下限）、不截文字')
+    expect(first[0]!.right - first[0]!.left, '降级节点盒宽 MUST ≤ 列宽（64px 下限）、不截文字')
       .toBeLessThanOrEqual(col)
+    // 第二天 3 个节点两两不相交（节点宽 18px、扇开步长按列宽钳制）
+    const sortedSecond = [...second].sort((a, b) => a.left - b.left)
+    for (let i = 1; i < sortedSecond.length; i += 1) {
+      expect(sortedSecond[i]!.left, '同日扇开的节点 MUST NOT 互相压盖')
+        .toBeGreaterThanOrEqual(sortedSecond[i - 1]!.right)
+    }
 
     // 相邻日节点矩形不相交（按实测盒宽：「MM.DD ★N」计数盒 50px > 18px）
     expect(
@@ -1806,22 +1835,404 @@ describe('KeyEventTimelineView — R-30 收起行每天只出一个节点', () =
       expect(rect.right).toBeLessThanOrEqual(4 * col)
     }
   })
+  it('降级组恰好 1 个节点、0 条引线（不是「少画几条」）', async () => {
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`)),
+      ...['10', '11', '13', '14'].map((day, i) => event(`s${i}`, '93', `2026-11-${day}`, `单条${i}`)),
+    ]
+    const wrapper = mountView()
+    await settle()
+    const denseRow = wrapper.find('[data-testid="key-event-row-93"]')
+    expect(denseRow.findAll('[data-testid="key-event-node-93-2026-11-12"]')).toHaveLength(1)
+    const leadDates = denseRow.findAll('.kev-lead').map(lead => lead.attributes('data-ev'))
+    for (const item of ['d0', 'd1', 'd2', 'd3', 'd4']) {
+      expect(leadDates, `降级组事件 ${item} MUST NOT 有引线`).not.toContain(item)
+    }
+  })
+
+  it('同日 6 条超过点阵上限 → 退回 ★6（宽列也不画 6 个点）', async () => {
+    eventsState.events = Array.from({ length: 6 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`))
+    const wrapper = mountView()
+    await settle()
+    const node = wrapper.find('[data-testid="key-event-node-93-2026-11-12"]')
+    expect(node.findAll('.kev-density-dot')).toHaveLength(0)
+    expect(node.text()).toContain('★6')
+  })
+
+  it('64px 列宽下 5 条不画点阵（列宽 < 88px 门槛）→ ★5', async () => {
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 300 })
+    eventsState.events = Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`))
+    const wrapper = mountView()
+    await settle()
+    const node = wrapper.find('[data-testid="key-event-node-93-2026-11-12"]')
+    expect(node.findAll('.kev-density-dot'), '64px 列 MUST NOT 画点阵（会侵入邻列）').toHaveLength(0)
+    expect(node.text()).toContain('★5')
+  })
+
+  it('降级组 title 覆盖中间条目（不是只取首尾）', async () => {
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`)),
+      ...['10', '11', '13', '14'].map((day, i) => event(`s${i}`, '93', `2026-11-${day}`, `单条${i}`)),
+    ]
+    const wrapper = mountView()
+    await settle()
+    const title = wrapper.find('[data-testid="key-event-node-93-2026-11-12"]').attributes('title') ?? ''
+    const lines = title.split('\n')
+    expect(lines, '标题行 = 日期 + 5 条事件').toHaveLength(6)
+    for (let i = 0; i < 5; i += 1) expect(title).toContain(`密集第${i}条`)
+  })
+
+  it('普通事件节点（未降级）的 title 仍只讲自己那一条', async () => {
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`)),
+      ...['10', '11', '13', '14'].map((day, i) => event(`s${i}`, '93', `2026-11-${day}`, `单条${i}`)),
+    ]
+    const wrapper = mountView()
+    await settle()
+    const title = wrapper.find('[data-testid="key-event-node-93-2026-11-10"]').attributes('title') ?? ''
+    expect(title).toBe('2026-11-10 · 单条0')
+  })
+
+  it('先降级再点进该日：卡片展示当日全量事件', async () => {
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`)),
+      ...['10', '11', '13', '14'].map((day, i) => event(`s${i}`, '93', `2026-11-${day}`, `单条${i}`)),
+    ]
+    const wrapper = mountView()
+    await settle()
+    const node = wrapper.find('[data-testid="key-event-node-93-2026-11-12"]')
+    await node.trigger('click')
+    // 受控组件：父级把选中日写回 props（与壳层同一 selectedDate）
+    await wrapper.setProps({ selectedDate: '2026-11-12' })
+    await settle()
+    const cards = wrapper.find('[data-testid="key-event-cards-93"]')
+    expect(cards.exists()).toBe(true)
+    for (let i = 0; i < 5; i += 1) expect(cards.text()).toContain(`密集第${i}条`)
+  })
+
 })
 
 // ── 2026-11-24 用户实机反馈（收起节点补日期前缀 / 行头去选中）──────────────────
 
+// ── 逐组降级（key-event-group-degrade：整行收起改为逐组让位）────────────────────
+
+describe('KeyEventTimelineView — 逐组降级', () => {
+  it('密集行只降放不下的那一组：其余日期的标签照常保留', async () => {
+    // 11/12 一天 5 条（5 层 > 4）+ 另外 4 天各 1 条（各 1 层）；
+    // 期望：只把 11/12 降级为计数节点，其余 4 条标签照常渲染。
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`)),
+      ...['10', '11', '13', '14'].map((day, i) => event(`s${i}`, '93', `2026-11-${day}`, `单条${i}`)),
+    ]
+    const wrapper = mountView()
+    await settle()
+
+    const denseRow = wrapper.find('[data-testid="key-event-row-93"]')
+    expect(denseRow.findAllComponents(KeyEventLabel), '降级组之外的标签 MUST 照常保留').toHaveLength(4)
+    expect(denseRow.text()).toContain('单条0')
+    expect(denseRow.text()).toContain('单条3')
+
+    const node = denseRow.find('[data-testid="key-event-node-93-2026-11-12"]')
+    expect(node.exists(), '降级组仍出一个节点').toBe(true)
+    expect(node.findAll('.kev-density-dot'), '5 条 → 5 个计数点').toHaveLength(5)
+    expect(denseRow.findAll(`[data-testid="key-event-label-d0"]`).length, '降级组不出标签').toBe(0)
+  })
+
+  it('降级组节点的 title 列出当日全部标题（不再只有第一条）', async () => {
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`)),
+      ...['10', '11', '13', '14'].map((day, i) => event(`s${i}`, '93', `2026-11-${day}`, `单条${i}`)),
+    ]
+    const wrapper = mountView()
+    await settle()
+
+    const title = wrapper.find('[data-testid="key-event-node-93-2026-11-12"]').attributes('title') ?? ''
+    expect(title).toContain('密集第0条')
+    expect(title).toContain('密集第4条')
+  })
+
+  it('选中日卡片仍展示降级组事件（降级不丢数据）', async () => {
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `密集第${i}条`)),
+      ...['10', '11', '13', '14'].map((day, i) => event(`s${i}`, '93', `2026-11-${day}`, `单条${i}`)),
+    ]
+    const wrapper = mountView({ selectedDate: '2026-11-12' })
+    await settle()
+
+    const cards = wrapper.find('[data-testid="key-event-cards-93"]')
+    expect(cards.exists(), '选中日卡片列照常展开').toBe(true)
+    expect(cards.text()).toContain('密集第0条')
+  })
+})
+
+// ── 降级组就地展开事件列表（key-event-group-degrade D7/D8/D9 / tasks 3.4–3.8）──────
+
+describe('KeyEventTimelineView — 降级组就地展开事件列表', () => {
+  /** 全局 afterEach 只清 offsetWidth / clientWidth；本组的实测高桩要自己清，免得泄到下一个用例。 */
+  afterEach(() => {
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight
+  })
+
+  /** 窄舞台：列宽钉在 64px 下限，5 天轴 → 行体 320px。 */
+  function narrowStage(): void {
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 300 })
+  }
+
+  /**
+   * 实测高桩（happy-dom 无布局：offsetHeight 恒 0）：列表 / 卡片分别给，其余仍为 0。
+   * 清理交给本 describe 的 afterEach（删原型上的 offsetHeight）。
+   */
+  function stubHeights(list: number, card = 0): void {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains('kev-degraded-list')) return list
+        if (this.classList?.contains('kdc')) return card
+        return 0
+      },
+    })
+  }
+
+  /** 列表矩形（行体坐标系：内联定位 + 实测高）。 */
+  function listRect(
+    wrapper: ReturnType<typeof mountView>,
+    topicId: string,
+    date: string,
+  ): { left: number, top: number, width: number, height: number, right: number, bottom: number } {
+    const el = wrapper.find(`[data-testid="key-event-degraded-${topicId}-${date}"]`).element as HTMLElement
+    const left = Number.parseFloat(el.style.left)
+    const top = Number.parseFloat(el.style.top)
+    const width = Number.parseFloat(el.style.width)
+    return { left, top, width, height: el.offsetHeight, right: left + width, bottom: top + el.offsetHeight }
+  }
+
+  /** 密集场景：11/12 三条（成本最高，先降）+ 11/13 两条（放得下，保留标签）。 */
+  function denseEvents(): BoardKeyEventItem[] {
+    return [
+      ...['甲', '乙', '丙'].map((suffix, i) => event(`d${i}`, '93', '2026-11-12', `降级${suffix}`)),
+      ...['0', '1'].map(i => event(`s${i}`, '93', '2026-11-13', `保留${i}`)),
+    ]
+  }
+
+  /** 宽舞台列宽 = (1600 − 192) / 5。 */
+  const WIDE_COL = (1600 - 192) / 5
+
+  it('降级组在节点正下方列出全部标题：3 条 → 3 行、文本完整、title 仍全量、不出药丸标签', async () => {
+    eventsState.events = denseEvents()
+    const wrapper = mountView()
+    await settle()
+
+    const row = wrapper.find('[data-testid="key-event-row-93"]')
+    const list = row.find('[data-testid="key-event-degraded-93-2026-11-12"]')
+    expect(list.exists(), '降级组下方必须就地展开列表（不只靠悬停）').toBe(true)
+    expect(list.findAll('.kev-degraded-item').map(item => item.text()), '完整标题、逐条一行')
+      .toEqual(['降级甲', '降级乙', '降级丙'])
+    expect(row.find('[data-testid="key-event-label-d0"]').exists(), '降级组仍不出药丸标签').toBe(false)
+
+    const node = row.find('[data-testid="key-event-node-93-2026-11-12"]')
+    expect(node.findAll('.kev-density-dot'), '节点点阵照旧').toHaveLength(3)
+    const title = node.attributes('title') ?? ''
+    for (const suffix of ['甲', '乙', '丙']) expect(title, 'title 仍保留全量标题').toContain(`降级${suffix}`)
+
+    // 位置：左缘 = 列左缘 + 4、顶 = 轴带下缘 + 8（上带 0 层 → 34 + 8）、宽 = max(列宽 − 8, 110 + 20)
+    const rect = listRect(wrapper, '93', '2026-11-12')
+    expect(rect.left).toBe(2 * WIDE_COL + 4)
+    expect(rect.top).toBe(34 + 8)
+    expect(rect.width).toBeCloseTo(WIDE_COL - 8, 3)
+  })
+
+  it('列表不越行体：右缘封顶「行体宽 − 左缘」、触顶折行（MUST NOT 省略号截断）', async () => {
+    narrowStage()
+    eventsState.events = [
+      ...Array.from({ length: 4 }, (_, i) => event(`d${i}`, '93', '2026-11-14', `末列第${i}条`)),
+      event('s0', '93', '2026-11-13', '前一天'),
+    ]
+    const wrapper = mountView()
+    await settle()
+
+    const bodyWidth = 5 * 64
+    const rect = listRect(wrapper, '93', '2026-11-14')
+    expect(rect.left).toBe(4 * 64 + 4)
+    expect(rect.width, '内容宽 130 放不下 → 封顶到行体右缘').toBe(bodyWidth - rect.left)
+    expect(rect.right, '右缘 MUST NOT 越行体').toBeLessThanOrEqual(bodyWidth)
+    expect(wrapper.find('[data-testid="key-event-degraded-93-2026-11-14"]').findAll('.kev-degraded-item'))
+      .toHaveLength(4)
+  })
+
+  it('每个降级列表恰好一根引线：自节点底缘竖直向下；标签引线口径不变（不混计）', async () => {
+    eventsState.events = denseEvents()
+    const wrapper = mountView()
+    await settle()
+
+    const row = wrapper.find('[data-testid="key-event-row-93"]')
+    const leads = row.findAll('path.kev-list-lead')
+    expect(leads, '一个降级组一根列表引线').toHaveLength(1)
+    expect(leads[0]!.attributes('data-date')).toBe('2026-11-12')
+    const coords = (leads[0]!.attributes('d') ?? '').match(/-?[\d.]+/g)!.map(Number)
+    const x1 = coords[0]!
+    const y1 = coords[1]!
+    const x2 = coords[2]!
+    const y2 = coords[3]!
+    expect(x1, '起点 x = 该列中心（dotX 落在列表横向范围内 → 只画竖段）').toBeCloseTo(2 * WIDE_COL + WIDE_COL / 2, 3)
+    expect(y1, '起点 y = 节点底缘（生命线 25 + 半径 9）').toBe(34)
+    expect(x2).toBe(x1)
+    expect(y2, '向下连到列表').toBeGreaterThan(y1)
+    expect(row.findAll('path.kev-lead'), '每条保留标签恰有一根引线，列表引线不计入')
+      .toHaveLength(row.findAllComponents(KeyEventLabel).length)
+  })
+
+  it('两个降级列表并排放不下时纵向堆叠（按实测高）：两块不相交，行高长到列表底', async () => {
+    narrowStage()
+    stubHeights(60)
+    eventsState.events = [
+      ...Array.from({ length: 9 }, (_, i) => event(`a${i}`, '93', '2026-11-12', `甲${i}`)),
+      ...Array.from({ length: 8 }, (_, i) => event(`b${i}`, '93', '2026-11-13', `乙${i}`)),
+    ]
+    const wrapper = mountView()
+    await settle()
+
+    const first = listRect(wrapper, '93', '2026-11-12')
+    const second = listRect(wrapper, '93', '2026-11-13')
+    expect(first.height, '列表实测高回填').toBe(60)
+    // 64px 列：第一块 [132, 262]；第二块右移到 270 后 270 + 56 > 320 → 压到第一块下方
+    expect(second.top, '第二块顶 = 第一块底 + 8').toBe(first.top + 60 + 8)
+    expect(second.left, '堆叠后回到本列左缘 + 4（节点正下方）').toBe(3 * 64 + 4)
+    const overlap = first.left < second.right && first.right > second.left
+      && first.top < second.bottom && first.bottom > second.top
+    expect(overlap, '同行多个列表 MUST NOT 重叠').toBe(false)
+    for (const rect of [first, second]) expect(rect.right, '两块都不越行体').toBeLessThanOrEqual(320)
+
+    const rowHeight = Number.parseFloat(
+      (wrapper.find('[data-testid="key-event-row-93"]').find('.kev-row-body').element as HTMLElement).style.height,
+    )
+    expect(rowHeight, '行高 = 最底一块的底 + 8（标签行高 / 卡片占位 / 列表占位三方取大）')
+      .toBe(second.top + 60 + 8)
+  })
+
+  it('选中日卡片与降级列表同帧共存：列表与卡片列横向相交时压到卡片列下方（不重叠）', async () => {
+    narrowStage()
+    stubHeights(60, 116)
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `降级第${i}条`)),
+      event('cards', '93', '2026-11-13', '选中日的事件'),
+    ]
+    const wrapper = mountView({ selectedDate: '2026-11-13' })
+    await settle()
+
+    const cards = wrapper.find('[data-testid="key-event-cards-93"]')
+    expect(cards.exists(), '选中日卡片列照常展开').toBe(true)
+    expect(cards.text()).toContain('选中日的事件')
+    const list = listRect(wrapper, '93', '2026-11-12')
+    expect(list.left, '列表仍在自己的列（节点正下方）').toBe(2 * 64 + 4)
+    // 卡片矩形靠右翻转后盖住 [0, 280] → 列表压到卡片列底 + 8（卡片列顶 = 轴带下缘 + 8 = 42、实测高 116）
+    const cardsTop = Number.parseFloat((cards.element as HTMLElement).style.top)
+    expect(cardsTop).toBe(34 + 8)
+    expect(list.top, '列表顶 = 卡片列底 + 8（MUST NOT 压住卡片）').toBe(cardsTop + 116 + 8)
+    const rowHeight = Number.parseFloat(
+      (wrapper.find('[data-testid="key-event-row-93"]').find('.kev-row-body').element as HTMLElement).style.height,
+    )
+    expect(rowHeight, '行高 = 列表底 + 8（≥ 卡片占位）').toBe(list.top + 60 + 8)
+  })
+
+  it('普通未降级行零变化：不出列表、不出列表引线，行高仍按标签层数算', async () => {
+    eventsState.events = [event('a', '93', '2026-11-12')]
+    const wrapper = mountView()
+    await settle()
+    const row = wrapper.find('[data-testid="key-event-row-93"]')
+    expect(row.findAll('.kev-degraded-list')).toHaveLength(0)
+    expect(row.findAll('path.kev-list-lead')).toHaveLength(0)
+    expect((row.find('.kev-row-body').element as HTMLElement).style.height, '1 层标签 = 82px').toBe('82px')
+  })
+
+  it('行高随列表实测高长高：未测到前用估算高兜底，实测回填后同一轮跟上（ResizeObserver 兜底）', async () => {
+    const callbacks: Array<(entries: unknown[]) => void> = []
+    class FakeResizeObserver {
+      constructor(cb: (entries: unknown[]) => void) { callbacks.push(cb) }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    const original = (globalThis as { ResizeObserver?: unknown }).ResizeObserver
+    ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver
+    try {
+      eventsState.events = denseEvents()
+      const wrapper = mountView()
+      await settle()
+      const rowBody = () => wrapper.find('[data-testid="key-event-row-93"]').find('.kev-row-body').element as HTMLElement
+      // offsetHeight 恒 0 → 估算高兜底（3 条 = 66）→ 行高 = 42 + 66 + 8
+      expect(rowBody().style.height, '首帧不留缝').toBe(`${42 + keyEventDegradedListEstimateHeight(3) + 8}px`)
+
+      // 标题折行 / 字体回流 → 列表实测变高（120）→ 观察者回调 → 行高跟上
+      stubHeights(120)
+      for (const cb of callbacks) cb([])
+      await settle()
+      await settle()
+      expect(rowBody().style.height, '行高 MUST 等于列表底 + 8').toBe(`${42 + 120 + 8}px`)
+    } finally {
+      ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = original
+    }
+  })
+
+  it('三处节点模板同步：「其他」兜底行与休眠行的降级组同样展开列表', async () => {
+    eventsState.events = [
+      ...Array.from({ length: 5 }, (_, i) => event(`o${i}`, '999', '2026-11-12', `兜底第${i}条`)),
+      ...Array.from({ length: 5 }, (_, i) => event(`m${i}`, '97', '2026-11-12', `休眠第${i}条`)),
+    ]
+    const wrapper = mountView({ expandedDormant: true })
+    await settle()
+
+    const other = wrapper.find('[data-testid="key-event-degraded-__other__-2026-11-12"]')
+    expect(other.exists(), '「其他」行').toBe(true)
+    expect(other.findAll('.kev-degraded-item').map(item => item.text()))
+      .toEqual(['兜底第0条', '兜底第1条', '兜底第2条', '兜底第3条', '兜底第4条'])
+    const dormant = wrapper.find('[data-testid="key-event-degraded-97-2026-11-12"]')
+    expect(dormant.exists(), '休眠行').toBe(true)
+    expect(dormant.findAll('.kev-degraded-item')).toHaveLength(5)
+  })
+
+  it('源码契约：列表标题 white-space: normal（折行），MUST NOT 省略号 / overflow 裁切，颜色走语义变量', async () => {
+    const source = await viewSource()
+    const itemStart = source.indexOf('.kev-degraded-item {')
+    expect(itemStart).toBeGreaterThan(-1)
+    const itemBlock = source.slice(itemStart, source.indexOf('}', itemStart))
+    expect(itemBlock, '标题靠折行收容').toContain('white-space: normal')
+    expect(itemBlock, 'MUST NOT 省略号截断').not.toContain('text-overflow')
+    expect(itemBlock, 'MUST NOT 裁切').not.toContain('overflow: hidden')
+
+    const listStart = source.indexOf('.kev-degraded-list {')
+    expect(listStart).toBeGreaterThan(-1)
+    const listBlock = source.slice(listStart, source.indexOf('}', listStart))
+    expect(listBlock, '列表绝对定位在行体内').toContain('position: absolute')
+    expect(listBlock).not.toContain('text-overflow')
+    expect(listBlock, '颜色只用 --color-* 语义变量（双主题）').not.toMatch(/#[0-9a-f]{3,8}\b/i)
+
+    // 视图仍只读：列表条目不是按钮，不新增任何写入口（lastIndexOf：模板内部还有 <template v-if>）
+    const template = source.slice(source.indexOf('<template>'), source.lastIndexOf('</template>'))
+    const listBlockTemplate = template.slice(template.indexOf('class="kev-degraded-list"'))
+    expect(listBlockTemplate.slice(0, listBlockTemplate.indexOf('</div>')), '列表条目是 span')
+      .toContain('class="kev-degraded-item"')
+    expect(listBlockTemplate.slice(0, listBlockTemplate.indexOf('</div>')), '列表无点击处理').not.toContain('@click')
+  })
+})
+
 describe('KeyEventTimelineView — 收起节点带日期前缀（2026-11-24 用户反馈）', () => {
-  it('收起行节点文本 = 「11.12 ★5」：只写 ★N 看不出是哪天', async () => {
-    // 宽舞台：5 条仍会因 5 层 > 4 层上限而收起（不依赖窄列退化）。
+  it('收起行节点 = 「11.12」+ 计数点阵：只写 ★N 看不出是哪天，也读不出密度', async () => {
+    // 宽舞台：5 条仍会因 5 层 > 4 层上限而整行收起（不依赖窄列退化）。
     eventsState.events = Array.from({ length: 5 }, (_, i) => event(`d${i}`, '93', '2026-11-12', `第${i}条`))
     const wrapper = mountView()
     await settle()
 
     const nodes = wrapper.findAll('[data-testid="key-event-node-93-2026-11-12"]')
     expect(nodes, '收起行：每天一个节点').toHaveLength(1)
-    expect(nodes[0]!.text().replace(/\s+/g, ' ').trim(), '节点文本 MUST 带日期前缀（点号分隔）+ 当日计数')
-      .toBe('11.12 ★5')
-    expect(nodes[0]!.attributes('title'), 'title 不变（date · 事件标题）').toBe('2026-11-12 · 第0条')
+    expect(
+      nodes[0]!.findAll('.kev-density-dot').length,
+      '5 条 → 5 个计数点（宽列不用退回 ★N）',
+    ).toBe(5)
+    expect(nodes[0]!.text().replace(/\s+/g, ' ').trim(), '点阵前仍保留日期前缀')
+      .toContain('11.12')
+    const title = nodes[0]!.attributes('title')
+    expect(title, 'title 列出当日全部标题（不再只有第一条）').toContain('第0条')
+    expect(title, 'title 列出当日全部标题').toContain('第4条')
   })
 
   it('64px 列宽下收起节点盒宽 ≤ 列宽（MUST NOT 溢出邻列、MUST NOT 截文字）', async () => {

@@ -36,6 +36,11 @@
  *    层数 ≤ 4 照常显示名称，超上限的行才退化为节点 + 当日事件计数；
  *    另含两条几何无解的收起路径：归带溢出 / 组内引线穿组内标签（未校验的层
  *    MUST NOT 当可用 → 收起）；
+ *    放不下的同日组逐组降级为「日期 + 计数点阵」节点（key-event-group-degrade），并在
+ *    **节点正下方就地展开当日事件列表**（`.kev-degraded-list`：完整标题、折行不截断；宽度
+ *    内容优先、行体右缘封顶；多列表右移错开、放不下改纵向堆叠；与卡片列相交则压到卡片下方；
+ *    列表矩形参与下带避让 → 标签 MUST NOT 压住列表文字）；列表高实测回填，行高 =
+ *    max(标签行高, 卡片占位, 列表占位)；
  *  - 空白处左键拖拽平移（复用 laneComposeLogic 的 isDragBeyond/panScroll，阈值 5px）；
  *  - 行头 sticky left；选中日整列淡底；切换/换日/**窗口变化**时选中日滚入视口；
  *  - 悬停强调是视图内瞬态（design D11）：加粗该事件的引线 / 节点 / 轴头日期，
@@ -81,21 +86,26 @@ import {
   computeEventColumnWidth,
   computeKeyEventRequestDays,
   keyEventDayCardRect,
-  keyEventLabelsCollapsed,
+  keyEventDegradedListEstimateHeight,
   keyEventLeaderPath,
   keyEventRowHeight,
   keyEventRowHeightWithCards,
-  layoutKeyEventBands,
+  layoutDegradedLists,
+  layoutKeyEventBandsWithDegrade,
   nodeFanOffset,
   KEY_EVENT_AXIS_BAND_HEIGHT,
   KEY_EVENT_BAND_LAYER_STEP,
   KEY_EVENT_BAND_PADDING,
   KEY_EVENT_CARD_WIDTH,
+  KEY_EVENT_DEGRADED_LIST_GAP,
+  KEY_EVENT_DEGRADED_LIST_LINE_HEIGHT,
+  KEY_EVENT_DEGRADED_LIST_PADDING,
   KEY_EVENT_LABEL_HEIGHT,
   KEY_EVENT_NODE_FAN_STEP,
   type KeyEventBandGroup,
   type KeyEventBandPlacement,
   type KeyEventCardRect,
+  type KeyEventDegradedListRect,
 } from './keyEventLayout'
 
 /**
@@ -128,6 +138,21 @@ const NODE_SIZE = NODE_RADIUS * 2
 
 /** 同日相邻节点的最小水平间隙（px）。 */
 const NODE_MIN_GAP = 4
+
+/**
+ * 计数点阵的点数上限（key-event-group-degrade D4）。
+ *
+ * ≤ 5 条画点阵（每点 4px + 2px 间隙）：一眼能读出「这天有几条」。超过 5 条仍用
+ * `★N` 数字——点阵攒到 6 个以上在 64px 列里就装不下（节点盒 MUST 留在本列内）。
+ */
+const KEY_EVENT_DENSITY_MAX = 5
+
+/**
+ * 点阵所需的列宽下限（px）：`MM.DD` 前缀 + 5 点 ≈ 66px；门槛取 88px 是给根字号放大
+ * 留余量（review R-3：`rem` 字号放大后 72px 列里的点阵会侵入邻列）。低于它退回 `★N`，
+ * 节点另有一层 `max-width: 100%` 兜底（见 `.kev-node.has-count`）。
+ */
+const KEY_EVENT_DENSITY_MIN_COLUMN_WIDTH = 88
 
 /**
  * 卡片列容量上限（design D6）：超过 4 张 → 固定高度内部滚动 + 标「还有 N 条」；
@@ -797,6 +822,12 @@ interface RowBandLayout {
   overflowed: boolean
   /** 组内引线穿过组内标签（几何无解兜底；该行收起）。 */
   crossesGroupLabel: boolean
+  /** 被降级为「节点 + 计数」的日期（该组不出标签/引线，key-event-group-degrade）。 */
+  degradedDates: string[]
+  /** 降级到无可降仍放不下 → 整行收起兜底（不再是首选路径）。 */
+  collapsed: boolean
+  /** 实测宽分组（降级列表的宽度口径 = 最长标题自然宽；key-event-group-degrade D7）。 */
+  groups: KeyEventBandGroup[]
 }
 
 /** 每行布局结果：topicId → 双带布局。 */
@@ -866,7 +897,7 @@ async function runLabelLayout(): Promise<void> {
   if (groups.size === 0) {
     rowLayouts.value = new Map()
     measuring.value = false
-    await measureCardStacks()
+    await measureStacks()
     return
   }
   measuring.value = true
@@ -877,21 +908,29 @@ async function runLabelLayout(): Promise<void> {
       date: group.date,
       items: group.items.map(item => ({ ...item, width: labelWidthOf(item.key) })),
     }))
-    const layout = layoutKeyEventBands(measured, bodyWidth.value, rowCardRect(topicId), props.selectedDate)
+    const layout = layoutKeyEventBandsWithDegrade(measured, bodyWidth.value, rowCardRect(topicId), {
+      // 整行收起不再是首选：先按同日组降级，放得下的组照常出标签（key-event-group-degrade D1/D3）。
+      selectedDate: props.selectedDate,
+      // 降级列表的宽度口径要真实列宽（缺省只按行体宽 / 组数近似）
+      columnWidth: columnWidth.value,
+    })
     const placements = new Map<string, KeyEventBandPlacement>()
-    for (const placement of layout.placements) placements.set(placement.key, placement)
+    for (const placement of layout.layout.placements) placements.set(placement.key, placement)
     byTopic.set(topicId, {
       placements,
-      upLayers: layout.upLayers,
-      downLayers: layout.downLayers,
-      overflowed: layout.overflowed === true,
-      crossesGroupLabel: layout.placements.some(placement => placement.crossesGroupLabel === true),
+      upLayers: layout.layout.upLayers,
+      downLayers: layout.layout.downLayers,
+      overflowed: layout.layout.overflowed === true,
+      crossesGroupLabel: layout.layout.placements.some(placement => placement.crossesGroupLabel === true),
+      degradedDates: layout.degradedDates,
+      collapsed: layout.collapsed,
+      groups: measured,
     })
   }
   rowLayouts.value = byTopic
   measuring.value = false
-  // 卡片已渲染（卡片列的位置只取决于选中列与上带层数，与标签实测宽无关）→ 量卡片高。
-  await measureCardStacks()
+  // 卡片与降级列表已渲染（纵向位置只取决于选中列 / 轴带与上带层数，与标签实测宽无关）→ 量高。
+  await measureStacks()
 }
 
 // 布局输入变化才重排：分组（事件 / 轴 / 列宽）、行体宽、选中日（该日不出药丸）、卡片矩形。
@@ -907,6 +946,21 @@ watch([pendingGroups, bodyWidth, cardRect, () => props.selectedDate], () => { vo
  * `ResizeObserver`（design D5/D6 同取舍：观察者成本高于一次批量测量）。
  */
 const cardStackHeights = ref(new Map<string, number>())
+
+/**
+ * 降级列表实测高（key-event-group-degrade D9；键 = `${topicId}|${date}` → px）。
+ *
+ * 与卡片堆叠高同口径：渲染完成后**一次性**读 `offsetHeight`、同一入口回写；标题折行后变高
+ * （字体回流 / 窗口变化）由同一个 ResizeObserver 兜底。未测到前用估算高兜底（首帧不留缝）。
+ */
+const degradedListHeights = ref(new Map<string, number>())
+
+/** 已渲染的降级列表元素（键同上）。 */
+const degradedListEls = new Map<string, HTMLElement>()
+
+function degradedListKey(topicId: string, date: string): string {
+  return `${topicId}|${date}`
+}
 
 /** 已渲染的卡片元素（topicId → eventId → 元素）；测量时按行内事件序取前 4 张。 */
 const cardEls = new Map<string, Map<string, HTMLElement>>()
@@ -955,6 +1009,16 @@ function readCardStacks(): Map<string, number> {
   return next
 }
 
+/** 读一轮降级列表实测高（不写回）：键 = `${topicId}|${date}`；量不到的（未布局）不进表。 */
+function readDegradedListHeights(): Map<string, number> {
+  const next = new Map<string, number>()
+  for (const [key, el] of degradedListEls) {
+    const height = measureElementHeight(el)
+    if (height > 0) next.set(key, height)
+  }
+  return next
+}
+
 /** 两份堆叠高是否一致。 */
 function sameCardStacks(a: Map<string, number>, b: Map<string, number>): boolean {
   if (a.size !== b.size) return false
@@ -965,56 +1029,81 @@ function sameCardStacks(a: Map<string, number>, b: Map<string, number>): boolean
 }
 
 /**
- * 重新量一次卡片堆叠高（值未变则不写回，避免无谓重渲染）。
+ * 重新量一次卡片堆叠高与降级列表高（值未变则不写回，避免无谓重渲染）。
  *
  * **逐轮重测（azure R-31）**：一轮测 → 写回 → 下一轮再测，最多两轮。第二轮兜住
  * 「卡片高度又被上一轮的写回带动、晚一轮才落地」的情形（摘要全文 / 关联文章行），
- * 使行高在**同一轮交互**内就取到最终实测值，不留「下一行标签压住卡片按钮」的缝。
- * 不引入 `ResizeObserver`（design D6 取舍不变）。
+ * 以及「列表实测高回填后，堆叠在它下方的列表位置晚一轮才落定」，使行高在**同一轮交互**内
+ * 就取到最终实测值，不留「下一行标签压住卡片按钮 / 列表」的缝。
+ * 不引入逐卡 `ResizeObserver`（design D6 取舍不变；只挂每行一个卡片列 + 每个列表一个）。
  */
-async function measureCardStacks(): Promise<void> {
-  let written = cardStackHeights.value
+async function measureStacks(): Promise<void> {
+  let writtenCards = cardStackHeights.value
+  let writtenLists = degradedListHeights.value
   for (let pass = 0; pass < 2; pass += 1) {
     await nextTick()
-    const measured = readCardStacks()
-    if (sameCardStacks(measured, written)) return
-    cardStackHeights.value = measured
-    written = measured
+    const cards = readCardStacks()
+    const lists = readDegradedListHeights()
+    const sameCards = sameCardStacks(cards, writtenCards)
+    const sameLists = sameCardStacks(lists, writtenLists)
+    if (sameCards && sameLists) return
+    if (!sameCards) cardStackHeights.value = cards
+    if (!sameLists) degradedListHeights.value = lists
+    writtenCards = cards
+    writtenLists = lists
   }
 }
 
 /**
- * 卡片列尺寸观察者：卡片自身变高（展开摘要 / 文章行到位 / 字体回流）**任何原因**
- * 都要让行高跟上 —— 不能只靠「点击」这一个入口（用户反馈：点击卡片展开后行高没自适应，
- * 卡片溢出压住下一行标签）。
+ * 卡片列 / 降级列表的尺寸观察者：卡片或列表自身变高（展开摘要 / 文章行到位 / 字体回流 /
+ * 标题折行）**任何原因**都要让行高跟上 —— 不能只靠「点击」这一个入口（用户反馈：点击卡片
+ * 展开后行高没自适应，卡片溢出压住下一行标签）。
  *
- * 只挂**每行一个**（观察 `.kev-cards` 容器，不逐卡挂），成本与行数同阶；`ResizeObserver`
+ * 只挂**每行一个卡片列 + 每个降级列表一个**，成本与行数同阶；`ResizeObserver`
  * 在 SSR / happy-dom 下可能不存在，缺失时静默退回「点击 + 两轮重测」路径。
  */
 let cardObserver: ResizeObserver | null = null
 const observedCardColumns = new Map<string, Element>()
+const observedDegradedLists = new Map<string, Element>()
 
-function setCardColumnRef(topicId: string, el: unknown): void {
-  const node = resolveElement(el)
-  const prev = observedCardColumns.get(topicId)
+/**
+ * 登记一个要观察尺寸的元素（换元素才重挂观察；null = 注销）。
+ *
+ * 观察者可能晚于元素出现（挂载序）→ 已登记的元素在 `installCardObserver` 里补挂。
+ */
+function trackObserved(registry: Map<string, Element>, key: string, node: HTMLElement | null): void {
+  const prev = registry.get(key)
   if (prev && prev !== node) {
     cardObserver?.unobserve(prev)
-    observedCardColumns.delete(topicId)
+    registry.delete(key)
   }
   if (!node) return
-  observedCardColumns.set(topicId, node)
+  registry.set(key, node)
   cardObserver?.observe(node)
 }
 
-/** 建观察者（挂载时一次），并补挂已登记的卡片列。 */
+function setCardColumnRef(topicId: string, el: unknown): void {
+  trackObserved(observedCardColumns, topicId, resolveElement(el))
+}
+
+function setDegradedListRef(topicId: string, date: string, el: unknown): void {
+  const node = resolveElement(el)
+  const key = degradedListKey(topicId, date)
+  trackObserved(observedDegradedLists, key, node)
+  if (node) degradedListEls.set(key, node)
+  else degradedListEls.delete(key)
+}
+
+/** 建观察者（挂载时一次），并补挂已登记的卡片列与降级列表。 */
 function installCardObserver(): void {
   if (typeof ResizeObserver === 'undefined') return
-  cardObserver = new ResizeObserver(() => { void measureCardStacks() })
+  cardObserver = new ResizeObserver(() => { void measureStacks() })
   for (const el of observedCardColumns.values()) cardObserver.observe(el)
+  for (const el of observedDegradedLists.values()) cardObserver.observe(el)
 }
 
 /**
- * 卡片内容变化后重测（摘要就地展开 / 文章到位 → 卡片自身变高 → 行高跟上）。
+ * 卡片 / 列表内容变化后重测（摘要就地展开 / 文章到位 → 自身变高 → 行高跟上）。
  *
  * 触发点：卡片列内的任何点击（展开 / 收起）+ 关联文章条目状态变化。两者都只
  * “再量一次”，不引入观察者（design D6）。
@@ -1025,7 +1114,7 @@ function scheduleCardMeasure(): void {
   cardMeasureScheduled = true
   void nextTick(() => {
     cardMeasureScheduled = false
-    void measureCardStacks()
+    void measureStacks()
   })
 }
 
@@ -1042,7 +1131,7 @@ const relatedStatusVersion = computed(() => {
   return parts.join('|')
 })
 
-watch(relatedStatusVersion, () => { void measureCardStacks() })
+watch(relatedStatusVersion, () => { void measureStacks() })
 
 /** 该行标签层数（上带 + 下带合计；收起判据与行高口径一致）。 */
 function rowLayerCount(topicId: string): number {
@@ -1051,16 +1140,16 @@ function rowLayerCount(topicId: string): number {
 }
 
 /**
- * 行高 = max(标签行高, 卡片列占位高度)（design D6）。
+ * 行高 = max(标签行高, 卡片列占位高度, 降级列表占位高度)（design D6 / D9）。
  *
  * 标签行高仍按层数公式 `min(246, max(70, 50 + 32 × 层数))`（4 层 = 178px）；
- * **卡片一侧不受 246px 封顶约束**——≤ 4 张卡片必须全部展开，行高放不下就长高
- * （MUST NOT 截断卡片）。
+ * **卡片与列表一侧不受 246px 封顶约束**——卡片 / 列表必须全部展开（标题折行后列表
+ * 变高，行高跟着长），MUST NOT 截断、MUST NOT 压住下一行。
  */
 function rowHeight(topicId: string): number {
   return keyEventRowHeightWithCards(
     keyEventRowHeight(rowLayerCount(topicId)),
-    cardColumnHeight(topicId),
+    Math.max(cardColumnHeight(topicId), degradedColumnHeight(topicId)),
   )
 }
 
@@ -1089,18 +1178,19 @@ function cardScrollStyle(topicId: string): Record<string, string> {
 }
 
 /**
- * 该行标签层数是否超上限（超了才退化，design D7/D14）；未测量时为 0 层 = 不收起
- * （首帧乐观显示标签，避免测量前误判成「超限」）。
+ * 该行是否整行收起：**只读布局结果**（key-event-group-degrade D3）。
  *
- * **另含两条几何无解的收起路径**（M2 遗留接线，review R-15/R-16）：
- *  - 归带溢出（两带都找不到可用的连续层）：未校验的层 MUST NOT 当可用 → 收起；
- *  - 组内引线穿过组内标签（几何无解兜底）：收起（节点 + ★N，不画标签与引线）。
+ * 判据已收敛进 `layoutKeyEventBandsWithDegrade`：降级到无可降仍溢出 / 引线穿组内标签 /
+ * 层数超上限时才为 true。组件侧 MUST NOT 再用「层数 > 4」二次判定——两处判据会在
+ * 「降级后层数恰好等于 4」时打架。
  */
 function rowCollapsed(topicId: string): boolean {
-  const layout = rowLayouts.value.get(topicId)
-  if (!layout) return false
-  if (layout.overflowed || layout.crossesGroupLabel) return true
-  return keyEventLabelsCollapsed(layout.upLayers + layout.downLayers)
+  return rowLayouts.value.get(topicId)?.collapsed ?? false
+}
+
+/** 该行被降级为「节点 + 计数」的日期集合（同日组降级，key-event-group-degrade）。 */
+function rowDegradedDates(topicId: string): string[] {
+  return rowLayouts.value.get(topicId)?.degradedDates ?? []
 }
 
 /**
@@ -1216,6 +1306,121 @@ function rowLeaders(topicId: string): RowLeader[] {
   return leaders
 }
 
+// ── 降级组就地展开列表（key-event-group-degrade D7/D8/D9）────────────────────
+
+/**
+ * 每行的降级列表矩形（topicId → 矩形）。
+ *
+ * 纯函数 `layoutDegradedLists` 按实测高重算：列表顶 = 轴带下缘 + 8；与卡片列横向相交的
+ * 压到卡片列下方（卡片实测高参与）；多个列表横向放不下时纵向堆叠（上一列表实测高参与）。
+ * 高度回填 → 本计算重跑 → 行高与堆叠位置同一轮跟上。
+ */
+const rowListRects = computed<Map<string, KeyEventDegradedListRect[]>>(() => {
+  const out = new Map<string, KeyEventDegradedListRect[]>()
+  for (const [topicId, layout] of rowLayouts.value) {
+    if (layout.degradedDates.length === 0 || layout.groups.length === 0) continue
+    const heights = new Map<string, number>()
+    for (const date of layout.degradedDates) {
+      const count = layout.groups.find(group => group.date === date)?.items.length ?? 0
+      heights.set(date, degradedListHeights.value.get(degradedListKey(topicId, date))
+        ?? keyEventDegradedListEstimateHeight(count))
+    }
+    out.set(topicId, layoutDegradedLists(layout.degradedDates, layout.groups, columnWidth.value, bodyWidth.value, {
+      topOffset: rowAxisBottom(topicId) + KEY_EVENT_BAND_PADDING,
+      cardRect: rowCardRect(topicId),
+      heights: { card: cardStackHeights.value.get(topicId), lists: heights },
+    }))
+  }
+  return out
+})
+
+function rowListRectsOf(topicId: string): KeyEventDegradedListRect[] {
+  return rowListRects.value.get(topicId) ?? []
+}
+
+/** 降级列表列占位高（**从行顶起**，design D9）：各列表「顶 + 高 + 8」的最大值。 */
+function degradedColumnHeight(topicId: string): number {
+  let max = 0
+  for (const rect of rowListRectsOf(topicId)) {
+    max = Math.max(max, rect.top + rect.height + KEY_EVENT_DEGRADED_LIST_GAP)
+  }
+  return max
+}
+
+/** 一行一个降级列表的渲染模型（当日全部事件 + 矩形）。 */
+interface RowDegradedListView {
+  date: string
+  events: BoardKeyEventItem[]
+  rect: KeyEventDegradedListRect
+}
+
+const NO_DEGRADED_LISTS: RowDegradedListView[] = []
+
+/** 行的降级列表：矩形按 x 升序；该日在行内没有事件时不造（不出空列表）。 */
+function rowDegradedLists(projection: RowProjection): RowDegradedListView[] {
+  const rects = rowListRectsOf(projection.row.topicId)
+  if (rects.length === 0) return NO_DEGRADED_LISTS
+  const views: RowDegradedListView[] = []
+  for (const rect of rects) {
+    const events = projection.byDate.get(rect.date)
+    if (!events || events.length === 0) continue
+    views.push({ date: rect.date, events, rect })
+  }
+  return views
+}
+
+/** 列表定位样式（左缘 / 顶 / 宽均由纯函数给出；高由内容撑开）。 */
+function degradedListStyle(view: RowDegradedListView): Record<string, string> {
+  return {
+    left: `${view.rect.left}px`,
+    top: `${view.rect.top}px`,
+    width: `${view.rect.width}px`,
+  }
+}
+
+/** 降级列表的引线：每个列表恰一根，归属该日全部事件（悬停强调用）。 */
+interface RowListLeader extends RowLeader {
+  date: string
+  eventIds: string[]
+}
+
+/**
+ * 降级列表的引线几何：自节点底缘连到列表首项中心（design D7）。
+ *
+ * dotX（列中心）落在列表横向范围内时只画竖段；列表被前一列表右移错开时补一段横段接入
+ * 列表近端（`keyEventLeaderPath` 的 down 语义，画在列表之下：列表遮线不遮字）。
+ */
+function rowListLeaders(topicId: string): RowListLeader[] {
+  const groups = rowLayouts.value.get(topicId)?.groups ?? []
+  const leaders: RowListLeader[] = []
+  for (const rect of rowListRectsOf(topicId)) {
+    const index = props.axis.indexOf(rect.date)
+    if (index < 0) continue
+    const path = keyEventLeaderPath({
+      dotX: nodeX(index),
+      dotY: rowAxisBottom(topicId),
+      labelLeft: rect.left,
+      labelTop: rect.top,
+      labelWidth: rect.width,
+      // 让「标签垂直中线」落在首条标题的中心：高 = 2 × 内边距 + 行高 → 中线 = 顶 + 内边距 + 行高 / 2
+      labelHeight: 2 * KEY_EVENT_DEGRADED_LIST_PADDING + KEY_EVENT_DEGRADED_LIST_LINE_HEIGHT,
+      band: 'down',
+    })
+    leaders.push({
+      key: `list:${rect.date}`,
+      d: path.d,
+      date: rect.date,
+      eventIds: groups.find(group => group.date === rect.date)?.items.map(item => item.key) ?? [],
+    })
+  }
+  return leaders
+}
+
+/** 行内是否要画引线覆盖层（标签引线或列表引线任一）。 */
+function hasLeaders(topicId: string): boolean {
+  return rowLeaders(topicId).length > 0 || rowListLeaders(topicId).length > 0
+}
+
 /**
  * 节点样式：骑在生命线上（top = 生命线 − 半径）+ 同日多条横向散开。
  *
@@ -1235,10 +1440,12 @@ interface RowNodeView {
   index: number
   /** 同日渲染节点数（散开步长按它算）。 */
   count: number
-  /** 当日事件总数（★N 用）。 */
+  /** 当日事件总数（★N / 点阵用）。 */
   total: number
-  /** 是否显示「★N」。 */
+  /** 是否显示「日期 + 计数」（收起、整组降级、一列装不下）。 */
   showCount: boolean
+  /** 计数点阵点数（0 = 退回 `★N` 文本；见 `KEY_EVENT_DENSITY_MAX`）。 */
+  density: number
 }
 
 /**
@@ -1257,23 +1464,48 @@ function rowNodes(projection: RowProjection, date: string): RowNodeView[] {
   if (events.length === 0) return []
   const total = events.length
   const collapsed = rowCollapsed(projection.row.topicId)
+  const degradedGroup = rowDegradedDates(projection.row.topicId).includes(date)
   const degraded = !dayFitsNodes(total)
-  // 收起行与「一列装不下」都只出一个节点；其余行保持「同日扇开」。
-  const shown = (collapsed || degraded) ? events.slice(0, 1) : events
+  const counted = collapsed || degradedGroup || degraded
+  // 收起 / 组降级 / 一列装不下都只出一个节点；其余行保持「同日扇开」。
+  const shown = counted ? events.slice(0, 1) : events
   const count = shown.length
+  // 点阵只在列宽够时启用（64px 下限列里 `MM.DD` + 5 点会越出本列）。
+  const density = counted && total <= KEY_EVENT_DENSITY_MAX && columnWidth.value >= KEY_EVENT_DENSITY_MIN_COLUMN_WIDTH
+    ? total
+    : 0
   return shown.map((event, index) => ({
     event,
     index,
     count,
     total,
-    showCount: (collapsed || degraded) && index === 0,
+    showCount: counted && index === 0,
+    density: index === 0 ? density : 0,
   }))
+}
+
+/**
+ * 节点悬停文本：列出该日**全部**事件标题（key-event-group-degrade D4）。
+ *
+ * 降级/收起组的标题在行内不可见，`title` 是它们唯一的即时读法（当日卡片仍可点开），
+ * 所以 MUST NOT 只给第一条（收起行现状的缺陷）。单条时保持「日期 · 标题」原样式。
+ */
+function nodeTitle(projection: RowProjection, date: string): string {
+  const events = projection.byDate.get(date) ?? []
+  if (events.length === 0) return date
+  if (events.length === 1) return `${date} · ${events[0]!.titleSnapshot}`
+  return `${date}\n${events.map(event => `· ${event.titleSnapshot}`).join('\n')}`
 }
 
 // ── 悬停强调（design D11）：视图内瞬态，MUST NOT 改选中态 ────────────────────
 
 /** 悬停的事件 id（瞬态，不落持久状态）。 */
 const hoveredEventId = ref<string | null>(null)
+
+/** 列表引线的悬停强调：该日任一条事件被悬停（节点 / 标签）即加重。 */
+function listLeadHovered(lead: RowListLeader): boolean {
+  return hoveredEventId.value !== null && lead.eventIds.includes(hoveredEventId.value)
+}
 
 /** 悬停事件所在日期（轴头日期强调用；由全量事件反查，含无归属事件）。 */
 const hoveredDate = computed(() => {
@@ -1366,6 +1598,8 @@ onBeforeUnmount(() => {
   cardObserver?.disconnect()
   cardObserver = null
   observedCardColumns.clear()
+  observedDegradedLists.clear()
+  degradedListEls.clear()
   panStart = null
 })
 
@@ -1621,7 +1855,7 @@ function dayDot(date: string): string {
               <div class="kev-axis-line" :style="{ top: `${rowLifelineY(projection.row.topicId)}px` }" aria-hidden="true" />
               <!-- 引线覆盖层：每条标签恰有一根 path（画在标签之下，遮线不遮字） -->
               <svg
-                v-if="rowLeaders(projection.row.topicId).length > 0"
+                v-if="hasLeaders(projection.row.topicId)"
                 class="kev-leads"
                 :class="{ 'is-measuring': measuring }"
                 :width="bodyWidth"
@@ -1635,6 +1869,14 @@ function dayDot(date: string): string {
                   :class="{ 'is-hovered': hoveredEventId === lead.key }"
                   :d="lead.d"
                   :data-ev="lead.key"
+                />
+                <path
+                  v-for="lead in rowListLeaders(projection.row.topicId)"
+                  :key="lead.key"
+                  class="kev-list-lead"
+                  :class="{ 'is-hovered': listLeadHovered(lead) }"
+                  :d="lead.d"
+                  :data-date="lead.date"
                 />
               </svg>
               <template v-for="(date, index) in axis" :key="date">
@@ -1652,15 +1894,43 @@ function dayDot(date: string): string {
                     :data-testid="`key-event-node-${projection.row.topicId}-${date}`"
                     :data-date="date"
                     :style="nodeStyle(projection.row.topicId, node.index, node.count)"
-                    :title="`${date} · ${node.event.titleSnapshot}`"
+                    :title="node.showCount ? nodeTitle(projection, date) : `${date} · ${node.event.titleSnapshot}`"
                     @click.stop="emit('selectDate', date)"
                     @mouseenter="hoveredEventId = node.event.id"
                     @mouseleave="hoveredEventId = null"
                   >
-                    <template v-if="node.showCount">{{ dayDot(date) }} ★{{ node.total }}</template>
+                    <template v-if="node.showCount">
+                      <template v-if="node.density > 0">
+                        {{ dayDot(date) }}
+                        <span class="kev-density" aria-hidden="true">
+                          <span v-for="dot in node.density" :key="dot" class="kev-density-dot" />
+                        </span>
+                      </template>
+                      <template v-else>{{ dayDot(date) }} ★{{ node.total }}</template>
+                    </template>
                   </button>
                 </div>
               </template>
+              <!-- 降级组就地展开的事件列表（key-event-group-degrade D7）：完整标题、折行不截断；
+                   宽度内容优先、行体右缘封顶；实测高回填后行高三方取大（收起兜底行同样展开） -->
+              <div
+                v-for="list in rowDegradedLists(projection)"
+                :key="list.date"
+                class="kev-degraded-list"
+                role="list"
+                :data-testid="`key-event-degraded-${projection.row.topicId}-${list.date}`"
+                :data-date="list.date"
+                :style="degradedListStyle(list)"
+                :ref="el => setDegradedListRef(projection.row.topicId, list.date, el)"
+              >
+                <span
+                  v-for="ev in list.events"
+                  :key="ev.id"
+                  class="kev-degraded-item"
+                  role="listitem"
+                  :data-testid="`key-event-degraded-item-${ev.id}`"
+                >{{ ev.titleSnapshot }}</span>
+              </div>
               <template v-if="!rowCollapsed(projection.row.topicId)">
                 <KeyEventLabel
                   v-for="view in rowLabelViews(projection.row.topicId, projection)"
@@ -1740,7 +2010,7 @@ function dayDot(date: string): string {
               <div class="kev-axis-line" :style="{ top: `${rowLifelineY(projection.row.topicId)}px` }" aria-hidden="true" />
               <!-- 引线覆盖层：每条标签恰有一根 path（画在标签之下，遮线不遮字） -->
               <svg
-                v-if="rowLeaders(projection.row.topicId).length > 0"
+                v-if="hasLeaders(projection.row.topicId)"
                 class="kev-leads"
                 :class="{ 'is-measuring': measuring }"
                 :width="bodyWidth"
@@ -1754,6 +2024,14 @@ function dayDot(date: string): string {
                   :class="{ 'is-hovered': hoveredEventId === lead.key }"
                   :d="lead.d"
                   :data-ev="lead.key"
+                />
+                <path
+                  v-for="lead in rowListLeaders(projection.row.topicId)"
+                  :key="lead.key"
+                  class="kev-list-lead"
+                  :class="{ 'is-hovered': listLeadHovered(lead) }"
+                  :d="lead.d"
+                  :data-date="lead.date"
                 />
               </svg>
               <template v-for="(date, index) in axis" :key="date">
@@ -1771,15 +2049,43 @@ function dayDot(date: string): string {
                     :data-testid="`key-event-node-${projection.row.topicId}-${date}`"
                     :data-date="date"
                     :style="nodeStyle(projection.row.topicId, node.index, node.count)"
-                    :title="`${date} · ${node.event.titleSnapshot}`"
+                    :title="node.showCount ? nodeTitle(projection, date) : `${date} · ${node.event.titleSnapshot}`"
                     @click.stop="emit('selectDate', date)"
                     @mouseenter="hoveredEventId = node.event.id"
                     @mouseleave="hoveredEventId = null"
                   >
-                    <template v-if="node.showCount">{{ dayDot(date) }} ★{{ node.total }}</template>
+                    <template v-if="node.showCount">
+                      <template v-if="node.density > 0">
+                        {{ dayDot(date) }}
+                        <span class="kev-density" aria-hidden="true">
+                          <span v-for="dot in node.density" :key="dot" class="kev-density-dot" />
+                        </span>
+                      </template>
+                      <template v-else>{{ dayDot(date) }} ★{{ node.total }}</template>
+                    </template>
                   </button>
                 </div>
               </template>
+              <!-- 降级组就地展开的事件列表（key-event-group-degrade D7）：完整标题、折行不截断；
+                   宽度内容优先、行体右缘封顶；实测高回填后行高三方取大（收起兜底行同样展开） -->
+              <div
+                v-for="list in rowDegradedLists(projection)"
+                :key="list.date"
+                class="kev-degraded-list"
+                role="list"
+                :data-testid="`key-event-degraded-${projection.row.topicId}-${list.date}`"
+                :data-date="list.date"
+                :style="degradedListStyle(list)"
+                :ref="el => setDegradedListRef(projection.row.topicId, list.date, el)"
+              >
+                <span
+                  v-for="ev in list.events"
+                  :key="ev.id"
+                  class="kev-degraded-item"
+                  role="listitem"
+                  :data-testid="`key-event-degraded-item-${ev.id}`"
+                >{{ ev.titleSnapshot }}</span>
+              </div>
               <template v-if="!rowCollapsed(projection.row.topicId)">
                 <KeyEventLabel
                   v-for="view in rowLabelViews(projection.row.topicId, projection)"
@@ -1841,7 +2147,7 @@ function dayDot(date: string): string {
               <div class="kev-axis-line" :style="{ top: `${rowLifelineY(projection.row.topicId)}px` }" aria-hidden="true" />
               <!-- 引线覆盖层：每条标签恰有一根 path（画在标签之下，遮线不遮字） -->
               <svg
-                v-if="rowLeaders(projection.row.topicId).length > 0"
+                v-if="hasLeaders(projection.row.topicId)"
                 class="kev-leads"
                 :class="{ 'is-measuring': measuring }"
                 :width="bodyWidth"
@@ -1855,6 +2161,14 @@ function dayDot(date: string): string {
                   :class="{ 'is-hovered': hoveredEventId === lead.key }"
                   :d="lead.d"
                   :data-ev="lead.key"
+                />
+                <path
+                  v-for="lead in rowListLeaders(projection.row.topicId)"
+                  :key="lead.key"
+                  class="kev-list-lead"
+                  :class="{ 'is-hovered': listLeadHovered(lead) }"
+                  :d="lead.d"
+                  :data-date="lead.date"
                 />
               </svg>
               <template v-for="(date, index) in axis" :key="date">
@@ -1872,15 +2186,43 @@ function dayDot(date: string): string {
                     :data-testid="`key-event-node-${projection.row.topicId}-${date}`"
                     :data-date="date"
                     :style="nodeStyle(projection.row.topicId, node.index, node.count)"
-                    :title="`${date} · ${node.event.titleSnapshot}`"
+                    :title="node.showCount ? nodeTitle(projection, date) : `${date} · ${node.event.titleSnapshot}`"
                     @click.stop="emit('selectDate', date)"
                     @mouseenter="hoveredEventId = node.event.id"
                     @mouseleave="hoveredEventId = null"
                   >
-                    <template v-if="node.showCount">{{ dayDot(date) }} ★{{ node.total }}</template>
+                    <template v-if="node.showCount">
+                      <template v-if="node.density > 0">
+                        {{ dayDot(date) }}
+                        <span class="kev-density" aria-hidden="true">
+                          <span v-for="dot in node.density" :key="dot" class="kev-density-dot" />
+                        </span>
+                      </template>
+                      <template v-else>{{ dayDot(date) }} ★{{ node.total }}</template>
+                    </template>
                   </button>
                 </div>
               </template>
+              <!-- 降级组就地展开的事件列表（key-event-group-degrade D7）：完整标题、折行不截断；
+                   宽度内容优先、行体右缘封顶；实测高回填后行高三方取大（收起兜底行同样展开） -->
+              <div
+                v-for="list in rowDegradedLists(projection)"
+                :key="list.date"
+                class="kev-degraded-list"
+                role="list"
+                :data-testid="`key-event-degraded-${projection.row.topicId}-${list.date}`"
+                :data-date="list.date"
+                :style="degradedListStyle(list)"
+                :ref="el => setDegradedListRef(projection.row.topicId, list.date, el)"
+              >
+                <span
+                  v-for="ev in list.events"
+                  :key="ev.id"
+                  class="kev-degraded-item"
+                  role="listitem"
+                  :data-testid="`key-event-degraded-item-${ev.id}`"
+                >{{ ev.titleSnapshot }}</span>
+              </div>
               <template v-if="!rowCollapsed(projection.row.topicId)">
                 <KeyEventLabel
                   v-for="view in rowLabelViews(projection.row.topicId, projection)"
@@ -2318,10 +2660,25 @@ function dayDot(date: string): string {
   stroke-width: 2.5;
 }
 
+/* 降级列表的引线（key-event-group-degrade D7）：节点底缘 → 列表首项中心；与标签引线同一
+   事件色，画在列表之下（列表遮线不遮字）。 */
+.kev-list-lead {
+  fill: none;
+  stroke: var(--color-event);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.kev-list-lead.is-hovered {
+  stroke-width: 2.5;
+}
+
 .kev-cell {
   position: absolute;
   top: 0;
   bottom: 0;
+  /* 列宽容器（review R-3）：节点内部的点阵/字号按列宽收缩，见 @container 规则。 */
+  container-type: inline-size;
 }
 
 .kev-cell.is-col-selected::after {
@@ -2362,6 +2719,67 @@ function dayDot(date: string): string {
   border-radius: 9px;
   font-size: 0.55rem;
   white-space: nowrap;
+}
+
+/* review R-3：根字号放大（rem）后 88px 列里的「日期 + 5 点」仍可能比列宽还宽。
+   按**列宽**收缩点尺寸与字号（不靠 overflow 裁切、不靠省略号 —— 既有契约不许截文字），
+   点数门槛见 KEY_EVENT_DENSITY_MIN_COLUMN_WIDTH。 */
+@container (max-width: 96px) {
+  .kev-node.has-count {
+    font-size: 0.5rem;
+  }
+
+  .kev-density {
+    gap: 1px;
+    margin-left: 1px;
+  }
+
+  .kev-density-dot {
+    width: 3px;
+    height: 3px;
+  }
+}
+
+/* 计数点阵（key-event-group-degrade D4）：被降级的同日组用 N 个点表达当日条数，
+   比「★N」更能一眼读出密度；点走事件语义色，跟随双主题。 */
+.kev-density {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+}
+
+.kev-density-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-event);
+}
+
+/* 降级组就地展开的事件列表（key-event-group-degrade D7）：节点正下方（顶 = 轴带下缘 + 8、
+   左缘 = 列左缘 + 4），宽度内容优先、行体右缘封顶后折行；标题完整，MUST NOT 省略号截断。
+   z-index 1 → 画在引线覆盖层（z-index 0）之上：列表遮线不遮字。
+   内边距 / 行高与 keyEventLayout 的估算高常量同值（KEY_EVENT_DEGRADED_LIST_PADDING / LINE_HEIGHT）。 */
+.kev-degraded-list {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 1px solid var(--color-border-strong);
+  border-left: 2px solid var(--color-event);
+  border-radius: 4px;
+  background: var(--color-bg-elevated);
+}
+
+.kev-degraded-item {
+  display: block;
+  color: var(--color-text-primary);
+  font-size: 0.72rem;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* 选中日的节点呈实心（与未选中日区分；三重冗余之一）。

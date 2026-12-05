@@ -260,7 +260,11 @@ else
 			continue
 		fi
 		# 无 flow 影响可通过文案或 doc-impact marker 声明。
-		if [ -f "$d/tasks.md" ] && { grep -q "无 flow 影响" "$d/tasks.md" 2>/dev/null || grep -qE '<!--[[:space:]]*doc-impact:[[:space:]]*none' "$d/tasks.md" 2>/dev/null; }; then
+		# 豁免：显式「无 flow 影响」/ doc-impact: none / 有 doc-impact 声明但**不含 flow 域**
+		# （后者修的是一个自相矛盾的缺口：change 已声明 doc-impact: standard 或 api，
+		#  说明它压根不改 flow，却仍被要求去 flow 文档补溯源行 —— 2026-12-04 归档
+		#  key-event-group-degrade 时撞上三条 12-02 的历史欠账，全是这个形态。）
+		if [ -f "$d/tasks.md" ] && { grep -q "无 flow 影响" "$d/tasks.md" 2>/dev/null || grep -qE '<!--[[:space:]]*doc-impact:[[:space:]]*none' "$d/tasks.md" 2>/dev/null || { grep -qE '<!--[[:space:]]*doc-impact:' "$d/tasks.md" 2>/dev/null && ! grep -qE '<!--[[:space:]]*doc-impact:[^>]*flow' "$d/tasks.md" 2>/dev/null; }; }; then
 			ok "豁免溯源 $name（tasks.md 声明无 flow 影响）"
 			continue
 		fi
