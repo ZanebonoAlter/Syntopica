@@ -31,7 +31,7 @@ const TEST_FILE_RE = /\.(test|spec)\.tsx?$/
  * 以实测为准）。下调时机：试点页收口一批、或某批存量迁移合入。
  */
 const BASELINE = {
-  rawButton: 437, // 裸 `<button`（588 → 453 → 437）
+  rawButton: 429, // 裸 `<button`（588 → 453 → 437 → 429；2026-12-04 下调：泳道修正左栏删除，LaneAnchorScope / LaneMemberList 随之删除）
   rawSelect: 21, // 裸 `<select`（35 → 27 → 21）
   nativeDate: 1, // 原生 `type="date"`（2026-12-03 下调：3 → 1；剩日报生成对话框一处，另开 change）
   keyframes: 54, // `@keyframes`（2026-12-03 下调：59 → 54；试点页自写 spin / shimmer 已并入 Tailwind 内置与 --animate-skeleton）
@@ -56,6 +56,16 @@ const COUNTERS: Record<keyof typeof BASELINE, { re: RegExp; label: string; fix: 
  * 字面量层级守卫的范围就是这份清单——试点页收口到档位表，非试点页另批处理。
  */
 const PILOT_FILES = [
+  'pages/index.vue',
+  'features/home/components/HomeMap.vue',
+  'features/home/components/HomeReadingLayer.vue',
+  'features/home/components/HomeDailyReportLayer.vue',
+  'features/home/components/HomeControlBar.vue',
+  'features/home/components/HomeFunctionDialog.vue',
+  'features/home/components/HomeTour.vue',
+  'features/home/components/HomeBadgesLayer.vue',
+  'features/home/components/HomeStationPanel.vue',
+  'components/ui/AppRangeInput.vue',
   'features/shell/components/AppHeaderView.vue',
   'features/shell/components/AppSidebarView.vue',
   'features/shell/components/ArticleListPanelView.vue',

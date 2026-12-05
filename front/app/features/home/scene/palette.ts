@@ -1,0 +1,126 @@
+/**
+ * 纸模调色板：一支暖灰 + 批次三色 + 每站一个识别色。
+ * `kind` 决定材质的昼夜行为（见 `dayNight.ts` 的 `applyHour`）。
+ * 调色值的真源是原型 `coastal-daynight-panels/index.html` 的 `PAL`。
+ */
+
+export type MatKind
+  = | 'base'
+    | 'win'
+    | 'winLit'
+    | 'screen'
+    | 'lamp'
+    | 'ember'
+    | 'neon'
+    | 'flow'
+    | 'lane'
+    | 'ink'
+    | 'cloud'
+
+export interface PaletteEntry {
+  c: string
+  kind: MatKind
+}
+
+/** 字符串 = 普通底色（kind `base`）；对象 = 带夜间行为的角色。 */
+export type PaletteDef = string | PaletteEntry
+
+export const PAL: Readonly<Record<string, PaletteDef>> = {
+  stone: '#d8d0bc',
+  plaster: '#e9e1cd',
+  brick: '#c9b79b',
+  brickDark: '#b09c80',
+  roofGreen: '#5f6f63',
+  roofGrey: '#6b6f66',
+  roofMetal: '#8d968a',
+  roofRed: '#a8674f',
+  roofMetalA: '#8d968a',
+  roofMetalB: '#9c9584',
+  roofMetalC: '#7f8b93', // 07 版块长街三色屋面
+  scan: { c: '#5fb4c8', kind: 'screen' }, // 06 扫描环：白天也要看得见
+  laneL1: { c: '#e2b755', kind: 'lane' },
+  laneL2: { c: '#8fa08c', kind: 'lane' },
+  laneL3: { c: '#b88f78', kind: 'lane' }, // 泳道牌三档：同一暖灰家族，只有 L1 跳色
+  // 工业语汇（③ 打标 / ⑦ 分档）：冷灰钢构 + 警示黄 + 深色波纹屋面，和小镇的暖纸色拉开一档
+  indWall: '#a5aba3',
+  steel: '#414b4f',
+  belt: '#7f8782',
+  indRoofA: '#5b6569',
+  indRoofB: '#676d69',
+  indRoofC: '#515c62',
+  iron: '#46524c',
+  base: '#91816c',
+  sign: '#f1e6cd',
+  red: '#c0392b',
+  pipe: '#9aa7a2',
+  hazard: '#d8a43c',
+  slate: '#6d7a80',
+  ember: { c: '#7a3b2a', kind: 'ember' },
+  neon: { c: '#c0392b', kind: 'neon' },
+  flowA: { c: '#ebdfc2', kind: 'flow' },
+  flowB: { c: '#7a9583', kind: 'flow' },
+  flowC: { c: '#b87256', kind: 'flow' },
+  leaf: '#707d55',
+  leaf2: '#5c6b4b',
+  leaf3: '#8b9a83',
+  trunk: '#7a6a55',
+  quay: '#c2b8a3',
+  quayDark: '#b8af9b',
+  quayWall: '#858b7d',
+  cap: '#d1c5af',
+  slab1: '#d2cbb7',
+  slab2: '#cbc5b0',
+  slab3: '#d6cfbb',
+  seam: '#b3aa95',
+  road: '#858a86',
+  street: '#d5d2c5',
+  curb: '#b9baaf',
+  shoulder: '#a79e8a',
+  mark: '#e9e2ce',
+  grass1: '#aebb97',
+  grass2: '#9fae88',
+  grass3: '#b3b99c',
+  field1: '#c9c496',
+  field2: '#b9b487',
+  field3: '#d4cba4',
+  crateA: '#ebdfc2',
+  crateB: '#7a9583',
+  crateC: '#b87256',
+  hullA: '#715d4e',
+  hullB: '#45605b',
+  hullC: '#43536a',
+  deck: '#d8cbb0',
+  hill: '#b0bba4',
+  hillFar: '#c2cabc',
+  win: { c: '#4a5450', kind: 'win' },
+  winLit: { c: '#4a5450', kind: 'winLit' },
+  screen: { c: '#3f5f6b', kind: 'screen' },
+  lampHead: { c: '#e9e2ce', kind: 'lamp' },
+}
+
+export const CRATES = ['crateA', 'crateB', 'crateC'] as const
+
+/** 墨线：EdgesGeometry 收集成一条 LineSegments，透明度随昼夜 0.72 → 0.5。 */
+export const INK_HEX = '#3f3a31'
+
+export const BEACON_HEX = '#c0392b'
+export const PING_HEX = '#9fe6ff'
+export const PING_DAY_HEX = '#3f5f6b'
+export const SHADOW_HEX = '#262b36'
+export const GLOW_HEX = '#fff2c8'
+export const EMBER_GLOW_HEX = '#ff7a3d'
+export const NEON_GLOW_HEX = '#ff5a4a'
+export const SCREEN_GLOW_HEX = '#9fe6ff'
+/** 暖光：夜里亮起的窗、天边霞光、水面高光共用的一支。 */
+export const WARM_HEX = '#ffcb78'
+export const COOL_HEX = '#bfe6ff'
+export const BEAM_HEX = '#ffe9b0'
+export const CLOUD_NIGHT_HEX = '#4a5678'
+export const INK_NIGHT_HEX = '#0b1020'
+export const SMOKE_HEX = '#e9e4da'
+export const SMOKE_NIGHT_HEX = '#8fa0c0'
+export const MOON_HEX = '#e6edf5'
+export const STAR_HEX = '#e8eefc'
+export const SUN_HEX = '#fff3d6'
+export const SUN_HIGH_HEX = '#fff6e0'
+export const CLOUD_HEX = '#f6f2ea'

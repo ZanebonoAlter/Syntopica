@@ -21,3 +21,28 @@ export { useTagQueueApi } from './tagQueue'
 export type { TagQueueStatus, TagQueueTask } from './tagQueue'
 export { useNotificationsApi } from './notifications'
 export type { AppNotification, NotificationListResponse } from './notifications'
+export { useContentCompletionApi } from './contentCompletion'
+export { useHomeMapApi } from './homeMap'
+export type { RadarBoard, RadarOverview } from './normalizers/boardRadar'
+export { normalizeAiHealthRoute, normalizeDailyReportScheduler, HOME_AI_CAPABILITY } from './normalizers/homeMap'
+export type {
+  HomeAiCapability,
+  HomeAiHealthRoute,
+  HomeArticleStats,
+  HomeBoard,
+  HomeBoardHitStats,
+  HomeContentCompletion,
+  HomeDailyReportScheduler,
+  HomeFeedHitStats,
+  HomeFeedItem,
+  HomeFeedsSummary,
+  HomeMapDataKey,
+  HomeMapSnapshot,
+  HomeMapStale,
+  HomeQueueCounts,
+  HomeRecentArticle,
+  HomeReportGaps,
+  HomeTodayReport,
+  HomeTodayReports,
+  FeedIngestStats,
+} from './normalizers/homeMap'

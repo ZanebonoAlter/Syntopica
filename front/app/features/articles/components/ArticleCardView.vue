@@ -6,6 +6,8 @@ import { proxiedImageUrl } from '~/utils/imageProxy'
 import { AI_SUSPECT_LABEL, isAiSuspect } from '~/utils/aiDetection'
 import RowStatusPopover from './RowStatusPopover.vue'
 import AppButton from '~/components/ui/AppButton.vue'
+import AppDropdownMenu from '~/components/ui/AppDropdownMenu.vue'
+import { useArticlesApi } from '~/api/articles'
 import AppPopover from '~/components/ui/AppPopover.vue'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import {
@@ -21,6 +23,7 @@ import '~/components/article/ArticleCard.css'
 interface Props {
   article: Article
   compact?: boolean
+  showRetagMenu?: boolean
   selected?: boolean
   /** 单 feed 视图传 false：行内省略来源名（头部已示） */
   showFeedTitle?: boolean
@@ -32,6 +35,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   compact: false,
+  showRetagMenu: false,
   selected: false,
   showFeedTitle: true,
   hitReasons: () => [],
@@ -44,6 +48,36 @@ const emit = defineEmits<{
 }>()
 
 const feedsStore = useFeedsStore()
+const articlesApi = props.showRetagMenu ? useArticlesApi() : undefined
+const retagMenuOpen = ref(false)
+const retagPending = ref(false)
+const retagFeedback = ref('')
+let feedbackTimer: ReturnType<typeof setTimeout> | undefined
+let active = true
+
+const retagItems = computed(() => [{
+  label: '重新打标',
+  disabled: retagPending.value,
+  onSelect: retag,
+}])
+
+async function retag() {
+  if (!articlesApi || retagPending.value) return
+  retagPending.value = true
+  clearTimeout(feedbackTimer)
+  retagFeedback.value = ''
+  let success = false
+  try {
+    success = (await articlesApi.retagArticle(Number(props.article.id))).success
+  } catch {
+    success = false
+  } finally {
+    retagPending.value = false
+  }
+  if (!active) return
+  retagFeedback.value = success ? '已提交打标' : '打标提交失败'
+  feedbackTimer = setTimeout(() => { retagFeedback.value = '' }, 2000)
+}
 
 const feed = computed(() => feedsStore.feeds.find((f: RssFeed) => f.id === props.article.feedId))
 
@@ -86,6 +120,8 @@ watch(popoverOpen, (open) => {
 })
 
 onUnmounted(() => {
+  active = false
+  clearTimeout(feedbackTimer)
   document.removeEventListener('mousedown', onDocMouseDown)
 })
 
@@ -226,5 +262,41 @@ function hitChipLabel(reason: SearchHitReason): string {
       <Icon :icon="article.favorite ? 'mdi:star' : 'mdi:star-outline'" width="17" height="17" />
     </AppButton>
 
+    <template v-if="showRetagMenu">
+      <AppDropdownMenu v-model:open="retagMenuOpen" :items="retagItems">
+        <AppButton
+          variant="ghost" size="sm" class="reader-row-menu" :class="{ 'is-open': retagMenuOpen }"
+          aria-label="文章操作" aria-haspopup="menu" @click.stop
+        >
+          <Icon icon="mdi:dots-horizontal" width="17" height="17" />
+        </AppButton>
+      </AppDropdownMenu>
+      <span class="reader-row-feedback" role="status">{{ retagFeedback }}</span>
+    </template>
   </article>
 </template>
+
+<style scoped>
+.reader-row-menu {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  min-width: 1.75rem;
+  padding: 0.25rem;
+}
+@media (hover: hover) {
+  .reader-row-menu { opacity: 0; }
+  .article-row:hover .reader-row-menu,
+  .article-row:focus-within .reader-row-menu,
+  .reader-row-menu.is-open { opacity: 1; }
+}
+.reader-row-feedback:not(:empty) {
+  position: absolute;
+  inset: auto 2.5rem 0.25rem auto;
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font-size: 0.75rem;
+}
+</style>

@@ -27,6 +27,7 @@
 | 数据增强 | [`data-enrichment`](flow/data-enrichment.md) |
 | AI / 摘要 | [`ai-summary`](flow/ai-summary.md) |
 | 偏好 / 订阅发现 | [`discovery`](flow/discovery.md) |
+| 首页脉络地图 | [`home-pipeline`](flow/home-pipeline.md) |
 | 阅读页 | [`reading`](flow/reading.md) |
 | 定时任务 | [`scheduler`](flow/scheduler.md) |
 | 数据源 | [`research-data-sources`](flow/research-data-sources.md) |

@@ -171,12 +171,7 @@ vi.mock('~/api/watchedTags', () => ({
   }),
 }))
 
-vi.mock('~/composables/useOnboarding', async () => {
-  const { ref } = await import('vue')
-  return {
-    useOnboarding: () => ({ isFirstRun: ref(false), startTour: vi.fn() }),
-  }
-})
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<span aria-hidden="true" />' } }))
 
 // ── Nuxt 自动导入的全局桩（FeedLayoutShell 以裸标识符消费） ──
 const apiStoreStub = {

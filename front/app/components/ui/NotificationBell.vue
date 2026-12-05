@@ -4,6 +4,8 @@ import NotificationPanel from './NotificationPanel.vue'
 import { useNotifications } from '~/composables/useNotifications'
 import { useSchedulerStatus } from '~/composables/useSchedulerStatus'
 
+withDefaults(defineProps<{ badge?: 'count' | 'dot' }>(), { badge: 'count' })
+
 const open = ref(false)
 const confirmingClear = ref(false)
 const { unreadCount, openPanel, closePanel } = useNotifications()
@@ -73,7 +75,13 @@ onUnmounted(() => {
               :class="aiUnready ? 'notif-bell--warning' : ''"
             />
             <span
-              v-if="badgeText"
+              v-if="badge === 'dot' && unreadCount > 0"
+              class="notif-dot"
+              data-testid="notification-badge"
+              aria-hidden="true"
+            />
+            <span
+              v-else-if="badge === 'count' && badgeText"
               class="notif-badge"
               data-testid="notification-badge"
             >{{ badgeText }}</span>
@@ -95,6 +103,15 @@ onUnmounted(() => {
 
 .notif-bell--warning {
   color: var(--color-warning);
+}
+
+.notif-dot {
+  position: absolute;
+  inset: 3px 3px auto auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--raw-red-500);
 }
 
 .notif-badge {

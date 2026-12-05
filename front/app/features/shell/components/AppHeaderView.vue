@@ -2,7 +2,6 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useTheme } from '~/composables/useTheme'
-import { useOnboarding } from '~/composables/useOnboarding'
 import { useSchedulerStatus } from '~/composables/useSchedulerStatus'
 import { useAnalysisPauseFavicon } from '~/composables/useAnalysisPauseFavicon'
 import { useNotify } from '~/composables/useNotify'
@@ -12,7 +11,6 @@ import NotificationBell from '~/components/ui/NotificationBell.vue'
 import TagQueueProgressChip from './TagQueueProgressChip.vue'
 
 const { toggleTheme, isDark } = useTheme()
-const { startTour } = useOnboarding()
 const { analysisPaused, aiHealthy, loadSchedulersStatus, setAnalysisPaused } = useSchedulerStatus()
 const isNarrowViewport = useIsNarrowViewport()
 useAnalysisPauseFavicon()
@@ -75,7 +73,6 @@ const overflowItems = computed<OverflowItem[]>(() => {
     { label: '刷新', icon: 'mdi:refresh', onSelect: run(() => emit('refresh')) },
     { label: '全部标为已读', icon: 'mdi:email-open-multiple', onSelect: run(() => emit('markAllRead')) },
     { label: '设置', icon: 'mdi:cog', onSelect: run(() => emit('settings')) },
-    { label: '新手引导', icon: 'mdi:compass-outline', onSelect: run(startTour) },
     {
       label: isDark.value ? '切换为浅色模式' : '切换为深色模式',
       icon: isDark.value ? 'mdi:white-balance-sunny' : 'mdi:weather-night',
@@ -240,11 +237,6 @@ import '~/components/layout/AppHeader.css'
         <AppTooltip content="设置" placement="bottom">
           <AppButton class="header-btn" variant="ghost" size="sm" aria-label="设置" @click="emit('settings')">
             <Icon icon="mdi:cog" width="20" height="20" />
-          </AppButton>
-        </AppTooltip>
-        <AppTooltip content="新手引导" placement="bottom">
-          <AppButton class="header-btn" variant="ghost" size="sm" aria-label="新手引导" @click="startTour">
-            <Icon icon="mdi:compass-outline" width="20" height="20" />
           </AppButton>
         </AppTooltip>
         <AppTooltip :content="isDark ? '切换为浅色模式' : '切换为深色模式'" placement="bottom">

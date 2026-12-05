@@ -1,11 +1,5 @@
 <script setup lang="ts">
-/**
- * 日报阅读台路由壳（rework-workshop-into-radar-and-desk 6.1）。
- * 四区由 DailyReportReader(mode="desk") 渲染；本壳负责版块/日期取数、路由回写、
- * 返回矩阵保留 `?lane=`、线索文章直达站内阅读预览（daily-report-lead-direct-preview）。
- */
 import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import AppPageShell from '~/components/ui/AppPageShell.vue'
 import DailyReportReader from '../DailyReportReader.vue'
 import ArticlePreviewModal from '../ArticlePreviewModal.vue'
@@ -20,91 +14,46 @@ import type { Article } from '~/types'
 const props = defineProps<{
   boardId: number
   date: string
+  embedded?: boolean
+  annotationId?: number | null
+  clusterId?: number | null
+  legacyStory?: boolean
 }>()
-
-const route = useRoute()
-const router = useRouter()
+const emit = defineEmits<{
+  navigate: [target: { boardId: number; date: string }]
+  close: []
+  dismiss: []
+  openLane: [topicId: number]
+}>()
 const boardsApi = useSemanticBoardsApi()
 const articlesApi = useArticlesApi()
 const notify = useNotify()
 const { toggleFavorite } = useArticleFavoriteToggle()
 
-const laneQuery = computed(() => {
-  const raw = Array.isArray(route.query.lane) ? route.query.lane[0] : route.query.lane
-  return typeof raw === 'string' && /^\d+$/.test(raw) ? raw : ''
-})
-
-const annotationId = computed(() => {
-  const raw = Array.isArray(route.query.annotation) ? route.query.annotation[0] : route.query.annotation
-  const parsed = Number(raw)
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
-})
-
-/**
- * `?cluster=` 深链参数（D14）：定位本期正文中该聚簇的第一条 thread。
- * 非数字 / 0 / 负数的非法值忽略（不报错阻断阅读）。
- */
-const clusterId = computed(() => {
-  const raw = Array.isArray(route.query.cluster) ? route.query.cluster[0] : route.query.cluster
-  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
-  const parsed = Number(raw)
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
-})
-
-/** 旧 `?story=` 深链已下线（D14）：仍被解析，但只用于提示，不定位、不报错。 */
-const legacyStory = computed(() => {
-  const raw = Array.isArray(route.query.story) ? route.query.story[0] : route.query.story
-  return typeof raw === 'string' && raw.length > 0
-})
-
 const boards = ref<{ id: number, label: string }[]>([])
-const boardTitle = ref('')
+const boardTitle = computed(() => boards.value.find(board => board.id === props.boardId)?.label ?? '')
+const readerRevision = ref(0)
 const previewOpen = ref(false)
 const previewArticle = ref<ReturnType<typeof normalizeArticle> | null>(null)
 const loadingPreviewArticle = ref(false)
 /** 线索 chip 点击带来的相关度上下文（普通文章行为 null，弹窗不渲染该行）。 */
 const previewContext = ref<RelatedPreviewContext | null>(null)
 
-onMounted(() => {
-  if (route.query.fallback !== 'invalid-date') return
-  notify.warn('日报日期无效，已打开最近一期')
-  const query = { ...route.query }
-  delete query.fallback
-  void router.replace({ path: route.path, query })
-})
-
 onMounted(async () => {
   const response = await boardsApi.getBoards()
   if (response.success && response.data) {
     boards.value = response.data.items.map(board => ({ id: board.id, label: board.label }))
-    boardTitle.value = boards.value.find(board => board.id === props.boardId)?.label ?? ''
   }
 })
 
-function backToMatrix(): void {
-  void router.push({
-    path: `/tags/${props.boardId}`,
-    query: laneQuery.value ? { lane: laneQuery.value, focus: 'report' } : {},
-  })
+function selectDate(date: string): void {
+  if (date !== props.date) emit('navigate', { boardId: props.boardId, date })
 }
 
-function replaceDate(next: string): void {
-  if (next === props.date) return
-  void router.replace({
-    path: `/tags/${props.boardId}/${next}`,
-    query: laneQuery.value ? { lane: laneQuery.value } : {},
-  })
-}
-
-function openTodayBoard(payload: { boardId: number, date: string }): void {
-  void router.replace({
-    path: `/tags/${payload.boardId}/${payload.date}`,
-    query: laneQuery.value ? { lane: laneQuery.value } : {},
-  })
-}
-
-function openLane(topicId: number): void {
-  void router.push({ path: `/tags/${props.boardId}`, query: { lane: String(topicId) } })
+function openTodayBoard(target: { boardId: number; date: string }): void {
+  // 侧栏的「今日」入口直接换目标，不像翻页那样已经在 reader 内选了一期。
+  if (props.embedded && target.boardId === props.boardId && target.date !== props.date) readerRevision.value++
+  emit('navigate', target)
 }
 
 /** 线索文章点击直达站内阅读预览（daily-report-lead-direct-preview）：
@@ -165,18 +114,17 @@ function handlePreviewArticleUpdate(articleId: string, updates: Partial<Article>
 
 function switchBoard(nextBoardId: number): void {
   if (!nextBoardId || nextBoardId === props.boardId) return
-  void router.replace({
-    path: `/tags/${nextBoardId}/${props.date}`,
-    query: laneQuery.value ? { lane: laneQuery.value } : {},
-  })
+  emit('navigate', { boardId: nextBoardId, date: props.date })
 }
 </script>
 
 <template>
-  <AppPageShell mode="workspace" :gutter="0" as="div">
-    <div class="desk-page" data-testid="daily-report-desk">
+  <AppPageShell mode="workspace" :gutter="0" as="div" :class="{ 'desk-shell--embedded': embedded }">
+    <div class="desk-page" :class="{ 'desk-page--embedded': embedded }" data-testid="daily-report-desk">
       <DailyReportReader
+        :key="embedded ? `${boardId}:${readerRevision}` : 'standalone'"
         mode="desk"
+        :embedded="embedded"
         :board-id="boardId"
         :board-title="boardTitle"
         :boards="boards"
@@ -184,13 +132,16 @@ function switchBoard(nextBoardId: number): void {
         :initial-annotation-id="annotationId"
         :initial-cluster-id="clusterId"
         :initial-legacy-story="legacyStory"
-        @close="backToMatrix"
-        @select-date="replaceDate"
-        @open-lane="openLane"
+        @close="emit('close')"
+        @dismiss="emit('dismiss')"
+        @select-date="selectDate"
+        @open-lane="emit('openLane', $event)"
         @open-article="openLeadArticle($event)"
         @open-today-board="openTodayBoard"
         @select-board="switchBoard"
-      />
+      >
+        <template v-if="embedded" #desk-home><slot name="actions" /></template>
+      </DailyReportReader>
       <ArticlePreviewModal
         :visible="previewOpen"
         :selected-preview-article="previewArticle"
@@ -208,10 +159,20 @@ function switchBoard(nextBoardId: number): void {
 
 <style scoped>
 .desk-page {
-  height: 100vh;
-  height: 100dvh;
   min-height: 0;
   overflow: hidden;
   background: var(--color-bg-base);
+}
+
+.desk-page:not(.desk-page--embedded) {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.desk-shell--embedded,
+.desk-shell--embedded :deep(.app-page-shell__inner),
+.desk-shell--embedded :deep(.app-page-shell__main),
+.desk-page--embedded {
+  height: 100%;
 }
 </style>

@@ -17,12 +17,16 @@ import { ArticleContentView as ArticleContent } from '~/features/articles/public
 import { normalizeArticle, type ArticlePayload } from '~/api/normalizers/article'
 import { useGlobalAutoRefresh } from '~/features/feeds/public'
 import { useArticlePagination } from '~/features/articles/public'
-import { useOnboarding } from '~/composables/useOnboarding'
 import FeedEmptyGuide from '~/features/feeds/components/FeedEmptyGuide.vue'
-import { SIDEBAR_DEFAULT_WIDTH, MAX_POLLING_TIME, REFRESH_POLLING_INTERVAL } from '~/utils/constants'
+import { CAT_FAVORITES, CAT_UNCATEGORIZED, CAT_WATCHED_TAGS, SIDEBAR_DEFAULT_WIDTH, MAX_POLLING_TIME, REFRESH_POLLING_INTERVAL } from '~/utils/constants'
 import type { WatchedTag } from '~/api/watchedTags'
 import type { Article, ArticleFilters } from '~/types/article'
 import type { ApiResponse } from '~/types'
+
+const props = withDefaults(defineProps<{
+  /** 首页内嵌阅读：不渲染原顶栏，填满宿主；默认保留独立阅读壳。 */
+  embedded?: boolean
+}>(), { embedded: false })
 
 const apiStore = useApiStore()
 const feedsStore = useFeedsStore()
@@ -47,9 +51,7 @@ const hasMore = computed(() => paginationState.hasMore)
 const total = computed(() => paginationState.total)
 const loading = computed(() => paginationState.loading)
 
-useGlobalAutoRefresh({ onFeedRefreshed: () => refreshCurrentPage() })
-
-const { startTour } = useOnboarding()
+if (!props.embedded) useGlobalAutoRefresh({ onFeedRefreshed: () => refreshCurrentPage() })
 
 // Feed 空状态引导：无订阅源且无分类时显示
 const hasAnyFeedsOrCategories = computed(
@@ -69,6 +71,15 @@ const isNarrowViewport = useIsNarrowViewport()
 /** 列表态/阅读态互斥切换：仅窄屏分支读取，宽屏渲染路径不经过（宽屏零变化红线） */
 const viewMode = ref<'list' | 'reading'>('list')
 const drawerOpen = ref(false)
+const favoritesOnly = ref(false)
+const drawerTrigger = ref<{ $el: HTMLElement } | null>(null)
+const drawerClose = ref<{ $el: HTMLElement } | null>(null)
+const backToList = ref<{ $el: HTMLElement } | null>(null)
+const embeddedListTools = ref<HTMLElement | null>(null)
+watch(drawerOpen, (open) => {
+  if (!props.embedded) return
+  void nextTick(() => (open ? drawerClose : drawerTrigger).value?.$el.focus({ preventScroll: true }))
+})
 
 /** 列表滚动记忆桥：容器元素由 ArticleListPanelView 注册（useVirtualList 的 containerProps.ref 归其所有） */
 const listScrollBridge: FeedListScrollBridge = { el: null }
@@ -112,6 +123,10 @@ async function restoreListScroll() {
 function exitReadingMode() {
   viewMode.value = 'list'
   void restoreListScroll()
+  if (props.embedded) {
+    selectedArticle.value = null
+    void nextTick(() => embeddedListTools.value?.focus({ preventScroll: true }))
+  }
 }
 
 const router = useRouter()
@@ -145,7 +160,9 @@ async function loadWatchedTags() {
 }
 
 async function fetchFeeds() {
-  if (selectedCategory.value === CAT_UNCATEGORIZED) {
+  if (props.embedded) {
+    await apiStore.fetchFeeds({ per_page: 10000 })
+  } else if (selectedCategory.value === CAT_UNCATEGORIZED) {
     await apiStore.fetchFeeds({ uncategorized: true, per_page: 10000 })
   } else if (selectedCategory.value && selectedCategory.value !== CAT_FAVORITES) {
     await apiStore.fetchFeeds({ category_id: parseInt(selectedCategory.value), per_page: 10000 })
@@ -173,6 +190,7 @@ function buildArticleFilters() {
   } else if (selectedCategory.value && selectedCategory.value !== CAT_FAVORITES) {
     filters.category_id = parseInt(selectedCategory.value)
   }
+  if (props.embedded && favoritesOnly.value) filters.favorite = true
   if (startDate.value) {
     filters.start_date = startDate.value
   }
@@ -189,7 +207,7 @@ async function loadArticles() {
 onMounted(async () => {
   // 并行加载所有初始数据 — feeds 已由 app.vue 通过 apiStore.initialize() 提前加载
   await Promise.allSettled([
-    loadArticles(),
+    props.embedded ? undefined : loadArticles(),
     loadWatchedTags(),
     fetchGlobalUnreadCount(),
   ])
@@ -197,13 +215,11 @@ onMounted(async () => {
   // 深链 /?article=<id>（add-article-search D1）：初始数据就绪后按 id 详情直取进阅读态，
   // 不依赖列表成员资格（搜索结果多为归档文章）；缺参/失败静默忽略。
   // route 在无 router 上下文（单测直挂）时为 undefined → 缺参早退。
+  if (props.embedded) return
   await applyArticleDeepLink(route?.query, {
     getArticle: id => articlesApi.getArticle(id),
     onArticle: article => handleArticleClick(article),
   })
-
-  // 首次访问自动启动已移除（默认关闭：引导遮罩会盖住全屏，干扰窄屏验收与日常使用）；
-  // 手动入口：顶栏「新手引导」按钮（AppHeaderView → useOnboarding().startTour）
 })
 
 onUnmounted(() => {
@@ -231,10 +247,49 @@ async function hydrateSelectedArticle(article: Article) {
   }
 }
 
+let openRequest = 0
+
+/** 首页定位只读：打开指定源、文章或全部，不刷新信源、不标记已读。 */
+async function openReading({ feedId, articleId }: { feedId?: string; articleId?: string }) {
+  if (!props.embedded) return
+  const request = ++openRequest
+  const feed = feedsStore.feeds.find(feed => feed.id === feedId)
+  selectedCategory.value = feed ? (feed.category || CAT_UNCATEGORIZED) : null
+  selectedFeed.value = feedId ?? null
+  selectedArticle.value = null
+  selectedWatchedTagId.value = null
+  favoritesOnly.value = false
+  startDate.value = ''
+  endDate.value = ''
+  viewMode.value = 'list'
+
+  await Promise.all([loadArticles(), applyArticleDeepLink({ article: articleId ?? null }, {
+    getArticle: id => articlesApi.getArticle(id),
+    onArticle: article => {
+      if (request !== openRequest) return
+      selectedArticle.value = article
+      if (isNarrowViewport.value) enterReadingMode()
+    },
+  })])
+}
+
+function dismissReadingStep() {
+  if (drawerOpen.value || showAddFeedDialog.value || editCategoryId.value) return true
+  if (!selectedArticle.value) return false
+  ++openRequest
+  if (isNarrowViewport.value) exitReadingMode()
+  else selectedArticle.value = null
+  return true
+}
+
+defineExpose({ openReading, dismissReadingStep })
+
 async function handleArticleClick(article: Article) {
+  if (props.embedded) ++openRequest
   // 窄屏单栏切换（任务 3.1）：点列表项进阅读态；宽屏路径不经过 viewMode（零变化红线）
   if (isNarrowViewport.value) {
     enterReadingMode()
+    if (props.embedded) void nextTick(() => backToList.value?.$el.focus({ preventScroll: true }))
   }
   void hydrateSelectedArticle(article)
   if (!article.read) {
@@ -294,7 +349,7 @@ const handleCategoryClick = async (categoryId: string) => {
   startDate.value = ''
   endDate.value = ''
 
-  await fetchFeeds()
+  if (!props.embedded) await fetchFeeds()
   await loadArticles()
   await fetchGlobalUnreadCount()
 }
@@ -307,6 +362,7 @@ async function handleFeedClick(feedId: string) {
 
   await loadArticles()
 
+  if (props.embedded) return
   const response = await apiStore.refreshFeed(feedId)
 
   if (response.success) {
@@ -340,8 +396,13 @@ async function handleAllArticlesClick() {
   startDate.value = ''
   endDate.value = ''
 
-  await fetchFeeds()
+  if (!props.embedded) await fetchFeeds()
   await loadArticles()
+}
+
+function setFavoritesOnly(value: boolean) {
+  favoritesOnly.value = value
+  void loadArticles()
 }
 
 async function handleWatchedTagsClick() {
@@ -463,7 +524,7 @@ function closeDrawerAndResetToListTop() {
 }
 
 async function handleDrawerCategoryClick(categoryId: string) {
-  closeDrawerAndResetToListTop()
+  if (!props.embedded) closeDrawerAndResetToListTop()
   await handleCategoryClick(categoryId)
 }
 
@@ -541,9 +602,23 @@ import '~/components/FeedLayout.css'
 </script>
 
 <template>
-  <div class="feed-layout">
-    <!-- 顶部工具栏 -->
+  <div class="feed-layout" :class="{ 'feed-layout--embedded': embedded }">
+    <div v-if="embedded" ref="embeddedListTools" tabindex="-1" class="embedded-list-tools">
+      <AppButton
+        v-if="isNarrowViewport" ref="drawerTrigger" variant="ghost" size="sm"
+        aria-label="文件夹" aria-haspopup="dialog" :aria-expanded="drawerOpen" @click="drawerOpen = true"
+      >
+        <Icon icon="mdi:menu" width="18" height="18" />
+      </AppButton>
+      <AppButton v-else variant="ghost" size="sm" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
+        {{ sidebarCollapsed ? '展开文件夹' : '折叠文件夹' }}
+      </AppButton>
+      <AppButton variant="ghost" size="sm" @click="handleMarkAllRead">全部已读</AppButton>
+      <span class="embedded-list-spacer" />
+      <slot name="embedded-actions" />
+    </div>
     <LayoutAppHeader
+      v-else
       @toggle-sidebar="toggleSidebar"
       @open-drawer="drawerOpen = true"
       @refresh="handleRefresh"
@@ -562,6 +637,8 @@ import '~/components/FeedLayout.css'
     >
       <!-- 侧边栏 -->
       <LayoutAppSidebar
+        :embedded="embedded"
+        :favorites-only="favoritesOnly"
         :sidebar-collapsed="sidebarCollapsed"
         :sidebar-width="sidebarWidth"
         :selected-category="selectedCategory"
@@ -570,6 +647,8 @@ import '~/components/FeedLayout.css'
         :watched-tags="watchedTags"
         :selected-watched-tag-id="selectedWatchedTagId"
         @toggle-sidebar="toggleSidebar"
+        @update:sidebar-width="embedded && (sidebarWidth = $event)"
+        @update:favorites-only="setFavoritesOnly"
         @category-click="handleCategoryClick"
         @feed-click="handleFeedClick"
         @favorites-click="handleFavoritesClick"
@@ -583,6 +662,7 @@ import '~/components/FeedLayout.css'
 
 <!-- 文章列表 -->
       <LayoutArticleListPanel
+        :embedded="embedded"
         :articles="articles"
         :selected-category="selectedCategory"
         :selected-feed="selectedFeed"
@@ -592,6 +672,7 @@ import '~/components/FeedLayout.css'
         :total="total"
         :start-date="startDate"
         :end-date="endDate"
+        @refresh="handleRefresh"
         @article-click="handleArticleClick"
         @article-favorite="handleArticleFavorite"
         @load-more="handleLoadMore"
@@ -604,6 +685,7 @@ import '~/components/FeedLayout.css'
         <!-- 窄屏阅读态返回条（任务 3.1）：仅窄屏阅读态渲染，宽屏 DOM 不存在 -->
         <AppButton
           v-if="isNarrowViewport && viewMode === 'reading'"
+          ref="backToList"
           class="reading-back-bar"
           variant="ghost"
           size="sm"
@@ -651,12 +733,18 @@ import '~/components/FeedLayout.css'
       :open="drawerOpen"
       @close="drawerOpen = false"
     >
+      <AppButton v-if="embedded" ref="drawerClose" variant="ghost" size="sm" @click="drawerOpen = false">
+        关闭文件夹
+      </AppButton>
       <AppSidebarView
+        :embedded="embedded"
+        :favorites-only="favoritesOnly"
         :selected-category="selectedCategory"
         :selected-feed="selectedFeed"
         :global-unread-count="globalUnreadCount"
         :watched-tags="watchedTags"
         :selected-watched-tag-id="selectedWatchedTagId"
+        @update:favorites-only="setFavoritesOnly"
         @category-click="handleDrawerCategoryClick"
         @feed-click="handleDrawerFeedClick"
         @favorites-click="handleDrawerFavoritesClick"
@@ -671,6 +759,21 @@ import '~/components/FeedLayout.css'
 
   </div>
 </template>
+
+<style scoped>
+.feed-layout--embedded { height: 100%; }
+.embedded-list-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.embedded-list-spacer { flex: 1; }
+.feed-layout--embedded .main-content { min-height: 0; }
+.feed-layout--embedded .content-panel { min-width: 0; }
+</style>
 
 
 

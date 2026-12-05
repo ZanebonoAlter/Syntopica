@@ -1,0 +1,327 @@
+import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, ref } from 'vue'
+import type { HomeBoard, HomeMapSnapshot, RadarBoard } from '~/api'
+import AppButton from '~/components/ui/AppButton.vue'
+import { deriveHomeMap } from '../composables/deriveHomeMap'
+import type { HomeSceneHandle } from '../scene/useHomeScene'
+import HomeMap from './HomeMap.vue'
+import HomeStationPanel from './HomeStationPanel.vue'
+import { fitStationCard, placeStationCard } from './homeStationPlacement'
+import type { PanelStation } from './homeStationSummary'
+
+const base: HomeMapSnapshot = {
+  pollReconciled: false, analysisPaused: false, aiHealthy: true, aiHealthRoutes: [],
+  tagQueue: null, embeddingQueue: null, unreadCount: 0, dailyReportScheduler: null, dataAsOf: null,
+  feeds: null, articles: null, boards: null, overview: null, todayReports: null, contentCompletion: null,
+  catalogStatus: null, ingestStats: null, annotationCount: null, boardHitStats: null,
+  activeAuxiliaryLabelCount: null, compositeLabelCount: null, stale: {},
+}
+const queue = { pending: 46, processing: 3, completedToday: 8, failed: 2 }
+const board: HomeBoard = {
+  id: '12', label: '技术', slug: 'tech', tagCount: 47, refCount: 0, description: '',
+  displayOrder: 0, status: 'active', isProtected: false, enrichmentEnabled: true,
+}
+const radar: RadarBoard = {
+  boardId: '12', label: '技术', tagCount: 0, reportDate: '2026-12-03', reportTitle: '芯片头条',
+  reportArticleCount: null, reportEventCount: null, attention: null, todayClues: null, last3Clues: null,
+  prev3Clues: null, heatRuleVersion: '', clueDays: null, dataDelayed: true, dataUnavailable: true, lanes: [],
+}
+const mapSnapshot = ref<HomeMapSnapshot>({ ...base })
+
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<span />' } }))
+vi.mock('../composables/useHomeMapData', () => ({
+  useHomeMapData: () => ({
+    snapshot: mapSnapshot, load: vi.fn(), loading: ref(false), recentArticles: ref(null),
+    reportGaps: ref(null), recommendations: ref(null), loadRecentArticles: vi.fn(),
+    loadReportGaps: vi.fn(), loadPendingRecommendations: vi.fn(),
+  }),
+}))
+vi.mock('../scene/useHomeScene', async () => {
+  const { ref } = await import('vue')
+  const { emptyStationPoints } = await import('../scene/stations')
+  return {
+    useHomeScene: () => ({
+      ready: ref(true), failed: ref(false), hour: ref(16.8), playing: ref(true),
+      getStationScreenPoints: emptyStationPoints, setSpaceHotkey: vi.fn(),
+      onStationPick: () => () => {}, onFrame: () => () => {}, pickStationAt: () => null,
+      setHour: vi.fn(), togglePlaying: vi.fn(),
+    }),
+  }
+})
+vi.mock('~/composables/useMediaQuery', async () => {
+  const { ref } = await import('vue')
+  return { useIsNarrowViewport: () => ref(false) }
+})
+vi.mock('~/composables/useSchedulerStatus', () => ({
+  useSchedulerStatus: () => ({ analysisPaused: ref(false), aiHealthy: ref(true), setAnalysisPaused: vi.fn() }),
+}))
+vi.mock('~/composables/useAnalysisPauseFavicon', () => ({ useAnalysisPauseFavicon: () => {} }))
+vi.mock('~/composables/useNotify', () => ({ useNotify: () => ({ success: vi.fn(), error: vi.fn() }) }))
+vi.mock('~/components/dialog/AddFeedDialog.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('./HomeFunctionDialog.vue', () => ({
+  default: { props: ['kind'], emits: ['close'], template: '<div role="dialog" :aria-label="kind === \'search\' ? \'站内搜索\' : \'订阅咨询处\'" />' },
+}))
+
+const cleanup: (() => void)[] = []
+function panel(station: PanelStation, mode: 'preview' | 'full', state: Partial<HomeMapSnapshot> = {}, loading = false) {
+  const snapshot = { ...base, ...state }
+  const wrapper = mount(HomeStationPanel, {
+    props: {
+      station, mode, snapshot, derived: deriveHomeMap(snapshot), map: document.createElement('div'), loading,
+      scene: { onFrame: () => () => {} } as unknown as HomeSceneHandle,
+    },
+    global: { components: { AppButton } },
+  })
+  cleanup.push(() => wrapper.unmount())
+  return wrapper
+}
+
+function rect(left: number, top: number, right: number, bottom: number) {
+  return { left, top, right, bottom }
+}
+
+afterEach(() => {
+  for (const unmount of cleanup.splice(0)) unmount()
+  vi.unstubAllGlobals()
+})
+
+describe('站体面板', () => {
+  it('小卡只展示第一条因果和数据，不重复站名也没有动作', () => {
+    const wrapper = panel(3, 'preview', { pollReconciled: true, aiHealthy: false, tagQueue: queue })
+    expect(wrapper.findAll('button, [role="button"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-panel-cause]')).toHaveLength(1)
+    expect(wrapper.get('[data-panel-cause]').text()).toContain('引擎不可达')
+    expect(wrapper.text()).toContain('46 篇排队')
+    expect(wrapper.text()).not.toContain('打标车间')
+    const normal = panel(3, 'preview', { tagQueue: { ...queue, failed: 0 } })
+    expect(normal.find('[data-panel-cause]').exists()).toBe(false)
+  })
+
+  it('完整卡给告警动作，不弹模态；有路由不可达和无路由的去向不同', async () => {
+    const navigate = vi.fn()
+    vi.stubGlobal('navigateTo', navigate)
+    const tag = panel(3, 'full', { pollReconciled: true, tagQueue: queue })
+    expect(tag.find('[aria-modal], dialog, [data-overlay]').exists()).toBe(false)
+    expect(tag.findAll('button').map(b => b.text())).toEqual(['去配 AI', '看队列'])
+    await tag.get('button').trigger('click')
+    expect(navigate).toHaveBeenLastCalledWith('/settings?section=capability-routes')
+    const embedding = panel(4, 'full', {
+      pollReconciled: true,
+      embeddingQueue: { ...queue, oldestPendingAgeSeconds: 90 },
+      aiHealthRoutes: [{ capability: 'embedding', routeName: 'default', primaryModel: 'm', vendor: 'v', reachable: false }],
+    })
+    expect(embedding.text()).toContain('46 标签排队')
+    expect(embedding.get('dl').text()).toContain('最老任务年龄1 分钟')
+    await embedding.get('button').trigger('click')
+    expect(navigate).toHaveBeenLastCalledWith('/settings?section=ai-providers')
+  })
+
+  it('① 完整卡阅读全部文章，源报错另有看信源', async () => {
+    const normal = panel(1, 'full')
+    expect(normal.findAll('button').map(button => button.text())).toEqual(['阅读全部文章'])
+    await normal.get('button').trigger('click')
+    expect(normal.emitted('open-reading')).toEqual([[{}]])
+
+    const error = panel(1, 'full', {
+      feeds: { total: 2, errors: 1, autoSummaryEnabled: 0, items: [
+        { id: 'a', title: '报错源', categoryId: '', refreshStatus: 'error', refreshError: '超时', articleSummaryEnabled: false, completionOnRefresh: false },
+        { id: 'b', title: '正常源', categoryId: '', refreshStatus: 'success', articleSummaryEnabled: false, completionOnRefresh: false },
+      ] },
+    })
+    expect(error.findAll('button').map(button => button.text())).toEqual(['看信源', '阅读全部文章'])
+    expect(error.text()).toContain('报错源')
+    expect(error.text()).toContain('超时')
+  })
+
+  it('② 补全失败看队列、空转看信源，待补全量纲是篇', async () => {
+    const navigate = vi.fn()
+    vi.stubGlobal('navigateTo', navigate)
+    const completion = {
+      aiConfigured: true, isExecuting: false, pending: 2, processing: 1, completed: 8, blocked: 0, failed: 3,
+      total: 14, nextRun: '', lastError: '',
+      blockedReasons: { waitingForFirecrawl: 0, feedDisabled: 0, aiUnconfigured: 0, readyButMissingContent: 0 },
+    }
+    const failed = panel(2, 'full', {
+      feeds: { total: 2, errors: 0, autoSummaryEnabled: 1, items: [] },
+      articles: { unarchived: 1, unread: 0, favorite: 0 }, contentCompletion: completion,
+    })
+    expect(failed.findAll('button').map(button => button.text())).toEqual(['看队列'])
+    expect(failed.get('dl').text()).toContain('待补全2 篇')
+    expect(failed.text()).toContain('失败3 篇')
+    await failed.get('button').trigger('click')
+    expect(navigate).toHaveBeenLastCalledWith('/settings?section=runtime-status&tab=schedulers')
+
+    const idle = panel(2, 'full', {
+      feeds: { total: 2, errors: 0, autoSummaryEnabled: 0, items: [] },
+      articles: { unarchived: 0, unread: 0, favorite: 0 },
+    })
+    expect(idle.findAll('button').map(button => button.text())).toEqual(['看信源'])
+  })
+
+  it('⑤ 标签库展示归板数据，不增设契约外动作', () => {
+    const wrapper = panel(5, 'full', {
+      boards: [board], activeAuxiliaryLabelCount: 22, compositeLabelCount: 2,
+      boardHitStats: { windowDays: 7, items: [] },
+    })
+    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(wrapper.text()).toContain('归板率分布 · 近 7 天')
+    expect(wrapper.text()).toContain('辅助标签22 个')
+  })
+
+  it.each([
+    [6, '站内搜索', 'search'], [9, '订阅咨询处', 'discovery'],
+  ] as const)('⑥⑨ 的 %i 站体只打开居中功能弹窗，不渲染站点面板', async (id, name, kind) => {
+    mapSnapshot.value = { ...base }
+    const wrapper = mount(HomeMap, {
+      attachTo: document.body,
+      global: {
+        components: {
+          AppButton, AppPopover: { template: '<span><slot /></span>' }, AppTooltip: { template: '<span><slot /></span>' },
+          NotificationBell: { template: '<button aria-label="通知" />' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+        },
+      },
+    })
+    cleanup.push(() => wrapper.unmount())
+    const station = wrapper.get(`button[data-home-station="${id}"]`)
+    expect(station.text()).toContain(name)
+    await station.trigger('click')
+    expect(wrapper.emitted('open-function')).toEqual([[kind]])
+    expect(wrapper.get('[role="dialog"]').attributes('aria-label')).toBe(name)
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+  })
+
+  it('⑩ 站体直接打开最近一期日报阅读层，不渲染站点面板', async () => {
+    mapSnapshot.value = { ...base, overview: { boards: [radar], date: '2026-12-04', topLanes: null } }
+    const wrapper = mount(HomeMap, {
+      attachTo: document.body,
+      global: {
+        components: {
+          AppButton, AppPopover: { template: '<span><slot /></span>' }, AppTooltip: { template: '<span><slot /></span>' },
+          NotificationBell: { template: '<button aria-label="通知" />' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+        },
+      },
+    })
+    cleanup.push(() => wrapper.unmount())
+    await wrapper.get('button[data-home-station="10"]').trigger('click')
+    expect(wrapper.emitted('open-daily-report')).toEqual([[{ date: '2026-12-03' }]])
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+  })
+
+  it('compact=1 只保留首条告警动作，并保留完整卡的指针交互', async () => {
+    const wrapper = panel(3, 'full', { pollReconciled: true, tagQueue: queue })
+    const state = wrapper.vm as unknown as { compact: number }
+    state.compact = 1
+    await nextTick()
+
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['去配 AI'])
+    expect(wrapper.classes()).toContain('station-panel--full')
+    expect(wrapper.attributes('data-home-panel')).toBe('full')
+    expect(wrapper.text()).not.toContain('失败任务明细')
+  })
+
+  it('compact=2 才隐藏全部动作', async () => {
+    const wrapper = panel(3, 'full', { pollReconciled: true, tagQueue: queue })
+    const state = wrapper.vm as unknown as { compact: number }
+    state.compact = 2
+    await nextTick()
+
+    expect(wrapper.findAll('button')).toHaveLength(0)
+  })
+
+  it('首屏读取中只显示一句状态，不编数字或占位符', () => {
+    const wrapper = panel(2, 'full', {}, true)
+    expect(wrapper.get('[data-panel-loading]').text()).toBe('还在取…')
+    expect(wrapper.text()).not.toMatch(/—|\b0\b|入库/)
+
+    const loaded = panel(2, 'full', { ingestStats: { hours: 24, total: 7, feeds: [] } })
+    expect(loaded.find('[data-panel-loading]').exists()).toBe(false)
+    expect(loaded.text()).toContain('近 24h 入库 7 篇')
+  })
+
+  it('抓取入库与向量排队缺段时不列，不用其它计数替代', () => {
+    const dock = panel(2, 'full', { articles: { unarchived: 150, unread: 12, favorite: 3 } })
+    expect(dock.text()).not.toContain('入库')
+    expect(dock.text()).not.toContain('150')
+    const dockWithIngest = panel(2, 'preview', { ingestStats: { hours: 24, total: 7, feeds: [{ feedId: 'a', count: 7 }] } })
+    expect(dockWithIngest.text()).toContain('近 24h 入库 7 篇')
+    const embedding = panel(4, 'preview', { pollReconciled: true, aiHealthy: false })
+    expect(embedding.text()).not.toMatch(/排队|清空|最老任务/)
+    expect(embedding.text()).toContain('引擎不可达')
+  })
+
+  it('版块区只列有效版块，缺关注度不填档位，也不显示头条', async () => {
+    const navigate = vi.fn()
+    vi.stubGlobal('navigateTo', navigate)
+    const wrapper = panel(7, 'full', {
+      boards: [board, { ...board, id: 'old', label: '停用版块', status: 'disabled' }],
+      overview: { boards: [radar], date: '2026-12-04', topLanes: null },
+    })
+    expect(wrapper.text()).toContain('技术')
+    expect(wrapper.text()).toContain('挂载 47')
+    expect(wrapper.text()).toContain('滞后')
+    expect(wrapper.text()).not.toMatch(/停用版块|芯片头条|常温/)
+    expect(wrapper.find('[data-panel-tier]').exists()).toBe(false)
+    const [row, workshop] = wrapper.findAll('button')
+    await row!.trigger('click')
+    expect(navigate).toHaveBeenLastCalledWith('/tags?board=12')
+    await workshop!.trigger('click')
+    expect(navigate).toHaveBeenLastCalledWith('/tags')
+  })
+
+  it('日报社显示最近一期，头条详情使用条目日期而非最近一期日期', async () => {
+    const state = {
+      overview: { boards: [
+        { ...radar, attention: 18, dataUnavailable: false },
+        { ...radar, boardId: '13', reportDate: '2026-12-04', reportTitle: '' },
+      ], date: '2026-12-04', topLanes: null },
+      todayReports: { date: '2026-12-05', reports: [] },
+      dailyReportScheduler: { isExecuting: false, scheduleTime: '21:00', scheduleDeadline: '', status: '' },
+    }
+    const preview = panel(8, 'preview', { ...state, dataAsOf: '2026-12-05T12:00:00Z' })
+    expect(preview.text()).toContain('最近一期 2026-12-04 · 1/2 板有报')
+    expect(preview.text()).toContain('今天未出报（21:00 生成）')
+    expect(preview.text()).not.toContain('今日')
+    expect(preview.text()).not.toContain('数据截至')
+    const full = panel(8, 'full', { ...state, dataAsOf: '2026-12-05T12:00:00Z' })
+    expect(full.text()).toContain('数据截至')
+    await full.get('button').trigger('click')
+    expect(full.emitted('open-daily-report')).toEqual([[{ boardId: '12', date: '2026-12-03' }]])
+    expect(full.emitted('open-reading')).toBeUndefined()
+  })
+
+  it('标签库按六档显示归板率，不逐个列源', () => {
+    const wrapper = panel(5, 'full', {
+      boards: [board], activeAuxiliaryLabelCount: 22, compositeLabelCount: 2,
+      boardHitStats: { windowDays: 7, items: [0, 0.25, 0.5, 0.75, 0.99, 1, 1].map((hitRate, i) => ({
+        hitRate, feedId: String(i), title: `源名 ${i}`, articles: 100, inBoard: hitRate * 100,
+        taggingEnabled: true, taggedNoBoard: 0, untaggedPending: 0, untaggedSettled: 0, boards: [],
+      })) },
+    })
+    expect(wrapper.findAll('.station-panel__histogram dt').map(row => row.text())).toEqual(['0%', '1–25%', '26–50%', '51–75%', '76–99%', '100%'])
+    expect(wrapper.findAll('.station-panel__histogram dd').map(row => row.text())).toEqual(['1 个源', '1 个源', '1 个源', '1 个源', '1 个源', '2 个源'])
+    expect(wrapper.text()).toContain('归板率分布 · 近 7 天')
+    expect(wrapper.text()).toContain('0 命中源1 / 7')
+    expect(wrapper.text()).toContain('关系条数，可重复计')
+    expect(wrapper.text()).not.toMatch(/入板.*率|源名/)
+  })
+
+  it('日报社在 1440×900 优先选更宽裕的下方，过高才内滚', () => {
+    const area = rect(48, 84, 1392, 852)
+    const badge = rect(660, 321, 780, 347)
+    const control = rect(90, 15, 1350, 127)
+    const neighbors = [rect(490, 560, 555, 590), rect(940, 560, 1010, 590)]
+    const obstacles = [badge, control, ...neighbors]
+    expect(fitStationCard(badge, obstacles, area, 360, 410)).toEqual({ x: 563, y: 355, height: 497 })
+    expect(fitStationCard(badge, obstacles, area, 360, 600)).toEqual({ x: 563, y: 355, height: 497 })
+  })
+
+  it('徽章上方被占时优先试下方，安全区都放不下就不摆卡', () => {
+    const area = rect(48, 84, 780, 650)
+    const badge = rect(340, 230, 460, 260)
+    const control = rect(120, 20, 660, 175)
+    expect(placeStationCard(badge, [badge], area, 252, 130)).toEqual({ x: 274, y: 92 })
+    expect(placeStationCard(badge, [badge, control], area, 252, 130)).toEqual({ x: 274, y: 268 })
+    expect(placeStationCard(badge, [area], area, 252, 130)).toBeNull()
+  })
+})

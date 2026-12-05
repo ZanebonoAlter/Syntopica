@@ -19,77 +19,76 @@ The system SHALL detect first-time users by checking the absence of the `syntopi
 - **WHEN** a user loads the application and `syntopica_onboarding_complete` is `"true"` in localStorage
 - **THEN** the system identifies the user as a returning user and `isFirstRun` is false
 
-### Requirement: Guided tour auto-start on first run
-The system SHALL automatically start the guided tour when a first-time user visits the application. The tour MUST begin after the main layout has fully mounted (sidebar, header, and navigation elements are present in the DOM).
-
-#### Scenario: Tour starts automatically for first-time user
-- **WHEN** a first-time user loads the application and the main layout is fully mounted
-- **THEN** the guided tour starts automatically, showing the welcome step
-
-#### Scenario: Tour does not start for returning user
-- **WHEN** a returning user loads the application
-- **THEN** no guided tour is triggered automatically
-
-### Requirement: Guided tour steps
-The system SHALL present a guided tour consisting of exactly 5 sequential steps. Each step MUST highlight a specific UI element using a `data-onboarding` attribute selector and display a popover with a title and description in Chinese. The steps SHALL be:
-
-1. Welcome overlay (no element highlight) — "欢迎使用 Syntopica"
-2. Sidebar feed/categories area (`data-onboarding="sidebar-feeds"`) — feed management introduction
-3. Topic graph navigation button (`data-onboarding="nav-topic-graph"`) — topic graph introduction
-4. Tag management navigation button (`data-onboarding="nav-tags"`) — tag management introduction
-5. Watched tags section (`data-onboarding="watched-tags"`) — personalized feed introduction
-
-#### Scenario: Tour displays all 5 steps in sequence
-- **WHEN** the guided tour is active
-- **THEN** the system displays 5 steps in order, each highlighting the corresponding `data-onboarding` element with a popover containing Chinese title and description
-
-#### Scenario: Tour step skips missing DOM element
-- **WHEN** a tour step targets a `data-onboarding` element that is not present in the DOM (e.g., sidebar is collapsed, hiding `.categories` / `.watched-tags-section` behind `v-if="!sidebarCollapsed"`)
-- **THEN** the system skips that step before passing steps to driver.js (driver.js v1 does not natively skip missing elements — the composable MUST pre-filter steps via `document.querySelector` after `await nextTick()`, dropping any step whose selector returns null), and proceeds to the next available step
-
 ### Requirement: Guided tour navigation
-The system SHALL provide Next, Previous, and Skip controls on each tour step. The user MUST be able to advance through all steps, go back to a previous step, or dismiss the tour entirely at any point.
+
+首页新手指引 SHALL 提供上一步 / 下一步（末步为「完成」）/ 跳过控件；用户 SHALL 能逐步前进、回退或随时结束。完成最后一步或跳过后，指引结束、遮罩撤下，焦点 MUST 回到「新手指引」按钮（或触发前的焦点元素）。首页指引 SHALL NOT 读 `syntopica_onboarding_complete` 决定是否播放；完成 / 跳过时是否仍写该键实现时核（首页没有它的读者，MUST NOT 为它保留任何自动播放分支）。
 
 #### Scenario: User advances through tour steps
-- **WHEN** the user clicks "Next" on any non-final tour step
-- **THEN** the tour advances to the next step and highlights the corresponding element
+
+- **WHEN** the user clicks "下一步" on any non-final tour step
+- **THEN** the tour advances to the next step and highlights its target
 
 #### Scenario: User goes back to previous step
-- **WHEN** the user clicks "Previous" on any non-first tour step
-- **THEN** the tour returns to the previous step and highlights its element
+
+- **WHEN** the user clicks "上一步" on any non-first tour step
+- **THEN** the tour returns to the previous step and highlights its target
 
 #### Scenario: User completes the final step
-- **WHEN** the user clicks "Next" (or "Done") on the final tour step
-- **THEN** the tour ends and `syntopica_onboarding_complete` is set to `"true"` in localStorage
+
+- **WHEN** the user clicks "下一步" (labelled "完成") on the final tour step
+- **THEN** the tour ends, the overlay is removed, and focus returns to the「新手指引」button
 
 ### Requirement: Guided tour dismissal
-The system SHALL allow the user to dismiss the tour at any step by clicking a "Skip" button or clicking outside the popover. Upon dismissal, the system MUST set `syntopica_onboarding_complete` to `"true"` in localStorage.
+
+首页新手指引 SHALL 允许用户随时按 **Esc**、点击「跳过」或说明卡右上角「×」结束。结束时遮罩撤下，焦点 MUST 回到「新手指引」按钮（或触发前的焦点元素）。遮罩 SHALL NOT 拦截地图交互（原型 `pointer-events: none`）：目标不在当前画面时用户可拖动地图寻找，说明卡提示「目标不在当前画面，可拖动地图寻找」；点击说明卡外的地图区域 SHALL NOT 结束指引，只传给地图。有 `dialog[open]` 打开时 Esc SHALL NOT 结束指引（先关弹窗）。
 
 #### Scenario: User skips the tour
-- **WHEN** the user clicks "Skip" on any tour step
-- **THEN** the tour ends immediately and `syntopica_onboarding_complete` is set to `"true"` in localStorage
+
+- **WHEN** the user clicks "跳过" on any tour step
+- **THEN** the tour ends immediately, the overlay is removed, and focus returns to the「新手指引」button
 
 #### Scenario: User clicks outside tour popover
-- **WHEN** the user clicks outside the highlighted area or popover during the tour
-- **THEN** the tour ends and `syntopica_onboarding_complete` is set to `"true"` in localStorage
+
+- **WHEN** the user clicks on the map outside the cut-out / card during the tour
+- **THEN** the tour does NOT end; the click is handled by the map as usual (e.g., drag to find an off-screen target)
+
+#### Scenario: User presses Esc
+
+- **WHEN** the user presses Esc during the tour and no dialog is open
+- **THEN** the tour ends, the overlay is removed, and focus returns to the「新手指引」button
 
 ### Requirement: Guided tour re-trigger from header toolbar
-The system SHALL provide a "新手引导" (Onboarding Guide) icon button in the homepage top toolbar (`.header-right` in `AppHeaderView.vue`), at the same level as the theme toggle button. When clicked, the system MUST start the guided tour via `useOnboarding().startTour()` without a page reload.
+
+首页顶栏控制条 SHALL 提供「新手指引」按钮（与身份、时间轴、入口图标同在控制条）。点击后 SHALL 直接开始 14 步新手指引，MUST NOT 经 `useOnboarding().startTour()`，MUST NOT 引入 driver.js，无需页面刷新。首页入口 SHALL NOT 引用 `useOnboarding` 或 driver.js（driver.js 依赖是否整体移除留到实现阶段核对；tags / settings 两页 tour 仍按各自 Requirement 使用）。
 
 #### Scenario: User triggers tour replay from header toolbar
-- **WHEN** the user clicks the "新手引导" button in the top toolbar
-- **THEN** the guided tour starts immediately (no page reload, no localStorage mutation required)
+
+- **WHEN** the user clicks the「新手指引」button in the top control bar
+- **THEN** the 14-step tour starts immediately (no page reload)
+
+#### Scenario: Home entry has no driver.js / useOnboarding reference
+
+- **WHEN** running `grep -c -E 'driver\.js|useOnboarding'` against the home page entry
+- **THEN** the result is 0
 
 ### Requirement: Empty state guide for feeds
-When the user has no RSS feeds and no feed categories, the system SHALL display a `FeedEmptyGuide` component in the sidebar or main content area. The guide MUST include a message encouraging the user to add their first RSS feed and an action button to trigger the feed addition dialog.
+
+首页 `/` 的默认画面（地图）在用户没有任何 RSS 源且没有分类时，SHALL 由**顶栏今日态势**承载空库引导：显示「空库：整条线在等第一个订阅源」+「添加订阅源」动作（触发现有添加订阅源对话框，与 `FeedEmptyGuide` 同一入口，实现时核）。首页内的三栏阅读层打开后，SHALL 继续在内容区显示 `FeedEmptyGuide`（中文文案 + 「添加 RSS 源」动作按钮）；有至少一个源或分类时 `FeedEmptyGuide` 不显示，顶栏也不出现空库句。
 
 #### Scenario: Feed empty state displayed
-- **WHEN** the user's feed list is empty and no categories exist
-- **THEN** the system displays `FeedEmptyGuide` with a Chinese message and an "添加 RSS 源" action button
+
+- **WHEN** the user's feed list is empty and no categories exist and the user opens `/`
+- **THEN** the top bar shows「空库：整条线在等第一个订阅源」with an「添加订阅源」action (abnormal state); opening the three-column reading layer shows `FeedEmptyGuide` with a Chinese message and an "添加 RSS 源" action button in the sidebar
 
 #### Scenario: Feed empty state hidden when feeds exist
+
 - **WHEN** the user has at least one feed or category
-- **THEN** the `FeedEmptyGuide` component is not displayed
+- **THEN** `FeedEmptyGuide` is not displayed and the top bar does not show the empty-library line
+
+#### Scenario: Empty-library action reuses the existing add-feed entry
+
+- **WHEN** the user clicks「添加订阅源」in the top bar on an empty library
+- **THEN** the existing add-feed dialog opens (same entry as `FeedEmptyGuide`'s button, 实现时核); no new feed-creation path is introduced
 
 ### Requirement: Empty state guide for topic graph
 When the topic graph has no data (no tags or no tag relationships), the system SHALL display a `TopicGraphEmptyGuide` component explaining why the graph is empty and suggesting actions (e.g., wait for content crawling and tagging).

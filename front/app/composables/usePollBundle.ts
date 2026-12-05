@@ -2,6 +2,7 @@ import type { Ref } from 'vue'
 import { isHotScheduler } from '~/utils/schedulerMeta'
 import { usePollApi, type PollBundleResponse } from '~/api/poll'
 import type { SchedulerAIHealthRoute, SchedulerStatus } from '~/types/scheduler'
+import type { EmbeddingQueueProgressState } from './useEmbeddingQueueProgress'
 
 /**
  * 常驻对账单例（client-poll-budget 契约，openspec: harden-go-same-origin-serving）：
@@ -38,7 +39,7 @@ interface PollStates {
   aiHealthRoutes: Ref<SchedulerAIHealthRoute[]>
   tagQueueStatus: Ref<{ pending: number; processing: number; completedToday: number; failed: number }>
   tagQueueLastReconciledAt: Ref<number>
-  embeddingQueueStatus: Ref<{ pending: number; processing: number; completedToday: number; failed: number }>
+  embeddingQueueStatus: Ref<EmbeddingQueueProgressState>
   embeddingQueueReady: Ref<boolean>
   unreadCount: Ref<number>
   browsingSessionActive: Ref<boolean>
@@ -177,9 +178,10 @@ async function reconcile(): Promise<boolean> {
         processing: response.data.embedding_queue.processing ?? 0,
         completedToday: response.data.embedding_queue.completed_today ?? 0,
         failed: response.data.embedding_queue.failed ?? 0,
+        oldestPendingAgeSeconds: response.data.embedding_queue.oldest_pending_age_seconds ?? null,
       }
-      s.embeddingQueueReady.value = true
     }
+    s.embeddingQueueReady.value = Boolean(response.data.embedding_queue)
     // 未读数：浏览会话内跳过回写（见 browsingSessionActive 注释）
     if (response.data.notifications && !s.browsingSessionActive.value) {
       s.unreadCount.value = response.data.notifications.unread

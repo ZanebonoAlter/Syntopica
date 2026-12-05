@@ -9,6 +9,7 @@ export interface EmbeddingQueueStatus {
   total: number
   /** 今日入队且已完成的标签数（旧后端未合入时可选）。 */
   completed_today?: number
+  oldest_pending_age_seconds?: number | null
 }
 
 export interface EmbeddingQueueTask {

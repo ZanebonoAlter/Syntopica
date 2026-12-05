@@ -5,6 +5,7 @@
 | GET | `/api/feeds` | 获取订阅列表 |
 | GET | `/api/feeds/:feed_id` | 获取单个订阅 |
 | GET | `/api/feeds/board-hit-stats` | 源 × 板块命中统计（只读聚合） |
+| GET | `/api/feeds/ingest-stats` | 各订阅源近期入库篇数（只读聚合） |
 | POST | `/api/feeds` | 创建订阅 |
 | PUT | `/api/feeds/:feed_id` | 更新订阅 |
 | DELETE | `/api/feeds/:feed_id` | 删除订阅 |
@@ -29,6 +30,16 @@
 
 单个订阅详情，含文章统计。
 
+### GET /api/feeds/ingest-stats
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `hours` | int | 24 | 近多少小时，允许 `1`–`168`；未传或留空用默认值，非整数或超出范围返回 `400` |
+
+按 `articles.created_at` 统计，Go 侧算出 `now - hours` 并把窗口下界作为查询参数；不用文章发布日期，也不按数据库日期截断。只读，不触发抓取或补全。入库流量统计**不过滤归档**：旧文刚入库便被归档也算入；文章总数、未读数和订阅源文章数等存量统计的归档规则不变。
+
+`200` 示例：`{ "success": true, "data": { "hours": 24, "total": 3, "feeds": [{ "feed_id": 7, "count": 3 }] } }`。`feed_id` 是数字；`feeds` 不含窗口内零篇的源，没有入库时为 `[]`，`total` 为 `0`。查询失败返回 `500`。
+
 ### GET /api/feeds/board-hit-stats
 
 源视角只读聚合：窗口内每个订阅源的文章三分解（入板块 / 有标签未入板块 / 未打标两分）与板块分布。全量源一次批量返回（不逐源 N+1）；**只读**：不写库、不触发打标或匹配。
@@ -51,6 +62,8 @@
 | `untagged_settled` | int | 无标签且已处理完（completed/failed/从未入队） |
 | `hit_rate` | float | `in_board / articles`，`articles=0` 时为 0 |
 | `boards` | array | 命中板块分布 `[{board_id, label, articles}]`，空数组非 null |
+
+成功结果在后端进程内缓存 10 分钟，`window=7/30/90` 各自一条。缓存未命中或到期时重新查询；同窗口的并发查询合为一次，失败不缓存。
 
 口径三条硬约束（唯一权威 `openspec/specs/tag-matching/spec.md`，唯一实现 `internal/tagmanagement/service/sourcestats/`）：
 

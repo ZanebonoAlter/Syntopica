@@ -191,6 +191,7 @@ func ImportOPML(c *gin.Context) {
 
 	// Trigger background refresh for newly imported feeds to fetch icons
 	if len(feedsAdded) > 0 {
+		InvalidateBoardHitStatsCache()
 		go func() {
 			for _, feedID := range feedsAdded {
 				refreshImportedFeed(feedID)

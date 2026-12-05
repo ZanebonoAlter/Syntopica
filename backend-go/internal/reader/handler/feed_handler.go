@@ -239,6 +239,8 @@ func CreateFeed(c *gin.Context) {
 		return
 	}
 
+	InvalidateBoardHitStatsCache()
+
 	// 创建成功后异步首刷（design D4）：照手动刷新先同步置 refreshing（创建响应返回后
 	// 列表接口即可见「刷新中」），再走同一条 worker 拉文章/解图标。响应仍是同步 201；
 	// 首刷失败只写 refresh_status / refresh_error，不回滚建源。409 与验证失败路径不触发。
@@ -376,6 +378,9 @@ func UpdateFeed(c *gin.Context) {
 		})
 		return
 	}
+	if _, exists := bodyMap["tagging_enabled"]; exists {
+		InvalidateBoardHitStatsCache()
+	}
 
 	// Trigger cleanup if MaxArticles was updated
 	if _, exists := bodyMap["max_articles"]; exists {
@@ -432,6 +437,8 @@ func DeleteFeed(c *gin.Context) {
 		})
 		return
 	}
+
+	InvalidateBoardHitStatsCache()
 
 	// Clean up the feed's locally stored icon files (best effort; failures are
 	// logged inside and must not block or fail the deletion).

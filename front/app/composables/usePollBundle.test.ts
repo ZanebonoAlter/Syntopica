@@ -84,6 +84,34 @@ describe('usePollBundle — 单一合并入口', () => {
     expect(useState<boolean>('scheduler:ai-healthy').value).toBe(true)
   })
 
+  it('从同一次轮询传递向量队列最老任务年龄，排空后为 null', async () => {
+    const response = (age: number | null) => {
+      const bundle = bundleResponse()
+      bundle.data.embedding_queue = { pending: age === null ? 0 : 1, oldest_pending_age_seconds: age }
+      return bundle
+    }
+    getPollBundleMock.mockResolvedValue(response(90))
+    const poll = usePollBundle()
+    poll.ensureStarted()
+    await vi.advanceTimersByTimeAsync(0)
+    const status = useState<{ oldestPendingAgeSeconds?: number | null }>('embedding-queue-progress:status')
+    expect(status.value.oldestPendingAgeSeconds).toBe(90)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(1)
+
+    getPollBundleMock.mockResolvedValue(response(null))
+    await poll.reconcileNow()
+    expect(status.value.oldestPendingAgeSeconds).toBeNull()
+    const ready = useState<boolean>('embedding-queue-progress:ready')
+    expect(ready.value).toBe(true)
+    const lastStatus = status.value
+
+    getPollBundleMock.mockResolvedValue(bundleResponse())
+    await poll.reconcileNow()
+    expect(ready.value).toBe(false)
+    expect(status.value).toEqual(lastStatus)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(3)
+  })
+
   it('字段缺失：缺失类保留旧值，其余两类正常更新', async () => {
     const poll = usePollBundle()
     poll.ensureStarted()

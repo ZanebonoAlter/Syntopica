@@ -15,7 +15,6 @@ import { cloneVNode, defineComponent, h, nextTick, ref } from 'vue'
  * 验收截图分流，此处锁「元素存在 + 宽屏默认 display:none 的样式规则存在」。
  */
 
-// matchMedia 防御性兜底（useOnboarding 读取 prefers-reduced-motion；断言不依赖匹配值）
 beforeEach(() => {
   if (typeof window.matchMedia !== 'function') {
     Object.defineProperty(window, 'matchMedia', {
@@ -34,6 +33,8 @@ beforeEach(() => {
     })
   }
 })
+
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<span aria-hidden="true" />' } }))
 
 const navigateToSpy = vi.fn(() => Promise.resolve())
 vi.stubGlobal('navigateTo', navigateToSpy)
@@ -187,6 +188,7 @@ describe('「⋯」溢出菜单（窄屏收纳）', () => {
     moreBtn.click()
     await nextTick()
     expect(document.body.querySelector('.overflow-menu')).toBeTruthy()
+    expect(overflowItems().map(item => item.textContent?.trim())).not.toContain('新手引导')
 
     moreBtn.click()
     await nextTick()
@@ -250,10 +252,11 @@ describe('顶栏可访问名', () => {
   })
 })
 
-describe('宽屏零变化锚（结构 + 源码机械锚）', () => {
-  it('宽屏结构完整：7 枚次要操作 header-btn 仍渲染在 wide-only-group 内', () => {
+describe('宽屏结构（含旧指引退役）', () => {
+  it('宽屏仍有 6 枚次要操作，不再显示旧指引入口', () => {
     mountView()
-    expect(document.body.querySelectorAll('.wide-only-group .header-btn')).toHaveLength(7)
+    expect(document.body.querySelectorAll('.wide-only-group .header-btn')).toHaveLength(6)
+    expect(btnByTitle('新手引导')).toBeNull()
     expect(document.body.querySelector('.logo-container .menu-btn')).toBeTruthy()
     expect(document.body.querySelector('.header-divider')).toBeTruthy()
   })

@@ -1,0 +1,287 @@
+/**
+ * 城市肌理与物料线：地坪 / 道路 / 回流道 / 城郊 / 树 / 路灯 / 管廊索道 / 货场 / 防波堤。
+ * 连接端语汇：管子 / 缆绳不直接插到房子边上，一律经「中继（门套 / 站房 / 立管塔）→ 过渡（栈桥 /
+ * 溜槽）→ 建筑上的口（悬挑接货口 / 顶置料斗）」三段进建筑。接货口一律悬挑在立面上，不落地、不压路。
+ */
+import type { GeoKit } from './geometry'
+import { DECK_Y, QUAY_Y, TOWN_Y, chevrons, crateStack, dashes, dashesZ, ground, height, lamp, road, tree } from './terrain'
+
+export interface FlowDef {
+  kind: 'pipe' | 'rope'
+  a: [number, number]
+  b: [number, number]
+  y: number
+  /** 高位斜管：无门形架 */
+  hang?: boolean
+  /** 两端是否建索道站房 */
+  st?: [boolean, boolean]
+}
+
+/** 管道料环 03 → 04 → 05（架空管廊）；索道吊厢 05 → 07 → 08（跨街跨主干道） */
+export const FLOWS: readonly FlowDef[] = [
+  { kind: 'pipe', a: [29, -8.6], b: [41.2, -8.6], y: DECK_Y + 3.4 }, // 03 → 04：终点在立管塔
+  { kind: 'pipe', a: [49.4, -6.6], b: [58.3, -6.6], y: DECK_Y + 3.4 }, // 04 → 05：绕开烟囱（z=-8.8），从窑门上方出料
+  { kind: 'pipe', a: [41.2, -8.6], b: [44.4, -5.4], y: DECK_Y + 9.5, hang: true }, // 04 顶置投料
+  { kind: 'rope', a: [70, -10.8], b: [84.9, -14.6], y: 9.2, st: [true, true] }, // 05 → 07：两端站房
+  { kind: 'rope', a: [104, -29.6], b: [94.5, -40.1], y: 11.4, st: [true, true] }, // 07 → 08：两端站房
+]
+
+function pipe(k: GeoKit, f: FlowDef): void {
+  // 架空管廊：主管 + 并排细管 + 法兰 + 门形架 + 端头阀门
+  const T = k.T
+  const [x0, z0] = f.a
+  const [x1, z1] = f.b
+  const len = Math.hypot(x1 - x0, z1 - z0)
+  const ang = Math.atan2(-(z1 - z0), x1 - x0)
+  const mx = (x0 + x1) / 2
+  const mz = (z0 + z1) / 2
+  const y = f.y
+  const nx = Math.sin(ang)
+  const nz = Math.cos(ang)
+  k.addGeom('pipe', new T.CylinderGeometry(0.5, 0.5, len, 10), { x: mx, y, z: mz, rz: Math.PI / 2, ry: ang, edgeAngle: 40 })
+  for (const [s, r, role] of [[-1.05, 0.2, 'iron'], [1.05, 0.26, 'pipe']] as const) {
+    k.addGeom(role, new T.CylinderGeometry(r, r, len, 8), { x: mx + nx * s, y: y - 0.12, z: mz + nz * s, rz: Math.PI / 2, ry: ang, ink: false })
+  }
+  for (let d = 1.4; d < len - 0.6 && !f.hang; d += 3.2) {
+    const px = x0 + ((x1 - x0) * d) / len
+    const pz = z0 + ((z1 - z0) * d) / len
+    const gy = height(px, pz)
+    k.addGeom('iron', new T.CylinderGeometry(0.64, 0.64, 0.3, 10), { x: px, y, z: pz, rz: Math.PI / 2, ry: ang, ink: false })
+    for (const s of [-1, 1]) k.box('iron', px + nx * 1.25 * s, gy, pz + nz * 1.25 * s, 0.2, y - 0.5 - gy, 0.2, { ry: ang })
+    k.box('iron', px, y - 0.7, pz, 0.24, 0.18, 2.9, { ry: ang })
+  }
+  for (const [px, pz] of [f.a, f.b]) {
+    k.box('iron', px, y - 0.5, pz, 0.9, 1.6, 0.9)
+    k.cyl('hazard', px, y + 1.1, pz, 0.55, 0.55, 0.16, 8, { ink: false })
+  }
+}
+
+/** 索道站房：缆绳进站房，塔从屋顶升起 */
+function ropeStation(k: GeoKit, px: number, pz: number, fy: number, ang: number): void {
+  const gy = height(px, pz)
+  const w = 2.4
+  const d = 2.0
+  const h = 2.0
+  const th = fy - gy - h
+  k.box('stone', px, gy, pz, w, h, d)
+  k.box('cap', px, gy + h, pz, w + 0.3, 0.18, d + 0.3, { ink: false })
+  k.hip('roofMetal', px, gy + h + 0.18, pz, w + 0.5, 0.7, d + 0.5)
+  k.box('winLit', px, gy + 0.8, pz + d / 2 + 0.06, 0.8, 0.9, 0.1, { ink: false })
+  for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) k.box('iron', px + sx * 0.6, gy + h + 0.5, pz + sz * 0.6, 0.16, th - 0.5, 0.16)
+  for (let q = 1; q <= 2; q++) k.box('iron', px, gy + h + 0.5 + ((th - 0.5) * q) / 3, pz, 1.5, 0.12, 1.5, { ink: false })
+  k.box('iron', px, fy, pz, 0.5, 0.26, 2.4, { ry: ang })
+  k.box('neon', px, fy + 0.26, pz, 0.3, 0.3, 0.3, { ink: false })
+  k.shadow(px, pz, w, d, h + 1)
+}
+
+/** 悬挑接货口：平台 + 托梁 + 雨篷（py = 平台面高度，ry = 墙面朝向） */
+function dock(k: GeoKit, px: number, py: number, pz: number, w: number, d: number, ry: number): void {
+  k.box('cap', px, py - 0.2, pz, w, 0.2, d, { ry })
+  for (const s of [-1, 1]) {
+    const ox = Math.cos(ry) * s * (w / 2 - 0.25)
+    const oz = -Math.sin(ry) * s * (w / 2 - 0.25)
+    k.box('iron', px + ox, py - 0.44, pz + oz, 0.14, 0.24, d + 0.6, { ry, ink: false }) // 托梁，一头插入墙里
+    k.box('iron', px + ox, py, pz + oz, 0.1, 1.85, 0.1, { ry, ink: false }) // 雨篷柱
+  }
+  k.box('roofMetal', px, py + 1.85, pz, w + 0.3, 0.14, d + 0.3, { ry })
+}
+
+/** 短栈桥：两条纵梁 + 铺板 + 栏杆（从站房接到接货口，转折就在这里） */
+function gangway(k: GeoKit, ax: number, ay: number, az: number, bx: number, by: number, bz: number): void {
+  const T = k.T
+  const dx = bx - ax
+  const dz = bz - az
+  const len = Math.hypot(dx, dz)
+  const ang = Math.atan2(-dz, dx)
+  const mx = (ax + bx) / 2
+  const mz = (az + bz) / 2
+  const my = (ay + by) / 2
+  const tilt = Math.atan2(by - ay, len)
+  const nx = Math.sin(ang)
+  const nz = Math.cos(ang)
+  for (const s of [-0.45, 0.45]) k.addGeom('iron', new T.BoxGeometry(len, 0.14, 0.12), { x: mx + nx * s, y: my - 0.1, z: mz + nz * s, ry: ang, rz: tilt, ink: false })
+  k.addGeom('shoulder', new T.BoxGeometry(len, 0.08, 1.0), { x: mx, y: my, z: mz, ry: ang, rz: tilt, ink: false })
+  for (const s of [-0.5, 0.5]) k.addGeom('iron', new T.BoxGeometry(len, 0.07, 0.07), { x: mx + nx * s, y: my + 0.55, z: mz + nz * s, ry: ang, rz: tilt, ink: false })
+}
+
+/** 跨街索道：格构塔（或站房）+ 双索 */
+function ropeway(k: GeoKit, f: FlowDef): void {
+  const [x0, z0] = f.a
+  const [x1, z1] = f.b
+  const dx = x1 - x0
+  const dz = z1 - z0
+  const hlen = Math.hypot(dx, dz)
+  const ang = Math.atan2(-dz, dx)
+  const mx = (x0 + x1) / 2
+  const mz = (z0 + z1) / 2
+  const nx = Math.sin(ang)
+  const nz = Math.cos(ang)
+  ;[f.a, f.b].forEach(([px, pz], i) => {
+    if (f.st?.[i]) {
+      ropeStation(k, px, pz, f.y, ang)
+      return
+    }
+    const gy = height(px, pz)
+    const h = f.y - gy
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) k.box('iron', px + sx * 0.75, gy, pz + sz * 0.75, 0.2, h, 0.2)
+    for (let q = 1; q <= 3; q++) k.box('iron', px, gy + (h * q) / 4 - 0.07, pz, 1.9, 0.14, 1.9, { ink: false })
+    k.box('iron', px, f.y, pz, 0.5, 0.26, 2.4, { ry: ang })
+    k.box('neon', px, f.y + 0.26, pz, 0.3, 0.3, 0.3, { ink: false })
+  })
+  for (const s of [-0.5, 0.5]) k.box('iron', mx + nx * s, f.y + 0.02, mz + nz * s, hlen, 0.09, 0.09, { ry: ang, ink: false })
+  k.shadow(mx, mz, Math.abs(dx) + 2, Math.abs(dz) + 2, 0.4)
+}
+
+export function buildCityTexture(k: GeoKit): void {
+  const L = -240
+  const R = 320
+  ground(k, 'quay', L, -14, 6, 14, { step: 4 })
+  ground(k, 'quay', -14, 4, 6, 9, { step: 1.5 })
+  ground(k, 'quay', 4, R, 6, 14, { step: 4 })
+  ground(k, 'grass2', L, R, 2, 6, { step: 2 })
+  ground(k, 'grass1', L, R, -26, 2, { step: 4 })
+  ground(k, 'grass3', L, R, -32, -26, { step: 2 })
+  ground(k, 'grass1', L, R, -150, -32, { step: 6 })
+  k.box('quayWall', (L + R) / 2, -3, 14.4, R - L, QUAY_Y + 3, 0.8, { ink: false })
+  k.box('cap', (L + R) / 2, QUAY_Y, 14.2, R - L, 0.16, 0.9, { ink: false })
+  k.box('quayWall', -5, -3, 9.2, 18.8, QUAY_Y + 3, 0.6, { ink: false })
+  k.box('quayWall', -14.2, -3, 11.6, 0.6, QUAY_Y + 3, 5.2, { ink: false })
+  k.box('quayWall', 4.2, -3, 11.6, 0.6, QUAY_Y + 3, 5.2, { ink: false })
+  k.box('cap', -5, QUAY_Y, 9.3, 18.8, 0.16, 0.7, { ink: false })
+
+  // 三张共享地坪（slab2 从 x=44 铺到 130：⑦ 长街专用）
+  ground(k, 'slab1', 10, 78, -10, -2, { lift: 0.03, step: 2 })
+  ground(k, 'slab2', 44, 130, -26, -10, { lift: 0.03, step: 2 })
+  ground(k, 'slab3', 14, 108, -52, -39, { lift: 0.03, step: 2 })
+  for (let x = 12; x < 78; x += 8) ground(k, 'seam', x, x + 0.12, -10, -2, { lift: 0.045, step: 2 })
+  for (let x = 46; x < 130; x += 8) ground(k, 'seam', x, x + 0.12, -26, -10, { lift: 0.045, step: 2 })
+  for (let x = 16; x < 108; x += 8) ground(k, 'seam', x, x + 0.12, -52, -39, { lift: 0.045, step: 2 })
+
+  road(k, 'road', -16, 84, -2, 2) // R3 港后货运路
+  road(k, 'street', 14, 108, -14, -10) // R2 版块街
+  road(k, 'road', L, R, -39, -32) // R5 城区主干道
+  road(k, 'road', 30, 112, -57, -53) // R8 北后场道
+  road(k, 'road', -18, -14, -32, 11.4) // V1 纵街：港 → 城
+  road(k, 'street', 36, 39, -32, -14) // V2
+  road(k, 'road', 80.5, 83.5, -53, 2) // V3 东脊纵街
+  road(k, 'street', -24, 34, 9.4, 11.4) // R1 港前路
+  dashes(k, -16, 84, 0)
+  dashes(k, L + 10, R - 10, -35.5, 0.3, 5, 2.6)
+  dashesZ(k, -32, 11, -16)
+  dashesZ(k, -53, 2, 82)
+  dashes(k, 30, 112, -55)
+  for (const [x0, x1, z] of [[-16, 84, 2.1], [-16, 84, -2.1], [L, R, -39.1], [L, R, -31.9]] as const) ground(k, 'curb', x0, x1, z - 0.1, z + 0.1, { lift: 0.08, step: 2 })
+
+  // 回流道 ⑩ → ⑨ → ①：读者的意见与订阅建议沿城界绕回信源港
+  road(k, 'road', -62, 30, -57, -53, 0.07)
+  road(k, 'road', 20, 24, -55, -50, 0.07)
+  road(k, 'road', -64, -60, -55, 6, 0.07)
+  road(k, 'road', -62, -44, 6.4, 8.4, 0.07)
+  road(k, 'shoulder', 26.5, 34.5, -47, -45.4, 0.07) // 读者步行小径：阅览室 → 咨询处
+  chevrons(k, [[22, -55], [-62, -55]])
+  chevrons(k, [[-62, -54], [-62, 8]])
+  chevrons(k, [[-61, 7.4], [-45, 7.4]])
+  crateStack(k, 58, -49, 4, 2, 0.25) // 08 西侧空地：货场 + 树
+  for (let i = 0; i < 6; i++) tree(k, 60 + i * 3.1 + k.rnd(), -43.4 + k.rnd() * 1.2, 0.8 + k.rnd() * 0.25)
+
+  const fields = ['field1', 'field2', 'field3'] as const
+  for (let i = 0; i < 14; i++) {
+    const x0 = -200 + i * 12
+    ground(k, fields[i % 3]!, x0, x0 + 11, -96, -64, { lift: 0.03, step: 6 })
+    ground(k, fields[(i + 1) % 3]!, x0, x0 + 11, -64, -42, { lift: 0.03, step: 6 })
+    const x1 = 124 + i * 12
+    ground(k, fields[(i + 2) % 3]!, x1, x1 + 11, -96, -64, { lift: 0.03, step: 6 })
+    ground(k, fields[i % 3]!, x1, x1 + 11, -64, -42, { lift: 0.03, step: 6 })
+  }
+  for (const [fx, fz] of [[-150, -72], [-96, -78], [-40, -72], [150, -74], [206, -68], [-180, -112], [250, -106], [20, -100]] as const) {
+    const y = height(fx, fz)
+    k.box('plaster', fx, y, fz, 6, 2.8, 4.6)
+    k.gable('roofRed', fx, y + 2.8, fz, 6.6, 1.8, 5.2)
+    k.box('win', fx + 1.4, y + 1.0, fz + 2.32, 1.0, 1.0, 0.12, { ink: false })
+    k.box('winLit', fx - 1.4, y + 0.2, fz + 2.32, 0.9, 1.8, 0.12, { ink: false })
+  }
+  for (let i = 0; i < 16; i++) tree(k, -140 + i * 6 + k.rnd() * 2, -61 + k.rnd() * 2, 0.9 + k.rnd() * 0.5, 'leaf2')
+  for (let i = 0; i < 12; i++) tree(k, 130 + i * 7 + k.rnd() * 2, -59 + k.rnd() * 2, 0.9 + k.rnd() * 0.5, 'leaf')
+  for (let i = 0; i < 22; i++) tree(k, -230 + k.rnd() * 500, -112 - k.rnd() * 30, 1.0 + k.rnd() * 0.8)
+  for (let i = 0; i < 12; i++) k.cone('hill', -250 + i * 52 + k.rnd() * 20, TOWN_Y - 2, -158 - k.rnd() * 20, 40 + k.rnd() * 30, 10 + k.rnd() * 12, 6, { ry: k.rnd() * 1.2, ink: false })
+  for (let i = 0; i < 11; i++) k.cone('hillFar', -270 + i * 60 + k.rnd() * 24, TOWN_Y - 2, -206 - k.rnd() * 30, 58 + k.rnd() * 34, 15 + k.rnd() * 16, 6, { ry: k.rnd() * 1.2, ink: false })
+
+  // 行道树与路灯。x∈[12,60] 让开：原来这排正挡在 ⑨/⑩ 正面；⑦ 货场（x≥86）不放路灯，12 条线就是主角
+  for (let x = -120; x <= 200; x += 9) {
+    if (Math.abs(x - 82) < 5 || Math.abs(x + 16) < 5 || (x > 12 && x < 60)) continue
+    tree(k, x, -40.8, 0.8 + k.rnd() * 0.3)
+  }
+  tree(k, 13.4, -42.6, 0.85)
+  tree(k, 54.6, -42.2, 0.85)
+  tree(k, 56.8, -46.6, 0.8)
+  for (let x = -120; x <= 200; x += 9) {
+    if (Math.abs(x - 82) < 5 || Math.abs(x + 16) < 5) continue
+    tree(k, x, -30.4, 0.8 + k.rnd() * 0.3)
+  }
+  for (let x = -110; x <= 190; x += 18) lamp(k, x, -31.2)
+  for (let x = -12; x <= 80; x += 14) lamp(k, x, 2.7)
+  for (let x = 18; x <= 82; x += 16) lamp(k, x, -14.4)
+  for (let x = 40; x <= 108; x += 17) lamp(k, x, -52.6)
+  for (const z of [-48, -22, -6, 4]) lamp(k, -13.2, z)
+  for (const z of [-48, -30, -16, -4]) lamp(k, 84.3, z)
+  for (let i = 0; i < 10; i++) {
+    const tx = 14 + k.rnd() * 90
+    tree(k, tx > 99 && tx < 109 ? tx + 14 : tx, -27.8 - k.rnd() * 0.4, 0.7) // x∈[99,109] 让开 07 出发站房
+  }
+  for (let i = 0; i < 12; i++) tree(k, -40 + k.rnd() * 24, -4 - k.rnd() * 6, 0.8)
+  for (let i = 0; i < 8; i++) tree(k, 134 + k.rnd() * 14, -26 + k.rnd() * 20, 0.8) // 07 长街往东扩到 x≈126，树挪到东侧外
+  for (let i = 0; i < 6; i++) tree(k, 24 + k.rnd() * 10, -24 + k.rnd() * 8, 0.75)
+
+  for (const f of FLOWS) (f.kind === 'pipe' ? pipe : ropeway)(k, f)
+  for (const [cx, cz, s] of [[29.6, -8.6, 1], [49.7, -6.6, 1], [57.9, -6.6, -1]] as const) { // 管道进墙门套：03 出发端 / 04 窑体 / 05 到达端
+    k.box('iron', cx, DECK_Y + 2.2, cz, 0.4, 2.4, 2.4, { ink: false })
+    k.box('cap', cx + s * 0.35, DECK_Y + 4.6, cz, 1.1, 0.2, 3.0, { ink: false })
+  }
+  { // 04 顶置投料：管道抬升（立管塔）→ 高位斜管 → 顶置料斗 → 落进窑顶
+    const rx = 41.2
+    const rz = -8.6
+    const y0 = DECK_Y + 3.4
+    const y1 = DECK_Y + 9.5
+    k.addGeom('pipe', new k.T.CylinderGeometry(0.5, 0.5, y1 - y0 + 0.6, 10), { x: rx, y: (y0 + y1) / 2, z: rz, edgeAngle: 40 })
+    for (const yy of [y0 + 0.6, y1 - 0.6]) k.addGeom('iron', new k.T.CylinderGeometry(0.66, 0.66, 0.3, 10), { x: rx, y: yy, z: rz, ink: false })
+    for (const s of [-0.95, 0.95]) k.box('iron', rx + s, DECK_Y, rz, 0.18, y1 - DECK_Y, 0.18)
+    for (const q of [0.34, 0.68]) k.box('iron', rx, DECK_Y + (y1 - DECK_Y) * q, rz, 2.1, 0.12, 0.12, { ink: false })
+    k.shadow(rx, rz, 2.4, 1.2, y1 - DECK_Y)
+  }
+  { // 索道接货口：站房 → 短栈桥 → 立面悬挑平台
+    const y7 = DECK_Y + 2.2 // 07 西山墙（到达）
+    dock(k, 85.25, y7, -20, 2.2, 1.5, -Math.PI / 2)
+    k.box('win', 85.8, y7, -20, 0.12, 1.7, 1.2, { ink: false })
+    gangway(k, 84.9, y7, -15.6, 85.25, y7, -18.9)
+    const y7n = height(104, -29.6) + 2.2 // 07 北墙（出发）
+    dock(k, 104, y7n, -26.35, 2.2, 1.5, Math.PI)
+    k.box('win', 104, y7n, -25.65, 1.2, 1.7, 0.12, { ink: false })
+    gangway(k, 104, y7n, -28.6, 104, y7n, -27.1)
+    const y8 = TOWN_Y + 2.2 // 08 东墙（到达）
+    dock(k, 92.95, y8, -44, 2.2, 1.5, Math.PI / 2)
+    k.box('win', 92.25, y8, -44, 0.12, 1.7, 1.2, { ink: false })
+    gangway(k, 93.3, y8, -40.1, 92.95, y8, -42.9)
+  }
+  // 只读支线 05 → 06：窄路 + 斑马线，跨主干道上山
+  road(k, 'shoulder', 55.4, 57.4, -32, -10.2, 0.07)
+  road(k, 'shoulder', 55.4, 61, -10.4, -9.4, 0.07)
+  road(k, 'shoulder', 55.4, 57.4, -64, -39, 0.07)
+  road(k, 'shoulder', 25.5, 57.4, -64, -62, 0.07)
+  for (let z = -38.6; z < -32.4; z += 0.9) ground(k, 'mark', 55.5, 57.3, z, z + 0.45, { lift: 0.09, step: 1 })
+  dashes(k, 56.0, 56.8, -21, 0.16, 1.4, 0.7, 0.1)
+  dashes(k, 56.0, 56.8, -51, 0.16, 1.4, 0.7, 0.1)
+  dashes(k, 30, 55, -63.2, 0.16, 1.6, 0.8, 0.1)
+  crateStack(k, 47, -23, 5, 3, 0.25) // 版块带前场：分拣货场（06 搬走后腾出的地块）
+  crateStack(k, 58.5, -24.5, 4, 2, 0.3)
+  k.box('shoulder', 64, DECK_Y + 0.02, -17.5, 9, 0.08, 5.5, { ink: false })
+  for (let i = 0; i < 4; i++) k.box('mark', 61 + i * 2.2, DECK_Y + 0.1, -17.5, 0.14, 0.02, 4.4, { ink: false })
+  for (let i = 0; i < 5; i++) tree(k, 68.5 + i * 2.3, -24.6 + k.rnd(), 0.78)
+  // 防波堤 + 堤头灯
+  k.box('quayWall', 12, -2.5, 20, 2.4, 3.6, 12)
+  k.box('quayWall', 22, -2.5, 25, 22, 3.6, 2.4)
+  k.box('cap', 12, 1.1, 20, 2.9, 0.2, 12.4, { ink: false })
+  k.box('cap', 22, 1.1, 25, 22.4, 0.2, 2.9, { ink: false })
+  k.cyl('stone', 32, 1.1, 25, 0.8, 1.05, 2.3, 8)
+  k.box('lampHead', 32, 3.4, 25, 0.75, 0.55, 0.75, { ink: false })
+  k.glows.push({ x: 32, y: 1.36, z: 25, r: 5 })
+}

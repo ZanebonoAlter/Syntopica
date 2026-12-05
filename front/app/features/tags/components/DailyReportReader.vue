@@ -64,6 +64,7 @@ const props = withDefaults(defineProps<{
   initialLegacyStory?: boolean
   /** desk=路由页内静态四区；overlay=旧列表浮层（阶段④前兼容）。 */
   mode?: 'overlay' | 'desk'
+  embedded?: boolean
   /** 阅读台今日（Asia/Shanghai 本地日期），用于演进带「今」标记。 */
   today?: string
 }>(), {
@@ -81,6 +82,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   /** 关闭阅读层（overlay）或返回矩阵（desk，由路由页处理）。 */
   close: []
+  dismiss: []
   /** 数字 = 普通文章行；对象 = 线索 chip 点击（带相关度上下文，review R-1）。 */
   openArticle: [target: ArticleOpenTarget]
   selectBoard: [boardId: number]
@@ -699,8 +701,11 @@ function handleKeydown(event: KeyboardEvent) {
     // 窄屏页边注抽屉开着时，Esc 只该关抽屉（AppSidebarDrawer 自己的 Esc 处理器），
     // 否则同一击键连阅读层一起关、丢失阅读位置。
     if (notesDrawerOpen.value || hasOpenOverlay()) return
+    if (props.embedded && (event.defaultPrevented || event.repeat || document.fullscreenElement)) return
+    if (props.embedded && event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"]')) return
     event.preventDefault()
-    void closeReader()
+    if (props.embedded) emit('dismiss')
+    else void closeReader()
   } else if (props.mode !== 'desk' && (event.key === 'ArrowDown' || event.key === 'ArrowRight')) {
     event.preventDefault()
     shiftReportPeel(1)
@@ -763,7 +768,7 @@ onUnmounted(() => {
       <div
         v-if="showReader"
         class="drm-overlay"
-        :class="{ 'is-desk': mode === 'desk' }"
+        :class="{ 'is-desk': mode === 'desk', 'is-embedded': embedded }"
         :role="mode === 'overlay' ? 'dialog' : 'region'"
         :aria-modal="mode === 'overlay' ? 'true' : undefined"
         aria-label="日报详情"
@@ -812,7 +817,8 @@ onUnmounted(() => {
               <Icon :icon="mode === 'desk' ? 'mdi:arrow-left' : 'mdi:close'" width="20" />
               <span v-if="mode === 'desk'" class="drm-toolbar__back-label">矩阵</span>
             </button>
-            <NuxtLink v-if="mode === 'desk'" to="/" class="drm-toolbar__home" aria-label="返回主页" data-testid="desk-home">
+            <div v-if="embedded" class="drm-toolbar__actions"><slot name="desk-home" /></div>
+            <NuxtLink v-else-if="mode === 'desk'" to="/" class="drm-toolbar__home" aria-label="返回主页" data-testid="desk-home">
               <Icon icon="mdi:home-outline" width="18" />
               <span class="drm-toolbar__home-label">主页</span>
             </NuxtLink>
@@ -1593,6 +1599,35 @@ onUnmounted(() => {
   to { opacity: 1; transform: translateY(0); }
 }
 
+.drm-overlay.is-embedded {
+  container-type: size;
+}
+
+.drm-toolbar__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+@media (min-width: 1101px) {
+  .is-embedded {
+    --drm-column-height: max(8rem, calc(100cqh - 5rem));
+  }
+
+  .is-embedded :deep(.drm-sidebar),
+  .is-embedded .drm-content {
+    max-height: var(--drm-column-height);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    align-self: start;
+  }
+
+  .is-embedded .drm-notes-rail {
+    height: var(--drm-column-height);
+  }
+}
+
 @media (max-width: 1100px) {
   .drm-layout {
     grid-template-columns: 1fr;
@@ -1641,6 +1676,11 @@ onUnmounted(() => {
 
   .drm-toolbar__home-label {
     display: none;
+  }
+
+  .drm-toolbar__actions {
+    grid-column: 5;
+    grid-row: 1;
   }
 
   .drm-layout {

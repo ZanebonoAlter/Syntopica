@@ -16,6 +16,10 @@
  * < 阅读层弹窗 < 弹窗内全屏层 < 全局确认 < 全局提示。
  */
 export const Z_INDEX = {
+  // 首页舞台的局部层级：完整卡位于徽章之上，定位时须避开徽章。
+  homeCanvas: 1,
+  homeBadges: 2,
+  homeStationPanel: 3,
   // 阅读页「原地全屏」层的登记值：内容在页面内铺满（非弹窗宿主），必须低于基础弹窗——
   // 红线 reading 14 要求弹窗内的全屏层盖过宿主浮层，宿主（弹窗）才把本档经 prop 抬到
   // readingFullscreen，原地全屏层自己保持 100。
@@ -28,6 +32,7 @@ export const Z_INDEX = {
   popover: 950,
   dialog: 1000,            // 基础弹窗遮罩（AppDialog 默认）
   dialogNested: 1100,      // 弹窗内再开的嵌套浮层
+  homeTour: 1150,          // 首页指引：高于基础弹窗，避开嵌套层的百位抬升
   readingDialog: 9100,     // 阅读层弹窗
   readingFullscreen: 9200, // 弹窗内全屏层
   // 阅读台内的行内预览浮层（如线索 chip 的相关度浮层）：高于阅读台自身遮罩层

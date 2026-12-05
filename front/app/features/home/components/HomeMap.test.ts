@@ -1,0 +1,398 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, ref } from 'vue'
+import type { HomeMapSnapshot } from '~/api'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppPageShell from '~/components/ui/AppPageShell.vue'
+import AppPopover from '~/components/ui/AppPopover.vue'
+import NotificationBell from '~/components/ui/NotificationBell.vue'
+import { __mediaQueryClient, NARROW_VIEWPORT_QUERY } from '~/composables/useMediaQuery'
+import Index from '~/pages/index.vue'
+import HomeMap from './HomeMap.vue'
+import { HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
+import { emptyStationPoints, STATION_DEFS } from '../scene/stations'
+
+const { importThree, load, navigateTo, notifySuccess, setAnalysisPaused } = vi.hoisted(() => ({
+  importThree: vi.fn(),
+  load: vi.fn(),
+  navigateTo: vi.fn(),
+  notifySuccess: vi.fn(),
+  setAnalysisPaused: vi.fn(),
+}))
+const snapshot = ref<HomeMapSnapshot>({
+  pollReconciled: false,
+  analysisPaused: false,
+  aiHealthy: true,
+  aiHealthRoutes: [],
+  tagQueue: null,
+  embeddingQueue: null,
+  unreadCount: 37,
+  dailyReportScheduler: null,
+  dataAsOf: null,
+  feeds: null,
+  articles: null,
+  boards: null,
+  overview: null,
+  todayReports: null,
+  contentCompletion: null,
+  catalogStatus: null,
+  ingestStats: null,
+  annotationCount: null,
+  boardHitStats: null,
+  activeAuxiliaryLabelCount: null,
+  compositeLabelCount: null,
+  stale: {},
+})
+const initial = snapshot.value
+const mediaClientDefault = __mediaQueryClient.value
+let pick: ((id: number | null) => void) | undefined
+
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<span />' } }))
+vi.mock('#imports', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#imports')>()),
+  useHead: vi.fn(),
+}))
+const loadRecentArticles = vi.fn()
+const loadReportGaps = vi.fn()
+const loadPendingRecommendations = vi.fn()
+const setSpaceHotkey = vi.fn()
+vi.mock('~/features/articles/public', () => ({ ArticleCardView: { template: '<article />' } }))
+vi.mock('~/api/search', () => ({ useSearchApi: () => ({ search: vi.fn() }) }))
+vi.mock('../composables/useHomeMapData', () => ({
+  useHomeMapData: () => ({
+    snapshot, load, loading: ref(false), recentArticles: ref(null), reportGaps: ref(null), recommendations: ref(null),
+    loadRecentArticles, loadReportGaps, loadPendingRecommendations,
+  }),
+}))
+vi.mock('~/composables/useSchedulerStatus', () => ({
+  useSchedulerStatus: () => ({ analysisPaused: ref(false), aiHealthy: ref(true), setAnalysisPaused }),
+}))
+vi.mock('~/composables/useAnalysisPauseFavicon', () => ({ useAnalysisPauseFavicon: () => {} }))
+vi.mock('~/composables/useNotify', () => ({ useNotify: () => ({ success: notifySuccess, error: vi.fn() }) }))
+vi.mock('~/composables/useNotifications', () => ({
+  useNotifications: () => ({ unreadCount: ref(37), openPanel: vi.fn(), closePanel: vi.fn() }),
+}))
+vi.mock('~/components/dialog/AddFeedDialog.vue', () => ({ default: { template: '<div>添加订阅源对话框</div>' } }))
+vi.mock('../scene/sceneRuntime', () => ({
+  createSceneRuntime: (_three: unknown, host: HTMLElement) => {
+    const canvas = document.createElement('canvas')
+    canvas.setAttribute('aria-hidden', 'true')
+    host.append(canvas)
+    return {
+      canvas,
+      dispose: () => canvas.remove(),
+      getStationScreenPoints: emptyStationPoints,
+      start: () => {},
+      setSpaceHotkey,
+      onFrame: () => () => {},
+      pickStationAt: () => 3,
+      onStationPick: (cb: (id: number | null) => void) => {
+        pick = cb
+        return () => { pick = undefined }
+      },
+    }
+  },
+}))
+
+const components = {
+  AppButton, AppPageShell, AppPopover, AppTooltip: { template: '<span><slot /></span>' },
+  NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+}
+const cleanup: (() => void)[] = []
+function mountMap() {
+  const wrapper = mount(HomeMap, { attachTo: document.body, global: { components } })
+  cleanup.push(() => wrapper.unmount())
+  return wrapper
+}
+
+function mockViewport(width: number, reduced = false) {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === NARROW_VIEWPORT_QUERY ? width < 768 : reduced && query.includes('prefers-reduced-motion'),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+}
+
+async function settleScene() {
+  await nextTick()
+  await vi.dynamicImportSettled()
+  await flushPromises()
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  snapshot.value = initial
+  importThree.mockImplementation(() => ({}))
+  vi.doMock('three', () => importThree())
+  setAnalysisPaused.mockResolvedValue({ ok: true, message: '分析已恢复' })
+  __mediaQueryClient.value = true
+  mockViewport(1440)
+  vi.stubGlobal('navigateTo', navigateTo)
+  vi.stubGlobal('useRoute', () => ({ query: {} }))
+})
+
+afterEach(() => {
+  for (const unmount of cleanup.splice(0)) unmount()
+  vi.doUnmock('three')
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  __mediaQueryClient.value = mediaClientDefault
+})
+
+describe('首页脉络地图骨架', () => {
+  it('在画布之前显示顶栏和恰好十个站名，未读只显示红点', async () => {
+    const wrapper = mount(Index, { global: { components } })
+    cleanup.push(() => wrapper.unmount())
+    expect(wrapper.findComponent(HomeMap).exists()).toBe(true)
+    expect(wrapper.get('[data-shell-mode="workspace"]').classes()).toContain('home-page')
+    expect(wrapper.find('canvas').exists()).toBe(false)
+    expect(wrapper.findAll('button[data-home-station]').map(b => b.text())).toEqual(STATION_DEFS.map(s => `${s.mark} ${s.name}`))
+    expect(wrapper.find('[data-testid="home-global-status"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="notification-badge"]').text()).toBe('')
+    expect(wrapper.text().match(/[0-9]+:[0-9]+/g)).toEqual(['16:48'])
+    expect(wrapper.text().replace('16:48', '')).not.toMatch(/[0-9]/)
+    await settleScene()
+    expect(importThree).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('canvas').attributes('aria-hidden')).toBe('true')
+  })
+
+  it('告警只上对应徽章；空库才显示添加订阅源动作', async () => {
+    snapshot.value = {
+      ...initial,
+      pollReconciled: true,
+      aiHealthy: false,
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+        capability, reachable: false, routeName: 'default', primaryModel: 'x', vendor: 'x',
+      })),
+    }
+    const wrapper = mountMap()
+    expect(wrapper.find('[data-testid="home-global-status"]').exists()).toBe(false)
+    const alerts = wrapper.findAll('.station-badge--amber')
+    expect(alerts.map(b => b.attributes('data-home-station'))).toEqual(['3', '4', '9'])
+    expect(alerts.map(b => b.text()).join('')).not.toMatch(/[!！]/)
+    snapshot.value = { ...snapshot.value, feeds: { total: 0, errors: 0, items: [], autoSummaryEnabled: 0 } }
+    await nextTick()
+    const status = wrapper.get('[data-testid="home-global-status"]')
+    expect(status.text()).toContain('空库：整条线在等第一个订阅源')
+    await status.get('button').trigger('click')
+    expect(wrapper.text()).toContain('添加订阅源对话框')
+  })
+
+  it('暂停态势操作复用恢复分析和通知，不在渲染时执行', async () => {
+    snapshot.value = { ...initial, analysisPaused: true }
+    const wrapper = mountMap()
+    expect(setAnalysisPaused).not.toHaveBeenCalled()
+    const action = wrapper.get('[data-testid="home-global-status"] button')
+    expect(action.text()).toBe('恢复分析')
+    await action.trigger('click')
+    await flushPromises()
+    expect(setAnalysisPaused).toHaveBeenCalledWith(false)
+    expect(notifySuccess).toHaveBeenCalledWith('分析已恢复')
+  })
+
+  it('真实站点按钮和画布拾取走同一入口，Esc 清理选中并把焦点交还徽章', async () => {
+    const wrapper = mountMap()
+    await settleScene()
+    expect(wrapper.find('canvas').exists()).toBe(true)
+    const station = (id: number) => wrapper.get<HTMLButtonElement>(`button[data-home-station="${id}"]`)
+    expect(loadPendingRecommendations).not.toHaveBeenCalled()
+    for (const [id, title] of [[6, '站内搜索'], [9, '订阅咨询处']] as const) {
+      station(id).element.focus()
+      await station(id).trigger('click')
+      await nextTick()
+      const dialog = document.querySelector('[role="dialog"]')!
+      expect(dialog.getAttribute('aria-label')).toBe(title)
+      expect(document.activeElement).toBe(dialog)
+      expect(setSpaceHotkey).toHaveBeenLastCalledWith(false)
+      expect(wrapper.findAll('[data-home-station]')).toHaveLength(10)
+      expect(wrapper.find('canvas').exists()).toBe(true)
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(document.activeElement).toBe(station(id).element)
+      expect(setSpaceHotkey).toHaveBeenLastCalledWith(true)
+    }
+    expect(loadPendingRecommendations).toHaveBeenCalledExactlyOnceWith(3)
+    pick?.(6)
+    await nextTick()
+    expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('站内搜索')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    await station(1).trigger('click')
+    expect(wrapper.get('[data-home-panel="full"]').attributes('data-panel-station')).toBe('1')
+    await wrapper.get('[data-home-panel="full"] button').trigger('click')
+    await station(10).trigger('click')
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+    await wrapper.get('button[aria-label="文章"]').trigger('click')
+    await wrapper.get('button[aria-label="新手指引"]').trigger('click')
+    expect(wrapper.emitted('open-function')).toEqual([['search'], ['discovery'], ['search']])
+    expect(wrapper.emitted('open-reading')).toEqual([[{}], [{}]])
+    expect(wrapper.emitted('open-daily-report')).toEqual([[{}]])
+    expect(wrapper.emitted('tour-request')).toEqual([[]])
+    await wrapper.get('[aria-label="关闭指引"]').trigger('click')
+    await station(2).trigger('click')
+    expect(station(2).attributes('data-active')).toBeDefined()
+    await station(7).trigger('click')
+    expect(wrapper.findAll('[data-home-panel]').map(panel => panel.attributes('data-panel-station'))).toEqual(['7'])
+    await wrapper.get('[data-home-panel] button').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+    expect(document.activeElement).toBe(station(7).element)
+    expect(station(7).attributes('data-active')).toBeUndefined()
+    expect(pick).toBeDefined()
+    pick?.(7)
+    await nextTick()
+    expect(wrapper.get('[data-home-panel="full"]').attributes('data-panel-station')).toBe('7')
+    expect(station(7).attributes('data-active')).toBeDefined()
+    await wrapper.get('[data-home-panel] button').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+    expect(station(7).attributes('data-active')).toBeUndefined()
+    expect(document.activeElement).toBe(station(7).element)
+    pick?.(7)
+    await nextTick()
+    pick?.(null)
+    await nextTick()
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+  })
+
+  it('首次不弹指引，手动开始后依次走完 14 步并归还焦点', async () => {
+    const wrapper = mountMap()
+    const trigger = wrapper.get('button[aria-label="新手指引"]')
+    const tour = () => wrapper.get('[data-home-tour]')
+    expect(wrapper.find('[data-home-tour]').exists()).toBe(false)
+    await trigger.trigger('click')
+    const titles = [
+      '这是首页脉络地图', '拖动看一天的昼夜变化', '设置', '通知', '暂停 / 恢复分析', '文章', '新手指引',
+      '每栋楼是一个站', '文章沿管线变成日报', '悬停与点击', '点击打开弹窗', '原始文章从这里读', '日报从这里读', '随时再看一遍',
+    ]
+    for (const [i, title] of titles.entries()) {
+      expect(tour().text()).toContain(`${i + 1} / 14`)
+      expect(tour().get('h2').text()).toBe(title)
+      const button = tour().findAll('button').at(-1)!
+      expect(button.text()).toBe(i === 13 ? '完成' : '下一步')
+      await button.trigger('click')
+    }
+    expect(wrapper.find('[data-home-tour]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+  })
+
+  it('指引跳过缺席目标，遮罩不接管地图拖动，Esc 先关弹窗', async () => {
+    const wrapper = mountMap()
+    await settleScene()
+    const trigger = wrapper.get('button[aria-label="新手指引"]')
+    const tour = () => wrapper.get<HTMLElement>('[data-home-tour]')
+    wrapper.get('[data-home-target="settings"]').element.removeAttribute('data-home-target')
+    await trigger.trigger('click')
+    for (let i = 0; i < 2; i++) await tour().findAll('button').at(-1)!.trigger('click')
+    expect(tour().text()).toContain('4 / 14')
+    expect(tour().text()).toContain('可拖动地图寻找')
+    expect(tour().element.style.pointerEvents).toBe('none')
+    const canvas = wrapper.get('canvas')
+    const drag = vi.fn()
+    canvas.element.addEventListener('pointermove', drag)
+    await canvas.trigger('pointerdown', { buttons: 1 })
+    await canvas.trigger('pointermove', { buttons: 1, clientX: 100, clientY: 150 })
+    await canvas.trigger('pointerup')
+    expect(drag).toHaveBeenCalledTimes(1)
+    expect(tour().text()).toContain('4 / 14')
+    await wrapper.get('[data-home-station="6"]').trigger('click')
+    expect(tour().element.style.display).toBe('none')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(tour().element.style.display).not.toBe('none')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-home-tour]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+  })
+
+  it('只为可预览站显示小卡；离开就关闭，缺口只点开日报社才拉', async () => {
+    const wrapper = mountMap()
+    await settleScene()
+    const station = (id: number) => wrapper.get(`[data-home-station="${id}"]`)
+    await station(6).trigger('pointermove')
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+    await wrapper.get('canvas').trigger('pointermove')
+    expect(wrapper.get('[data-home-panel="preview"]').attributes('data-panel-station')).toBe('3')
+    await station(8).trigger('pointermove')
+    expect(wrapper.get('[data-home-panel="preview"]').attributes('data-panel-station')).toBe('8')
+    expect(loadReportGaps).not.toHaveBeenCalled()
+    await wrapper.get('.home-map').trigger('pointerleave')
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+    await station(8).trigger('click')
+    expect(loadReportGaps).toHaveBeenCalledTimes(1)
+  })
+
+  it('窄屏没有画布也不加载 three，保留阅读入口', async () => {
+    mockViewport(375)
+    const wrapper = mountMap()
+    await flushPromises()
+    expect(importThree).not.toHaveBeenCalled()
+    expect(wrapper.find('canvas').exists()).toBe(false)
+    expect(wrapper.find('[data-home-station]').exists()).toBe(false)
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.emitted('open-reading')).toEqual([[{}]])
+  })
+
+  it('three 加载失败只警告一次，十站和顶栏仍能用', async () => {
+    importThree.mockImplementation(() => { throw new Error('加载失败') })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mountMap()
+    await settleScene()
+    expect(warn.mock.calls.filter(([message]) => String(message).startsWith('[home-scene]'))).toEqual([
+      [expect.stringContaining('纯 DOM 层'), expect.any(Error)],
+    ])
+    expect(wrapper.find('canvas').exists()).toBe(false)
+    expect(wrapper.findAll('button[data-home-station]')).toHaveLength(10)
+    await wrapper.get('button[data-home-station="9"]').trigger('click')
+    await wrapper.get('button[aria-label="文章"]').trigger('click')
+    expect(wrapper.emitted('open-function')).toEqual([['discovery']])
+    expect(wrapper.emitted('open-reading')).toEqual([[{}]])
+  })
+
+  it('减动模式不自动播放；拖动时间轴立即定位并暂停', async () => {
+    mockViewport(1440, true)
+    const wrapper = mountMap()
+    await flushPromises()
+    expect(wrapper.find('[aria-label="播放昼夜循环"]').exists()).toBe(true)
+    await wrapper.get('button[aria-label="播放昼夜循环"]').trigger('click')
+    expect(wrapper.find('[aria-label="暂停昼夜循环"]').exists()).toBe(true)
+    await wrapper.get('input[type="range"]').setValue('21.5')
+    expect(wrapper.get('.home-clock').text()).toBe('21:30')
+    expect(wrapper.find('[aria-label="播放昼夜循环"]').exists()).toBe(true)
+    await wrapper.get('input[type="range"]').setValue('24')
+    expect(wrapper.get('.home-clock').text()).toBe('24:00')
+    expect(wrapper.get<HTMLInputElement>('input[type="range"]').element.value).toBe('23.99')
+  })
+
+  it('日报入口复用快照里的最近一期日期', async () => {
+    snapshot.value = {
+      ...initial,
+      overview: {
+        date: '2026-12-05',
+        topLanes: null,
+        boards: [{
+          boardId: '12', label: '技术', tagCount: 0, reportDate: '2026-12-04', reportTitle: '芯片头条',
+          reportArticleCount: null, reportEventCount: null, attention: 18, todayClues: null, last3Clues: null,
+          prev3Clues: null, heatRuleVersion: '', clueDays: null, dataDelayed: true, dataUnavailable: false, lanes: [],
+        }],
+      },
+      todayReports: { date: '2026-12-05', reports: [] },
+    }
+    const wrapper = mountMap()
+    await wrapper.get('button[data-home-station="10"]').trigger('click')
+    await wrapper.get('[data-testid="home-global-status"] button').trigger('click')
+
+    expect(wrapper.emitted('open-daily-report')).toEqual([
+      [{ date: '2026-12-04' }],
+      [{ date: '2026-12-04' }],
+    ])
+  })
+
+  it('其他页面的通知铃铛默认保留数字', () => {
+    const wrapper = mount(NotificationBell, { global: { components } })
+    cleanup.push(() => wrapper.unmount())
+    expect(wrapper.get('[data-testid="notification-badge"]').text()).toBe('37')
+  })
+})

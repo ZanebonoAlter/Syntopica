@@ -4,11 +4,14 @@ import { useRefreshPolling } from '~/features/feeds/public'
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from '~/utils/constants'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppButton from '~/components/ui/AppButton.vue'
+import AppSegmentedControl from '~/components/ui/AppSegmentedControl.vue'
 import FeedActionMenu from '~/components/feed/FeedActionMenu.vue'
 import type { WatchedTag } from '~/api/watchedTags'
 
 
 interface Props {
+  embedded?: boolean
+  favoritesOnly?: boolean
   sidebarCollapsed?: boolean
   sidebarWidth?: number
   selectedCategory?: string | null
@@ -19,6 +22,8 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  embedded: false,
+  favoritesOnly: false,
   sidebarCollapsed: false,
   sidebarWidth: 256,
   selectedCategory: null,
@@ -30,6 +35,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   toggleSidebar: []
+  'update:favoritesOnly': [value: boolean]
   'update:sidebarWidth': [value: number]
   categoryClick: [categoryId: string]
   feedClick: [feedId: string]
@@ -52,6 +58,18 @@ const isResizing = ref(false)
 const { updateSelection } = useRefreshPolling()
 
 const uncategorizedFeeds = computed(() => feedsStore.feeds.filter((f) => !f.category))
+
+const readingFilters = [{ label: '全部', value: 'all' }, { label: '收藏', value: 'favorites' }]
+const activeFolder = computed(() => {
+  if (!props.embedded || !props.selectedCategory) return null
+  if (props.selectedCategory === 'uncategorized') return { name: '未分类', count: uncategorizedFeeds.value.length }
+  const category = feedsStore.categories.find(category => category.id === props.selectedCategory)
+  return category ? { name: category.name, count: feedsStore.getFeedsByCategory(category.id).length } : null
+})
+const visibleFolders = computed(() => activeFolder.value
+  ? feedsStore.categories.filter(category => category.id === props.selectedCategory)
+  : feedsStore.categories)
+const showUncategorized = computed(() => !activeFolder.value || props.selectedCategory === 'uncategorized')
 
 function startResizing(event: MouseEvent) {
   isResizing.value = true
@@ -114,6 +132,9 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 </script>
 
 <style scoped>
+.reading-sidebar-top { display: grid; justify-items: start; gap: 0.35rem; padding: 0.5rem; }
+.reading-folder-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.reading-folder-name span { font-size: 0.75rem; color: var(--color-text-muted); }
 .watched-tags-section {
   padding: 0 0.5rem;
 }
@@ -157,37 +178,55 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
     <div v-if="!sidebarCollapsed" class="resize-handle" :class="{ active: isResizing }" @mousedown="startResizing" />
 
     <div class="sidebar-content scroll-thin">
-      <AppButton variant="ghost" class="sidebar-item justify-start" :class="{ active: !selectedCategory && !selectedFeed }" aria-label="全部文章" @click="handleAllArticlesClick">
+      <div v-if="embedded && !sidebarCollapsed" class="reading-sidebar-top">
+        <AppSegmentedControl
+          aria-label="文章范围" size="sm" :items="readingFilters"
+          :model-value="favoritesOnly ? 'favorites' : 'all'"
+          @update:model-value="emit('update:favoritesOnly', $event === 'favorites')"
+        />
+        <AppButton
+          v-if="activeFolder || selectedCategory === 'watched-tags'" variant="ghost" size="sm"
+          aria-label="返回文件夹" @click="handleAllArticlesClick"
+        >
+          <Icon icon="mdi:arrow-left" width="16" height="16" />
+          返回文件夹
+        </AppButton>
+        <div v-if="activeFolder" class="reading-folder-name">
+          <strong>{{ activeFolder.name }}</strong>
+          <span>{{ activeFolder.count }} 个源</span>
+        </div>
+      </div>
+      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" :class="{ active: !selectedCategory && !selectedFeed }" aria-label="全部文章" @click="handleAllArticlesClick">
         <Icon icon="mdi:inbox" width="20" height="20" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">全部文章</span>
         <span v-if="!sidebarCollapsed && globalUnreadCount > 0" class="badge">{{ globalUnreadCount }}</span>
       </AppButton>
 
-      <AppButton variant="ghost" class="sidebar-item justify-start" :class="{ active: selectedCategory === 'favorites' }" aria-label="收藏夹" @click="handleFavoritesClick">
+      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" :class="{ active: selectedCategory === 'favorites' }" aria-label="收藏夹" @click="handleFavoritesClick">
         <Icon icon="mdi:star" width="20" height="20" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">收藏夹</span>
         <span v-if="!sidebarCollapsed && articlesStore.favoriteCount > 0" class="badge badge-amber">{{ articlesStore.favoriteCount }}</span>
       </AppButton>
 
-      <AppButton variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-tags" aria-label="叙事工坊" @click="navigateTo('/tags')">
+      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-tags" aria-label="叙事工坊" @click="navigateTo('/tags')">
         <Icon icon="mdi:tag-multiple" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">叙事工坊</span>
       </AppButton>
 
-      <AppButton variant="ghost" class="sidebar-item justify-start" aria-label="发现订阅源" @click="navigateTo('/discovery')">
+      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" aria-label="发现订阅源" @click="navigateTo('/discovery')">
         <Icon icon="mdi:compass-outline" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">发现订阅源</span>
       </AppButton>
 
       <!-- 站内文章搜索入口（add-article-search）：发现订阅源之后、分隔线之前，同款交互 -->
-      <AppButton variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-search" aria-label="文章搜索" @click="navigateTo('/search')">
+      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-search" aria-label="文章搜索" @click="navigateTo('/search')">
         <Icon icon="mdi:magnify" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">文章搜索</span>
       </AppButton>
 
-      <div v-if="!sidebarCollapsed" class="divider" />
+      <div v-if="!sidebarCollapsed && !activeFolder" class="divider" />
 
-      <div v-if="!sidebarCollapsed" class="watched-tags-section">
+      <div v-if="!sidebarCollapsed && !activeFolder" class="watched-tags-section">
         <div class="watched-tags-header" data-onboarding="watched-tags">
           <Icon icon="mdi:heart-outline" width="14" style="color: var(--color-text-muted)" />
           <span class="text-xs font-medium" style="color: var(--color-text-muted)">关注标签</span>
@@ -218,17 +257,17 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 
         <div v-else class="watched-tags-empty">
           <p class="text-xs" style="color: var(--color-text-muted)">关注标签可获取个性化文章推送</p>
-          <AppButton variant="secondary" size="sm" class="watched-tags-go-btn" @click="navigateTo('/tags')">
+          <AppButton v-if="!embedded" variant="secondary" size="sm" class="watched-tags-go-btn" @click="navigateTo('/tags')">
             前往关注
           </AppButton>
         </div>
       </div>
 
-      <div v-if="!sidebarCollapsed" class="divider" />
+      <div v-if="!sidebarCollapsed && !activeFolder" class="divider" />
 
       <div v-if="!sidebarCollapsed" class="categories" data-onboarding="sidebar-feeds">
-        <div v-for="category in feedsStore.categories" :key="category.id" class="category-group">
-          <div class="category-item" :class="{ active: selectedCategory === category.id }">
+        <div v-for="category in visibleFolders" :key="category.id" class="category-group">
+          <div v-if="!activeFolder" class="category-item" :class="{ active: selectedCategory === category.id }">
             <AppButton variant="ghost" class="category-btn justify-start" :class="{ active: selectedCategory === category.id }" @click="handleCategoryClick(category.id)">
               <Icon :icon="category.icon" width="18" height="18" />
               <span class="text-sm font-medium">{{ category.name }}</span>
@@ -270,8 +309,8 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
           </div>
         </div>
 
-        <div v-if="uncategorizedFeeds.length > 0" class="uncategorized">
-          <div class="category-item" :class="{ active: selectedCategory === 'uncategorized' }">
+        <div v-if="showUncategorized && (uncategorizedFeeds.length > 0 || activeFolder)" class="uncategorized">
+          <div v-if="!activeFolder" class="category-item" :class="{ active: selectedCategory === 'uncategorized' }">
             <AppButton variant="ghost" class="category-btn justify-start" :class="{ active: selectedCategory === 'uncategorized' }" @click="handleCategoryClick('uncategorized')">
               <Icon icon="mdi:folder-off" width="18" height="18" />
               <span class="text-sm font-medium">未分类</span>

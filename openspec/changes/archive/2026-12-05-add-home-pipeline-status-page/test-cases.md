@@ -1,5 +1,9 @@
 # test-cases: add-home-pipeline-status-page
 
+> **状态：历史（原型阶段草案，2026-12-05 起不再作为实现验收依据）**
+>
+> 本文件的 P-TAG / P-EDIT / P-SEARCH / P-CONSULT / P-CITY-TAG / P-CITY-ENV / P-MOD03 / P-MODULE-BATCH 是原型阶段的验收契约草案，正文原样留档、不再维护。实现阶段的验收以 delta spec 为准：`specs/home-pipeline-map/spec.md`（表达契约）、`specs/home-pipeline-data/spec.md`（数据契约）——两者由另一路在建，建成前以 `panel-data-binding.md` v3（决定 1–34）与 `ui-design.md` Acceptance 为准；任务与验证命令见 `tasks.md`，UI 验收证据落 `ui-verification/report.md`。
+
 ## 范围与状态
 
 四个独立工序样板（打标、编辑部含人物返修、搜索、订阅咨询所）均已获用户认可。第五个故事的总览常驻剖面已获用户确认（“这个是对了”），最新HTTP/file均104/104通过（首轮复验曾异常，已保留失败证据并硬化脚本）：仅将03打标车间接入独立街区候选，其他八栋维持空间骨架白模。第六个故事的独立环境候选已落盘，最新HTTP/file账本均114/114；主线程已看双视口/近景并复验真实点选03、返回继续、暂停后俯视冻结，只读资产补证已完成（18项旧资产与139项nodes清单通过，原聚合按原locale独立复现）；用户反馈建筑与环境不搭，S6保留作对照，不作为已批准风格基线。用户已选择按“建筑＋周边”逐模块验证；S7的03打标车间＋门前小院已获用户方向认可，最新HTTP/file均71/71，主线程双视口看图、真实点选与32项资产复核通过，尚未嵌回城市。用户最新授权S8：其余八栋各做一遍，再统一审阅，不再逐栋停下来索要批准；批次计划见module-batch-plan.md。不声称覆盖整个首页变更；已有页面不覆盖，不进入产品实现、不改 UI 审批 marker。当前 change 尚缺正式 delta specs，以下 P-TAG / P-EDIT / P-SEARCH / P-CONSULT / P-CITY-TAG / P-CITY-ENV / P-MOD03 / P-MODULE-BATCH 为原型验收契约草案，待合同修订时映射正式 Requirement/Scenario，不冒充已有主 spec。

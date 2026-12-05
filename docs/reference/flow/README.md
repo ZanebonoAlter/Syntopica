@@ -56,6 +56,7 @@ flowchart LR
 
 | 文档 | 大功能 | 涉及 domain / feature |
 | ------ | -------- | ---------------------- |
+| [home-pipeline.md](./home-pipeline.md) | 首页脉络地图（十站诊断、功能弹窗、内嵌阅读） | reader / home, shell |
 | [reading.md](./reading.md) | 主阅读页（启动/切分类/切feed/打开文章） | reader / shell, articles |
 | [content-enrichment.md](./content-enrichment.md) | 文章内容增强（Firecrawl 全文/整理稿） | dataenrichment, reader / articles |
 | [data-enrichment.md](./data-enrichment.md) | 数据富化编排（爬取/补全/向量化的编排链） | dataenrichment |

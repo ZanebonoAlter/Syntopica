@@ -515,6 +515,19 @@ export function useSemanticBoardsApi() {
     return apiClient.get(`/semantic-boards${query ? `?${query}` : ''}`)
   }
 
+  /**
+   * `getBoards` 的归一视图（add-home-pipeline-status-page §2.1）：首页地图只读，固定
+   * `status=active`（spec：只取 active；后端缺省亦为 active，显式下发防缺省漂移）。
+   * raw snake_case + 数字 id 是历史特例，首页用的 camelCase / 字符串 id 形状在 normalizer
+   * 完成，其它调用方继续用 `getBoards` 不受影响。
+   */
+  async function getBoardsNormalized(params?: { search?: string }): Promise<ApiResponse<{ items: HomeBoard[]; total: number }>> {
+    const query = apiClient.buildQueryParams({ ...params, status: 'active' })
+    const res = await apiClient.get<{ items: HomeBoardRaw[]; total: number }>(`/semantic-boards${query ? `?${query}` : ''}`)
+    if (!res.success || !res.data) return { ...res, data: undefined }
+    return { ...res, data: { items: (res.data.items ?? []).map(normalizeHomeBoard), total: res.data.total ?? 0 } }
+  }
+
   async function createBoard(data: {
     label: string
     description?: string
@@ -683,6 +696,7 @@ async function suggestAuxiliariesForBoard(boardId: number, params?: {
 
   return {
     getBoards,
+    getBoardsNormalized,
     createBoard,
     updateBoard,
     deleteBoard,
@@ -716,8 +730,10 @@ async function suggestAuxiliariesForBoard(boardId: number, params?: {
 // 组件层不散落映射，也不扩展到 semanticBoards 其它 API）。
 
 export type { RadarBoard, RadarLane, RadarOverview, RadarTopLaneItem, RadarTopLanes, BoardRadarRawBoard, BoardRadarRawOverview, BoardRadarRawTopLanes, BoardRadarRawTopLaneItem, RadarOverviewResponse } from '~/api/normalizers/boardRadar'
+export type { HomeBoard, HomeBoardRaw } from '~/api/normalizers/homeMap'
 
 import { mapRadarOverviewResponse, type BoardRadarRawOverview, type RadarOverviewResponse } from '~/api/normalizers/boardRadar'
+import { normalizeHomeBoard, type HomeBoard, type HomeBoardRaw } from '~/api/normalizers/homeMap'
 
 export function useBoardRadarApi() {
   async function getOverview(): Promise<RadarOverviewResponse> {

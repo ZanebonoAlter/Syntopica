@@ -48,6 +48,8 @@
 
 **去重相关索引（迁移 `20260917_0001`）**：`idx_articles_link(link)`（普通索引，服务跨 feed 打标复用查询与存量归并）+ `uq_articles_feed_link(feed_id, link) WHERE link <> ''`（部分唯一索引，同 feed 同 link 只能有一行——并发刷新双方的 `Create` 冲突被刷新路径 `continue` 吞掉，空 link 行豁免）。
 
+**入库时间索引（迁移 `20261205_0001`）**：`idx_articles_created_at` 覆盖 `articles(created_at)`，供 `GET /api/feeds/ingest-stats` 按入库时间扫窗口。PostgreSQL 迁移设 `RunOutsideTx: true`，先 `DROP INDEX IF EXISTS` 清除失败留下的无效索引，再 `CREATE INDEX CONCURRENTLY IF NOT EXISTS`；不回填文章数据，非 PostgreSQL 跳过。
+
 **搜索 trgm 索引（迁移 `20261013_0001`，add-article-search）**：`idx_articles_title_trgm`（`title` 列 `gin_trgm_ops`）+ `idx_articles_description_trgm`（`description` 列 `gin_trgm_ops`），依赖 `CREATE EXTENSION pg_trgm`。服务 `GET /api/search` 与 `GET /api/articles?search=` 的中文子串/trigram 匹配（裸 LIKE 全表扫实测 ~3s，走索引后毫秒级）；估算体积 100~200MB，文章写入频率低（日增百级），GIN 维护开销可忽略。
 
 ### 1.2 feeds（订阅源表）

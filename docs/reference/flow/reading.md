@@ -47,10 +47,13 @@ flowchart TD
 
 ### 应用启动
 
+桌面打开 `/` 先到[首页脉络地图](home-pipeline.md)，不再直接显示三栏阅读；打开阅读层后才显示阅读壳。首页新手指引只在点击顶栏按钮后开始，不会自动播放。窄于 768px 时不画地图，直接打开单栏阅读。
+
 ```mermaid
 sequenceDiagram
   participant App as app.vue
   participant Store as apiStore
+  participant Home as 首页
   participant Shell as FeedLayoutShell
   App->>Store: initialize()
   par 并发拉取
@@ -58,8 +61,8 @@ sequenceDiagram
     Store->>Store: fetchFeeds()
     Store->>Store: fetchArticles()
   end
-  Store-->>Shell: 数据就绪
-  Shell->>Shell: 渲染
+  Store-->>Home: 数据就绪
+  Home->>Shell: 打开阅读层（窄屏直接打开）
 ```
 
 ### 切分类 / 切 feed
@@ -72,6 +75,8 @@ sequenceDiagram
           → apiStore.fetchArticles(feed_id) → apiStore.refreshFeed(feed_id)
           → 轮询 refresh_status → 刷新完成后再拉文章
 ```
+
+上图的自动刷新链（前端按源 `refresh_interval` 定时刷源 + 刷完重取列表）**已退役**：首页改版后内嵌阅读层不再启动 `useGlobalAutoRefresh`，刷源只由后端 `auto_refresh` 调度器承担；列表要拿最新文章需手动点中栏刷新图标。首页内嵌层从已有源列表筛选文件夹；切换订阅源只读取文章，不自动抓取（`add-home-pipeline-status-page` 2026-12-05 用户拍板）。
 
 ### 打开文章（阅读行为上报）
 
@@ -222,6 +227,8 @@ UI 图标（mdi:*）同为本地化机制：启动时 `app/plugins/iconify-local
 
 ## 代码入口
 
+- **首页三栏阅读层**：`front/app/pages/index.vue` 打开 `front/app/features/home/components/HomeReadingLayer.vue`，复用 `features/shell/components/FeedLayoutShell.vue` 的 `embedded` 模式。点信源港站体先看完整卡，从「阅读全部文章」或「最近文章」进入；顶栏「文章」直接进入。地址仍是 `/`，不建 `/articles` 页面；`/?article=<id>` 仍可定位到文章。
+
 - **订阅源抓取的策略层与通道层（unify-outbound-egress-policy）**：`backend-go/internal/platform/safefetch/`（策略层：scheme/解析后 IP 策略/2MiB/10s/重定向逐跳；通道由 `Options.Channel` 注入，零值=直连；直连拨 hostname 走标准库双栈竞速并在每次连接前校验 IP）、`backend-go/internal/platform/httpclient/failover.go`（代理熔断与回退直连）、`backend-go/internal/reader/service/feed_fetch_error.go`（五类失败分类与脱敏文案）、`feed_create_service.go`（建源校验接线）、`feed_service.go`（`FetchFeedPreview` 收敛到策略层）。
 
 - **订阅源创建与首刷（fix-feed-create-untitled-empty-category）**：`backend-go/internal/reader/service/feed_create_service.go`（`VerifySubscriptionURLWithOptions` 返回 `*ParsedFeed`、`CreateFeedWithVerification` 回填并截断 title/description）、`backend-go/internal/reader/handler/feed_handler.go`（`CreateFeed` 落库后 `markFeedRefreshing` + `go refreshFeedWorker`；`refreshFeedWorker` 是手动刷新 / 创建首刷 / OPML 导入共用的唯一后台执行体）；设置页左栏按全量分类建组：`front/app/composables/useGlobalSettings.ts`（`feedsByCategory`）+ `front/app/features/settings/components/FeedMasterList.vue`（空分类分组头 + 占位行）；设置页「刷新中」收敛轮询在 `front/app/features/settings/components/SettingsSectionFeeds.vue`。
@@ -238,6 +245,7 @@ UI 图标（mdi:*）同为本地化机制：启动时 `app/plugins/iconify-local
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
+| 2026-12-05 | add-home-pipeline-status-page | 三栏阅读改为首页内嵌层（`FeedLayoutShell` 加 `embedded`）；左栏「全部｜收藏」变维度可与文件夹叠加、文件夹两级；行内与正文处理状态菜单均提供「重新打标签」；前端按源定时刷源退役（刷源只由后端 `auto_refresh` 承担） | `openspec/changes/archive/2026-12-05-add-home-pipeline-status-page/` |
 | 2026-12-04 | unify-outbound-egress-policy | 出站拆策略层/通道层：`safefetch` 只做 scheme/IP 策略/2MiB/10s/重定向逐跳，通道由调用方注入（零值=直连，不读代理配置与环境变量）；建源校验与预览共用同一策略层（关闭预览接口的 SSRF 缺口）；候选可用性检测归抓取域可走代理、已授权内网端点强制直连、数据增强维持直连；直连改拨 hostname 走双栈竞速 + 逐连接 IP 校验（修 IPv6 黑洞吃满 10s 预算）；失败五分类脱敏文案；代理区仅只读作用域说明 | [`openspec/changes/archive/2026-12-04-unify-outbound-egress-policy`](../../../openspec/changes/archive/2026-12-04-unify-outbound-egress-policy) |
 | 2026-11-21 | add-ai-generated-article-detection | 约束 9 末句更新：列表行允许字段集显式纳入「文章级疑似 AI 标记 `ai_detection_status`」（非正文类小枚举，只给状态、未判定也带键，置信分/来源/时间与判定样本不下发），正文大字段禁令与 excerpt 回退链不变；阅读页列表行封面缩略图右上角新增「AI」紧凑角标（完整文案走 title/aria-label；不占 meta 行宽度、不裁切、不改行高、不新增筛选/隐藏入口） | [`openspec/changes/archive/2026-11-25-add-ai-generated-article-detection`](../../../openspec/changes/archive/2026-11-25-add-ai-generated-article-detection) |
 | 2026-11-06 | enable-unbound-jit-injection | 约束标签辖区补全：补后端漏网目录与前端业务区信号，修 5 条孤儿标签；未激活档编辑路径 JIT 注入见 change（本 flow 无业务行为变更） | [`openspec/changes/archive/2026-11-06-enable-unbound-jit-injection`](../../../openspec/changes/archive/2026-11-06-enable-unbound-jit-injection) |

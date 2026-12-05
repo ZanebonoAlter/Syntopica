@@ -7,6 +7,7 @@ import { FEED_LIST_SCROLL_BRIDGE } from './feedListScrollBridge'
 import type { Article } from '~/types'
 
 interface Props {
+  embedded?: boolean
   articles: Article[]
   selectedCategory?: string | null
   selectedFeed?: string | null
@@ -19,6 +20,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  embedded: false,
   selectedCategory: null,
   selectedFeed: null,
   selectedArticle: null,
@@ -30,6 +32,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
+  refresh: []
   articleClick: [article: Article]
   articleFavorite: [id: string]
   loadMore: []
@@ -237,6 +240,13 @@ import '~/components/layout/ArticleListPanel.css'
 
       <span class="header-spacer"></span>
 
+      <AppButton
+        v-if="embedded" variant="ghost" size="sm" class="header-icon-btn"
+        aria-label="刷新文章" @click="emit('refresh')"
+      >
+        <Icon icon="mdi:refresh" width="16" height="16" />
+      </AppButton>
+
       <AppPopover v-model:open="feedPopOpen" :disabled="!currentFeed">
         <template #default>
           <AppButton
@@ -337,6 +347,7 @@ import '~/components/layout/ArticleListPanel.css'
                 :article="article"
                 :selected="props.selectedArticle?.id === article.id"
                 :show-feed-title="!currentFeed"
+                :show-retag-menu="embedded"
                 compact
                 @click="handleArticleClick"
                 @favorite="handleFavorite"

@@ -320,6 +320,13 @@ onUnmounted(() => {
             <div v-for="line in detailLines" :key="line">{{ line }}</div>
           </div>
           <div v-if="detailError" class="asm-error">{{ detailError }}</div>
+          <AppButton
+            v-if="article" class="asm-retag-action" variant="secondary" size="sm"
+            :disabled="actionBusy || manualTaggingLoading" :loading="manualTaggingLoading"
+            @click="statusOpen = false; emit('manual-tagging')"
+          >
+            {{ manualTaggingLabel }}
+          </AppButton>
         </div>
       </template>
     </AppPopover>
@@ -421,6 +428,10 @@ onUnmounted(() => {
 
 .asm-row-value {
   font-weight: 600;
+}
+
+.asm-retag-action {
+  margin-top: 10px;
 }
 
 .asm-meta {

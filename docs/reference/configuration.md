@@ -200,6 +200,8 @@ entity_subject:
 | Image cache max MB | `256`（`IMAGE_CACHE_MAX_MB` env） | `imageproxy.maxBytesFromEnv`（目录固定 `data/image-cache/`） |
 | Entity subject mode | `"off"` | `viper.SetDefault("entity_subject.mode", "off")` in `config.go`，`configs/config.yaml` 的 `entity_subject.mode` 可覆盖（2026-11-10 决策：影子实验后默认关闭，实体层不接入事件线判定；`shadow` = 实验态，需显式配置开启；`active` 本期显式拒绝） |
 
+订阅源归板率接口 `GET /api/feeds/board-hit-stats` 的进程内缓存由 `internal/reader/handler/feed_board_stats_handler.go` 的常量 `boardHitStatsCacheTTL` 固定为 10 分钟，无配置项。按窗口独立缓存；同一窗口并发未命中由 `singleflight` 合并成一次查询，查询出错不缓存。
+
 ### 前端默认值
 
 | 设置 | 默认值 | 来源 |

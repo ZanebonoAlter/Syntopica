@@ -76,6 +76,7 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 | `AppConfirmDialog` + `useConfirm()` | 全局二次确认（渲染端已挂在 `app.vue`，层级 `confirm`） | `useConfirm({ title, message, confirmText?, cancelText?, danger? })` → `Promise<boolean>` | 浏览器原生 `confirm()` / `alert()`、自绘确认弹窗 |
 | `AppButton` | 按钮（内胆 `UButton`；五态齐全，`loading` 保留原标签 + 内联 spinner） | `variant`（`primary` / `secondary` / `ghost` / `danger`）、`size`（`sm` / `md` / `lg`）、`disabled`、`loading`、`type` | 裸 `<button>`、自写 `.btn-*` 类 |
 | `AppInput` | 文本 / 数字输入（`:focus-visible`） | `modelValue`、`type`、`placeholder`、`disabled`、`error`、`step`、`min`、`max`、`maxlength`、`inputId`；`update:modelValue` | 裸 `<input>` |
+| `AppRangeInput` | 连续范围滑杆（原生键盘操作） | `modelValue: number`、`min`、`max`、`step`、`ariaLabel`、`ariaValueText`、`disabled`；`update:modelValue` | 裸 `<input type="range">`、手写滑杆 |
 | `AppToggle` | 开关（内胆 reka-ui `Switch`，自带 role / 键盘） | `modelValue: boolean`、`disabled`、`label`；`update:modelValue` | `<div @click>` 手写开关、原生 checkbox |
 | `AppSelect` | 下拉单选（内胆 `USelect`） | `modelValue`、`items`（`{ label, value }[]` 或 `string[]`）、`placeholder`、`disabled`、`size`、`hostZ`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | 裸 `<select>`、自绘下拉 |
 | `AppDatePicker` | 日期 / 区间选择（内胆 `UCalendar`；`embedded=true` 只渲染日历本体，否则再包一层 `UPopover`） | `modelValue`（`'YYYY-MM-DD'` / `[start, end]` / `null`，对外一律字符串）、`range`、`min`、`max`、`embedded`、`disabled`、`hostZ`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | `<input type="date">`、手写日历；MUST NOT 接受原生 `Date`（日期口径沿用 `utils/todayKey` 的本地日历日，禁 `toISOString`） |
