@@ -45,27 +45,36 @@ export function station07(k: GeoKit): HallParts {
   const { x0, bw, nb, z, d, y } = HALL
   const len = nb * bw
   const cx = x0 + len / 2
-  const TD = d / 3
   const zs = z + d / 2 // 南墙
   plinth(k, cx, z, len + 1.2, d + 0.8)
-  const ROOFS = ['indRoofA', 'indRoofB', 'indRoofC'] as const
+  k.box('indWall', cx, y + 0.45, z, len, 4.4, d, { ink: false })
+  for (const [start, end, role, rise, rows] of [
+    [0, 3, 'indRoofA', 1.1, 1], [3, 7, 'indRoofB', 2.45, 3], [7, 9, 'indRoofC', 2.1, 0], [9, 12, 'indRoofB', 1.65, 2],
+  ] as const) {
+    const bx = x0 + (start + end) * bw / 2
+    const width = (end - start) * bw - 0.04
+    if (rows === 0) {
+      k.gable(role, bx, y + 4.85, z, width, rise, d + 0.18)
+    } else {
+      const depth = d / rows
+      for (let q = 0; q < rows; q++) {
+        const back = zs - (q + 1) * depth
+        k.shed(role, bx, y + 4.85, back + depth / 2, width, rise, depth)
+        if (rows > 1) k.facadeWindow('win', bx, y + 5.12, back, width * 0.69, rise - 0.5, Math.PI)
+      }
+    }
+    k.box('hazard', bx, y + 4.64, zs + 0.045, width - 0.48, 0.17, 0.1, { ink: false })
+  }
   for (let i = 0; i < nb; i++) {
     const bx = x0 + bw * (i + 0.5)
-    const role = ROOFS[i % 3]!
-    for (let q = 0; q < 3; q++) { // 每跨 3 齿锯齿屋面，北向天窗
-      const pz = zs - TD / 2 - q * TD
-      k.box('indWall', bx, y + 0.45, pz, bw, 4.4, TD)
-      k.shed(role, bx, y + 4.85, pz, bw, 2.2, TD + 0.1)
-      k.box('screen', bx, y + 4.9, pz - TD / 2 - 0.02, bw - 0.5, 1.8, 0.12, { ink: false })
-    }
-    k.box(i % 2 ? 'win' : 'winLit', bx, y + 3.15, zs + 0.06, 1.8, 1.4, 0.12, { ink: false }) // 南立面高窗：越过货架顶
+    const broad = i < 3 || i === 7 || i === 8
+    k.facadeWindow(i % 3 === 1 ? 'win' : 'winLit', bx, y + (broad ? 3.45 : 3.16), zs, broad ? 2.45 : 1.25, broad ? 0.78 : 1.35)
   }
-  for (let i = 0; i <= nb; i++) k.box('steel', x0 + i * bw, y + 0.45, z, 0.3, 7.3, d + 0.3) // 跨间钢构山墙
-  k.box('hazard', cx, y + 4.6, zs + 0.07, len, 0.24, 0.1, { ink: false }) // 檐口警示带
-  for (const b of [3, 9]) { // 排气筒 ×2，压在 y<13 不抢 ⑥ 的天际线
+  for (const i of [0, 3, 7, 9, nb]) k.box('steel', x0 + i * bw, y + 0.45, zs, 0.36, 4.4, 0.45, { ink: false })
+  for (const [b, rise] of [[4, 2.45], [10, 1.65]] as const) {
     const sx = x0 + bw * (b + 0.5)
-    k.cyl('steel', sx, y + 5.6, z, 0.38, 0.46, 3.0, 8)
-    k.cyl('iron', sx, y + 8.6, z, 0.5, 0.42, 0.3, 8, { ink: false })
+    k.cyl('steel', sx, y + 5.18, z, 0.38, 0.46, rise + 0.95, 8)
+    k.cyl('iron', sx, y + 6.13 + rise, z, 0.5, 0.42, 0.3, 8, { ink: false })
   }
   const lanePlates: LanePlate[] = []
   const beltItems: BeltItem[] = []
@@ -81,17 +90,17 @@ export function station07(k: GeoKit): HallParts {
     k.box('steel', bx, y + 0.3, -13.6, 1.5, 0.5, 4.4) // 传送带架
     k.box('belt', bx, y + 0.8, -13.6, 1.22, 0.06, 4.3, { ink: false })
     for (const s of [-0.8, 0.8]) k.box('hazard', bx + s, y + 0.76, -13.6, 0.1, 0.16, 4.4, { ink: false }) // 警示黄护边
-    for (const lz of [-12.0, -15.2]) for (const s of [-0.62, 0.62]) k.box('steel', bx + s, y, lz, 0.14, 0.3, 0.14, { ink: false })
+    for (const lz of [-12, -15.2]) k.box('steel', bx, y, lz, 1.42, 0.3, 0.32, { ink: false })
     k.box('steel', bx, y, -11.1, 1.9, 0.45, 0.7) // 街侧进料斗
     k.box('hazard', bx, y + 0.45, -11.1, 2.0, 0.08, 0.8, { ink: false })
-    for (const s of [-1.0, 1.0]) k.box('steel', bx + s, y, -15.4, 0.16, 1.84, 0.16) // 分拣龙门：跨在带上，压低免得挡货架
+    for (const s of [-1.0, 1.0]) k.box('steel', bx + s, y, -15.4, 0.32, 1.84, 0.32, { ink: false }) // 分拣龙门：跨在带上，压低免得挡货架
     k.box('steel', bx, y + 1.64, -15.4, 2.3, 0.2, 0.3)
     k.box('scan', bx, y + 1.42, -15.4, 1.3, 0.22, 0.34, { ink: false }) // 扫描屏，夜里发青光
     for (let g = 0; g < 3; g++) k.box(LANE_TIER[g]!, bx - 0.95 + g * 0.95, y + 0.6, -16.6, 0.72, 0.2, 1.6, { rx: -0.35 }) // 三档溜槽
     k.box('cap', bx, y, -17.95, 3.0, 0.16, 1.3) // 结算货架底座
     k.box('slab3', bx, y + 0.16, -18.5, 3.0, 2.7, 0.1) // 背板
     k.box('steel', bx, y + 2.86, -18.5, 3.1, 0.12, 0.18, { ink: false }) // 顶栏
-    for (const s of [-1.5, 1.5]) k.box('steel', bx + s, y + 0.16, -18.5, 0.12, 2.7, 0.16, { ink: false }) // 立柱
+    for (const s of [-1.5, 1.5]) k.box('steel', bx + s, y + 0.16, -18.5, 0.29, 2.7, 0.3, { ink: false }) // 立柱
     for (let g = 0; g < 3; g++) { // 三组：L1 → L2 → L3 从左到右，组内等高紧密排列
       const parts: ArrayLike<number>[] = []
       const cntG = cnt[g]!

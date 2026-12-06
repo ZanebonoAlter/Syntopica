@@ -5,15 +5,17 @@ import AppPagination from '~/components/ui/AppPagination.vue'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import { useEmbeddingQueueApi, type EmbeddingQueueStatus, type EmbeddingQueueTask } from '~/api'
 
+const props = withDefaults(defineProps<{ autoRefresh?: boolean }>(), { autoRefresh: true })
+
 const loading = ref(false)
 const error = ref<string | null>(null)
-const status = ref<EmbeddingQueueStatus>({
+const status = ref<EmbeddingQueueStatus | null>(props.autoRefresh ? {
   pending: 0,
   processing: 0,
   completed: 0,
   failed: 0,
   total: 0,
-})
+} : null)
 const tasks = ref<EmbeddingQueueTask[]>([])
 const totalTasks = ref(0)
 const statusFilter = ref('')
@@ -22,6 +24,7 @@ const pageSize = 20
 const retrying = ref(false)
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
+let disposed = false
 
 const api = useEmbeddingQueueApi()
 
@@ -59,6 +62,7 @@ async function loadTasks() {
 }
 
 async function retryFailed() {
+  if (retrying.value) return
   retrying.value = true
   try {
     const response = await api.retryFailed()
@@ -98,8 +102,9 @@ function formatDate(dateStr: string | null) {
 }
 
 const progressPercent = computed(() => {
-  if (status.value.total === 0) return 0
-  return Math.round((status.value.completed / status.value.total) * 100)
+  const current = status.value
+  if (current?.total == null || current.total <= 0 || current.completed == null) return null
+  return Math.round((current.completed / current.total) * 100)
 })
 
 const totalPages = computed(() => Math.max(1, Math.ceil(totalTasks.value / pageSize)))
@@ -121,10 +126,11 @@ async function refreshAll() {
 
 onMounted(async () => {
   await refreshAll()
-  refreshTimer = setInterval(loadStatus, 5000)
+  if (!disposed && props.autoRefresh) refreshTimer = setInterval(loadStatus, 5000)
 })
 
 onUnmounted(() => {
+  disposed = true
   if (refreshTimer) {
     clearInterval(refreshTimer)
   }
@@ -133,8 +139,8 @@ onUnmounted(() => {
 
 <template>
   <div class="space-y-4">
-    <div class="flex items-center justify-between gap-4">
-      <AppSectionHeader title="Embedding 队列" description="实时追踪embedding生成进度" icon-name="mdi:playlist-check" />
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <AppSectionHeader title="Embedding 队列" :description="props.autoRefresh ? '实时追踪embedding生成进度' : '手动刷新 · embedding 生成进度'" icon-name="mdi:playlist-check" />
       <div class="flex items-center gap-2">
         <AppTooltip content="刷新队列">
           <AppButton variant="ghost" aria-label="刷新队列" @click="refreshAll">
@@ -142,7 +148,7 @@ onUnmounted(() => {
           </AppButton>
         </AppTooltip>
         <AppButton
-          v-if="status.failed > 0"
+          v-if="status?.failed != null && status.failed > 0"
           :loading="retrying"
           @click="retryFailed"
         >
@@ -152,27 +158,27 @@ onUnmounted(() => {
     </div>
 
     <!-- Status Cards -->
-    <div class="grid grid-cols-4 gap-3">
-      <div class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
+    <div v-if="status" class="grid grid-cols-4 gap-3">
+      <div v-if="status.pending != null" class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
         <div class="text-2xl font-bold" style="color: var(--color-warning)">{{ status.pending }}</div>
         <div class="text-xs" style="color: var(--color-text-muted)">待处理</div>
       </div>
-      <div class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
+      <div v-if="status.processing != null" class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
         <div class="text-2xl font-bold" style="color: var(--color-link)">{{ status.processing }}</div>
         <div class="text-xs" style="color: var(--color-text-muted)">处理中</div>
       </div>
-      <div class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
+      <div v-if="status.completed != null" class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
         <div class="text-2xl font-bold" style="color: var(--color-success)">{{ status.completed }}</div>
         <div class="text-xs" style="color: var(--color-text-muted)">已完成</div>
       </div>
-      <div class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
+      <div v-if="status.failed != null" class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)">
         <div class="text-2xl font-bold" style="color: var(--color-error)">{{ status.failed }}</div>
         <div class="text-xs" style="color: var(--color-text-muted)">失败</div>
       </div>
     </div>
 
     <!-- Progress Bar -->
-    <div v-if="status.total > 0" class="space-y-1">
+    <div v-if="status && progressPercent != null" class="space-y-1">
       <div class="flex justify-between text-xs" style="color: var(--color-text-muted)">
         <span>总体进度</span>
         <span>{{ progressPercent }}% ({{ status.completed }}/{{ status.total }})</span>
@@ -187,7 +193,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Filter -->
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
       <span class="text-sm" style="color: var(--color-text-muted)">筛选:</span>
       <AppButton
         v-for="s in ['', 'pending', 'processing', 'completed', 'failed']"

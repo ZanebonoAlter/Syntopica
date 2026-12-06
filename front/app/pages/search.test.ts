@@ -312,7 +312,9 @@ describe('/search — 预览弹窗与过滤交互', () => {
 
     // 弹窗开、路由桩未被触发（非路由跳转）
     expect(w.find('[data-test="app-dialog-stub"]').exists()).toBe(true)
-    expect(w.findAll('[data-test="nuxt-link-stub"]').length).toBe(1) // 仅顶栏返回首页
+    // 顶栏返回键已改成普通 a（有来源回上一处，1.6）——弹窗开时页面没有任何 NuxtLink
+    expect(w.findAll('[data-test="nuxt-link-stub"]').length).toBe(0)
+    expect(navigateToSpy).not.toHaveBeenCalled()
 
     // 正文命中词高亮（关键词 hit 的 text=特斯拉）
     const marks = w.findAll('mark.apm-hit')

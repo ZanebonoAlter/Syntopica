@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, reactive, ref } from 'vue'
-import type { Ref } from 'vue'
+import { effectScope, nextTick, reactive, ref } from 'vue'
+import type { EffectScope, Ref } from 'vue'
 import type { RssFeed } from '~/types'
 import type { SchedulerAIHealthRoute, SchedulerStatus } from '~/types/scheduler'
+import { hasReportToday, latestReportDate } from './deriveHomeMap'
 
 /**
  * 【永久·契约】首页脉络地图数据层（tasks 2.2 / 11.3）。
@@ -46,7 +47,12 @@ vi.mock('~/api/client', () => ({
 vi.mock('~/composables/usePollBundle', () => ({ usePollBundle: () => ({ ensureStarted: ensureStartedMock }) }))
 vi.mock('~/stores/api', () => ({ useApiStore: () => storeHolder.current }))
 
-const { useHomeMapData } = await import('./useHomeMapData')
+const { useHomeMapData: createHomeMapData } = await import('./useHomeMapData')
+let scope: EffectScope
+
+function useHomeMapData() {
+  return scope.run(createHomeMapData)!
+}
 
 // ── 夹具：raw wire 形状（snake_case + 数字 id）─────────────────────────────────
 
@@ -74,6 +80,13 @@ function firstScreenResponses(): Map<string, unknown> {
 }
 
 const FIRST_SCREEN_URLS = [...firstScreenResponses().keys()]
+const POLL_REFRESH_URLS = FIRST_SCREEN_URLS.filter(url => !/^\/(auxiliary|composite)-labels/.test(url))
+
+function publishPoll(reconciledAt: number, serverTime: string | null = null) {
+  useState<string | null>('poll:server-time').value = serverTime
+  useState<number>('tag-queue-progress:last').value = reconciledAt
+  return nextTick()
+}
 
 const GAPS_RESPONSE = { success: true, data: { window_start: '2026-11-28', window_end: '2026-12-04', days: 7, retention_days: 7, gaps: [{ date: '2026-12-03', board_id: 1980, board_label: '生成式 AI' }], missing_days: 1, total_missing: 1 } }
 const ARTICLES_RESPONSE = { success: true, data: { items: [{ id: 501, feed_id: 1, title: '文章甲', link: 'https://x/1', pub_date: '2026-12-05T08:00:00+08:00', created_at: '2026-12-05T08:00:00+08:00', read: false, favorite: false }], pagination: { page: 1, pages: 1, per_page: 5, total: 1 } } }
@@ -91,6 +104,7 @@ function feedStore(feeds: RssFeed[], error: string | null = null) {
 }
 
 beforeEach(() => {
+  scope = effectScope()
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-05T10:00:00Z'))
   getMock.mockReset().mockImplementation(async (url: string) => firstScreenResponses().get(url) ?? { success: false, error: `no mock for ${url}` })
@@ -102,6 +116,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  scope.stop()
   vi.useRealTimers()
 })
 
@@ -128,6 +143,7 @@ describe('首屏并行拉取', () => {
     await Promise.all([data.load(), data.load()])
     await data.load()
     expect(ensureStartedMock).toHaveBeenCalledTimes(1)
+    expect(requestedUrls().sort()).toEqual([...FIRST_SCREEN_URLS].sort())
   })
 
   it('并发重入 load() 共享同一个 in-flight：首屏端点不被重复请求', async () => {
@@ -202,6 +218,7 @@ describe('降级：失败保留旧值标过期，无旧值缺省不填 0', () =>
       if (url === '/semantic-boards?status=active') throw new Error('network down')
       return firstScreenResponses().get(url)
     })
+    await publishPoll(1)
     await data.load()
 
     const s = data.snapshot.value
@@ -242,6 +259,7 @@ describe('降级：失败保留旧值标过期，无旧值缺省不填 0', () =>
     expect(s.overview).toBeNull()
     expect(s.catalogStatus).toBeNull()
     expect(Object.values(s.stale).some(Boolean)).toBe(false)
+    expect(data.snapshotReadFailed.value).toBe(true)
   })
 })
 
@@ -258,6 +276,7 @@ describe('dataAsOf：首屏并行拉取成功完成的时刻', () => {
     await data.load()
     vi.setSystemTime(new Date('2026-12-05T11:00:00Z'))
     getMock.mockImplementation(async (url: string) => (url === '/articles/stats' ? { success: false, error: 'x' } : firstScreenResponses().get(url)))
+    await publishPoll(1)
     await data.load()
     expect(data.snapshot.value.dataAsOf).toBe('2026-12-05T10:00:00.000Z')
     expect(data.snapshot.value.stale.articles).toBe(true)
@@ -340,6 +359,109 @@ describe('poll 分发态：只读既有键，不自己发请求', () => {
       analysisPaused: true,
       aiHealthy: false,
     })
+  })
+})
+
+describe('轻量快照随 poll 对账刷新', () => {
+  it('同周期仅九个轻量 GET 各一次；不新增定时器、轮询源或焦点触发器', async () => {
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    const interval = vi.spyOn(globalThis, 'setInterval')
+    const data = useHomeMapData()
+    await data.load()
+    getMock.mockClear()
+
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+    expect(requestedUrls()).toEqual([])
+    await publishPoll(1, '2026-12-05T18:00:00+08:00')
+    expect(requestedUrls().sort()).toEqual([...POLL_REFRESH_URLS].sort())
+    await data.load()
+    await publishPoll(1, '2026-12-05T18:00:00+08:00')
+    await data.load()
+    expect(requestedUrls().sort()).toEqual([...POLL_REFRESH_URLS].sort())
+    expect(ensureStartedMock).toHaveBeenCalledTimes(1)
+    expect(postMock).not.toHaveBeenCalled()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(deleteMock).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(timeout).not.toHaveBeenCalled()
+    expect(interval).not.toHaveBeenCalled()
+    timeout.mockRestore()
+    interval.mockRestore()
+  })
+
+  it('慢请求跨周期不并发，完成后只补最新一轮', async () => {
+    const data = useHomeMapData()
+    await data.load()
+    getMock.mockClear()
+    const responses = firstScreenResponses()
+    let finishSlowRequest!: (value: unknown) => void
+    const slow = new Promise(resolve => { finishSlowRequest = resolve })
+    let overviewCalls = 0
+    getMock.mockImplementation((url: string) => url === '/semantic-boards/overview' && ++overviewCalls === 1
+      ? slow : Promise.resolve(responses.get(url)))
+
+    await publishPoll(1, '2026-12-05T18:00:00+08:00')
+    await publishPoll(2, '2026-12-05T18:01:00+08:00')
+    await publishPoll(3, '2026-12-05T18:02:00+08:00')
+    expect(overviewCalls).toBe(1)
+    expect(requestedUrls().sort()).toEqual([...POLL_REFRESH_URLS].sort())
+    const refreshed = data.load()
+    finishSlowRequest(responses.get('/semantic-boards/overview'))
+    await refreshed
+    expect(overviewCalls).toBe(2)
+    expect(requestedUrls().sort()).toEqual([...POLL_REFRESH_URLS, ...POLL_REFRESH_URLS].sort())
+    expect(data.snapshot.value.dataAsOf).toBe('2026-12-05T18:02:00+08:00')
+  })
+
+  it('overview 重拉失败保留旧值和上次服务端时刻；恢复后清 stale', async () => {
+    const responses = firstScreenResponses()
+    const firstTime = '2026-12-05T18:00:00+08:00'
+    await publishPoll(1, firstTime)
+    const data = useHomeMapData()
+    await data.load()
+    const oldOverview = data.snapshot.value.overview
+    expect(data.snapshot.value.dataAsOf).toBe(firstTime)
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/semantic-boards/overview') throw new Error('overview down')
+      return responses.get(url)
+    })
+
+    await publishPoll(2, '2026-12-05T18:01:00+08:00')
+    await data.load()
+    expect(data.snapshot.value.overview).toBe(oldOverview)
+    expect(data.snapshot.value.stale.overview).toBe(true)
+    expect(data.snapshot.value.dataAsOf).toBe(firstTime)
+    expect(data.snapshotReadFailed.value).toBe(false)
+    expect(data.errors.overview).toBe('overview down')
+
+    getMock.mockImplementation(async (url: string) => responses.get(url))
+    const recoveryTime = '2026-12-05T18:02:00+08:00'
+    await publishPoll(3, recoveryTime)
+    await data.load()
+    expect(data.snapshot.value.stale.overview).toBe(false)
+    expect(data.snapshot.value.dataAsOf).toBe(recoveryTime)
+  })
+
+  it('今天出报与最近一期独立更新；最新 poll 缺 embedding 段即回 null', async () => {
+    const responses = firstScreenResponses()
+    getMock.mockImplementation(async (url: string) => url === '/daily-reports/today'
+      ? { success: true, data: { date: '2026-12-05', reports: [] } } : responses.get(url))
+    useState<boolean>('embedding-queue-progress:ready').value = true
+    const data = useHomeMapData()
+    await data.load()
+    expect(hasReportToday(data.snapshot.value)).toBe(false)
+    expect(latestReportDate(data.snapshot.value)).toBe('2026-12-04')
+    expect(data.snapshot.value.embeddingQueue).not.toBeNull()
+
+    getMock.mockImplementation(async (url: string) => responses.get(url))
+    useState<boolean>('embedding-queue-progress:ready').value = false
+    await publishPoll(1, '2026-12-05T21:01:00+08:00')
+    await data.load()
+    expect(hasReportToday(data.snapshot.value)).toBe(true)
+    expect(latestReportDate(data.snapshot.value)).toBe('2026-12-04')
+    expect(data.snapshot.value.embeddingQueue).toBeNull()
   })
 })
 

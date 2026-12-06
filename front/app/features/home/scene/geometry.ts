@@ -214,6 +214,42 @@ export class GeoKit {
     b.col.push(f, f, f, f, f, f, f, f, f)
   }
 
+  /** An opaque paper frame, two panes and a tapered reflection below the sill, all in existing buckets. */
+  facadeWindow(role: 'win' | 'winLit', x: number, y: number, z: number, w: number, h: number, turn = 0): void {
+    const c = Math.cos(turn)
+    const s = Math.sin(turn)
+    const quad = (paint: string, b: number, t: number, l: number, r: number, topLeft: number, topRight: number, depth: number, low: number, high = low) => {
+      const bucket = this.bucket(paint)
+      const px = x + s * depth
+      const pz = z + c * depth
+      for (const [u, v, f] of [[l, b, low], [r, b, low], [topRight, t, high], [l, b, low], [topRight, t, high], [topLeft, t, high]] as const) {
+        bucket.pos.push(px + c * u, y + v, pz - s * u)
+        bucket.col.push(f, f, f)
+      }
+    }
+    const half = w / 2
+    quad('iron', 0, h, -half, half, -half, half, 0.06, 1)
+    const inset = Math.min(0.12, w * 0.14, h * 0.14)
+    for (const [left, right] of [[-half + inset, -inset / 2], [inset / 2, half - inset]] as const) {
+      quad(role, inset, h - inset, left, right, left, right, 0.07, 0.86)
+    }
+    if (role === 'winLit') quad(role, -Math.min(h * 0.28, 0.37), 0, -half * 0.74, half * 0.74, -half, half, 0.012, 0.055, 0.25)
+  }
+
+  facadeWindows(x: number, y: number, z: number, w: number, d: number, { nx, nz, ww, lit = 0.55 }: { nx: number, nz: number, ww: number, lit?: number }): void {
+    const pane = (px: number, pz: number, turn: number) => this.facadeWindow(this.rnd() < lit ? 'winLit' : 'win', px, y, pz, ww, 1.2, turn)
+    for (let i = 0; i < nx; i++) {
+      const px = x + ((i + 0.5) / nx - 0.5) * w
+      pane(px, z + d / 2, 0)
+      pane(px, z - d / 2, Math.PI)
+    }
+    for (let i = 0; i < nz; i++) {
+      const pz = z + ((i + 0.5) / nz - 0.5) * d
+      pane(x + w / 2, pz, Math.PI / 2)
+      pane(x - w / 2, pz, -Math.PI / 2)
+    }
+  }
+
   private place(opt: PlaceOpt): Matrix4 {
     const T = this.T
     const q = new T.Quaternion().setFromEuler(new T.Euler(opt.rx ?? 0, opt.ry ?? 0, opt.rz ?? 0))

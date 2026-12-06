@@ -5,9 +5,8 @@
  * 颜色 uniform 以线性工作空间传入，输出前要转回 sRGB，否则天和水会比原型暗一大截。
  */
 import type { Mesh, MeshBasicMaterial, Points, PointsMaterial } from 'three'
-import { positionOf } from './geometry'
-import type { GeoKit, Bucket } from './geometry'
-import type { MatReg, SkyUniforms, SmokePuff, WaterUniforms } from './dayNight'
+import type { GeoKit } from './geometry'
+import type { SkyUniforms, SmokePuff, WaterUniforms } from './dayNight'
 import { CLOUD_HEX, MOON_HEX, STAR_HEX, SUN_HEX } from './palette'
 import { lerp } from './mathx'
 
@@ -23,7 +22,6 @@ export interface SkyParts {
   water: Mesh
   waterU: WaterUniforms
   smoke: SmokePuff[]
-  clouds: Mesh[]
 }
 
 const FOG_NEAR = 170
@@ -41,10 +39,12 @@ uniform vec3 uTop, uHor, uSun, uGlow;
 varying vec3 vDir;
 void main() {
   vec3 d = normalize(vDir);
-  float h = clamp(d.y * 1.5 + 0.06, 0.0, 1.0);
-  vec3 c = mix(uHor, uTop, pow(h, 0.6));
+  float h = clamp(d.y * 1.6 + 0.025, 0.0, 1.0);
+  float horizon = 1.0 - smoothstep(0.0, 0.18, abs(d.y));
+  vec3 c = mix(uHor, uTop, pow(h, 0.6)) + uHor * (horizon * 0.075);
   float s = max(dot(d, uSun), 0.0);
-  c += uGlow * (pow(s, 48.0) * 0.55 + pow(s, 6.0) * 0.22);
+  float s2 = s * s;
+  c += uGlow * (pow(s, 48.0) * 0.55 + s2 * s2 * s2 * 0.22);
   gl_FragColor = vec4(c, 1.0);
 #include <colorspace_fragment>
 }`
@@ -63,20 +63,86 @@ uniform vec3 uDeep, uShallow, uSky, uSunDir, uSunCol, uFog;
 varying vec3 vW;
 void main() {
   vec2 p = vW.xz;
-  float w1 = sin(p.x * 0.31 + uTime * 0.8) + sin(p.y * 0.37 - uTime * 0.6) + sin((p.x + p.y) * 0.17 + uTime * 0.45) + sin((p.x - p.y * 1.3) * 0.23 + uTime * 0.7);
-  float n = w1 / 4.0;
-  vec3 col = mix(uDeep, uShallow, clamp(0.5 + n * 0.26, 0.0, 1.0));
-  col = mix(col, uShallow * 1.08, smoothstep(14.0, 24.0, vW.z) * 0.7);
-  vec3 nrm = normalize(vec3(n * 0.10, 1.0, w1 * 0.035));
-  vec3 v = normalize(cameraPosition - vW);
-  float fres = pow(1.0 - max(dot(v, nrm), 0.0), 3.0);
-  col = mix(col, uSky, fres * 0.55);
+  float swell = sin(p.x * 0.09 - p.y * 0.12 - uTime * 0.5);
+  float ripple = sin(p.x * 0.19 + p.y * 0.63 + swell * 1.9 + uTime * 0.75);
+  float shore = max(abs(p.x - 40.0) - 220.0, max(p.y - 17.0 + swell * 2.0, -342.0 - p.y));
+  float shelf = 1.0 - smoothstep(1.0, 33.0, shore);
+  vec3 col = mix(uDeep, uShallow, 0.19 + shelf * 0.67 + ripple * 0.024 + swell * 0.044);
+  vec3 nrm = normalize(vec3(ripple * 0.022, 1.0, swell * 0.044));
+  vec3 delta = cameraPosition - vW;
+  float dist = length(delta);
+  vec3 v = delta / dist;
+  float grazing = 1.0 - max(dot(v, nrm), 0.0);
+  col = mix(col, uSky, grazing * grazing * grazing * 0.45);
   float spec = pow(max(dot(reflect(-v, nrm), uSunDir), 0.0), 90.0);
   col += uSunCol * spec * 0.9;
-  col = mix(col, uFog, smoothstep(uFogNear, uFogFar, length(cameraPosition - vW)));
+  col = mix(col, uFog * 1.025, smoothstep(uFogNear, uFogFar, dist));
   gl_FragColor = vec4(col, 1.0);
 #include <colorspace_fragment>
 }`
+
+function buildCloudSheets(k: GeoKit, mat: MeshBasicMaterial): void {
+  const pos: number[] = []
+  const col: number[] = []
+  for (let i = 0; i < 9; i++) {
+    const scale = 5 + k.rnd() * 4
+    // 保留每朵云的取样次数，后续船只和车流仍拿同一段随机序列。
+    const lobes = Array.from({ length: 5 }, (_, j) => ({
+      x: (j - 2) * 0.39 + (k.rnd() - 0.5) * 0.2,
+      width: 0.26 + k.rnd() * 0.21,
+      rise: 0.28 + k.rnd() * 0.72,
+      drop: 0.19 + k.rnd() * 0.36,
+      shift: (k.rnd() - 0.5) * 0.34,
+      deckle: (k.rnd() - 0.5) * 0.16,
+    }))
+    const angle = (i - 4) * 0.35 + (k.rnd() - 0.5) * 0.18
+    const bank = i % 3 === 1
+    const cy = (bank ? 24 : 65) + k.rnd() * (bank ? 17 : 38)
+    const radius = (bank ? 580 : 310) + k.rnd() * 130
+    const cx = 38 + Math.sin(angle) * radius
+    const cz = -70 - Math.cos(angle) * radius
+    const across = (x: number, y: number) => {
+      const dx = x * scale * (bank ? 13 : 3.6 + (i % 3) * 0.75)
+      return [cx + dx * Math.cos(angle), cy + y * scale * (bank ? 0.82 : 1), cz + dx * Math.sin(angle) + y * scale * 0.42]
+    }
+    const rows = Array.from({ length: 23 }, (_, j) => {
+      const x = j / 11 - 1
+      const taper = 1 - x * x
+      const profile = (top: boolean) => Math.max(...lobes.map((lobe) => {
+        const u = (x - lobe.x - (top ? 0 : lobe.shift)) / lobe.width
+        return Math.sqrt(Math.max(0, 1 - u * u)) * (top ? lobe.rise : lobe.drop) + lobe.deckle
+      }))
+      return [across(x, taper * profile(false) * -0.55), across(x, 0), across(x, taper * profile(true) * 1.4)]
+    })
+    const push = (p: number[], light: number) => {
+      pos.push(...p)
+      col.push(light, light, light)
+    }
+    for (let j = 1; j < rows.length; j++) {
+      for (let band = 0; band < 2; band++) {
+        const a = rows[j - 1]!
+        const b = rows[j]!
+        const light0 = band === 0 ? 0.79 : 0.94
+        const light1 = band === 0 ? 0.94 : 1
+        if (j < rows.length - 1) {
+          push(a[band]!, light0)
+          push(b[band]!, light0)
+          push(b[band + 1]!, light1)
+        }
+        if (j > 1) {
+          push(a[band]!, light0)
+          push(b[band + 1]!, light1)
+          push(a[band + 1]!, light1)
+        }
+      }
+    }
+  }
+  const geo = k.rawGeom(pos)
+  geo.setAttribute('color', new k.T.Float32BufferAttribute(col, 3))
+  const mesh = new k.T.Mesh(k.ownGeometry(geo), mat)
+  mesh.matrixAutoUpdate = false
+  k.scene.add(mesh)
+}
 
 export function buildSky(k: GeoKit): SkyParts {
   const T = k.T
@@ -128,10 +194,10 @@ export function buildSky(k: GeoKit): SkyParts {
     uFogFar: { value: FOG_FAR },
   }
   const water = new T.Mesh(
-    k.ownGeometry(new T.PlaneGeometry(1500, 1000, 1, 1).rotateX(-Math.PI / 2)),
+    k.ownGeometry(new T.PlaneGeometry(5000, 5000).rotateX(-Math.PI / 2)),
     k.own(new T.ShaderMaterial({ uniforms: waterU, vertexShader: WATER_VERTEX, fragmentShader: WATER_FRAGMENT, fog: false })),
   )
-  water.position.set(40, 0, 300)
+  water.position.set(40, 0, -30)
   scene.add(water)
 
   const smoke: SmokePuff[] = [] // ④ 烟囱的烟
@@ -143,38 +209,11 @@ export function buildSky(k: GeoKit): SkyParts {
     smoke.push({ m, mat, ph: i / 7 })
   }
 
-  // 云：不分面（底面会发黑），材质不开顶点色，走 cloud 角色
-  const cloudMat = k.own(new T.MeshBasicMaterial({ color: CLOUD_HEX, fog: false, transparent: true, opacity: 0.9 }))
-  const cloudReg: MatReg = { m: cloudMat, base: color(CLOUD_HEX), kind: 'cloud' }
-  const clouds: Mesh[] = []
-  const bucket: Bucket = { pos: [], col: [], line: [] }
-  const ident = new T.Quaternion()
-  for (let i = 0; i < 9; i++) {
-    const s = 5 + k.rnd() * 4
-    bucket.pos.length = 0
-    bucket.col.length = 0
-    for (let q = 0; q < 5; q++) {
-      const g = new T.BoxGeometry((2.6 + k.rnd() * 2.6) * s, (0.9 + k.rnd() * 0.8) * s, (1.8 + k.rnd() * 1.6) * s).toNonIndexed()
-      g.applyMatrix4(new T.Matrix4().compose(new T.Vector3((q - 2) * 2.2 * s + k.rnd() * s, k.rnd() * 0.6 * s, k.rnd() * s * 1.2), ident, new T.Vector3(1, 1, 1)))
-      const pos = positionOf(g)
-      for (let j = 0; j + 2 < pos.count; j += 3) {
-        k.pushGroundTri(
-          bucket,
-          pos.getX(j), pos.getY(j), pos.getZ(j),
-          pos.getX(j + 1), pos.getY(j + 1), pos.getZ(j + 1),
-          pos.getX(j + 2), pos.getY(j + 2), pos.getZ(j + 2),
-        )
-      }
-      g.dispose()
-    }
-    const geo = new T.BufferGeometry()
-    geo.setAttribute('position', new T.Float32BufferAttribute(bucket.pos, 3))
-    geo.setAttribute('color', new T.Float32BufferAttribute(bucket.col, 3))
-    const m = new T.Mesh(k.ownGeometry(geo), cloudMat)
-    m.position.set(-300 + i * 78 + k.rnd() * 30, 100 + k.rnd() * 36, -250 - k.rnd() * 140)
-    scene.add(m)
-    clouds.push(m)
-  }
-  k.reg.push(cloudReg)
-  return { sky, skyU, sunMesh, sunMat, moonMesh, moonMat, stars, starMat, water, waterU, smoke, clouds }
+  const cloudMat = k.own(new T.MeshBasicMaterial({
+    color: CLOUD_HEX, vertexColors: true, fog: false, transparent: true, opacity: 0.9,
+    side: T.DoubleSide, forceSinglePass: true, depthWrite: false,
+  }))
+  k.reg.push({ m: cloudMat, base: color(CLOUD_HEX), kind: 'cloud' })
+  buildCloudSheets(k, cloudMat)
+  return { sky, skyU, sunMesh, sunMat, moonMesh, moonMat, stars, starMat, water, waterU, smoke }
 }

@@ -14,6 +14,8 @@ import type { StationId } from './stations'
 import type { StationPoint } from './types'
 import type { FrameCallback, SceneRuntime, StationPickCallback } from './sceneRuntime'
 import { createSceneRuntime } from './sceneRuntime'
+import { applyThroughput } from './movers'
+import type { ThroughputSnapshot } from './movers'
 
 export interface HomeSceneHandle {
   /** three 已加载且 renderer 已建 */
@@ -44,6 +46,7 @@ export interface HomeSceneHandle {
 export interface HomeSceneOptions {
   /** 空格切换播放的总开关；阅读层 / 弹窗打开时传 false（可编辑控件与 dialog 内的空格本来就不响应） */
   spaceHotkey?: MaybeRefOrGetter<boolean>
+  throughput?: { poll: Readonly<Ref<number>>, readSnapshot: () => ThroughputSnapshot }
 }
 
 export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeRefOrGetter<boolean>, options: HomeSceneOptions = {}): HomeSceneHandle {
@@ -87,6 +90,13 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
   })
   watch(reduced, mirror)
 
+  const throughput = options.throughput
+  if (throughput) {
+    watch(throughput.poll, (stamp) => {
+      if (stamp > 0 && runtime) applyThroughput(runtime.city.dynamics, throughput.readSnapshot())
+    })
+  }
+
   function attachCallbacks(rt: SceneRuntime): void {
     for (const cb of frameCbs) frameUnsubs.set(cb, rt.onFrame(cb))
     for (const cb of pickCbs) pickUnsubs.set(cb, rt.onStationPick(cb))
@@ -127,6 +137,7 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
         rt.setSpaceHotkey(toValue(hot))
         lateWatchers.push(watch(() => toValue(hot), v => rt.setSpaceHotkey(v)))
       }
+      if (throughput && throughput.poll.value > 0) applyThroughput(rt.city.dynamics, throughput.readSnapshot())
       attachCallbacks(rt)
       runtime = rt
       ready.value = true

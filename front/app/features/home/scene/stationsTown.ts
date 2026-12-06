@@ -5,7 +5,7 @@
  */
 import type { Group, Mesh } from 'three'
 import type { GeoKit } from './geometry'
-import { TOWN_Y, crateStack, height, plinth, windows } from './terrain'
+import { TOWN_Y, crateStack, height, plinth } from './terrain'
 import { hash1 } from './mathx'
 import { CRATES } from './palette'
 
@@ -29,9 +29,9 @@ export function station08(k: GeoKit): void {
     k.cyl('iron', x + dx, y + 5.9, z + dz, 0.32, 0.32, 2.0, 8)
     k.cyl('iron', x + dx, y + 7.9, z + dz, 0.44, 0.44, 0.25, 8, { ink: false })
   }
-  windows(k, x, y + 1.6, z, 12.4, 9.4, { nx: 5, nz: 4, ww: 1.0 })
+  k.facadeWindows(x, y + 1.6, z, 12.4, 9.4, { nx: 5, nz: 4, ww: 1.0 })
   k.box('win', x, y + 0.45, z + 4.72, 1.8, 2.5, 0.12, { ink: false })
-  k.box('iron', x - 7.2, y + 0.45, z + 3.0, 0.25, 3.4, 0.25, { ink: false })
+  k.box('iron', x - 7.2, y + 0.45, z + 3.0, 0.4, 3.4, 0.4, { ink: false })
   k.box('iron', x - 7.2, y + 3.6, z + 1.2, 0.25, 0.25, 4.0)
   crateStack(k, x - 8.6, z - 3.0, 2, 3, 0.2)
   k.shadow(x, z, 14, 11, 6.2)
@@ -72,11 +72,11 @@ export function station09(k: GeoKit): DiscoveryParts {
   k.box('cap', x, y + 3.65, z - 0.6, 8.0, 0.22, 6.0, { ink: false })
   k.gable('roofRed', x, y + 3.87, z - 0.6, 8.4, 1.9, 6.4)
   k.box('sign', x, y + 2.6, z + 2.16, 2.6, 0.6, 0.12)
-  k.box('win', x - 1.6, y + 1.0, z + 2.12, 1.8, 1.4, 0.12, { ink: false })
-  k.box('winLit', x + 1.6, y + 0.45, z + 2.12, 1.6, 2.3, 0.12, { ink: false })
+  k.facadeWindow('win', x - 1.6, y + 1, z + 2.16, 1.8, 1.4)
+  k.facadeWindow('winLit', x + 1.6, y + 0.76, z + 2.16, 1.6, 1.99)
   for (let i = 0; i < 6; i++) k.box(i % 2 ? 'sign' : 'red', x - 3.2 + i * 1.28, y + 2.9, z + 2.75, 1.28, 0.18, 1.3, { ink: false }) // 条纹遮阳篷
-  for (let i = 0; i < 3; i++) k.cyl('iron', x - 3.4 + i * 3.4, y + 0.45, z + 3.1, 0.1, 0.1, 2.45, 6, { ink: false })
-  windows(k, x, y + 1.6, z - 0.6, 7.4, 5.4, { nx: 3, nz: 2, ww: 0.9, lit: 0.8 })
+  for (let i = 0; i < 3; i++) k.cyl('iron', x - 3.4 + i * 3.4, y + 0.45, z + 3.1, 0.18, 0.19, 2.45, 6, { ink: false })
+  k.facadeWindows(x, y + 1.6, z - 0.6, 7.4, 5.4, { nx: 3, nz: 2, ww: 0.9, lit: 0.8 })
   k.box('street', x, y + 0.02, z + 4.4, 8.0, 0.08, 2.6, { ink: false })
   k.box('cap', x - 3.9, y, z + 4.4, 0.25, 0.6, 2.6, { ink: false })
   k.box('cap', x + 3.9, y, z + 4.4, 0.25, 0.6, 2.6, { ink: false })
@@ -87,8 +87,8 @@ export function station09(k: GeoKit): DiscoveryParts {
   k.box('cap', tx, y + 7.95, tz, 3.0, 0.22, 3.0, { ink: false })
   k.hip('roofGrey', tx, y + 8.17, tz, 3.2, 1.6, 3.2)
   for (const yy of [y + 2.6, y + 5.2]) {
-    k.box('winLit', tx, yy, tz + 1.33, 0.8, 1.0, 0.1, { ink: false })
-    k.box('win', tx + 1.33, yy, tz, 0.1, 1.0, 0.8, { ink: false })
+    k.facadeWindow('winLit', tx, yy, tz + 1.3, 0.8, 1)
+    k.facadeWindow('win', tx + 1.3, yy, tz, 0.8, 1, Math.PI / 2)
   }
   k.cyl('iron', tx, y + 9.6, tz, 0.07, 0.07, 1.8, 6, { ink: false })
   const vane = new T.Group()
@@ -99,7 +99,7 @@ export function station09(k: GeoKit): DiscoveryParts {
   k.dynBox('sign', 0.5, 0.3, 0.06, vane, false).position.x = -0.8
   const fx = x + 6.8
   const fz = z + 4.4 // 翻牌目录墙（朝南），立在主屋与 ⑩ 之间的空地上
-  for (const s of [-2.45, 2.45]) k.cyl('iron', fx + s, y, fz, 0.1, 0.1, 3.9, 6, { ink: false })
+  for (const s of [-2.45, 2.45]) k.cyl('iron', fx + s, y, fz, 0.18, 0.18, 3.9, 6, { ink: false })
   k.box('iron', fx, y + 1.0, fz - 0.1, 5.2, 2.9, 0.1)
   k.box('neon', fx, y + 3.9, fz, 5.4, 0.14, 0.14, { ink: false })
   const flaps: Flap[] = []
@@ -113,7 +113,7 @@ export function station09(k: GeoKit): DiscoveryParts {
   const rz = z + 3.8 // 筛选辊台：候选东侧进 → 待裁决 → 接受走西端回流口 / 退回原路
   for (let i = 0; i < 9; i++) k.addGeom('pipe', new T.CylinderGeometry(0.14, 0.14, 1.0, 6), { x: 19.8 + i * 0.7, y: y + 1.3, z: rz, rx: Math.PI / 2, ink: false })
   for (const s of [-0.55, 0.55]) k.box('iron', 22.6, y + 1.16, rz + s, 6.2, 0.14, 0.1, { ink: false })
-  for (const [lx, lz] of [[19.8, -0.5], [19.8, 0.5], [25.4, -0.5], [25.4, 0.5]] as const) k.box('iron', lx, y, rz + lz, 0.12, 1.16, 0.12, { ink: false })
+  for (const [lx, lz] of [[19.8, -0.5], [19.8, 0.5], [25.4, -0.5], [25.4, 0.5]] as const) k.box('iron', lx, y, rz + lz, 0.31, 1.16, 0.31, { ink: false })
   k.box('base', 17.4, y, rz, 1.2, 1.5, 1.3) // 回流口
   k.box('cap', 17.4, y + 1.5, rz, 1.4, 0.16, 1.5, { ink: false })
   k.box('neon', 17.4, y + 1.66, rz, 0.9, 0.12, 0.9, { ink: false })
@@ -180,14 +180,14 @@ export function station10(k: GeoKit): ReaderParts {
   k.box('cap', x, y + 3.85, z - 0.8, 13.6, 0.22, 6.2, { ink: false })
   k.gable('roofGreen', x, y + 4.07, z - 0.8, 14, 2.2, 6.6)
   k.box('sign', x, y + 3.0, z + 2.05, 3.0, 0.6, 0.12)
-  windows(k, x, y + 1.5, z - 0.8, 13, 5.6, { nx: 6, nz: 2, ww: 1.0, lit: 0.85 })
-  for (let i = 0; i < 6; i++) k.cyl('iron', x - 6.2 + i * 2.48, y + 0.45, z + 3.3, 0.1, 0.1, 2.6, 6, { ink: false }) // 读书檐廊
-  k.box('cap', x, y + 3.05, z + 3.3, 13.4, 0.2, 1.5, { ink: false })
+  k.facadeWindows(x, y + 1.5, z - 0.8, 13, 5.6, { nx: 6, nz: 2, ww: 1.0, lit: 0.85 })
+  for (let i = 0; i < 6; i++) k.box('steel', x - 6.2 + i * 2.48, y + 0.45, z + 3.15, 0.38, 2.6, 0.38, { ink: false })
+  k.box('cap', x, y + 3.05, z + 2.96, 13.4, 0.23, 2.12, { ink: false })
   k.box('shoulder', x, y + 0.45, z + 2.5, 12.4, 1.0, 0.4) // 矮报架：压到窗台以下，夜里让窗透光
   for (let i = 0; i < 9; i++) k.box(CRATES[i % 3]!, x - 5.6 + i * 1.4, y + 1.45, z + 2.5, 0.9, 0.5, 0.06, { rx: -0.3, ink: false })
   // 檐下三盏灯：夜里全城最暖的一块（灯晕必须高过基座与阶梯，否则被埋在里面看不见）
   for (const dx of [-4.4, 0, 4.4]) {
-    k.box('iron', x + dx, y + 2.65, z + 3.3, 0.05, 0.4, 0.05, { ink: false })
+    k.box('iron', x + dx, y + 2.65, z + 3.3, 0.28, 0.4, 0.28, { ink: false })
     k.box('lampHead', x + dx, y + 2.4, z + 3.3, 0.34, 0.26, 0.34, { ink: false })
     k.glows.push({ x: x + dx, y: y + 0.74, z: z + 4.0, r: 5 })
   }
@@ -208,7 +208,7 @@ export function station10(k: GeoKit): ReaderParts {
   k.cyl('red', mx, y + 0.12, mz, 0.42, 0.48, 1.5, 8)
   k.cyl('red', mx, y + 1.62, mz, 0.54, 0.54, 0.18, 8, { ink: false })
   k.box('iron', mx, y + 1.2, mz + 0.44, 0.5, 0.08, 0.06, { ink: false })
-  k.cyl('iron', mx, y + 1.8, mz, 0.04, 0.04, 1.1, 5, { ink: false })
+  k.cyl('iron', mx, y + 1.8, mz, 0.15, 0.15, 1.1, 5, { ink: false })
   const flag = new T.Group()
   flag.position.set(mx, y + 2.6, mz)
   k.scene.add(flag)
@@ -221,15 +221,15 @@ export function station10(k: GeoKit): ReaderParts {
   k.cyl('stone', px, y + 0.02, pz, 1.9, 2.0, 0.5, 8)
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + 0.39
-    k.cyl('iron', px + Math.cos(a) * 1.6, y + 0.5, pz + Math.sin(a) * 1.6, 0.09, 0.09, 2.3, 6, { ink: false })
+    k.box('iron', px + Math.cos(a) * 1.6, y + 0.5, pz + Math.sin(a) * 1.6, 0.36, 2.3, 0.36, { ry: -a, ink: false })
   }
-  k.cyl('plaster', px, y + 0.5, pz, 1.1, 1.1, 1.1, 8)
+  k.cyl('plaster', px, y + 0.5, pz, 1.53, 1.53, 1.1, 8)
   k.cone('roofRed', px, y + 2.8, pz, 2.4, 1.3, 8)
   k.box('lampHead', px, y + 2.5, pz, 0.5, 0.3, 0.5, { ink: false })
   k.glows.push({ x: px, y: height(px, pz) + 0.14, z: pz, r: 4 })
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2 + 0.26
-    k.box('sign', px + Math.cos(a) * 1.55, y + 1.0, pz + Math.sin(a) * 1.55, 0.9, 0.6, 0.05, { ry: -a + Math.PI / 2, ink: false })
+    k.box('sign', px + Math.cos(a) * 1.55, y + 1.0, pz + Math.sin(a) * 1.55, 0.9, 0.6, 0.32, { ry: -a + Math.PI / 2, ink: false })
   }
   stander(k, px + 2.7, y, pz + 1.5)
   paper(k, papers, px + 2.7, y + 0.5, pz + 1.8, 0.37)

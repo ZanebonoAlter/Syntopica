@@ -22,8 +22,15 @@ export interface Rgb {
 }
 
 /** 站体锚点在舞台内的 CSS 像素坐标；`inFrustum=false` 表示锚点在镜头外或背后。 */
-export interface StationPoint {
+export interface ProjectedAnchor {
   x: number
   y: number
   inFrustum: boolean
+}
+
+export interface StationPoint extends ProjectedAnchor {
+  /** 站身中段投影（包围盒 40% 高度、footprint 中心），徽章落点与引线终点的首选。 */
+  fallback?: ProjectedAnchor
+  /** 未抬升的屋顶投影（包围盒顶，含烟囱 / 天线等高构件），墙身点出视锥时退到它。 */
+  roof?: ProjectedAnchor
 }

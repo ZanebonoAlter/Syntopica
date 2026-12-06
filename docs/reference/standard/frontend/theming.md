@@ -28,6 +28,20 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 - **与强调色分工**：`--color-event` = 「事件」，`--color-accent` = 「当前选中」（亮色红 `#d94a4a` / 暗色橙红 `rgba(240,138,75,.85)`）。暗色下两者色相差仅约 11°，因此**选中态 MUST NOT 只靠颜色区分**——同时用整列淡底 + 轴头加粗 + 实心节点三重冗余。事件色 MUST NOT 用于表达选中（`key-event-day-focus-cards`）。
 - 取值以**产品真实底色**为口径（`--color-bg-elevated` = `--raw-stone-100` = `#f5f0e6`、`--color-bg-base` = `--raw-stone-50` = `#faf7f2`）；新增/替换取值时 MUST 按这两个底色复算 ≥4.5:1，MUST NOT 拿纯白或原型内部色值当基准。
 
+### 告警语义色（关注 / 停摆两级）
+
+首页脉络地图的两级告警（站名徽章、前景坞阶段高亮、「下一步」区）共用同一组 token，**业务组件 MUST NOT 写字面色值**（`rework-home-map-content-first` 的验收用 `grep "#[0-9a-fA-F]\{3,8\}"` 对 `HomeForegroundDock.vue` / `HomeBadgesLayer.vue` 核对零命中）：
+
+| token | editorial | dark | 用途 |
+|---|---|---|---|
+| `--color-error-subtle` | `rgba(196, 47, 60, 0.12)` | `rgba(196, 47, 60, 0.18)` | 停摆级告警的浅底：前景坞高亮底色、徽章停摆态浅底（半透明，叠在 `--color-bg-base` / `--color-bg-elevated` 上） |
+| `--color-warning-text` | `#805013` | `#f0b66a` | 关注级告警文字：阶段名、徽章文字、折叠摘要条 |
+| `--color-error-text` | `#a32130` | `#ff9aa3` | 停摆级告警文字，同上 |
+
+- **两级告警只有一套语言**：浅底（`--color-warning-subtle` / `--color-error-subtle`）+ 左侧 2px 竖线（`--color-warning` / `--color-error`）+ 告警色文字（`--color-warning-text` / `--color-error-text`）。MUST NOT 加符号（含「!」）、MUST NOT 整块铺满饱和告警色；徽章与前景坞用同一组取值，不得各调一档。
+- **对比度**：告警文字对它自己的浅底实测约 **5.3:1–8.8:1**（按 token 合成色复算；精确值取决于半透明浅底叠在哪个底色上，叠 `--color-bg-base` 时 editorial 关注级约 5.60）。**门禁口径取 ≥4.5:1**（见 `prototype-content.md` V1/V2），不写死两位小数；因此 MUST 按正文级小字使用，MUST NOT 靠放大字号达标；徽章文字、阶段名、坞摘要条都属正文级小字。
+- 新增 / 替换取值时按「事件语义色」同款口径复算（editorial 对 `--color-bg-elevated` `#f5f0e6`、dark 对实际暗底），MUST NOT 拿纯白当基准。
+
 ## 主题切换
 
 - 通过根元素 `data-theme="editorial|dark"` 切换
@@ -35,6 +49,22 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 - 主题变量集中复用 `app/assets/css/main.css`
 - 首页脉络地图模式（`/`，未开阅读层）：站名徽章、站点卡、顶栏控制条、新手指引遮罩与舞台底色 SHALL 走本套 token（作用面同 Feed / Tags / TopicGraph），MUST NOT 因未打开阅读层而把控制条或徽章固定成浅色；3D 画布是**唯一登记在册的例外**——配色由场景昼夜时刻决定（`features/home/scene/palette.ts` + `dayNight.ts`），不读主题、MUST NOT 做成浅 / 暗双主题
 - Nuxt UI 的 dark 变体同判 `data-theme`（`main.css` 的 `@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *))`）；MUST NOT 给 `<html>` 加 `.dark` 类、MUST NOT 启用 `@nuxtjs/color-mode`（`nuxt.config.ts` `ui: { fonts: false, colorMode: false }`，两个布尔写 `false` 才不 installModule；字体走本地 `@fontsource/noto-serif-sc`，不启用 `@nuxt/fonts`）
+
+### 3D 场景配色与 DOM 层归属
+
+**归属切分**：3D 场景配色只跟**场景时刻**（`features/home/scene/clock.ts` 的 live / demo / frozen + `dayNight.ts` 的 `applyHour`），不跟产品主题；DOM 层（站名徽章 / 前景坞 / 顶栏控制条 / 站点卡 / 弹窗 / 阅读层）跟**产品主题**。两者相邻但各管各的：MUST NOT 让场景去读 `data-theme`，也 MUST NOT 让 DOM 层去抄场景色。前景坞仍按此切分——坞是 DOM（跟主题），坞下面那片海是场景（跟时刻），所以坞底色与紧邻海面的颜色不必一致。
+
+**场景衍生色的语义对照**（只回答「这两个色是不是同一个意思」，**不是复用关系**；场景色值的唯一真源是 `scene/palette.ts` 与原型 `coastal-daynight-panels/index.html` 的 `PAL`）：
+
+| 语义 | 场景侧（`palette.ts`） | DOM 侧 token |
+| --- | --- | --- |
+| 纸 / 建筑底色 | `stone` `#d8d0bc`、`plaster` `#e9e1cd`、`brick` `#c9b79b` | `--color-bg-elevated` `#f5f0e6`、`--color-bg-base` `#faf7f2`（同为暖纸家族，取值各自演化） |
+| 强调红 / 警示 | `red` `#c0392b`、`neon` 同值、信标灯 `BEACON_HEX` | `--color-accent` `#d94a4a`（editorial；暗色为橙红） |
+| 工业危险黄 | `hazard` `#d8a43c` | `--color-warning` |
+| 水 / 屋面冷色 | `scan` `#5fb4c8`、`screen` `#3f5f6b`、`roofMetalC` `#7f8b93` | `--color-info` |
+
+- 这张表**不构成复用约束**：MUST NOT 改 `palette.ts` 去 `var(--color-*)`，DOM 侧也 MUST NOT 引用 `PAL` 的十六进制值；改任何一边都不需要另一边跟着改。
+- 场景自身的完整调色板、材质 `kind` 与昼夜行为见 `scene/palette.ts` 注释与 `design-diagram.md`，本文件不重复。
 
 ### 第三方组件变量映射（Nuxt UI `--ui-*`）
 

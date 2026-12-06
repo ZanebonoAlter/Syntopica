@@ -1,8 +1,10 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import type { HomeBoard, HomeMapSnapshot, RadarBoard } from '~/api'
 import AppButton from '~/components/ui/AppButton.vue'
+import EmbeddingQueuePanel from '~/features/ai/components/EmbeddingQueuePanel.vue'
+import TagQueuePanel from '~/features/settings/components/TagQueuePanel.vue'
 import { deriveHomeMap } from '../composables/deriveHomeMap'
 import type { HomeSceneHandle } from '../scene/useHomeScene'
 import HomeMap from './HomeMap.vue'
@@ -29,10 +31,15 @@ const radar: RadarBoard = {
 }
 const mapSnapshot = ref<HomeMapSnapshot>({ ...base })
 
+const embeddingApi = vi.hoisted(() => ({ getStatus: vi.fn(), getTasks: vi.fn(), retryFailed: vi.fn() }))
+vi.mock('~/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('~/api')>(),
+  useEmbeddingQueueApi: () => embeddingApi,
+}))
 vi.mock('@iconify/vue', () => ({ Icon: { template: '<span />' } }))
 vi.mock('../composables/useHomeMapData', () => ({
   useHomeMapData: () => ({
-    snapshot: mapSnapshot, load: vi.fn(), loading: ref(false), recentArticles: ref(null),
+    snapshot: mapSnapshot, load: vi.fn(), loading: ref(false), snapshotReadFailed: ref(false), errors: {}, recentArticles: ref(null),
     reportGaps: ref(null), recommendations: ref(null), loadRecentArticles: vi.fn(),
     loadReportGaps: vi.fn(), loadPendingRecommendations: vi.fn(),
   }),
@@ -84,6 +91,8 @@ function rect(left: number, top: number, right: number, bottom: number) {
 afterEach(() => {
   for (const unmount of cleanup.splice(0)) unmount()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('站体面板', () => {
@@ -115,6 +124,30 @@ describe('站体面板', () => {
     expect(embedding.get('dl').text()).toContain('最老任务年龄1 分钟')
     await embedding.get('button').trigger('click')
     expect(navigate).toHaveBeenLastCalledWith('/settings?section=ai-providers')
+  })
+
+  it.each([
+    [3, 'tag', { tagQueue: queue }],
+    [4, 'embedding', { embeddingQueue: { ...queue, oldestPendingAgeSeconds: 90 } }],
+  ] as const)('站点 %i 看队列发出 %s 事件，不跳设置页', async (station, kind, state) => {
+    const navigate = vi.fn()
+    vi.stubGlobal('navigateTo', navigate)
+    const wrapper = panel(station, 'full', { pollReconciled: true, ...state })
+    await wrapper.findAll('button').find(button => button.text() === '看队列')!.trigger('click')
+    expect(wrapper.emitted('open-queue')).toEqual([[kind]])
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('① 空库主操作是去添加订阅源', async () => {
+    const navigate = vi.fn()
+    vi.stubGlobal('navigateTo', navigate)
+    const wrapper = panel(1, 'full', {
+      feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] },
+    })
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['去添加订阅源'])
+    await wrapper.get('button').trigger('click')
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=feeds')
+    expect(wrapper.emitted('open-reading')).toBeUndefined()
   })
 
   it('① 完整卡阅读全部文章，源报错另有看信源', async () => {
@@ -151,6 +184,7 @@ describe('站体面板', () => {
     expect(failed.text()).toContain('失败3 篇')
     await failed.get('button').trigger('click')
     expect(navigate).toHaveBeenLastCalledWith('/settings?section=runtime-status&tab=schedulers')
+    expect(failed.emitted('open-queue')).toBeUndefined()
 
     const idle = panel(2, 'full', {
       feeds: { total: 2, errors: 0, autoSummaryEnabled: 0, items: [] },
@@ -159,19 +193,19 @@ describe('站体面板', () => {
     expect(idle.findAll('button').map(button => button.text())).toEqual(['看信源'])
   })
 
-  it('⑤ 标签库展示归板数据，不增设契约外动作', () => {
+  it('⑤ 标签库展示归板数据，并可进入叙事工坊', () => {
     const wrapper = panel(5, 'full', {
       boards: [board], activeAuxiliaryLabelCount: 22, compositeLabelCount: 2,
       boardHitStats: { windowDays: 7, items: [] },
     })
-    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['进叙事工坊'])
     expect(wrapper.text()).toContain('归板率分布 · 近 7 天')
     expect(wrapper.text()).toContain('辅助标签22 个')
   })
 
   it.each([
-    [6, '站内搜索', 'search'], [9, '订阅咨询处', 'discovery'],
-  ] as const)('⑥⑨ 的 %i 站体只打开居中功能弹窗，不渲染站点面板', async (id, name, kind) => {
+    [6, '文章搜索', '站内搜索', 'search'], [9, '发现订阅源', '订阅咨询处', 'discovery'],
+  ] as const)('⑥⑨ 的 %i 站体只打开居中功能弹窗，不渲染站点面板', async (id, name, dialogLabel, kind) => {
     mapSnapshot.value = { ...base }
     const wrapper = mount(HomeMap, {
       attachTo: document.body,
@@ -187,8 +221,71 @@ describe('站体面板', () => {
     expect(station.text()).toContain(name)
     await station.trigger('click')
     expect(wrapper.emitted('open-function')).toEqual([[kind]])
-    expect(wrapper.get('[role="dialog"]').attributes('aria-label')).toBe(name)
+    expect(wrapper.get('[role="dialog"]').attributes('aria-label')).toBe(dialogLabel)
     expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+  })
+
+  it.each([
+    [3, '③ 打标车间 · 打标队列', TagQueuePanel],
+    [4, '④ 向量炉 · 向量队列', EmbeddingQueuePanel],
+  ] as const)('首页从 %i 站打开队列，Esc 关抽屉并还焦点', async (id, title, panelType) => {
+    mapSnapshot.value = { ...base, tagQueue: queue, embeddingQueue: { ...queue, oldestPendingAgeSeconds: 90 } }
+    const navigate = vi.fn()
+    vi.stubGlobal('navigateTo', navigate)
+    const wrapper = mount(HomeMap, {
+      attachTo: document.body,
+      global: {
+        components: {
+          AppButton, AppPopover: { template: '<span><slot /></span>' }, AppTooltip: { template: '<span><slot /></span>' },
+          NotificationBell: { template: '<button aria-label="通知" />' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+        },
+        stubs: { TagQueuePanel: true, EmbeddingQueuePanel: true },
+      },
+    })
+    cleanup.push(() => wrapper.unmount())
+    expect(wrapper.findComponent(TagQueuePanel).exists()).toBe(false)
+    expect(wrapper.findComponent(EmbeddingQueuePanel).exists()).toBe(false)
+    await wrapper.get(`button[data-home-station="${id}"]`).trigger('click')
+    const trigger = wrapper.get('[data-home-panel]').findAll('button').find(button => button.text() === '看队列')!
+    trigger.element.focus()
+    await trigger.trigger('click')
+
+    const drawer = document.body.querySelector('[data-testid="app-drawer"]')!
+    expect(drawer.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe(title)
+    expect(wrapper.getComponent(panelType).props('autoRefresh')).toBe(false)
+    expect(document.activeElement).toBe(drawer.querySelector('h2'))
+    expect(navigate).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="app-drawer"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger.element)
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(true)
+  })
+
+  it.each([false, true])('向量队列仅默认开启 5 秒轮询（autoRefresh=%s）', async (autoRefresh) => {
+    vi.useFakeTimers()
+    const interval = vi.spyOn(globalThis, 'setInterval')
+    embeddingApi.getStatus.mockReset().mockResolvedValue({ success: false })
+    embeddingApi.getTasks.mockReset().mockResolvedValue({ success: false })
+    embeddingApi.retryFailed.mockClear()
+    const wrapper = mount(EmbeddingQueuePanel, autoRefresh ? {} : { props: { autoRefresh: false } })
+    cleanup.push(() => wrapper.unmount())
+    await flushPromises()
+    expect(embeddingApi.getStatus).toHaveBeenCalledTimes(1)
+    expect(embeddingApi.getTasks).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    if (autoRefresh) {
+      expect(interval).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 5000)
+      expect(embeddingApi.getStatus).toHaveBeenCalledTimes(2)
+    } else {
+      expect(interval).not.toHaveBeenCalled()
+      expect(embeddingApi.getStatus).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.grid-cols-4').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('暂无任务')
+    }
+    expect(embeddingApi.retryFailed).not.toHaveBeenCalled()
   })
 
   it('⑩ 站体直接打开最近一期日报阅读层，不渲染站点面板', async () => {
@@ -285,10 +382,26 @@ describe('站体面板', () => {
     expect(preview.text()).not.toContain('数据截至')
     const full = panel(8, 'full', { ...state, dataAsOf: '2026-12-05T12:00:00Z' })
     expect(full.text()).toContain('数据截至')
-    await full.get('button').trigger('click')
-    expect(full.emitted('open-daily-report')).toEqual([[{ boardId: '12', date: '2026-12-03' }]])
+    const buttons = full.findAll('button')
+    await buttons.find(button => button.text() === '读最近一期')!.trigger('click')
+    await buttons.find(button => button.text().includes('进详情'))!.trigger('click')
+    expect(full.emitted('open-daily-report')).toEqual([[{ date: '2026-12-04' }], [{ boardId: '12', date: '2026-12-03' }]])
     expect(full.emitted('open-reading')).toBeUndefined()
   })
+
+  it.each([[2, '看订阅源', '/settings?section=feeds'], [5, '进叙事工坊', '/tags']] as const)(
+    '健康态的 %s 站可继续查看对应页面',
+    async (station, label, path) => {
+      const navigate = vi.fn()
+      vi.stubGlobal('navigateTo', navigate)
+      const wrapper = panel(station, 'full')
+      expect(wrapper.text()).toContain('该站暂无数据')
+      const action = wrapper.get('button')
+      expect(action.text()).toBe(label)
+      await action.trigger('click')
+      expect(navigate).toHaveBeenCalledWith(path)
+    },
+  )
 
   it('标签库按六档显示归板率，不逐个列源', () => {
     const wrapper = panel(5, 'full', {

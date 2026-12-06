@@ -1,12 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, useId } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useId } from 'vue'
+import { useDiscoveryApi } from '~/api/discovery'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppDialog from '~/components/ui/AppDialog.vue'
 import AppInput from '~/components/ui/AppInput.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
+import { useConfirm } from '~/composables/useConfirm'
 import { ArticleCardView } from '~/features/articles/public'
 import { useSearch } from '~/features/search/composables/useSearch'
+import type { DiscoveryRecommendation } from '~/types/discovery'
 import { aiConfigDestination, capabilityState, HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
 import type { HomeMapData } from '../composables/useHomeMapData'
+import { stationTitle } from '../scene/stations'
 
 const props = defineProps<{ kind: 'search' | 'discovery'; data: HomeMapData }>()
 const emit = defineEmits<{
@@ -14,14 +19,29 @@ const emit = defineEmits<{
   'open-reading': [payload: { articleId: string; feedId: string }]
 }>()
 
-const title = computed(() => props.kind === 'search' ? '站内搜索' : '订阅咨询处')
+// ⑥ 文章搜索 / ⑨ 发现订阅源：标题沿用徽章与站面板的「主名 · 副标」，首页里不另起第三套叫法。
+const title = computed(() => stationTitle(props.kind === 'search' ? 6 : 9))
 const capability = computed(() => props.kind === 'search' ? HOME_AI_CAPABILITY.embedding : HOME_AI_CAPABILITY.feedDiscovery)
 const snapshot = computed(() => props.data.snapshot.value)
 const unreachable = computed(() => capabilityState(snapshot.value, capability.value) === 'unreachable')
 const configLink = computed(() => aiConfigDestination(snapshot.value, capability.value))
-const recommendations = computed(() => props.data.recommendations.value)
+type RecommendationAction = 'accept' | 'dismiss'
+type RecommendationResult =
+  | { status: 'pending' | 'accepted' | 'dismissed' }
+  | { status: 'failed'; action: RecommendationAction; reason: string }
+
+const { acceptRecommendation, dismissRecommendation } = useDiscoveryApi()
+const { confirm, state: confirmation, settle } = useConfirm()
+const results = ref<Partial<Record<string, RecommendationResult>>>({})
+const displayedRecommendations = ref(props.data.recommendations.value)
+const recommendations = computed(() => displayedRecommendations.value
+  ?.map(item => ({ item, result: results.value[item.id] }))
+  .filter(({ result }) => result?.status !== 'dismissed'))
+const feedback = ref<{ text: string; visible: boolean } | null>(null)
 const loadingRecommendations = ref(false)
 const content = ref<HTMLElement | null>(null)
+let confirmationId: number | undefined
+let unmounted = false
 const search = props.kind === 'search' ? useSearch() : null
 const query = search?.query ?? ref('')
 const searchInputId = useId()
@@ -31,9 +51,71 @@ function sourceLabel(namespace: string, path: string) {
   return route === namespace || route.startsWith(`${namespace}/`) ? route : [namespace, route].filter(Boolean).join('/')
 }
 
+function activeConfirmation() {
+  return [...document.querySelectorAll<HTMLElement>('.app-dialog-overlay')]
+    .find(el => el.style.zIndex === String(Z_INDEX.confirm))
+}
+
+async function actOnRecommendation(item: DiscoveryRecommendation, action: RecommendationAction, event: MouseEvent) {
+  const { id } = item
+  const trigger = event.currentTarget as HTMLButtonElement
+  const result = results.value[id]
+  if (confirmation.value?.open || (result && result.status !== 'failed')) return
+
+  if (action === 'dismiss') {
+    const choice = confirm({
+      title: '忽略推荐？',
+      message: '忽略后这条推荐不再出现。',
+      confirmText: '确认忽略',
+      danger: true,
+    })
+    confirmationId = confirmation.value?.id
+    await nextTick()
+    if (confirmation.value?.open && confirmation.value.id === confirmationId) {
+      activeConfirmation()?.querySelector<HTMLButtonElement>('button')?.focus()
+    }
+    const confirmed = await choice
+    confirmationId = undefined
+    await nextTick()
+    if (unmounted) return
+    if (!confirmation.value?.open) trigger.focus({ preventScroll: true })
+    if (!confirmed) return
+  }
+
+  const row = trigger.closest('li')
+  results.value[id] = { status: 'pending' }
+  const failure = action === 'accept' ? '订阅失败' : '忽略失败'
+  try {
+    if (action === 'accept') {
+      const res = await acceptRecommendation(id)
+      if (!res.success || !res.data) throw new Error(res.error || '未能完成订阅，请重试。')
+      results.value[id] = { status: 'accepted' }
+      feedback.value = { text: `已订阅「${res.data.title || res.data.url}」。`, visible: false }
+    } else {
+      const res = await dismissRecommendation(id)
+      if (!res.success) throw new Error(res.error || '未能忽略推荐，请重试。')
+      results.value[id] = { status: 'dismissed' }
+      feedback.value = { text: `已忽略「${sourceLabel(item.routeNamespace, item.routePath)}」。`, visible: true }
+    }
+    // 弹窗保留本次操作的行状态；下次打开即使读取失败，也不回显已处理的推荐缓存。
+    const cached = props.data.recommendations
+    if (cached.value) cached.value = cached.value.filter(rec => rec.id !== id)
+  } catch (error) {
+    const reason = error instanceof Error && error.message ? error.message : '请求未完成，请重试。'
+    results.value[id] = { status: 'failed', action, reason: `${failure}：${reason}` }
+  }
+
+  await nextTick()
+  if (!unmounted && !confirmation.value?.open && (document.activeElement === trigger || document.activeElement === document.body)) {
+    const target = row?.isConnected ? row.querySelector<HTMLElement>('a, button[data-retry-recommendation]') : null
+    const nextFocus = target ?? content.value?.closest<HTMLElement>('[role="dialog"]')
+    nextFocus?.focus({ preventScroll: true })
+  }
+}
+
 function trapTab(event: KeyboardEvent) {
   if (event.key !== 'Tab' || event.defaultPrevented) return
-  const dialog = content.value?.closest<HTMLElement>('[role="dialog"]')
+  const dialog = confirmation.value?.open ? activeConfirmation() : content.value?.closest<HTMLElement>('[role="dialog"]')
   if (!dialog) return
   const items = [...dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled])')]
     .filter(el => el.tabIndex >= 0 && el.getClientRects().length > 0)
@@ -57,16 +139,23 @@ onMounted(async () => {
   loadingRecommendations.value = true
   try {
     // /discovery/recommendations?status=pending 忽略 limit；门面按服务端顺序截取。
-    await props.data.loadPendingRecommendations(3)
+    displayedRecommendations.value = await props.data.loadPendingRecommendations(3)
   } finally {
     loadingRecommendations.value = false
   }
 })
-onUnmounted(() => document.removeEventListener('keydown', trapTab))
+onUnmounted(() => {
+  unmounted = true
+  document.removeEventListener('keydown', trapTab)
+  if (confirmationId !== undefined) settle(confirmationId, false)
+})
 </script>
 
 <template>
-  <AppDialog :model-value="true" :title="title" size="lg" semantic-dialog :show-close="false" @update:model-value="emit('close')">
+  <AppDialog
+    :model-value="true" :title="title" :size="kind === 'discovery' ? 'md' : 'lg'" semantic-dialog :show-close="false"
+    :close-on-escape="!confirmation?.open" @update:model-value="emit('close')"
+  >
     <template #header>
       <h2 class="home-function__title">{{ title }}</h2>
       <AppButton icon="mdi:close" aria-label="关闭" variant="ghost" size="sm" @click="emit('close')" />
@@ -118,15 +207,31 @@ onUnmounted(() => document.removeEventListener('keydown', trapTab))
         <p v-if="loadingRecommendations" role="status">正在读取推荐…</p>
         <p v-else-if="snapshot.stale.recommendations" role="status">{{ recommendations ? '推荐数据已过期' : '暂时取不到推荐，请稍后再试。' }}</p>
         <ul v-if="recommendations?.length" class="home-function__results">
-          <li v-for="item in recommendations" :key="item.id" class="home-function__recommendation">
-            <strong>{{ sourceLabel(item.routeNamespace, item.routePath) }}</strong>
-            <p v-if="item.llmReason">{{ item.llmReason }}</p>
-            <p class="home-function__muted">
-              <span v-if="item.boardLabel">{{ item.boardLabel }} · </span>评分 {{ item.score.toFixed(2) }}
-            </p>
+          <li v-for="{ item, result } in recommendations" :key="item.id" class="home-function__recommendation">
+            <div v-if="result?.status === 'accepted'" class="home-function__line home-function__accepted">
+              <strong>{{ sourceLabel(item.routeNamespace, item.routePath) }}</strong>
+              <span>已订阅</span>
+              <NuxtLink to="/settings?section=feeds">去订阅源管理</NuxtLink>
+            </div>
+            <template v-else>
+              <strong>{{ sourceLabel(item.routeNamespace, item.routePath) }}</strong>
+              <p v-if="item.llmReason">{{ item.llmReason }}</p>
+              <p class="home-function__muted">
+                <span v-if="item.boardLabel">{{ item.boardLabel }} · </span>评分 {{ item.score.toFixed(2) }}
+              </p>
+              <div class="home-function__line home-function__actions" :aria-busy="result?.status === 'pending'">
+                <AppButton size="sm" :disabled="result?.status === 'pending'" @click="actOnRecommendation(item, 'accept', $event)">采纳</AppButton>
+                <AppButton size="sm" variant="secondary" :disabled="result?.status === 'pending'" @click="actOnRecommendation(item, 'dismiss', $event)">忽略</AppButton>
+              </div>
+              <div v-if="result?.status === 'failed'" class="home-function__line home-function__actions">
+                <p role="alert">{{ result.reason }}</p>
+                <AppButton size="sm" variant="secondary" data-retry-recommendation @click="actOnRecommendation(item, result.action, $event)">重试</AppButton>
+              </div>
+            </template>
           </li>
         </ul>
         <p v-else-if="recommendations && !loadingRecommendations">暂时没有待定推荐。</p>
+        <p role="status" :class="{ 'sr-only': !feedback?.visible }">{{ feedback?.text }}</p>
         <p v-if="snapshot.catalogStatus">候选目录 {{ snapshot.catalogStatus.total.toLocaleString('zh-CN') }} 条 · 全部未探活<span v-if="snapshot.stale.catalogStatus">（数据已过期）</span></p>
         <NuxtLink to="/discovery">打开订阅发现</NuxtLink>
       </template>
@@ -146,5 +251,9 @@ onUnmounted(() => document.removeEventListener('keydown', trapTab))
 .home-function__result { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .home-function__result :deep(.row-favorite) { display: none; }
 .home-function__recommendation { border-top: 1px solid var(--color-border-subtle); padding: 8px 0; overflow-wrap: anywhere; }
+.home-function__actions { margin-top: 8px; flex-wrap: wrap; }
+.home-function__accepted { flex-wrap: wrap; }
+.home-function__accepted span { text-decoration: underline var(--color-success); text-underline-offset: 3px; }
+.home-function__accepted a { margin-inline-start: auto; }
 .home-function__muted { color: var(--color-text-secondary); font-size: .875rem; }
 </style>

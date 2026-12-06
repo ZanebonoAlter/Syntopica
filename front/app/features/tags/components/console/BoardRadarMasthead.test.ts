@@ -70,12 +70,13 @@ describe('BoardRadarMasthead — 主页入口归位到操作区（8F / FB-13）'
     expect(wrapper.find('.rd-heading [data-testid="radar-home"]').exists()).toBe(false)
   })
 
-  it('入口仍回主页：链接指向 /、有可读文案与 aria 标签', () => {
+  it('入口回上一处：无来源时链接指向 /tags（本页默认家）、有可读文案与 aria 标签', () => {
     const wrapper = mountMasthead()
     const home = wrapper.find('[data-testid="radar-home"]')
-    expect(home.attributes('href')).toBe('/')
-    expect(home.attributes('aria-label')).toBe('返回主页')
-    expect(home.text()).toContain('主页')
+    // 单测没装 router → 按「无来源」渲染：href = 默认家 /tags，不再是 /（1.6）
+    expect(home.attributes('href')).toBe('/tags')
+    expect(home.attributes('aria-label')).toBe('返回上一处')
+    expect(home.text()).toContain('返回')
   })
 
   it('与「全局治理」同档：两者共用同一个操作按钮类', () => {

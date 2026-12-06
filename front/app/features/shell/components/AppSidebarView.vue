@@ -208,18 +208,22 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
         <span v-if="!sidebarCollapsed && articlesStore.favoriteCount > 0" class="badge badge-amber">{{ articlesStore.favoriteCount }}</span>
       </AppButton>
 
-      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-tags" aria-label="叙事工坊" @click="navigateTo('/tags')">
+      <!--
+        三个跳转项（叙事工坊 / 发现订阅源 / 文章搜索）：首页阅读层 embedded 模式也保留（1.5），
+        不因内嵌而隐藏；只在点开文件夹后的二级列表让位（左栏整体换成只有 feed 的列表）。
+      -->
+      <AppButton v-if="!activeFolder" variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-tags" aria-label="叙事工坊" @click="navigateTo('/tags')">
         <Icon icon="mdi:tag-multiple" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">叙事工坊</span>
       </AppButton>
 
-      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" aria-label="发现订阅源" @click="navigateTo('/discovery')">
+      <AppButton v-if="!activeFolder" variant="ghost" class="sidebar-item justify-start" aria-label="发现订阅源" @click="navigateTo('/discovery')">
         <Icon icon="mdi:compass-outline" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">发现订阅源</span>
       </AppButton>
 
       <!-- 站内文章搜索入口（add-article-search）：发现订阅源之后、分隔线之前，同款交互 -->
-      <AppButton v-if="!embedded" variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-search" aria-label="文章搜索" @click="navigateTo('/search')">
+      <AppButton v-if="!activeFolder" variant="ghost" class="sidebar-item justify-start" data-onboarding="nav-search" aria-label="文章搜索" @click="navigateTo('/search')">
         <Icon icon="mdi:magnify" width="20" height="20" class="text-[var(--color-text-secondary)]" />
         <span v-if="!sidebarCollapsed" class="flex-1 text-left font-medium">文章搜索</span>
       </AppButton>

@@ -2,6 +2,10 @@
 import { Icon } from '@iconify/vue'
 import AppPageShell from '~/components/ui/AppPageShell.vue'
 import { DiscoveryWorkspace } from '~/features/discovery/public'
+import { useBackNavigation } from '~/composables/useBackNavigation'
+
+// 返回键：有来源回上一处，无来源停在 /discovery 自己（1.6）。
+const { href: backHref, goBack } = useBackNavigation('/discovery')
 </script>
 
 <template>
@@ -9,9 +13,9 @@ import { DiscoveryWorkspace } from '~/features/discovery/public'
     <div class="discovery-topbar">
       <div class="discovery-topbar-inner">
         <div class="flex items-center gap-3">
-          <NuxtLink to="/" class="discovery-back-btn" title="返回首页">
+          <a :href="backHref" class="discovery-back-btn" title="返回上一处" @click="goBack">
             <Icon icon="mdi:arrow-left" width="16" />
-          </NuxtLink>
+          </a>
           <Icon icon="mdi:compass-outline" width="18" class="text-white/50" />
           <h1 class="discovery-page-title">发现订阅源</h1>
         </div>

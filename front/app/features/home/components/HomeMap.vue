@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, computed, nextTick, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AddFeedDialog from '~/components/dialog/AddFeedDialog.vue'
+import AppDrawer from '~/components/ui/AppDrawer.vue'
 import { Z_INDEX } from '~/components/ui/layout-contract'
 import { useAnalysisPauseFavicon } from '~/composables/useAnalysisPauseFavicon'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
 import { useNotify } from '~/composables/useNotify'
+import { usePollBundle } from '~/composables/usePollBundle'
 import { useSchedulerStatus } from '~/composables/useSchedulerStatus'
-import { deriveHomeMap, type GlobalStatusAction } from '../composables/deriveHomeMap'
+import EmbeddingQueuePanel from '~/features/ai/components/EmbeddingQueuePanel.vue'
+import TagQueuePanel from '~/features/settings/components/TagQueuePanel.vue'
+import { deriveHomeMap, type GlobalStatusAction, type NextStep } from '../composables/deriveHomeMap'
 import { useHomeMapData } from '../composables/useHomeMapData'
+import { getSceneCameraControls } from '../scene/sceneRuntime'
 import { STATION_DEFS, type StationId } from '../scene/stations'
 import { useHomeScene } from '../scene/useHomeScene'
 import HomeBadgesLayer from './HomeBadgesLayer.vue'
 import HomeControlBar from './HomeControlBar.vue'
+import HomeForegroundDock from './HomeForegroundDock.vue'
 import HomeFunctionDialog from './HomeFunctionDialog.vue'
 import HomeStationPanel from './HomeStationPanel.vue'
 import HomeTour from './HomeTour.vue'
@@ -39,12 +45,20 @@ const emit = defineEmits<{
 const map = ref<HTMLElement | null>(null)
 const canvasHost = ref<HTMLElement | null>(null)
 const control = ref<HTMLElement | null>(null)
+const overview = ref<HTMLElement | null>(null)
 const mounted = ref(false)
 const narrow = useIsNarrowViewport()
 const showAddFeed = ref(false)
 const functionStation = ref<6 | 9 | null>(null)
 const tourOpen = ref(false)
+const dockCollapsed = ref(false)
+const queueKind = ref<'tag' | 'embedding' | null>(null)
+const queueOpen = computed(() => queueKind.value !== null)
+const queueTitle = computed(() => queueKind.value === 'embedding' ? '④ 向量炉 · 向量队列' : '③ 打标车间 · 打标队列')
+const queueHeading = ref<HTMLElement | null>(null)
+let queueTrigger: HTMLElement | null = null
 const overlayActive = computed(() => props.overlayActive || showAddFeed.value || functionStation.value !== null)
+const mapBlocked = computed(() => overlayActive.value || queueOpen.value)
 const activeStation = ref<StationId | null>(null)
 const hoveredStation = ref<StationId | null>(null)
 const analysisLoading = ref(false)
@@ -55,10 +69,43 @@ useAnalysisPauseFavicon()
 const data = useHomeMapData()
 const derived = computed(() => deriveHomeMap(data.snapshot.value))
 const analysisPaused = computed(() => data.snapshot.value.analysisPaused)
+const controlSnapshot = computed(() => {
+  if (data.snapshotReadFailed.value) return data.loading.value ? undefined : null
+  if (!mounted.value || (data.loading.value && !data.snapshot.value.overview && !data.snapshot.value.articles)) return undefined
+  return data.snapshot.value
+})
 const scene = useHomeScene(canvasHost, () => mounted.value && !narrow.value, {
-  spaceHotkey: () => !overlayActive.value,
+  spaceHotkey: () => !mapBlocked.value,
+  throughput: {
+    poll: useState<number>('tag-queue-progress:last', () => 0),
+    readSnapshot: () => data.snapshot.value,
+  },
 })
 const { ready, failed, hour, playing, clockMode } = scene
+const cameraFocused = ref(false)
+
+function focusStation(id: StationId): boolean {
+  if (!ready.value || narrow.value) return false
+  if (!getSceneCameraControls(canvasHost.value)?.focusStation(id)) return false
+  cameraFocused.value = true
+  return true
+}
+
+function returnToOverview(): void {
+  getSceneCameraControls(canvasHost.value)?.resetCamera()
+  cameraFocused.value = false
+}
+
+function onReturnToOverview(): void {
+  returnToOverview()
+  map.value?.focus({ preventScroll: true })
+}
+
+watch(ready, (value) => {
+  if (!value) cameraFocused.value = false
+})
+
+defineExpose({ focusStation, returnToOverview })
 
 onMounted(() => {
   mounted.value = true
@@ -108,9 +155,10 @@ function openSearchResult(payload: { articleId: string; feedId: string }) {
   emit('open-reading', payload)
 }
 
-function openStation(id: StationId) {
-  if (overlayActive.value) return
+function openStation(id: StationId, loadDetails = true) {
+  if (mapBlocked.value) return
   closeStation()
+  if (!loadDetails && !isPanelStation(id)) return
   switch (id) {
     case 6:
     case 9:
@@ -118,8 +166,52 @@ function openStation(id: StationId) {
       emit('open-function', id === 6 ? 'search' : 'discovery')
       break
     case 10: openLatestDailyReport(); break
-    default: activeStation.value = id
+    default:
+      activeStation.value = id
+      if (loadDetails && id === 1 && recentFeedId.value) void data.loadRecentArticles(recentFeedId.value)
+      if (loadDetails && id === 8) void data.loadReportGaps()
   }
+}
+
+function focusAndOpenStation(id: StationId) {
+  if (mapBlocked.value) return
+  // In the static scene fallback, the station card is still useful.
+  focusStation(id)
+  openStation(id, false)
+}
+
+async function retrySnapshot() {
+  // load() shares work within a poll cycle; request a fresh reconciliation on explicit retry.
+  await usePollBundle().reconcileNow()
+  await data.load()
+}
+
+function runDockAction(step: NextStep) {
+  if (step.kind === 'retry') void retrySnapshot()
+  else if (step.kind === 'in-place') focusAndOpenStation(step.station)
+  else if (step.destination === '/tags') openBoards()
+  else openLatestDailyReport()
+}
+
+function openBoards() {
+  void navigateTo('/tags')
+}
+
+function openQueue(kind: 'tag' | 'embedding') {
+  if (!queueOpen.value) queueTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  queueKind.value = kind
+  void nextTick(() => queueHeading.value?.focus())
+}
+
+function openTagQueue() {
+  openQueue('tag')
+}
+
+function closeQueue(restoreFocus = true) {
+  const trigger = queueTrigger
+  queueKind.value = null
+  queueTrigger = null
+  if (restoreFocus) void nextTick(() => trigger?.focus({ preventScroll: true }))
 }
 
 watch([overlayActive, narrow], (blocked) => {
@@ -127,6 +219,7 @@ watch([overlayActive, narrow], (blocked) => {
   if (narrow.value) {
     closeFunction(false)
     closeTour(false)
+    closeQueue(false)
   }
 })
 const recentFeedId = computed(() => {
@@ -143,15 +236,9 @@ const recentFeedId = computed(() => {
   }
   return id
 })
-watch(recentFeedId, (id) => {
-  if (id) void data.loadRecentArticles(id)
-})
-watch(activeStation, (id) => {
-  if (id === 8) void data.loadReportGaps()
-})
 
 function onMapPointerMove(event: PointerEvent) {
-  if (activeStation.value || overlayActive.value || event.buttons || event.pointerType === 'touch') {
+  if (activeStation.value || mapBlocked.value || event.buttons || event.pointerType === 'touch') {
     hoveredStation.value = null
     return
   }
@@ -178,7 +265,7 @@ function onMapKey(event: KeyboardEvent) {
   if (event.code === 'Space' && event.target instanceof Element && event.target.closest('button')) {
     event.stopPropagation()
   }
-  if (event.key !== 'Escape' || event.defaultPrevented || overlayActive.value) return
+  if (event.key !== 'Escape' || event.defaultPrevented || mapBlocked.value) return
   const id = activeStation.value
   if (id === null) return
   event.preventDefault()
@@ -219,70 +306,103 @@ function runStatusAction(action: GlobalStatusAction) {
 </script>
 
 <template>
-  <section
-    ref="map" class="home-map" aria-label="脉络地图" @keydown="onMapKey"
-    @pointermove="onMapPointerMove" @pointerleave="hoveredStation = null" @click.self="closeStation"
+  <div
+    class="home-map-shell" :style="{ '--home-dock-height': narrow ? '0px' : dockCollapsed ? '52px' : '208px' }"
+    @keydown="onMapKey"
   >
-    <template v-if="!narrow">
-      <div
-        v-if="!failed" ref="canvasHost" class="home-canvas-host" data-home-target="scene"
-        :style="{ zIndex: Z_INDEX.homeCanvas }" @click.self="closeStation"
-      />
-      <div ref="control" class="home-control" :style="{ zIndex: Z_INDEX.header }" data-home-control>
-        <HomeControlBar
-          :status="derived.global" :hour="hour" :playing="playing" :clock-mode="clockMode" :scene-ready="ready"
-          :analysis-paused="analysisPaused" :analysis-loading="analysisLoading" :theme="controlTheme"
-          @status-action="runStatusAction" @toggle-play="scene.togglePlay()" @set-hour="scene.setHour($event)"
-          @toggle-demo="scene.toggleDemo()" @go-now="scene.goNow()"
-          @toggle-analysis="toggleAnalysis" @open-reading="emit('open-reading', {})" @tour-request="startTour"
+    <section
+      ref="map" class="home-map" aria-label="脉络地图" tabindex="-1"
+      @pointermove="onMapPointerMove" @pointerleave="hoveredStation = null" @click.self="closeStation"
+    >
+      <template v-if="!narrow">
+        <div
+          v-if="!failed" ref="canvasHost" class="home-canvas-host" data-home-target="scene"
+          :style="{ zIndex: Z_INDEX.homeCanvas }" @click.self="closeStation"
         />
+        <div v-if="cameraFocused && ready" ref="overview" class="home-overview" :style="{ zIndex: Z_INDEX.header }">
+          <AppButton class="home-overview-button" variant="secondary" size="sm" @click="onReturnToOverview">
+            <span aria-hidden="true">↶</span> 回全景
+          </AppButton>
+        </div>
+        <div ref="control" class="home-control" :style="{ zIndex: Z_INDEX.header }" data-home-control>
+          <HomeControlBar
+            :status="derived.global" :snapshot="controlSnapshot" :hour="hour" :playing="playing" :clock-mode="clockMode" :scene-ready="ready"
+            :analysis-paused="analysisPaused" :analysis-loading="analysisLoading" :theme="controlTheme"
+            @focus-station="focusAndOpenStation" @retry="retrySnapshot"
+            @status-action="runStatusAction" @toggle-play="scene.togglePlay()" @set-hour="scene.setHour($event)"
+            @toggle-demo="scene.toggleDemo()" @go-now="scene.goNow()"
+            @toggle-analysis="toggleAnalysis" @open-reading="emit('open-reading', {})" @tour-request="startTour"
+          />
+        </div>
+        <HomeBadgesLayer
+          :scene="scene" :control="control" :overview="overview" :alerts="derived.alerts" :active-station="activeStation"
+          @open-station="openStation($event)"
+        />
+        <HomeStationPanel
+          v-if="panelStation && map" :key="`${panelStation}:${activeStation === null ? 'preview' : 'full'}`"
+          :station="panelStation" :mode="activeStation === null ? 'preview' : 'full'"
+          :map="map" :scene="scene" :snapshot="data.snapshot.value" :derived="derived" :loading="data.loading.value"
+          :recent="data.recentArticles.value?.feedId === recentFeedId ? data.recentArticles.value : null"
+          :report-gaps="data.reportGaps.value"
+          @open-reading="finishPanelAction(); emit('open-reading', $event)"
+          @open-daily-report="finishPanelAction(); emit('open-daily-report', $event)"
+          @open-queue="openQueue"
+        />
+        <AppDrawer v-if="queueOpen" open :label="queueTitle" width="420px" @close="closeQueue()">
+          <template #head>
+            <h2 ref="queueHeading" tabindex="-1">{{ queueTitle }}</h2>
+          </template>
+          <TagQueuePanel v-if="queueKind === 'tag'" :auto-refresh="false" :allow-retag-today="false" />
+          <EmbeddingQueuePanel v-else :auto-refresh="false" />
+        </AppDrawer>
+      </template>
+      <!-- TODO(批次E): 窄屏直接显示单栏阅读壳。 -->
+      <div v-else class="home-narrow">
+        <p>手机上直接阅读文章。</p>
+        <AppButton @click="emit('open-reading', {})">打开阅读</AppButton>
       </div>
-      <HomeBadgesLayer
-        :scene="scene" :control="control" :alerted="derived.alertedStations" :active-station="activeStation"
-        @open-station="openStation"
-      />
-      <HomeStationPanel
-        v-if="panelStation && map" :key="`${panelStation}:${activeStation === null ? 'preview' : 'full'}`"
-        :station="panelStation" :mode="activeStation === null ? 'preview' : 'full'"
-        :map="map" :scene="scene" :snapshot="data.snapshot.value" :derived="derived" :loading="data.loading.value"
-        :recent="data.recentArticles.value?.feedId === recentFeedId ? data.recentArticles.value : null"
-        :report-gaps="data.reportGaps.value"
-        @open-reading="finishPanelAction(); emit('open-reading', $event)"
-        @open-daily-report="finishPanelAction(); emit('open-daily-report', $event)"
-      />
-    </template>
-    <!-- TODO(批次E): 窄屏直接显示单栏阅读壳。 -->
-    <div v-else class="home-narrow">
-      <p>手机上直接阅读文章。</p>
-      <AppButton @click="emit('open-reading', {})">打开阅读</AppButton>
-    </div>
 
-    <!-- 批次 E：三栏阅读层。 -->
-    <slot name="reading-layer" />
-    <!-- 批次 F：日报阅读层。 -->
-    <slot name="daily-report-layer" />
-    <slot name="dialogs">
-      <HomeFunctionDialog
-        v-if="functionStation !== null && !narrow" :kind="functionStation === 6 ? 'search' : 'discovery'" :data="data"
-        @close="closeFunction()" @open-reading="openSearchResult"
-      />
-    </slot>
-    <slot name="tour">
-      <HomeTour v-if="tourOpen && map && !narrow" :map="map" :scene="scene" :paused="overlayActive" @close="closeTour()" />
-    </slot>
-    <AddFeedDialog v-if="showAddFeed" @close="showAddFeed = false" />
-  </section>
+      <!-- 批次 E：三栏阅读层。 -->
+      <slot name="reading-layer" />
+      <!-- 批次 F：日报阅读层。 -->
+      <slot name="daily-report-layer" />
+      <slot name="dialogs">
+        <HomeFunctionDialog
+          v-if="functionStation !== null && !narrow" :kind="functionStation === 6 ? 'search' : 'discovery'" :data="data"
+          @close="closeFunction()" @open-reading="openSearchResult"
+        />
+      </slot>
+      <slot name="tour">
+        <HomeTour v-if="tourOpen && map && !narrow" :map="map" :scene="scene" :paused="overlayActive" @close="closeTour()" />
+      </slot>
+      <AddFeedDialog v-if="showAddFeed" @close="showAddFeed = false" />
+    </section>
+    <HomeForegroundDock
+      v-if="!narrow" v-model:collapsed="dockCollapsed" :snapshot="data.snapshot.value" :derived="derived" :errors="data.errors"
+      :loading="!mounted || data.loading.value" :snapshot-failed="data.snapshotReadFailed.value"
+      @action="runDockAction" @retry="retrySnapshot" @open-reading="emit('open-reading', {})"
+      @manage-feeds="navigateTo('/settings?section=feeds')" @open-queue="openTagQueue"
+      @open-boards="openBoards" @open-report="openLatestDailyReport"
+    />
+  </div>
 </template>
 
 <style scoped>
-.home-map {
+.home-map-shell {
   position: relative;
   height: 100dvh;
   overflow: hidden;
   background: var(--color-bg-base);
 }
 
+.home-map { position: relative; height: calc(100% - var(--home-dock-height)); }
 .home-canvas-host { position: absolute; inset: 0; }
+.home-overview {
+  position: absolute;
+  inset: 100px auto auto 24px;
+  display: flex;
+}
+.home-overview-button { background: var(--color-bg-base); }
 .home-control { position: absolute; inset: 16px 48px auto; max-width: 980px; margin-inline: auto; }
 .home-narrow {
   display: grid;

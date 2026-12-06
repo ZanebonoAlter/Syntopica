@@ -8,7 +8,7 @@
  */
 import type { Box3, PerspectiveCamera, Scene, Vector3 } from 'three'
 import { GeoKit } from './geometry'
-import type { ThreeModule } from './types'
+import type { ProjectedAnchor, ThreeModule } from './types'
 import { STATION_DEFS } from './stations'
 import type { StationDef, StationId, StationPoints } from './stations'
 import { emptyStationPoints } from './stations'
@@ -48,6 +48,8 @@ export interface StationNode {
   /** 拾取半径内的最高点，锚点贴在它上方 0.4 */
   topY: number
   anchor: Vector3
+  roofAnchor: Vector3
+  fallbackAnchor: Vector3
   lift: number
 }
 
@@ -129,12 +131,18 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
   const stations: StationNode[] = []
   for (const def of STATION_DEFS) {
     const b = captureStation(T, k, def, builders[def.id])
-    stations.push({ def, box: b.box, topY: b.topY, anchor: new T.Vector3(def.x, b.topY + 0.4, def.z), lift: 0 })
+    const fallbackY = b.box.min.y + (b.topY - b.box.min.y) * 0.4
+    stations.push({
+      def, box: b.box, topY: b.topY, lift: 0,
+      anchor: new T.Vector3(def.x, b.topY + 0.4, def.z),
+      roofAnchor: new T.Vector3(def.x, b.topY + 0.4, def.z),
+      fallbackAnchor: new T.Vector3(def.x, fallbackY, def.z),
+    })
   }
-  buildCityTexture(k)
+  buildCityTexture(k, lighthouse)
   const flushed = flushKit(k, height)
   const skyParts: SkyParts = buildSky(k)
-  const dynamics = createDynamics(k, { lighthouse, tagLine, tower, hall, discovery, reader, smoke: skyParts.smoke, clouds: skyParts.clouds })
+  const dynamics = createDynamics(k, { lighthouse, tagLine, tower, hall, discovery, reader, smoke: skyParts.smoke, clouds: [] })
 
   const scratch: DayNightCtx['scratch'] = {
     c1: new T.Color(),
@@ -201,6 +209,15 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     s.lift = Math.min(lift, ANCHOR_LIFT_MAX)
   }
 
+  function projectAnchor(anchor: Vector3, width: number, height: number): ProjectedAnchor {
+    tmp.copy(anchor).project(camera)
+    return {
+      x: (tmp.x * 0.5 + 0.5) * width,
+      y: (-tmp.y * 0.5 + 0.5) * height,
+      inFrustum: frustum.containsPoint(anchor),
+    }
+  }
+
   const model: CityModel = {
     T,
     scene,
@@ -241,11 +258,10 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
       projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
       frustum.setFromProjectionMatrix(projScreen)
       for (const s of stations) {
-        tmp.copy(s.anchor).project(camera)
         out[s.def.id] = {
-          x: (tmp.x * 0.5 + 0.5) * width,
-          y: (-tmp.y * 0.5 + 0.5) * height,
-          inFrustum: frustum.containsPoint(s.anchor),
+          ...projectAnchor(s.anchor, width, height),
+          roof: projectAnchor(s.roofAnchor, width, height),
+          fallback: projectAnchor(s.fallbackAnchor, width, height),
         }
       }
       return out

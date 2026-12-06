@@ -27,9 +27,9 @@ globals.useNuxtApp = () => ({ $router: router })
 
 import AppSidebarView from './AppSidebarView.vue'
 
-function mountSidebar() {
+function mountSidebar(props: { embedded?: boolean, selectedCategory?: string | null } = {}) {
   return mount(AppSidebarView, {
-    props: { watchedTags: [] },
+    props: { watchedTags: [], ...props },
     global: {
       components: {
         AppTooltip: { name: 'AppTooltip', template: '<span><slot /></span>' },
@@ -77,5 +77,30 @@ describe('AppSidebarView — 文章搜索入口（add-article-search）', () => 
     const discoveryBtn = w.findAll('.sidebar-item').find(b => b.text().includes('发现订阅源'))
     await discoveryBtn!.trigger('click')
     expect(router.push).toHaveBeenCalledWith('/discovery')
+  })
+})
+
+describe('AppSidebarView — 首页阅读层 embedded 保留三项跳转（rework-home-map-content-first 1.5）', () => {
+  function jumpLabels(w: ReturnType<typeof mountSidebar>) {
+    return w.findAll('.sidebar-item')
+      .map(b => b.text().replace(/\d+$/, '').trim())
+      .filter(label => ['叙事工坊', '发现订阅源', '文章搜索'].includes(label))
+  }
+
+  it('embedded 模式仍渲染三项，不因内嵌而隐藏', () => {
+    const w = mountSidebar({ embedded: true })
+    expect(jumpLabels(w)).toEqual(['叙事工坊', '发现订阅源', '文章搜索'])
+  })
+
+  it('embedded 模式下三项仍可点击跳转', async () => {
+    const w = mountSidebar({ embedded: true })
+    await w.findAll('.sidebar-item').find(b => b.text().includes('叙事工坊'))!.trigger('click')
+    expect(router.push).toHaveBeenCalledWith('/tags')
+  })
+
+  it('点开文件夹后的二级列表只留 feed：三项让位给 ‹ 返回 + 文件夹名', () => {
+    const w = mountSidebar({ embedded: true, selectedCategory: 'uncategorized' })
+    expect(jumpLabels(w)).toEqual([])
+    expect(w.find('[aria-label="返回文件夹"]').exists()).toBe(true)
   })
 })

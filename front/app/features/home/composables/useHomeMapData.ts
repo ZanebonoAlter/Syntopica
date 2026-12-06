@@ -3,18 +3,16 @@
  *
  * 取数三段：
  * 1. **轮询**：只复用 `usePollBundle().ensureStarted()` 的单例对账（既有节奏 idle 30s /
- *    recent 15s / hot 5s，60s ≤ 4 次），从既有 useState 键读值；本 composable **不新开轮询、
- *    不改节奏**，周期性请求只有 poll 一个端点。
- * 2. **首屏**：feeds 直接用 `app.vue` 启动闸已拉的 `apiStore`（不重拉 `/feeds`），其余 11 个
- *    只读端点 `Promise.allSettled` 并行各拉一次；归板率统计只拉一次（①⑤ 共用）。
+ *    recent 15s / hot 5s，60s ≤ 4 次）；不新开轮询、不改节奏。
+ * 2. **首屏**：feeds 复用 `apiStore`，其余 11 个只读端点并行拉取；其中 9 个轻量端点
+ *    随 poll 成功对账刷新，两个标签计数不进入刷新循环。
  * 3. **懒加载**：① 最近文章 / ⑧ 缺口 / ⑨ 待定推荐——打开完整卡 / 弹窗才拉，MUST NOT 进首屏。
  *
  * 降级（spec「接口失败与缺数据的降级」）：单端点失败**保留旧值并标 `stale[key]`**；从没成功过
  * 则该段保持 `null`（不列、不填 0）；`embedding_queue` 段缺失（`ready=false`）→ `embeddingQueue`
  * 为 null，MUST NOT 当 0 / 断言已清空。
  *
- * `dataAsOf`：最近一次首屏并行拉取**全部成功**的时刻（严格口径）——11 个首屏端点本轮全部拿到新数据
- * 才刷新；任一端点失败（即使有旧值可沿用）→ 不刷新；从未全成 → null。
+ * `dataAsOf`：最近一轮轻量快照全成功时对应的 poll 服务端时间；没有该时间时用快照完成时刻。
  *
  * 本层零 URL、零 snake_case：端点字符串与字段归一都在 `~/api`（门面 `useHomeMapApi`）。
  */
@@ -55,8 +53,7 @@ export type {
 /** poll 里日报调度器的规范名（`schedulers[daily_report]`）。 */
 export const DAILY_REPORT_SCHEDULER = 'daily_report'
 
-/** 首屏并行拉取的 11 个端点段（`dataAsOf` 只看它们；feeds 走 store 快照、三个懒加载不在此列）。 */
-export const HOME_MAP_FIRST_SCREEN_KEYS: readonly HomeMapDataKey[] = [
+const LIGHT_SNAPSHOT_KEYS = [
   'articles',
   'boards',
   'overview',
@@ -66,6 +63,10 @@ export const HOME_MAP_FIRST_SCREEN_KEYS: readonly HomeMapDataKey[] = [
   'ingestStats',
   'annotations',
   'boardHitStats',
+] as const
+
+export const HOME_MAP_FIRST_SCREEN_KEYS: readonly HomeMapDataKey[] = [
+  ...LIGHT_SNAPSHOT_KEYS,
   'auxiliaryLabels',
   'compositeLabels',
 ]
@@ -129,6 +130,7 @@ export function useHomeMapData() {
   const tagQueueStatus = useState<HomeQueueCounts>('tag-queue-progress:status', () => ({ ...EMPTY_QUEUE_COUNTS }))
   /** 最近一次 poll 对账成功时间戳（0 = 从未成功）——当作「poll 已对账过」的凭证。 */
   const tagQueueLastReconciledAt = useState<number>('tag-queue-progress:last', () => 0)
+  const pollServerTime = useState<string | null>('poll:server-time', () => null)
   const embeddingQueueStatus = useState<NonNullable<HomeMapSnapshot['embeddingQueue']>>('embedding-queue-progress:status', () => ({ ...EMPTY_QUEUE_COUNTS }))
   const embeddingQueueReady = useState<boolean>('embedding-queue-progress:ready', () => false)
   const unreadCount = useState<number>('notifications:unread-count', () => 0)
@@ -158,6 +160,8 @@ export function useHomeMapData() {
   const errors = reactive<Partial<Record<HomeMapDataKey, string>>>({})
   const dataAsOf = ref<string | null>(null)
   const loading = ref(false)
+  const hasSnapshotData = ref(false)
+  const snapshotReadFailed = computed(() => !hasSnapshotData.value && LIGHT_SNAPSHOT_KEYS.every(key => errors[key] !== undefined))
 
   /**
    * 单端点落地规则（纯）：成功 → 新值 + 清 stale；失败且有旧值 → 旧值 + stale；失败且无旧值 → 仍缺省。
@@ -194,7 +198,7 @@ export function useHomeMapData() {
     feeds.value = summarizeFeeds(apiStore.feeds, apiStore.error)
   }
   // store 变化且**未被收窄**（长度 ≥ 快照长度）才同步：覆盖新增源 / 刷新状态变化；被阅读层按分类
-  // 筛选（更短的列表）时快照不动。已知取舍：在阅读层删源后列表更短，快照要到下次 load() 才更新。
+  // 筛选（更短的列表）时快照不动。已知取舍：在阅读层删源后列表更短，快照要到下次挂载才更新。
   watch(() => apiStore.feeds, (next) => {
     const summary = summarizeFeeds(next, apiStore.error)
     if (summary === null) return
@@ -202,41 +206,77 @@ export function useHomeMapData() {
     feeds.value = summary
   }, { deep: true })
 
+  type PollCycle = { reconciledAt: number, serverTime: string | null }
   let inflight: Promise<void> | null = null
+  let pendingCycle: PollCycle | null = null
+  let lastStartedCycle = 0
+  let activated = false
 
-  /**
-   * 首屏并行只读拉取（幂等：并发重入共享同一个 in-flight）。
-   * feeds 走 store 快照、不重拉；归板率统计只请求一次；贵端点不在这里。
-   */
-  function load(): Promise<void> {
-    if (inflight) return inflight
-    loading.value = true
-    syncFeedsSnapshot()
-    inflight = (async () => {
-      const results = await Promise.allSettled([
+  function currentCycle(): PollCycle {
+    return { reconciledAt: tagQueueLastReconciledAt.value, serverTime: pollServerTime.value }
+  }
+
+  async function refreshSnapshot(cycle: PollCycle, firstLoad: boolean): Promise<void> {
+    lastStartedCycle = cycle.reconciledAt
+    const [light, oneOff = []] = await Promise.all([
+      Promise.all([
         run(articles, 'articles', api.getArticleStats()),
         run(boards, 'boards', api.getBoards()),
-        // useBoardRadarApi 返回判别联合（失败分支 data 是 raw 形状）：只把成功分支交给 resolve
-        api.getOverview().then(res => settle(overview, 'overview', res.success ? { success: true, data: res.data } : { success: false, error: res.error })),
+        // radar 的失败分支 data 是原始形状，只把失败原因交给 run。
+        run(overview, 'overview', api.getOverview().then(res => res.success ? res : { success: false, error: res.error })),
         run(todayReports, 'todayReports', api.getTodayReports()),
         run(contentCompletion, 'contentCompletion', api.getContentCompletionOverview()),
         run(catalogStatus, 'catalogStatus', api.getCatalogStatus()),
         run(ingestStats, 'ingestStats', api.getIngestStats(INGEST_STATS_HOURS)),
         run(annotationCount, 'annotations', api.getAnnotationCount()),
         run(boardHitStats, 'boardHitStats', api.getBoardHitStats(BOARD_HIT_STATS_WINDOW_DAYS)),
+      ]),
+      firstLoad ? Promise.all([
         run(activeAuxiliaryLabelCount, 'auxiliaryLabels', api.getActiveAuxiliaryLabelCount()),
         run(compositeLabelCount, 'compositeLabels', api.getCompositeLabelCount()),
-      ])
-      // dataAsOf 用**严格**口径：本轮 11 个首屏端点全部拿到新数据才记为「数据截至」此刻。
-      // 只要有一段失败（无论有没有旧值可沿用），卡底的时刻就不是全部数字的时刻 —— 宁可不写，
-      // 也不给一个混着旧值的时刻。
-      const okCount = results.filter(r => r.status === 'fulfilled' && r.value === true).length
-      if (okCount === results.length) dataAsOf.value = new Date().toISOString()
-      loading.value = false
-      inflight = null
+      ]) : undefined,
+    ])
+    if (light.some(Boolean)) hasSnapshotData.value = true
+    if (light.every(Boolean) && oneOff.every(Boolean)) dataAsOf.value = cycle.serverTime ?? new Date().toISOString()
+  }
+
+  function refresh(cycle: PollCycle, firstLoad = false): Promise<void> {
+    if (inflight) {
+      // 慢请求跨过多个节拍时只补最新周期，不积攒重拉队列。
+      if (cycle.reconciledAt !== lastStartedCycle) pendingCycle = cycle
+      return inflight
+    }
+    inflight = (async () => {
+      try {
+        await refreshSnapshot(cycle, firstLoad)
+        while (pendingCycle) {
+          const next = pendingCycle
+          pendingCycle = null
+          await refreshSnapshot(next, false)
+        }
+      } finally {
+        loading.value = false
+        inflight = null
+      }
     })()
     return inflight
   }
+
+  function load(): Promise<void> {
+    if (activated) return inflight ?? Promise.resolve()
+    activated = true
+    syncFeedsSnapshot()
+    loading.value = true
+    return refresh(currentCycle(), true)
+  }
+
+  watch(tagQueueLastReconciledAt, (reconciledAt, _, onCleanup) => {
+    if (!activated || reconciledAt === 0 || reconciledAt === lastStartedCycle) return
+    void refresh(currentCycle())
+    onCleanup(() => {
+      if (pendingCycle?.reconciledAt === reconciledAt) pendingCycle = null
+    })
+  })
 
   /** ⑧ 完整卡：近 N 天缺口（0.36s，打开才拉；窗口不含今天）。失败返回旧值或 null。 */
   async function loadReportGaps(): Promise<HomeReportGaps | null> {
@@ -269,7 +309,11 @@ export function useHomeMapData() {
     normalizeDailyReportScheduler(schedulers.value.find(s => s.name === DAILY_REPORT_SCHEDULER)),
   )
 
-  const snapshot = computed<HomeMapSnapshot>(() => ({
+  const snapshot = computed<HomeMapSnapshot & { reportStatusLoading: boolean }>(() => ({
+    reportStatusLoading: loading.value && (
+      (overview.value === null && errors.overview === undefined)
+      || (todayReports.value === null && errors.todayReports === undefined)
+    ),
     // poll 已成功对账过（以 tag-queue-progress:last 为证）：之前引擎可达性 / 队列计数都是初始值
     pollReconciled: tagQueueLastReconciledAt.value > 0,
     analysisPaused: analysisPaused.value,
@@ -301,6 +345,8 @@ export function useHomeMapData() {
     loading,
     /** 各段最近一次失败原因（成功后清除）；纯读。 */
     errors,
+    /** 轻量快照全失败且从未有可沿用的数据。 */
+    snapshotReadFailed,
     /** 各段是否沿用旧值；纯读（由 load / 懒加载维护）。 */
     stale,
     reportGaps,

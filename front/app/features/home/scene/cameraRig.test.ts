@@ -3,7 +3,9 @@
  *
  * @see openspec/changes/add-home-pipeline-status-page/specs/home-pipeline-map/spec.md 「渲染栈」
  */
-import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
+import { describe, expect, it, vi } from 'vitest'
+import { buildCity } from './buildCity'
 import {
   CLICK_HOLD_MS,
   DEFAULT_ORBIT,
@@ -15,23 +17,30 @@ import {
   clampRadius,
   createOrbit,
   dampStep,
+  focusStationOrbit,
+  focusZoom,
   fovForAspect,
   isStationClick,
   orbitPosition,
   panTarget,
   pinchRadius,
+  resetOrbit,
   rotatePhi,
   rotateYaw,
   stepOrbit,
   zoomRadius,
 } from './cameraRig'
 import { setClockHour, createClock } from './clock'
+import { createSceneRuntime, getSceneCameraControls } from './sceneRuntime'
 
 const near = (a: number, b: number) => expect(a).toBeCloseTo(b, 10)
 
 describe('半径钳制 26–330', () => {
-  it('默认半径 165 在区间内，越界值被夹回边界', () => {
-    expect(DEFAULT_ORBIT.r).toBe(165)
+  it('默认全景仍是中景，越界值被夹回边界', () => {
+    expect(DEFAULT_ORBIT).toEqual({ x: 42, y: 12, z: -22, r: 160, yaw: 0.35, phi: 0.47 })
+    expect(DEFAULT_ORBIT.r).toBeGreaterThan(44)
+    expect(DEFAULT_ORBIT.r).toBeLessThan(330)
+    expect(DEFAULT_ORBIT.r).toBeLessThan(260) // 徽章在 r >= 260 时收成编号点
     expect(RADIUS_MIN).toBe(26)
     expect(RADIUS_MAX).toBe(330)
     expect(clampRadius(165)).toBe(165)
@@ -94,10 +103,10 @@ describe('平移与阻尼', () => {
     const s = createOrbit()
     s.tR = 100
     stepOrbit(s, 0)
-    expect(s.r).toBe(165)
+    expect(s.r).toBe(DEFAULT_ORBIT.r)
     stepOrbit(s, 10)
     near(s.r, 100)
-    expect(s.target).toEqual({ x: 36, y: 4, z: -22 })
+    expect(s.target).toEqual({ x: DEFAULT_ORBIT.x, y: DEFAULT_ORBIT.y, z: DEFAULT_ORBIT.z })
   })
 
   it('相机位置 = 目标点 + 球坐标（yaw 从 +z 起算、phi 为仰角）', () => {
@@ -109,6 +118,211 @@ describe('平移与阻尼', () => {
     near(p.y, 12)
     near(p.z, 3)
   })
+})
+
+describe('聚焦与回全景', () => {
+  const source = {
+    def: { id: 1, x: -38, z: 9.6 },
+    topY: 10,
+    box: { min: { x: -45, y: 0, z: 3 }, max: { x: -31, y: 10, z: 16 } },
+  } as const
+
+  it('无遮挡时瞄准包围盒中心、半径 44，保留最新拖拽的方向', () => {
+    const orbit = createOrbit()
+    orbit.tYaw = rotateYaw(orbit.tYaw, 100)
+    orbit.tPhi = rotatePhi(orbit.tPhi, 10)
+    const { tYaw, tPhi } = orbit
+    expect(focusStationOrbit(orbit, 1, [source], false)).toBe(true)
+    expect(orbit).toMatchObject({
+      r: DEFAULT_ORBIT.r,
+      tR: 44,
+      tYaw,
+      tPhi,
+      tTarget: { x: -38, y: 5, z: 9.5 },
+    })
+    stepOrbit(orbit, 1 / 60)
+    expect(orbit.r).toBeLessThan(DEFAULT_ORBIT.r)
+    expect(orbit.r).toBeGreaterThan(44)
+  })
+
+  it('减动时聚焦瞬时到位，回全景恢复默认机位', () => {
+    const orbit = createOrbit()
+    expect(focusStationOrbit(orbit, 1, [source], true)).toBe(true)
+    expect(orbit).toMatchObject({ r: 44, target: { x: -38, y: 5, z: 9.5 } })
+    resetOrbit(orbit, true)
+    expect(orbit).toEqual(createOrbit())
+  })
+
+  it('普通回全景从远景缓动回到完整默认机位', () => {
+    const orbit = createOrbit({ x: 0, y: 3, z: 0, r: RADIUS_MAX, yaw: 0.22, phi: 0.32 })
+    resetOrbit(orbit, false)
+    expect(orbit.r).toBe(RADIUS_MAX)
+    stepOrbit(orbit, 10)
+    near(orbit.r, DEFAULT_ORBIT.r)
+    near(orbit.yaw, DEFAULT_ORBIT.yaw)
+    near(orbit.phi, DEFAULT_ORBIT.phi)
+    near(orbit.target.x, DEFAULT_ORBIT.x)
+    near(orbit.target.y, DEFAULT_ORBIT.y)
+    near(orbit.target.z, DEFAULT_ORBIT.z)
+  })
+
+  it('聚焦 ⑩ 绕开 ④ 向量炉，手动拖拽和缩放仍不避让', () => {
+    const city = buildCity(THREE, new THREE.Scene(), 12)
+    try {
+      const reader = city.stations.find(s => s.def.id === 10)!
+      const furnace = city.stations.find(s => s.def.id === 4)!
+      const target = reader.box.getCenter(new THREE.Vector3())
+      const yaw = Math.atan2(51 - target.x, -8.8 - target.z)
+      const orbit = createOrbit({ ...DEFAULT_ORBIT, ...target, yaw, phi: PHI_MIN, r: 44 })
+      function blocked() {
+        const { x, y, z } = orbitPosition(orbit)
+        const origin = new THREE.Vector3(x, y, z)
+        const ray = new THREE.Ray(origin, target.clone().sub(origin).normalize())
+        const hit = ray.intersectBox(furnace.box, new THREE.Vector3())
+        return hit !== null && hit.distanceTo(origin) <= origin.distanceTo(target)
+      }
+
+      expect(blocked()).toBe(true)
+      expect(focusStationOrbit(orbit, 10, city.stations, true)).toBe(true)
+      expect(orbit.yaw).toBe(yaw)
+      expect(orbit.r).toBeGreaterThan(44)
+      expect(orbit.phi).toBeGreaterThan(PHI_MIN)
+      expect(blocked()).toBe(false)
+
+      orbit.tPhi = rotatePhi(orbit.tPhi, -1000)
+      orbit.tR = pinchRadius(orbit.tR, 44, orbit.tR)
+      stepOrbit(orbit, 10)
+      near(orbit.phi, PHI_MIN)
+      near(orbit.r, 44)
+      expect(blocked()).toBe(true)
+    } finally {
+      city.dispose()
+    }
+  })
+})
+
+it('聚焦镜头维持 0.86 的取景口径，只放宽，遇到近裁面不补偿', () => {
+  const box = { min: { x: -10, y: -16, z: -8 }, max: { x: 10, y: 16, z: 8 } }
+  const orbit = createOrbit({ x: 0, y: 0, z: 0, r: 44, yaw: 0, phi: 0 })
+  const aspect = 1440 / 692
+  const nearPlane = 0.5
+  // Default horizontal view uses a 42° vertical FOV. The closest top edge limits the fit.
+  near(focusZoom(orbit, box, aspect, nearPlane), 0.86 * 36 * Math.tan(21 * Math.PI / 180) / 16)
+  orbit.tR = 90
+  expect(focusZoom(orbit, box, aspect, nearPlane)).toBe(1)
+  orbit.tR = 8 + nearPlane
+  expect(focusZoom(orbit, box, aspect, nearPlane)).toBe(1)
+})
+
+it('①、③、⑦ 聚焦和改变坞高时收进站体，手势不重新拟合，投影点能拾取同一站', () => {
+  const width = 1440
+  const viewportHeight = 900
+  let stageHeight = viewportHeight - 208
+  const host = document.createElement('div')
+  Object.defineProperties(host, {
+    clientWidth: { value: width },
+    clientHeight: { get: () => stageHeight },
+  })
+  const getContext = HTMLCanvasElement.prototype.getContext
+  const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, kind, options) {
+    return kind === 'webgl2' ? {} as WebGL2RenderingContext : getContext.call(this, kind, options)
+  })
+  const motion = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+  const renderer = class {
+    setSize() {}
+    setPixelRatio() {}
+    dispose() {}
+  } as unknown as typeof THREE.WebGLRenderer
+  const runtime = createSceneRuntime({ ...THREE, WebGLRenderer: renderer }, host, { clock: createClock(true) })
+  const { orbit, camera, stations } = runtime.city
+  const controls = getSceneCameraControls(host)!
+  vi.spyOn(runtime.canvas, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, width, stageHeight))
+  try {
+    for (const id of [1, 3, 7] as const) {
+      stageHeight = viewportHeight - 208
+      runtime.resize()
+      const station = stations.find(s => s.def.id === id)!
+      const center = station.box.getCenter(new THREE.Vector3())
+      const { min, max } = station.box
+      const corners = [min.x, max.x].flatMap(x => [min.y, max.y].flatMap(y => [min.z, max.z].map(z => new THREE.Vector3(x, y, z))))
+      const projectedCorners = () => corners.map(corner => corner.clone().project(camera))
+      const extent = () => Math.max(...projectedCorners().flatMap(({ x, y }) => [Math.abs(x), Math.abs(y)]))
+      function expectFits() {
+        expect(extent()).toBeLessThanOrEqual(0.86 + 1e-10)
+        for (const { z } of projectedCorners()) expect(Math.abs(z)).toBeLessThan(1)
+      }
+
+      expect(controls.focusStation(id)).toBe(true)
+      expect(orbit.target).toEqual({ x: center.x, y: center.y, z: center.z })
+      expect(center.equals(station.anchor)).toBe(false)
+      expect(orbit.r).toBe(44)
+      expectFits()
+      if (id === 7) {
+        stageHeight = viewportHeight - 52
+        runtime.resize()
+        expectFits()
+        const fittedZoom = camera.zoom
+        const focusExtent = extent()
+        runtime.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -1000 }))
+        runtime.city.updateCamera(10)
+        near(orbit.r, 26)
+        expect(camera.zoom).toBe(fittedZoom)
+        expect(extent()).toBeGreaterThan(focusExtent * 1.5)
+        runtime.resize() // Resize callback without a new host size must not refit either.
+        expect(camera.zoom).toBe(fittedZoom)
+      }
+      const zooms: number[] = []
+      for (const dockHeight of [208, 52]) {
+        stageHeight = viewportHeight - dockHeight
+        runtime.resize()
+        zooms.push(camera.zoom)
+        const ndc = center.clone().project(camera)
+        near(ndc.x, 0)
+        near((1 - ndc.y) * stageHeight / 2, stageHeight / 2)
+        expect(runtime.pickStationAt(width / 2, stageHeight / 2)).toBe(id)
+        const roof = runtime.getStationScreenPoints()[id]!
+        const roofNdc = station.anchor.clone().project(camera)
+        near(roof.x, (1 + roofNdc.x) * width / 2)
+        near(roof.y, (1 - roofNdc.y) * stageHeight / 2)
+        expectFits()
+      }
+      if (id === 7) {
+        expect(zooms[1]).toBeLessThan(zooms[0]!)
+        const fittedZoom = camera.zoom
+        const pointer = (type: string, pointerId: number, clientX: number, clientY = 100, shiftKey = false) => {
+          runtime.canvas.dispatchEvent(new PointerEvent(type, { pointerId, clientX, clientY, shiftKey }))
+        }
+        pointer('pointerdown', 1, 100)
+        pointer('pointerdown', 2, 200)
+        pointer('pointermove', 2, 150)
+        near(orbit.tR, 52)
+        expect(camera.zoom).toBe(fittedZoom)
+        pointer('pointerup', 2, 150)
+        pointer('pointerup', 1, 100)
+
+        pointer('pointerdown', 1, 100)
+        pointer('pointermove', 1, 240, 110)
+        near(orbit.tYaw, DEFAULT_ORBIT.yaw - 0.7)
+        near(orbit.tPhi, DEFAULT_ORBIT.phi + 0.04)
+        expect(camera.zoom).toBe(fittedZoom)
+        pointer('pointerup', 1, 240, 110)
+
+        const targetBeforePan = { ...orbit.tTarget }
+        pointer('pointerdown', 1, 100, 100, true)
+        pointer('pointermove', 1, 140)
+        expect(orbit.tTarget).not.toEqual(targetBeforePan)
+        expect(camera.zoom).toBe(fittedZoom)
+        pointer('pointerup', 1, 140)
+      }
+      controls.resetCamera()
+      expect(orbit).toEqual(createOrbit())
+      expect(camera.zoom).toBe(1)
+    }
+  } finally {
+    runtime.dispose()
+    motion.mockRestore()
+    context.mockRestore()
+  }
 })
 
 describe('视野与点站判定', () => {

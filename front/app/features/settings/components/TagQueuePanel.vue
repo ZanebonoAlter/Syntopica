@@ -7,15 +7,20 @@ import { useTagQueueApi, type TagQueueStatus, type TagQueueTask } from '~/api'
 import { useEventStream } from '~/composables/useEventStream'
 import { EVENT_TYPES } from '~/utils/eventTypes'
 
+const props = withDefaults(defineProps<{
+  autoRefresh?: boolean
+  allowRetagToday?: boolean
+}>(), { autoRefresh: true, allowRetagToday: true })
+
 const loading = ref(false)
 const error = ref<string | null>(null)
-const status = ref<TagQueueStatus>({
+const status = ref<TagQueueStatus | null>(props.autoRefresh ? {
   pending: 0,
   processing: 0,
   completed: 0,
   failed: 0,
   total: 0,
-})
+} : null)
 const tasks = ref<TagQueueTask[]>([])
 const totalTasks = ref(0)
 const statusFilter = ref('')
@@ -25,10 +30,10 @@ const retrying = ref(false)
 const retaggingToday = ref(false)
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
+let disposed = false
 let refreshDebounce: ReturnType<typeof setTimeout> | null = null
 
 const api = useTagQueueApi()
-const stream = useEventStream()
 
 // 通过统一事件流订阅标签事件，触发队列刷新
 const refreshOnEvent = () => {
@@ -39,8 +44,9 @@ const refreshOnEvent = () => {
   }, 500)
 }
 
-const unsubCompleted = stream.on(EVENT_TYPES.TAG_COMPLETED, refreshOnEvent)
-const unsubFailed = stream.on(EVENT_TYPES.TAG_FAILED, refreshOnEvent)
+const stream = props.autoRefresh ? useEventStream() : null
+const unsubCompleted = stream?.on(EVENT_TYPES.TAG_COMPLETED, refreshOnEvent)
+const unsubFailed = stream?.on(EVENT_TYPES.TAG_FAILED, refreshOnEvent)
 
 async function loadStatus() {
   try {
@@ -76,6 +82,7 @@ async function loadTasks() {
 }
 
 async function retryFailed() {
+  if (retrying.value) return
   retrying.value = true
   try {
     const response = await api.retryFailed()
@@ -129,9 +136,12 @@ function formatDate(dateStr: string | null) {
 }
 
 /** 面板计数语义（notification-center/tag-queue-progress-chip）：活跃量=pending+leased 主展示；今日完成取 completed_today（旧后端未合入时回退显示累计 completed 并在标签注明累计） */
-const activeCount = computed(() => status.value.pending + status.value.processing)
-const hasCompletedToday = computed(() => status.value.completed_today != null)
-const completedDisplay = computed(() => hasCompletedToday.value ? status.value.completed_today : status.value.completed)
+const activeCount = computed(() => {
+  const current = status.value
+  return current?.pending != null && current.processing != null ? current.pending + current.processing : null
+})
+const hasCompletedToday = computed(() => status.value?.completed_today != null)
+const completedDisplay = computed(() => status.value?.completed_today ?? status.value?.completed)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(totalTasks.value / pageSize)))
 
@@ -152,12 +162,13 @@ async function refreshAll() {
 
 onMounted(async () => {
   await refreshAll()
-  refreshTimer = setInterval(loadStatus, 30000)
+  if (!disposed && props.autoRefresh) refreshTimer = setInterval(loadStatus, 30000)
 })
 
 onUnmounted(() => {
-  unsubCompleted()
-  unsubFailed()
+  disposed = true
+  unsubCompleted?.()
+  unsubFailed?.()
   if (refreshTimer) {
     clearInterval(refreshTimer)
   }
@@ -169,17 +180,17 @@ onUnmounted(() => {
 
 <template>
   <div class="space-y-4">
-    <div class="flex items-center justify-between gap-4">
+    <div class="flex flex-wrap items-center justify-between gap-4">
       <AppSectionHeader title="标签打标队列" description="追踪文章自动打标进度" icon-name="mdi:tag-multiple" />
       <div class="flex items-center gap-2">
-        <AppButton :loading="retaggingToday" @click="retagToday">重打今日标签</AppButton>
+        <AppButton v-if="allowRetagToday" :loading="retaggingToday" @click="retagToday">重打今日标签</AppButton>
         <AppTooltip content="刷新队列">
           <AppButton variant="ghost" aria-label="刷新队列" @click="refreshAll">
             <Icon icon="mdi:refresh" width="16" height="16" />
           </AppButton>
         </AppTooltip>
         <AppButton
-          v-if="status.failed > 0"
+          v-if="status?.failed != null && status.failed > 0"
           :loading="retrying"
           @click="retryFailed"
         >
@@ -189,16 +200,16 @@ onUnmounted(() => {
     </div>
 
     <!-- Status Cards（计数语义：活跃量主展示 + 今日完成；累计 total 口径停用） -->
-    <div class="grid grid-cols-3 gap-3">
-      <div class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)" data-testid="queue-active-count">
+    <div v-if="status" class="grid grid-cols-3 gap-3">
+      <div v-if="activeCount != null" class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)" data-testid="queue-active-count">
         <div class="text-2xl font-bold" style="color: var(--color-link)">{{ activeCount }}</div>
         <div class="text-xs" style="color: var(--color-text-muted)">活跃任务（待处理+打标中）</div>
       </div>
-      <div class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)" data-testid="queue-completed-today">
+      <div v-if="completedDisplay != null" class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)" data-testid="queue-completed-today">
         <div class="text-2xl font-bold" style="color: var(--color-success)">{{ completedDisplay }}</div>
         <div class="text-xs" style="color: var(--color-text-muted)">{{ hasCompletedToday ? '今日完成' : '已完成（累计）' }}</div>
       </div>
-      <div class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)" data-testid="queue-failed-count">
+      <div v-if="status.failed != null" class="rounded-lg p-3" style="background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle)" data-testid="queue-failed-count">
         <div class="text-2xl font-bold" style="color: var(--color-error)">{{ status.failed }}</div>
         <div class="text-xs" style="color: var(--color-text-muted)">失败</div>
       </div>
@@ -207,7 +218,7 @@ onUnmounted(() => {
     <!-- 累计进度条停用（total 累计口径不再展示；进度语义由 header 芯片承接） -->
 
     <!-- Filter -->
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
       <span class="text-sm" style="color: var(--color-text-muted)">筛选:</span>
       <AppButton
         v-for="s in ['', 'pending', 'leased', 'completed', 'failed']"

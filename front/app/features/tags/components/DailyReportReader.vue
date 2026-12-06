@@ -35,6 +35,7 @@ import { useTopicWatchesApi, type TopicWatchHit } from '~/api/topicWatches'
 import { useDailyReportsApi } from '~/api/dailyReports'
 import type { ActiveWatchSummary, DailyReport, DailyReportWatchHit } from '~/api/dailyReports'
 import type { ArticleOpenTarget } from '~/utils/threadRelation'
+import { useBackNavigation } from '~/composables/useBackNavigation'
 
 /** 版块切换条所需的最小版块信息（结构兼容 SemanticBoard）。 */
 interface BoardOption {
@@ -102,6 +103,8 @@ const reader = useDailyReportReader(toRef(props, 'boardId'), {
   // 阅读台右栏固定 14 天；旧浮层保持 7 天，沿用「加载更早」增量。
   initialDays: props.mode === 'desk' ? 14 : 7,
 })
+// 阅读台返回键：有来源回上一处，无来源回本版块矩阵（1.6）。
+const { href: backHref, goBack } = useBackNavigation(`/tags/${props.boardId}`)
 const { generateDailyReport, getTodayReports, getDailyReportGaps, getDailyReportDetail } = useDailyReportsApi()
 const notify = useNotify()
 // 泳道趋势区取数（lane-trend-overview §D4）：板块级 lane-dynamics 页面级缓存（首个泳道展开触发、
@@ -808,7 +811,10 @@ onUnmounted(() => {
               <Icon icon="mdi:refresh" width="18" />
               {{ regenerating ? '正在重新生成…' : '重新生成这天' }}
             </button>
+            <!-- 阅读台已有 back-or-matrix 返回控件（下方 desk-home 链接；内嵌时由外层页头提供），
+                 旧的「← 矩阵」不再重复渲染；overlay 仍保留关闭键。 -->
             <button
+              v-if="embedded || mode !== 'desk'"
               type="button"
               class="drm-toolbar__close"
               :aria-label="mode === 'desk' ? '返回版块矩阵' : '关闭日报'"
@@ -818,10 +824,10 @@ onUnmounted(() => {
               <span v-if="mode === 'desk'" class="drm-toolbar__back-label">矩阵</span>
             </button>
             <div v-if="embedded" class="drm-toolbar__actions"><slot name="desk-home" /></div>
-            <NuxtLink v-else-if="mode === 'desk'" to="/" class="drm-toolbar__home" aria-label="返回主页" data-testid="desk-home">
-              <Icon icon="mdi:home-outline" width="18" />
-              <span class="drm-toolbar__home-label">主页</span>
-            </NuxtLink>
+            <a v-else-if="mode === 'desk'" :href="backHref" class="drm-toolbar__home" aria-label="返回上一处" data-testid="desk-home" @click="goBack">
+              <Icon icon="mdi:arrow-left" width="18" />
+              <span class="drm-toolbar__home-label">返回</span>
+            </a>
           </nav>
 
           <div v-if="reader.detailLoading.value !== null" class="drm-reader__loading" aria-live="polite">

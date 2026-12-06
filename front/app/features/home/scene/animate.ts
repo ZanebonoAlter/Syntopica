@@ -49,7 +49,7 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
     d.paperTruck.load.visible = u < 0.55
   }
   for (const r of d.rings) { // 管道料环：03 → 04 → 05
-    const u = (anim / 7 + r.ph) % 1
+    const u = (anim * r.cyclesPerSecond + r.ph) % 1
     r.m.position.set(lerp(r.f.a[0], r.f.b[0], u), r.f.y, lerp(r.f.a[1], r.f.b[1], u))
   }
   for (const c of d.cabins) { // 索道吊厢：05 → 07 → 08，往返

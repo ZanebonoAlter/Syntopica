@@ -52,6 +52,8 @@ export const SETTINGS_PATH_FEEDS = '/settings?section=feeds'
 export const SETTINGS_PATH_AI_PROVIDERS = '/settings?section=ai-providers'
 export const SETTINGS_PATH_CAPABILITY_ROUTES = '/settings?section=capability-routes'
 export const SETTINGS_PATH_RUNTIME_SCHEDULERS = '/settings?section=runtime-status&tab=schedulers'
+/** 首页阅读层动作标识，不是路由。 */
+export const DAILY_REPORT_DESTINATION = 'daily-report'
 export function settingsPathRuntimeQueue(queue: 'tag' | 'embedding'): string {
   return `/settings?section=runtime-status&tab=queues&queue=${queue}`
 }
@@ -105,25 +107,28 @@ export type StationAlertKind
     | 'feed_errors'
     | 'content_failed'
     | 'dock_idle'
+    | 'no_report_today'
     | 'feed_discovery_unreachable'
+    | 'analysis_paused'
 
-export type StationAlertAction = 'configure_ai' | 'view_queue' | 'view_feeds'
+export type StationAlertAction = 'configure_ai' | 'view_queue' | 'view_feeds' | 'read_latest_report'
+export type StationAlertLevel = 'attention' | 'halted'
 
 export interface StationAlert {
   station: HomeStationId
   kind: StationAlertKind
+  level: StationAlertLevel
   /** 因果句（spec 表文案骨架，N / M 已代入；拿不到的数字不出现在句里，不填 0）。 */
   message: string
   action: StationAlertAction
-  /** 动作去向（纯导航；「去配 AI」已按 `aiConfigDestination` 降级算好）。 */
+  /** 导航路径或首页阅读层动作标识。 */
   actionPath: string
   /** 「去配 AI」对应的 capability（仅 `configure_ai`）。 */
   capability?: HomeAiCapability
 }
 
 /**
- * 站点层告警：按 spec 表**行序**输出（③ 引擎 → ④ 引擎 → ③ 失败 → ③ 积压 → ① 源报错 → ② 补全失败 →
- * ② 空转 → ⑨ 引擎）；同站多条时此序即优先级——hover 小卡只取该站首条，完整卡可全列。
+ * 站点层按 spec 表序输出。同一站的停摆排在关注前；暂停与引擎不可达并存时优先给可配置的引擎告警。
  */
 export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
   const alerts: StationAlert[] = []
@@ -133,31 +138,53 @@ export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
   const content = snapshot.contentCompletion
   const articles = snapshot.articles
   const cap = HOME_AI_CAPABILITY
+  const analysisPaused = snapshot.analysisPaused && isPipelineHalted(snapshot)
 
   if (capabilityState(snapshot, cap.topicTagging) === 'unreachable') {
     alerts.push({
       station: 3,
       kind: 'topic_tagging_unreachable',
+      level: 'halted',
       message: tag && tag.pending > 0 ? `引擎不可达 · 打标停摆，${tag.pending} 篇只增不减` : '引擎不可达 · 打标停摆',
       action: 'configure_ai',
       actionPath: aiConfigDestination(snapshot, cap.topicTagging),
       capability: cap.topicTagging,
+    })
+  } else if (analysisPaused) {
+    alerts.push({
+      station: 3,
+      kind: 'analysis_paused',
+      level: 'halted',
+      message: '分析已暂停 · 打标不接活',
+      action: 'view_queue',
+      actionPath: settingsPathRuntimeQueue('tag'),
     })
   }
   if (capabilityState(snapshot, cap.embedding) === 'unreachable') {
     alerts.push({
       station: 4,
       kind: 'embedding_unreachable',
+      level: 'halted',
       message: embedding && embedding.pending > 0 ? `引擎不可达 · 停摆，${embedding.pending} 标签只增不减` : '引擎不可达 · 停摆',
       action: 'configure_ai',
       actionPath: aiConfigDestination(snapshot, cap.embedding),
       capability: cap.embedding,
+    })
+  } else if (analysisPaused) {
+    alerts.push({
+      station: 4,
+      kind: 'analysis_paused',
+      level: 'halted',
+      message: '分析已暂停 · 向量不接活',
+      action: 'view_queue',
+      actionPath: settingsPathRuntimeQueue('embedding'),
     })
   }
   if (tag && tag.failed > 0) {
     alerts.push({
       station: 3,
       kind: 'tag_failed',
+      level: 'attention',
       message: `${tag.failed} 篇打标失败，等重试`,
       action: 'view_queue',
       actionPath: settingsPathRuntimeQueue('tag'),
@@ -167,6 +194,7 @@ export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
     alerts.push({
       station: 3,
       kind: 'tag_backlog',
+      level: 'attention',
       message: `卡在 ${HOME_STATION_MARK[3]}：${tag.pending} 篇排队、${tag.processing} 在岗`,
       action: 'view_queue',
       actionPath: settingsPathRuntimeQueue('tag'),
@@ -176,6 +204,7 @@ export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
     alerts.push({
       station: 1,
       kind: 'feed_errors',
+      level: 'attention',
       message: `${feeds.errors} 个源抓取报错`,
       action: 'view_feeds',
       actionPath: SETTINGS_PATH_FEEDS,
@@ -185,6 +214,7 @@ export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
     alerts.push({
       station: 2,
       kind: 'content_failed',
+      level: 'attention',
       message: `正文补全 ${content.failed} 篇失败，维护任务会自动重试`,
       action: 'view_queue',
       actionPath: SETTINGS_PATH_RUNTIME_SCHEDULERS,
@@ -194,6 +224,7 @@ export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
     alerts.push({
       station: 2,
       kind: 'dock_idle',
+      level: 'attention',
       // 骨架「等首批 / N 个源报错，② 空转中」：N 为 0 时不说「0 个源报错」
       message: feeds.errors > 0
         ? `等首批 / ${feeds.errors} 个源报错，${HOME_STATION_MARK[2]} 空转中`
@@ -202,10 +233,21 @@ export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
       actionPath: SETTINGS_PATH_FEEDS,
     })
   }
+  if (latestReportDate(snapshot) !== null && hasReportToday(snapshot) === false) {
+    alerts.push({
+      station: 8,
+      kind: 'no_report_today',
+      level: 'attention',
+      message: '今天未出报（21:00 生成）',
+      action: 'read_latest_report',
+      actionPath: DAILY_REPORT_DESTINATION,
+    })
+  }
   if (capabilityState(snapshot, cap.feedDiscovery) === 'unreachable') {
     alerts.push({
       station: 9,
       kind: 'feed_discovery_unreachable',
+      level: 'halted',
       message: '发现引擎不可达，刷新 / 问答会失败',
       action: 'configure_ai',
       actionPath: aiConfigDestination(snapshot, cap.feedDiscovery),
@@ -215,13 +257,80 @@ export function stationAlerts(snapshot: HomeMapSnapshot): StationAlert[] {
   return alerts
 }
 
-/** 命中站点层告警的站（去重，按首次出现序）——徽章琥珀底的判据。 */
+function uniqueAlertedStations(alerts: StationAlert[]): HomeStationId[] {
+  return [...new Set(alerts.map(a => a.station))]
+}
+
+/** 命中站点层告警的站（去重，按首次出现序）。 */
 export function alertedStations(snapshot: HomeMapSnapshot): HomeStationId[] {
-  const seen: HomeStationId[] = []
-  for (const alert of stationAlerts(snapshot)) {
-    if (!seen.includes(alert.station)) seen.push(alert.station)
+  return uniqueAlertedStations(stationAlerts(snapshot))
+}
+
+export function alertedStationCount(snapshot: HomeMapSnapshot): number {
+  return alertedStations(snapshot).length
+}
+
+const STAGE_ORDER = [1, 2, 3, 4] as const
+export type HomeStageId = typeof STAGE_ORDER[number]
+
+export const STAGE_STATIONS = { 1: [1, 2], 2: [3, 4], 3: [5, 7], 4: [8, 10] } as const
+export const STAGE_FIRST_STATION = { 1: 1, 2: 3, 3: 7, 4: 8 } as const
+const STAGE_NAMES = { 1: '文章', 2: '打标', 3: '版块', 4: '日报' } as const
+const LEVEL_RANK = { normal: 0, attention: 1, halted: 2 } as const
+
+export interface StageAlert {
+  stage: HomeStageId
+  name: typeof STAGE_NAMES[HomeStageId]
+  level: 'normal' | StationAlertLevel
+}
+
+function aggregateStageAlerts(alerts: StationAlert[]): StageAlert[] {
+  return STAGE_ORDER.map((stage) => {
+    const stations: readonly HomeStationId[] = STAGE_STATIONS[stage]
+    const level = alerts.reduce<StageAlert['level']>((highest, alert) => (
+      stations.includes(alert.station) && LEVEL_RANK[alert.level] > LEVEL_RANK[highest] ? alert.level : highest
+    ), 'normal')
+    return { stage, name: STAGE_NAMES[stage], level }
+  })
+}
+
+export function stageAlerts(snapshot: HomeMapSnapshot): StageAlert[] {
+  return aggregateStageAlerts(stationAlerts(snapshot))
+}
+
+export type NextStep = { reason: string, label: string } & (
+  | { stage: 1 | 2, kind: 'in-place', station: HomeStationId }
+  | { stage: 3 | 4, kind: 'jump', destination: '/tags' | typeof DAILY_REPORT_DESTINATION }
+  | { stage: null, kind: 'retry' }
+)
+
+function selectNextStep(snapshot: HomeMapSnapshot, stages: StageAlert[]): NextStep {
+  if (snapshot.feeds?.total === 0) {
+    return { stage: 1, kind: 'in-place', station: STAGE_FIRST_STATION[1], reason: '还没有订阅源', label: '去添加订阅源' }
   }
-  return seen
+  switch (stages.find(s => s.level !== 'normal')?.stage) {
+    case 1:
+      return { stage: 1, kind: 'in-place', station: STAGE_FIRST_STATION[1], reason: '卡在文章', label: '处理订阅源' }
+    case 2:
+      return { stage: 2, kind: 'in-place', station: STAGE_FIRST_STATION[2], reason: '卡在打标', label: '处理打标' }
+    case 3:
+      return { stage: 3, kind: 'jump', destination: '/tags', reason: '卡在版块', label: '进叙事工坊' }
+    case 4:
+      return { stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason: '今日未出报', label: '读日报' }
+    default:
+      return hasReportStatusInputs(snapshot)
+        ? { stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason: '全线就绪', label: '读日报' }
+        : retryStep()
+  }
+}
+
+function retryStep(): NextStep {
+  return { stage: null, kind: 'retry', reason: '读取失败', label: '重试' }
+}
+
+export function nextStep(snapshot: HomeMapSnapshot | null | undefined): NextStep {
+  if (!snapshot) return retryStep()
+  return selectNextStep(snapshot, stageAlerts(snapshot))
 }
 
 // ── 顶栏层 ───────────────────────────────────────────────────────────────────
@@ -231,7 +340,6 @@ export type GlobalStatusKind
     | 'analysis_paused'
     | 'no_boards'
     | 'never_reported'
-    | 'no_report_today'
 
 /** 态势动作标识；去向（对话框 / 既有入口 / 阅读层）由组件层接。 */
 export type GlobalStatusAction
@@ -262,7 +370,7 @@ export function hasReportToday(snapshot: HomeMapSnapshot): boolean | null {
 
 /**
  * 顶栏层：按 spec 表顺序取**首个命中**或 null。
- * ① 空库 → ② 手动暂停 → ③ 没版块（打出来的 N = tag.completedToday）→ ④ 没成过稿 → ⑤ 今天还没日报。
+ * ① 空库 → ② 手动暂停 → ③ 没版块（打出来的 N = tag.completedToday）→ ④ 没成过稿。
  * 判据段为 null 的行不命中（拿不到的判据不列、不填 0）。
  */
 export function globalStatus(snapshot: HomeMapSnapshot): GlobalStatus | null {
@@ -281,13 +389,15 @@ export function globalStatus(snapshot: HomeMapSnapshot): GlobalStatus | null {
   if (snapshot.boards && snapshot.boards.length > 0 && snapshot.overview && snapshot.overview.boards.length > 0 && latest === null) {
     return { kind: 'never_reported', message: '版块有了，还没成过一次稿', action: 'generate_report' }
   }
-  if (latest !== null && hasReportToday(snapshot) === false) {
-    return { kind: 'no_report_today', message: `今天还没日报；最近一期 ${latest}`, action: 'view_report' }
-  }
   return null
 }
 
 // ── 日报派生 ─────────────────────────────────────────────────────────────────
+
+/** 两个端点须各有一次成功值；失败时沿用的 stale 值仍可用。 */
+export function hasReportStatusInputs(snapshot: HomeMapSnapshot): boolean {
+  return snapshot.overview !== null && snapshot.todayReports !== null
+}
 
 export interface LatestReportCoverage {
   date: string
@@ -365,8 +475,11 @@ export interface HomeMapDerivation {
   global: GlobalStatus | null
   /** 站点层告警（spec 表序）。 */
   alerts: StationAlert[]
-  /** 命中告警的站（琥珀底徽章判据）。 */
+  /** 命中告警的站（去重）。 */
   alertedStations: HomeStationId[]
+  alertedStationCount: number
+  stageAlerts: StageAlert[]
+  nextStep: NextStep
   /** ③④ 节点停机态（与 alerts / global 无关）。 */
   halted: boolean
   headlines: HomeHeadline[]
@@ -377,14 +490,15 @@ export interface HomeMapDerivation {
 /** 页面层单入口：一次算齐两层诊断 + 常用派生。 */
 export function deriveHomeMap(snapshot: HomeMapSnapshot): HomeMapDerivation {
   const alerts = stationAlerts(snapshot)
-  const seen: HomeStationId[] = []
-  for (const alert of alerts) {
-    if (!seen.includes(alert.station)) seen.push(alert.station)
-  }
+  const stations = uniqueAlertedStations(alerts)
+  const stages = aggregateStageAlerts(alerts)
   return {
     global: globalStatus(snapshot),
     alerts,
-    alertedStations: seen,
+    alertedStations: stations,
+    alertedStationCount: stations.length,
+    stageAlerts: stages,
+    nextStep: selectNextStep(snapshot, stages),
     halted: isPipelineHalted(snapshot),
     headlines: top3Headlines(snapshot),
     latestReportDate: latestReportDate(snapshot),

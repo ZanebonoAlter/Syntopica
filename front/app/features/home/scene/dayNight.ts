@@ -19,12 +19,12 @@ export type KeyRow = readonly [hour: number, ...values: Array<number | string>]
 export const SKY: readonly KeyRow[] = [
   [0.0, '#0a1226', '#1b2944'],
   [4.6, '#0d1730', '#27344f'],
-  [5.9, '#2b3760', '#e58d5c'],
+  [6.0, '#355b81', '#f8d2a3'],
   [7.0, '#6f9ac4', '#f3c89b'],
   [9.0, '#7fb0d8', '#dfe9ee'],
   [12.0, '#6fa8d6', '#d8e6ee'],
   [15.6, '#7aa8cf', '#e9dfc6'],
-  [17.6, '#6280b2', '#f2a566'],
+  [18.0, '#514672', '#e99869'],
   [18.7, '#3c4c7c', '#e2724b'],
   [19.7, '#1b2549', '#5b4b6c'],
   [21.0, '#0c1530', '#1e2a48'],
@@ -34,31 +34,31 @@ export const SKY: readonly KeyRow[] = [
 export const TINT: readonly KeyRow[] = [
   [0.0, 0.25, 0.32, 0.54],
   [4.6, 0.27, 0.34, 0.56],
-  [5.9, 0.58, 0.48, 0.55],
+  [6.0, 0.66, 0.73, 0.84],
   [7.0, 0.87, 0.80, 0.76],
   [9.0, 0.98, 0.96, 0.93],
   [12.0, 1, 1, 1],
   [15.6, 1.0, 0.97, 0.92],
-  [17.6, 1.0, 0.85, 0.70],
+  [18.0, 0.96, 0.74, 0.64],
   [18.7, 0.84, 0.62, 0.56],
   [19.7, 0.48, 0.45, 0.64],
-  [21.0, 0.27, 0.34, 0.56],
+  [21.0, 0.34, 0.40, 0.57],
   [24.0, 0.25, 0.32, 0.54],
 ]
 /** 深水 / 浅水 */
 export const WATER: readonly KeyRow[] = [
-  [0.0, '#0d1c30', '#1a3048'],
+  [0.0, '#081424', '#1a3048'],
   [4.6, '#0f2036', '#1d3550'],
-  [5.9, '#2a3d55', '#6a6c78'],
+  [6.0, '#587f96', '#aab9b6'],
   [7.0, '#4d7486', '#93a9a6'],
   [9.0, '#5f8f98', '#a6c0bd'],
   [12.0, '#5d8d97', '#a9c4c0'],
   [15.6, '#618d94', '#b3bfb0'],
-  [17.6, '#5b7f8c', '#c59a78'],
+  [18.0, '#35435d', '#a66f5a'],
   [18.7, '#4a5b78', '#b8715a'],
   [19.7, '#2a3558', '#5a5068'],
-  [21.0, '#101f36', '#1d3249'],
-  [24.0, '#0d1c30', '#1a3048'],
+  [21.0, '#0a1828', '#152c42'],
+  [24.0, '#081424', '#1a3048'],
 ]
 
 export function hexToRgb(hex: string): Rgb {
@@ -329,18 +329,18 @@ export function applyHour(ctx: DayNightCtx, hour: number): HourSample {
   }
   ctx.glowMat.opacity = night * 0.85
   ctx.beamMat.opacity = night * 0.42
-  ctx.shadowMat.opacity = lerp(0.07, 0.34, smoothstep(-0.05, 0.25, sunY))
+  ctx.shadowMat.opacity = lerp(0.11, 0.46, smoothstep(-0.17, 0.28, sunY))
 
-  // 落地影：footprint 沿光线反方向平移 + 拉伸（贴片是单位平面，尺寸全靠 scale）
-  const dx = day ? -s.sunDir.x : 0.45
-  const dz = day ? -s.sunDir.z : 0.35
-  const l = Math.hypot(dx, dz) || 1
-  const k = day ? lerp(2.6, 1.0, smoothstep(0.0, 0.8, sunY)) : 0.6
+  // 地平线附近仍保留太阳方向；入夜后只留下贴着基座的短影。
+  const l = Math.hypot(s.sunDir.x, s.sunDir.z) || 1
+  const reach = lerp(0.16, lerp(1.02, 0.42, smoothstep(0, 0.8, sunY)), smoothstep(-0.19, 0, sunY)) / l
+  const dx = -s.sunDir.x * reach
+  const dz = -s.sunDir.z * reach
   for (const sd of ctx.shadows) {
-    const ex = Math.abs(dx / l) * sd.h * 0.42 * k
-    const ez = Math.abs(dz / l) * sd.h * 0.42 * k
-    sd.m.scale.set(sd.w + ex, sd.d + ez, 1)
-    sd.m.position.set(sd.x + (Math.sign(dx) * ex) / 2, sd.groundY + 0.11, sd.z + (Math.sign(dz) * ez) / 2)
+    const ex = dx * sd.h
+    const ez = dz * sd.h
+    sd.m.scale.set(sd.w + Math.abs(ex), sd.d + Math.abs(ez), 1)
+    sd.m.position.set(sd.x + ex / 2, sd.groundY + 0.11, sd.z + ez / 2)
   }
 
   ctx.night = night

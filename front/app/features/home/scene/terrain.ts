@@ -62,6 +62,105 @@ export function ground(k: GeoKit, role: string, x0: number, x1: number, z0: numb
   }
 }
 
+type LandPoint = readonly [x: number, y: number, z: number]
+
+function landStrip(k: GeoKit, role: string, inner: readonly LandPoint[], outer: readonly LandPoint[]): void {
+  const b = k.groundBucket(role)
+  for (let i = 1; i < inner.length; i++) {
+    const a = inner[i - 1]!
+    const c = outer[i]!
+    k.pushGroundTri(b, ...a, ...outer[i - 1]!, ...c)
+    k.pushGroundTri(b, ...a, ...c, ...inner[i]!)
+  }
+}
+
+export const LAND = { left: -240, right: 320, back: -122, front: 14, dockLeft: -66, dockRight: 84 } as const
+
+export function coast(k: GeoKit): void {
+  const { left, right, back, front, dockLeft, dockRight } = LAND
+  const sideZ = [back, -116, -80, -52, -39, ...SLOPE_ROWS[0], ...SLOPE_ROWS[1], front]
+  for (const side of [-1, 1]) {
+    const x = side < 0 ? left : right
+    const rows = side < 0 ? sideZ : [...sideZ].reverse()
+    const outer = rows.map((z, i): LandPoint => [
+      x + side * (z === back ? 38 : z === front ? 24 : 24 + 7 * Math.sin(i * 0.68)),
+      -0.8,
+      z === front ? z + 10 : z,
+    ])
+    landStrip(k, 'grass1', rows.map((z) => [x, height(x, z) + LIFT.grass, z]), outer)
+  }
+  for (const [xs, depths] of [
+    [[left, -211, -177, -146, -117, -91, dockLeft], [10, 22, 18, 26, 16, 9, 0]],
+    [[dockRight, 104, 138, 179, 221, 260, 288, right], [0, 8, 19, 16, 26, 19, 15, 10]],
+  ] as const) {
+    landStrip(k, 'quay', xs.map((x) => [x, QUAY_Y + LIFT.grass, front]), xs.map((x, i) => [
+      x === left ? left - 24 : x === right ? right + 24 : x,
+      -0.8,
+      front + depths[i]!,
+    ]))
+  }
+}
+
+export function uplands(k: GeoKit): void {
+  const { left, right, back } = LAND
+  // 两道山用同一张地皮，山脚没有独立叠片的平接缝。保留山体取样对共享种子的推进。
+  const peaks = (count: number, start: number, stride: number, span: number, tall: number) => Array.from({ length: count }, (_, i) => ({
+    x: start + i * stride + k.rnd() * 22,
+    drift: (k.rnd() - 0.5) * 30,
+    span: span + k.rnd() * 24,
+    rise: tall + k.rnd() * tall,
+    tilt: k.rnd() - 0.5,
+  }))
+  const near = peaks(12, -250, 52, 41, 22)
+  const far = peaks(11, -282, 60, 45, 29)
+  const xs = [left - 38, ...Array.from({ length: 41 }, (_, i) => left + (right - left) * i / 40), right + 38].reverse()
+  const row = (z: number, base: number, hills: typeof near = [], gain = 0): LandPoint[] => xs.map((x) => {
+    const taper = smooth(Math.max(0, Math.min(1, (x - left) / 70, (right - x) / 70)))
+    const touch = hills.map((peak) => {
+      const d = (x - peak.x) / peak.span
+      const w = Math.max(0, 1 - Math.abs(d))
+      return { y: w * peak.rise, z: w * (peak.drift + d * peak.tilt * 16) }
+    })
+    const rise = Math.max(0, ...touch.map((p) => p.y))
+    const drift = touch.reduce((a, p) => a + p.z, 0)
+    const end = x < left || x > right
+    return [x, end ? -0.8 : base + rise * gain * taper, z + drift * gain * taper]
+  })
+  const rows = [
+    row(back, TOWN_Y + LIFT.grass),
+    row(-140, 8, near, 0.22),
+    row(-166, 11, near, 0.92),
+    row(-200, 8, near, 0.24),
+    row(-244, 12, far, 0.95),
+    row(-291, 4, far, 0.26),
+    row(-342, -0.8),
+  ]
+  for (let i = 1; i < rows.length; i++) landStrip(k, 'grass1', rows[i - 1]!, rows[i]!)
+
+  const islands: number[] = []
+  for (const [x, z, w, d, h, phase] of [
+    [-180, -420, 72, 24, 28, 0.4], [-46, -447, 92, 32, 55, 2.1],
+    [119, -451, 68, 25, 35, 1.5], [230, -416, 47, 22, 23, 2.7],
+    [390, -132, 49, 42, 24, 1.2], [469, -204, 65, 52, 36, 2.7],
+  ] as const) {
+    const rim = (i: number, upper: boolean): LandPoint => {
+      const a = i * Math.PI / 6
+      const shape = 1 + 0.15 * Math.sin(a * 3 + phase)
+      const scale = upper ? 0.53 : 1
+      return [x + Math.cos(a) * w * shape * scale, upper ? h * (0.32 + 0.16 * Math.sin(a * 2 + phase)) : -0.8, z + Math.sin(a) * d * shape * scale]
+    }
+    const peak: LandPoint = [x - w * 0.17, h, z - d * 0.28]
+    for (let i = 0; i < 12; i++) {
+      const a = rim(i, false)
+      const b = rim(i + 1, false)
+      const c = rim(i, true)
+      const d1 = rim(i + 1, true)
+      islands.push(...a, ...c, ...d1, ...a, ...d1, ...b, ...c, ...peak, ...d1)
+    }
+  }
+  k.addGeom('hillFar', k.rawGeom(islands), { x: 0, y: 0, z: 0, ink: false })
+}
+
 export const road = (k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, lift: number = LIFT.road, stripIndex = 0): void =>
   ground(k, role, x0, x1, z0, z1, { lift, stripIndex })
 

@@ -7,19 +7,37 @@
  */
 import type { ThreeModule } from './types'
 import { buildCity } from './buildCity'
-import type { CityModel } from './buildCity'
+import type { CityModel, StationNode } from './buildCity'
 import { toggleClock } from './clock'
 import type { DayClock } from './clock'
-import { CLICK_MOVE_PX, isStationClick, panTarget, pinchRadius, rotatePhi, rotateYaw, zoomRadius } from './cameraRig'
-import type { StationPoints } from './stations'
+import { CLICK_MOVE_PX, focusStationOrbit, focusZoom, isStationClick, panTarget, pinchRadius, resetOrbit, rotatePhi, rotateYaw, zoomRadius } from './cameraRig'
+import type { StationId, StationPoints } from './stations'
 
-export type FrameCallback = (points: StationPoints) => void
+/** 机位快照：轨道半径 r 与仰角 phi（徽章远景 LOD 用它切紧凑形态，不额外算相机矩阵） */
+export interface FrameView {
+  r: number
+  phi: number
+}
+
+export type FrameCallback = (points: StationPoints, view: FrameView) => void
 export type StationPickCallback = (stationId: number | null) => void
 
 export interface SceneRuntimeOptions {
   clock: DayClock
   /** 每帧推进时钟后回调：Vue 层在这里把 hour / playing 镜像成 ref，避免响应式进渲染循环 */
   onTick?: () => void
+}
+
+interface SceneCameraControls {
+  focusStation(id: StationId): boolean
+  resetCamera(): void
+}
+
+// useHomeScene owns the runtime; camera callers resolve its controls by the same canvas host.
+const cameraControls = new WeakMap<HTMLElement, SceneCameraControls>()
+
+export function getSceneCameraControls(container: HTMLElement | null): SceneCameraControls | undefined {
+  return container ? cameraControls.get(container) : undefined
 }
 
 export interface SceneRuntime {
@@ -31,7 +49,7 @@ export interface SceneRuntime {
   togglePlay(): void
   /** 按当前镜头重新投影 10 站锚点（舞台 CSS 像素） */
   getStationScreenPoints(): StationPoints
-  /** 每帧投影后回调；返回取消函数 */
+  /** 每帧投影后回调（第二参数为当前机位 r / phi）；返回取消函数 */
   onFrame(cb: FrameCallback): () => void
   /** 画布拾取：按下到抬起位移 ≤5px 且按住 <700ms 才算点击；返回取消函数 */
   onStationPick(cb: StationPickCallback): () => void
@@ -96,17 +114,33 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   let last = 0
   let disposed = false
   let contextLost = false
+  let focusFrame: { box: StationNode['box']; center: typeof orbit.tTarget } | undefined
+
+  function setLensZoom(zoom: number): void {
+    if (camera.zoom === zoom) return
+    camera.zoom = zoom
+    camera.updateProjectionMatrix()
+  }
+
+  // Fit on focus or host resize, not while the user adjusts the orbit.
+  function updateFocusLens(): void {
+    if (!focusFrame) return
+    setLensZoom(focusZoom({ ...orbit, tTarget: focusFrame.center }, focusFrame.box, camera.aspect, camera.near))
+  }
 
   function resize(): void {
     if (disposed || contextLost) return
     const w = container.clientWidth
     const h = container.clientHeight
     if (w < 1 || h < 1) return
+    const sizeChanged = w !== cssW || h !== cssH
     cssW = w
     cssH = h
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.setSize(w, h, false)
+    // The canvas host already excludes the dock. Fit in that viewport, not the whole window.
     city.setAspect(w / h)
+    if (sizeChanged) updateFocusLens()
   }
 
   const ro = new ResizeObserver(() => resize())
@@ -124,7 +158,8 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     city.updateCamera(dt)
     city.applyHour(clock.hour)
     const points = city.projectStations(cssW, cssH)
-    for (const cb of frameCallbacks) cb(points)
+    const view: FrameView = { r: orbit.r, phi: orbit.phi }
+    for (const cb of frameCallbacks) cb(points, view)
     renderer.render(scene, camera)
     opts.onTick?.()
   }
@@ -298,6 +333,25 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     suspend()
   }
 
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  cameraControls.set(container, {
+    focusStation(id) {
+      if (disposed || contextLost) return false
+      const station = city.stations.find(s => s.def.id === id)
+      if (!station || !focusStationOrbit(orbit, id, city.stations, reducedMotion.matches)) return false
+      focusFrame = { box: station.box, center: orbit.tTarget }
+      updateFocusLens()
+      if (reducedMotion.matches) city.updateCamera(0)
+      return true
+    },
+    resetCamera() {
+      resetOrbit(orbit, reducedMotion.matches)
+      focusFrame = undefined
+      setLensZoom(1)
+      if (reducedMotion.matches) city.updateCamera(0)
+    },
+  })
+
   return {
     canvas,
     city,
@@ -331,6 +385,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     dispose() {
       if (disposed) return
       disposed = true
+      cameraControls.delete(container)
       stop()
       ro.disconnect()
       canvas.removeEventListener('pointerdown', onPointerDown)

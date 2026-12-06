@@ -45,6 +45,11 @@ const snapshot = ref<HomeMapSnapshot>({
   stale: {},
 })
 const initial = snapshot.value
+/** 顶栏态势三态要先用报告状态端点就绪（`hasReportStatusInputs`）；空板 / 空报即「就绪但没内容」。 */
+const reportStatusReady = {
+  overview: { date: '2026-12-05', topLanes: null, boards: [] },
+  todayReports: { date: '2026-12-05', reports: [] },
+} satisfies Pick<HomeMapSnapshot, 'overview' | 'todayReports'>
 const mediaClientDefault = __mediaQueryClient.value
 let pick: ((id: number | null) => void) | undefined
 
@@ -57,16 +62,23 @@ const loadRecentArticles = vi.fn()
 const loadReportGaps = vi.fn()
 const loadPendingRecommendations = vi.fn()
 const setSpaceHotkey = vi.fn()
+const focusStation = vi.fn(() => true)
+const reconcileNow = vi.fn()
 vi.mock('~/features/articles/public', () => ({ ArticleCardView: { template: '<article />' } }))
 vi.mock('~/api/search', () => ({ useSearchApi: () => ({ search: vi.fn() }) }))
 vi.mock('../composables/useHomeMapData', () => ({
   useHomeMapData: () => ({
-    snapshot, load, loading: ref(false), recentArticles: ref(null), reportGaps: ref(null), recommendations: ref(null),
+    snapshot, load, loading: ref(false), errors: {}, snapshotReadFailed: ref(false),
+    recentArticles: ref(null), reportGaps: ref(null), recommendations: ref(null),
     loadRecentArticles, loadReportGaps, loadPendingRecommendations,
   }),
 }))
 vi.mock('~/composables/useSchedulerStatus', () => ({
   useSchedulerStatus: () => ({ analysisPaused: ref(false), aiHealthy: ref(true), setAnalysisPaused }),
+}))
+vi.mock('~/composables/usePollBundle', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/composables/usePollBundle')>()),
+  usePollBundle: () => ({ reconcileNow }),
 }))
 vi.mock('~/composables/useAnalysisPauseFavicon', () => ({ useAnalysisPauseFavicon: () => {} }))
 vi.mock('~/composables/useNotify', () => ({ useNotify: () => ({ success: notifySuccess, error: vi.fn() }) }))
@@ -75,6 +87,7 @@ vi.mock('~/composables/useNotifications', () => ({
 }))
 vi.mock('~/components/dialog/AddFeedDialog.vue', () => ({ default: { template: '<div>添加订阅源对话框</div>' } }))
 vi.mock('../scene/sceneRuntime', () => ({
+  getSceneCameraControls: () => ({ focusStation, resetCamera: vi.fn() }),
   createSceneRuntime: (_three: unknown, host: HTMLElement) => {
     const canvas = document.createElement('canvas')
     canvas.setAttribute('aria-hidden', 'true')
@@ -106,6 +119,94 @@ function mountMap() {
   return wrapper
 }
 
+describe('前景坞接线', () => {
+  it('就地动作聚焦首站、开完整卡，不请求昂贵详情', async () => {
+    snapshot.value = { ...initial, feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] } }
+    const wrapper = mountMap()
+    await settleScene()
+    await wrapper.get('[data-home-dock-primary]').trigger('click')
+    expect(focusStation).toHaveBeenCalledExactlyOnceWith(1)
+    expect(wrapper.get('[data-home-panel="full"]').attributes('data-panel-station')).toBe('1')
+    expect(wrapper.text()).toContain('回全景')
+    expect(loadRecentArticles).not.toHaveBeenCalled()
+    expect(loadReportGaps).not.toHaveBeenCalled()
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('跳转型打开首页日报阅读层，不改变相机', async () => {
+    snapshot.value = { ...initial, ...reportStatusReady, articles: { unarchived: 4, unread: 2, favorite: 0 } }
+    const wrapper = mountMap()
+    await settleScene()
+    await wrapper.get('[data-home-dock-primary]').trigger('click')
+    expect(wrapper.emitted('open-daily-report')).toEqual([[{}]])
+    expect(focusStation).not.toHaveBeenCalled()
+  })
+
+  it('顶栏依次聚焦③④并打开对应的完整卡', async () => {
+    snapshot.value = {
+      ...initial, ...reportStatusReady, articles: { unarchived: 4, unread: 2, favorite: 0 }, pollReconciled: true,
+      aiHealthy: false,
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+        capability, reachable: capability === HOME_AI_CAPABILITY.feedDiscovery,
+        routeName: 'default', primaryModel: 'x', vendor: 'x',
+      })),
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    const control = wrapper.findComponent(HomeControlBar)
+    const button = control.get('button.home-status--attention')
+    expect(button.text()).toBe('2 站需要关注')
+    await button.trigger('click')
+    expect(wrapper.get('[data-home-panel="full"]').attributes('data-panel-station')).toBe('3')
+    await button.trigger('click')
+    expect(wrapper.get('[data-home-panel="full"]').attributes('data-panel-station')).toBe('4')
+    expect(focusStation.mock.calls).toEqual([[3], [4]])
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('顶栏聚焦⑨只移相机（⑨ 例外），不开弹窗也不拉待定推荐', async () => {
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true, aiHealthy: true,
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+        capability, reachable: capability !== HOME_AI_CAPABILITY.feedDiscovery,
+        routeName: 'default', primaryModel: 'x', vendor: 'x',
+      })),
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    const button = wrapper.getComponent(HomeControlBar).get('button.home-status--attention')
+    expect(button.text()).toBe('1 站需要关注')
+    await button.trigger('click')
+    expect(focusStation).toHaveBeenCalledExactlyOnceWith(9)
+    expect(wrapper.text()).toContain('回全景')
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+    expect(wrapper.emitted('open-function')).toBeUndefined()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(loadPendingRecommendations).not.toHaveBeenCalled()
+  })
+
+  it('聚焦⑩打开最近一期日报阅读层，不渲染站点面板', async () => {
+    const wrapper = mountMap()
+    await settleScene()
+    // ⑩ 不发告警，顶栏循环到不了它；直接驱动控制条的聚焦事件，锁定 focusAndOpenStation 的接线。
+    wrapper.findComponent(HomeControlBar).vm.$emit('focus-station', 10)
+    await nextTick()
+    expect(focusStation).toHaveBeenCalledExactlyOnceWith(10)
+    expect(wrapper.text()).toContain('回全景')
+    expect(wrapper.emitted('open-daily-report')).toEqual([[{}]])
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+  })
+
+  it('重试走已有 poll 对账与首页快照入口', async () => {
+    const wrapper = mountMap()
+    await nextTick()
+    await wrapper.get('[data-home-dock-primary]').trigger('click')
+    await flushPromises()
+    expect(reconcileNow).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+})
+
 function mockViewport(width: number, reduced = false) {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === NARROW_VIEWPORT_QUERY ? width < 768 : reduced && query.includes('prefers-reduced-motion'),
@@ -123,6 +224,7 @@ async function settleScene() {
 beforeEach(() => {
   vi.clearAllMocks()
   snapshot.value = initial
+  localStorage.removeItem('syntopica-home-dock')
   importThree.mockImplementation(() => ({}))
   vi.doMock('three', () => importThree())
   setAnalysisPaused.mockResolvedValue({ ok: true, message: '分析已恢复' })
@@ -148,7 +250,7 @@ describe('首页脉络地图骨架', () => {
     expect(wrapper.findComponent(HomeMap).exists()).toBe(true)
     expect(wrapper.get('[data-shell-mode="workspace"]').classes()).toContain('home-page')
     expect(wrapper.find('canvas').exists()).toBe(false)
-    expect(wrapper.findAll('button[data-home-station]').map(b => b.text())).toEqual(STATION_DEFS.map(s => `${s.mark} ${s.name}`))
+    expect(wrapper.findAll('button[data-home-station]').map(b => b.attributes('aria-label'))).toEqual(STATION_DEFS.map(s => `${s.mark} ${s.name}`))
     expect(wrapper.find('[data-testid="home-global-status"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="notification-badge"]').text()).toBe('')
     expect(wrapper.text().match(/[0-9]+:[0-9]+/g)).toEqual(['15:30'])
@@ -162,6 +264,7 @@ describe('首页脉络地图骨架', () => {
   it('告警只上对应徽章；空库才显示添加订阅源动作', async () => {
     snapshot.value = {
       ...initial,
+      ...reportStatusReady,
       pollReconciled: true,
       aiHealthy: false,
       aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
@@ -170,8 +273,10 @@ describe('首页脉络地图骨架', () => {
     }
     const wrapper = mountMap()
     expect(wrapper.find('[data-testid="home-global-status"]').exists()).toBe(false)
-    const alerts = wrapper.findAll('.station-badge--amber')
-    expect(alerts.map(b => b.attributes('data-home-station'))).toEqual(['3', '4', '9'])
+    const alerts = wrapper.findAll('[data-home-station][data-level]')
+    expect(alerts.map(b => [b.attributes('data-home-station'), b.attributes('data-level')])).toEqual([
+      ['3', 'halted'], ['4', 'halted'], ['9', 'halted'],
+    ])
     expect(alerts.map(b => b.text()).join('')).not.toMatch(/[!！]/)
     snapshot.value = { ...snapshot.value, feeds: { total: 0, errors: 0, items: [], autoSummaryEnabled: 0 } }
     await nextTick()
@@ -199,7 +304,7 @@ describe('首页脉络地图骨架', () => {
     expect(wrapper.find('canvas').exists()).toBe(true)
     const station = (id: number) => wrapper.get<HTMLButtonElement>(`button[data-home-station="${id}"]`)
     expect(loadPendingRecommendations).not.toHaveBeenCalled()
-    for (const [id, title] of [[6, '站内搜索'], [9, '订阅咨询处']] as const) {
+    for (const [id, title] of [[6, '文章搜索 · 站内搜索'], [9, '发现订阅源 · 订阅咨询处']] as const) {
       station(id).element.focus()
       await station(id).trigger('click')
       await nextTick()
@@ -218,7 +323,7 @@ describe('首页脉络地图骨架', () => {
     expect(loadPendingRecommendations).toHaveBeenCalledExactlyOnceWith(3)
     pick?.(6)
     await nextTick()
-    expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('站内搜索')
+    expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('文章搜索 · 站内搜索')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     await station(1).trigger('click')
@@ -434,8 +539,11 @@ describe('首页脉络地图骨架', () => {
       todayReports: { date: '2026-12-05', reports: [] },
     }
     const wrapper = mountMap()
+    await settleScene()
     await wrapper.get('button[data-home-station="10"]').trigger('click')
-    await wrapper.get('[data-testid="home-global-status"] button').trigger('click')
+    // 顶栏的「今天还没日报」全局句已移除（该事实由 ⑧ 徽章与坞 ④ 阶段承载），
+    // 第二个日报入口改走坞 ④ 阶段的「读最近一期」——与 ⑩ 站体同一条 openLatestDailyReport()。
+    await wrapper.get('[data-stage="4"] .dock-secondary').trigger('click')
 
     expect(wrapper.emitted('open-daily-report')).toEqual([
       [{ date: '2026-12-04' }],

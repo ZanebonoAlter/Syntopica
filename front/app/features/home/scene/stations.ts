@@ -14,6 +14,7 @@ export interface StationDef {
   /** 编号字形（①–⑩）；徽章文本只含它和站名 */
   mark: string
   name: string
+  subtitle: string
   x: number
   z: number
   /** 站体拾取半径：只认落在中心这个半径内的顶点，用来算包围盒与顶部锚点 */
@@ -21,16 +22,16 @@ export interface StationDef {
 }
 
 export const STATION_DEFS: readonly StationDef[] = [
-  { id: 1, mark: '①', name: '信源港', x: -38, z: 9.6, pickRadius: 9 },
-  { id: 2, mark: '②', name: '抓取码头', x: -5, z: 7.2, pickRadius: 8 },
-  { id: 3, mark: '③', name: '打标车间', x: 22, z: -6, pickRadius: 8 },
-  { id: 4, mark: '④', name: '向量炉', x: 46, z: -6, pickRadius: 7 },
-  { id: 5, mark: '⑤', name: '标签库', x: 66, z: -6, pickRadius: 9 },
-  { id: 6, mark: '⑥', name: '站内搜索', x: 26, z: -74, pickRadius: 9 },
-  { id: 7, mark: '⑦', name: '版块区', x: 105.8, z: -22.1, pickRadius: 14 },
-  { id: 8, mark: '⑧', name: '日报社', x: 86, z: -45.5, pickRadius: 8 },
-  { id: 9, mark: '⑨', name: '订阅咨询处', x: 22, z: -45.5, pickRadius: 7 },
-  { id: 10, mark: '⑩', name: '读者阅览室', x: 42, z: -45.5, pickRadius: 8 },
+  { id: 1, mark: '①', name: '订阅源', subtitle: '信源港', x: -38, z: 9.6, pickRadius: 9 },
+  { id: 2, mark: '②', name: '抓取码头', subtitle: '抓取码头', x: -5, z: 7.2, pickRadius: 8 },
+  { id: 3, mark: '③', name: '打标车间', subtitle: '打标车间', x: 22, z: -6, pickRadius: 8 },
+  { id: 4, mark: '④', name: '向量炉', subtitle: '向量炉', x: 46, z: -6, pickRadius: 7 },
+  { id: 5, mark: '⑤', name: '标签库', subtitle: '标签库', x: 66, z: -6, pickRadius: 9 },
+  { id: 6, mark: '⑥', name: '文章搜索', subtitle: '站内搜索', x: 26, z: -74, pickRadius: 9 },
+  { id: 7, mark: '⑦', name: '叙事工坊', subtitle: '版块区', x: 105.8, z: -22.1, pickRadius: 14 },
+  { id: 8, mark: '⑧', name: '日报', subtitle: '日报社', x: 86, z: -45.5, pickRadius: 8 },
+  { id: 9, mark: '⑨', name: '发现订阅源', subtitle: '订阅咨询处', x: 22, z: -45.5, pickRadius: 7 },
+  { id: 10, mark: '⑩', name: '读日报', subtitle: '读者阅览室', x: 42, z: -45.5, pickRadius: 8 },
 ]
 
 export const STATION_COUNT = 10
@@ -44,6 +45,11 @@ export function stationById(id: StationId): StationDef {
   const def = STATION_DEFS[id - 1]
   if (!def) throw new Error(`[home-scene] 未知站点 ${id}`)
   return def
+}
+
+export function stationTitle(id: StationId): string {
+  const { name, subtitle } = stationById(id)
+  return `${name} · ${subtitle}`
 }
 
 export type StationPoints = Record<StationId, StationPoint>

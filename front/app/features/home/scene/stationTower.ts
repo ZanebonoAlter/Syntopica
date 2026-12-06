@@ -4,7 +4,7 @@
  */
 import type { Group, Mesh, MeshBasicMaterial, Color } from 'three'
 import type { GeoKit } from './geometry'
-import { TOWN_Y, windows } from './terrain'
+import { TOWN_Y } from './terrain'
 import { BEACON_HEX, PING_HEX } from './palette'
 
 /** 四段收分格构：[边长, 段高] */
@@ -33,11 +33,16 @@ export function station06(k: GeoKit): TowerParts {
   const ty = TOWN_Y + 3.2
   k.cyl('quayWall', x, gy - 1, z, 10.6, 11.6, 4.2, 16) // 台地挡墙
   k.cyl('grass2', x, ty - 0.12, z, 10.5, 10.5, 0.14, 16, { ink: false })
-  k.addGeom('shoulder', new T.BoxGeometry(3, 0.3, 7.8), { x: 27, y: (gy + ty) / 2 - 0.1, z: -62.2, rx: 0.43 }) // 上山坡道
-  k.box('shoulder', 27, ty, -68, 3, 0.08, 4.4, { ink: false })
+  const rampRun = 8.4
+  const rise = ty - gy
+  const rampAngle = Math.atan2(rise, rampRun)
+  k.addGeom('shoulder', new T.BoxGeometry(3, 0.34, Math.hypot(rampRun, rise)), {
+    x: 27, y: (gy + ty) / 2 - 0.17 * Math.cos(rampAngle), z: -61.7 - 0.17 * Math.sin(rampAngle), rx: rampAngle,
+  })
+  k.box('shoulder', 27, ty - 0.08, -68, 3, 0.1, 4.4, { ink: false })
   let y0 = ty
   for (const [w, h] of TOWER_SEGS) {
-    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) k.box('iron', x + (sx * w) / 2, y0, z + (sz * w) / 2, 0.38, h, 0.38)
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) k.box('iron', x + (sx * w) / 2, y0, z + (sz * w) / 2, 0.44, h, 0.44, { ink: false })
     k.box('iron', x, y0 + h - 0.2, z, w + 0.4, 0.2, w + 0.4, { ink: false })
     k.box('iron', x, y0 + h * 0.5 - 0.08, z, w + 0.1, 0.14, w + 0.1, { ink: false })
     if (w > 3) { // 上面两段不挂斜撑：远景偏密
@@ -50,7 +55,7 @@ export function station06(k: GeoKit): TowerParts {
     }
     y0 += h
   }
-  k.cyl('iron', x, y0, z, 0.14, 0.14, 5.4, 6, { ink: false })
+  k.cyl('iron', x, y0, z, 0.22, 0.22, 5.4, 6, { ink: false })
   for (const [dx, dy] of [[-1.7, 1.0], [1.7, 1.0], [-1.2, 2.5], [1.2, 2.5]] as const) {
     k.box('iron', x + dx, y0 + dy, z, 1.3, 0.1, 0.1, { ink: false })
     k.box('plaster', x + dx, y0 + dy - 0.1, z, 0.42, 1.0, 0.24, { ink: false })
@@ -71,8 +76,8 @@ export function station06(k: GeoKit): TowerParts {
   k.box('stone', hx, ty, hz, 5.4, 2.9, 4.2)
   k.box('cap', hx, ty + 2.9, hz, 6.0, 0.2, 4.8, { ink: false })
   k.hip('roofRed', hx, ty + 3.1, hz, 6.2, 1.3, 5.0)
-  windows(k, hx, ty + 1.0, hz, 5.4, 4.2, { nx: 2, nz: 2, ww: 0.95, lit: 0.9 })
-  k.box('winLit', hx, ty, hz + 2.12, 1.3, 2.1, 0.12, { ink: false })
+  k.facadeWindows(hx, ty + 1, hz, 5.4, 4.2, { nx: 2, nz: 2, ww: 0.95, lit: 0.9 })
+  k.facadeWindow('winLit', hx, ty + 0.32, hz + 2.1, 1.26, 1.78)
   const dg = new T.Group()
   dg.position.set(hx + 3.6, ty + 1.83, hz - 2.8)
   dg.rotation.z = 1.2
@@ -81,7 +86,7 @@ export function station06(k: GeoKit): TowerParts {
   dg.add(dish)
   k.dyn('plaster', new T.ConeGeometry(1.4, 0.65, 10), dish, false)
   k.dynBox('iron', 0.12, 0.12, 1.5, dish, false).position.set(0, 0.12, 0.75)
-  k.box('iron', hx + 3.1, ty, hz - 2.8, 0.18, 1.6, 0.18, { ink: false })
+  k.box('iron', hx + 3.6, ty, hz - 2.8, 0.4, 1.83, 0.4, { ink: false })
   for (let i = 0; i < 20; i++) { // 台地围栏，南侧留坡道口
     const a = (i / 20) * Math.PI * 2
     if (Math.abs(a - Math.PI / 2) < 0.42) continue

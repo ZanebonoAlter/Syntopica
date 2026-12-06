@@ -11,19 +11,19 @@ const emit = defineEmits<{ close: [] }>()
 const target = (name: string) => `[data-home-target="${name}"]`
 const station = (id: number) => `[data-home-station="${id}"]`
 const steps = [
-  { title: '这是首页脉络地图', body: '每栋楼对应一个处理环节，沿数据流从信源走到阅读。', targets: [target('identity')] },
+  { title: '这是首页脉络地图', body: '每栋楼对应一个处理环节，沿数据流从订阅源走到读日报。', targets: [target('identity')] },
   { title: '拖动看一天的昼夜变化', body: '场景时间默认跟着本机真实时间走；拖动时间轴可定格到某个时刻（定格时播放键置灰，点「现在」回到实时）；想看昼夜快进就开「演示加速」。', targets: [target('timeline')] },
   { title: '设置', body: '在这里管理订阅源、AI 能力路由和系统选项。', targets: [target('settings')] },
   { title: '通知', body: '点击铃铛查看系统提醒，红点表示有未读消息。', targets: [target('notifications')] },
   { title: '暂停 / 恢复分析', body: '暂停后打标和向量处理不接新任务，抓取仍会继续。', targets: [target('analysis')] },
   { title: '文章', body: '从这里直达原始文章的三栏阅读层。', targets: [target('articles')] },
   { title: '新手指引', body: '随时点击这个按钮重新开始指引。', targets: [target('tour')] },
-  { title: '每栋楼是一个站', body: '徽章写着站名；琥珀底表示这站需要关注。', targets: [station(1)] },
-  { title: '文章沿管线变成日报', body: '主环从信源港经抓取、打标、向量、标签库、版块区、日报社，走到阅览室，再经订阅咨询处回到信源港。标签库另有一条只读搜索支线。', targets: ['[data-home-station]'], flow: true },
+  { title: '每栋楼是一个站', body: '徽章写着编号和站名；浅底加一道左侧竖线的琥珀色表示这站需要关注，红色表示停摆。', targets: [station(1)] },
+  { title: '文章沿管线变成日报', body: '主环从订阅源经抓取码头、打标车间、向量炉、标签库、叙事工坊、日报，走到读日报，再经发现订阅源回到订阅源。标签库另有一条只读搜索支线。', targets: ['[data-home-station]'], flow: true },
   { title: '悬停与点击', body: '悬停看状态和原因；点击看完整卡，操作入口在完整卡里。', targets: [station(1)] },
-  { title: '点击打开弹窗', body: '点击站内搜索或订阅咨询处，在地图上方打开对应弹窗。', targets: [station(6), station(9)] },
-  { title: '原始文章从这里读', body: '在信源港完整卡点「阅读全部文章」，或点顶栏「文章」，进入三栏阅读层。', targets: [station(1), target('articles')] },
-  { title: '日报从这里读', body: '点击读者阅览室查看日报。', targets: [station(10)] },
+  { title: '点击打开弹窗', body: '点击文章搜索或发现订阅源，在地图上方打开对应弹窗。', targets: [station(6), station(9)] },
+  { title: '原始文章从这里读', body: '在订阅源完整卡点「阅读全部文章」，或点顶栏「文章」，进入三栏阅读层。', targets: [station(1), target('articles')] },
+  { title: '日报从这里读', body: '点击读日报，打开最近一期日报。', targets: [station(10)] },
   { title: '随时再看一遍', body: '点「新手指引」可以再看一遍；按 Esc 随时退出。', targets: [target('tour')] },
 ]
 const edges = [[1, 2], [2, 3], [3, 4], [4, 5], [5, 7], [7, 8], [8, 10], [10, 9], [9, 1], [5, 6]] as const

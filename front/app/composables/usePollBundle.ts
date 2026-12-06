@@ -32,6 +32,7 @@ export const POLL_BUDGET_MAX_REQUESTS = 4
 export const POLL_BACKOFF_MAX_MS = 300_000
 
 interface PollStates {
+  serverTime: Ref<string | null>
   schedulers: Ref<SchedulerStatus[]>
   analysisPaused: Ref<boolean>
   analysisPausedAt: Ref<string>
@@ -61,6 +62,7 @@ function bindStates(): PollStates {
   if (!states) {
     states = {
       // ── 分发目标：三个既有消费点的全局 state（键名与各 composable 一致）──
+      serverTime: useState<string | null>('poll:server-time', () => null),
       schedulers: useState<SchedulerStatus[]>('poll:schedulers', () => []),
       analysisPaused: useState<boolean>('scheduler:analysis-paused', () => false),
       analysisPausedAt: useState<string>('scheduler:analysis-paused-at', () => ''),
@@ -150,6 +152,7 @@ async function reconcile(): Promise<boolean> {
     const { getPollBundle } = usePollApi()
     const response: PollBundleResponse = await getPollBundle()
     if (!response.success || !response.data) return false
+    s.serverTime.value = response.server_time ?? null
 
     // 调度器状态：数组缺失/非数组保留旧值；顶层语义仅在调度器分支更新时同步
     if (Array.isArray(response.data.schedulers)) {

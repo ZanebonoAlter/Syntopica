@@ -3,9 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { HomeMapDataKey, HomeMapSnapshot, HomeReportGaps } from '~/api'
 import { Z_INDEX } from '~/components/ui/layout-contract'
 import { tierLabel } from '~/features/tags/components/console/boardRadarHelpers'
-import { settingsPathRuntimeQueue, type HomeMapDerivation, type StationAlertAction } from '../composables/deriveHomeMap'
+import { DAILY_REPORT_DESTINATION, SETTINGS_PATH_FEEDS, settingsPathRuntimeQueue, type HomeMapDerivation, type StationAlertAction } from '../composables/deriveHomeMap'
 import type { HomeRecentArticles } from '../composables/useHomeMapData'
-import { STATION_DEFS } from '../scene/stations'
+import { stationById, stationTitle } from '../scene/stations'
 import type { HomeSceneHandle } from '../scene/useHomeScene'
 import { fitStationCard, placeStationCard } from './homeStationPlacement'
 import { activeBoards, count, percent, stationSummary, timeLabel, type PanelStation } from './homeStationSummary'
@@ -23,7 +23,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   'open-reading': [payload: { feedId?: string; articleId?: string }]
-  'open-daily-report': [payload: { boardId: string; date: string }]
+  'open-daily-report': [payload: { boardId?: string; date: string }]
+  'open-queue': [kind: 'tag' | 'embedding']
 }>()
 
 const card = ref<HTMLElement | null>(null)
@@ -32,11 +33,18 @@ const body = ref<HTMLElement | null>(null)
 const compact = ref(0)
 const full = computed(() => props.mode === 'full' && compact.value === 0)
 const summary = computed(() => stationSummary(props.station, props.snapshot, props.derived))
-const heading = computed(() => STATION_DEFS.find(s => s.id === props.station))
+const heading = computed(() => stationTitle(props.station))
+const stationMark = computed(() => stationById(props.station).mark)
 const alerts = computed(() => props.derived.alerts.filter(a => a.station === props.station))
-const actionLabels: Record<StationAlertAction, string> = { configure_ai: '去配 AI', view_queue: '看队列', view_feeds: '看信源' }
+const actionLabels: Record<StationAlertAction, string> = {
+  configure_ai: '去配 AI', view_queue: '看队列', view_feeds: '看信源', read_latest_report: '读最近一期',
+}
+const emptyFeeds = computed(() => props.station === 1 && props.snapshot.feeds?.total === 0)
 const actions = computed(() => {
+  if (emptyFeeds.value) return [[SETTINGS_PATH_FEEDS, '去添加订阅源']] as const
   const destinations = new Map(alerts.value.map(a => [a.actionPath, actionLabels[a.action]]))
+  if (props.station === 2 && !alerts.value.length) destinations.set(SETTINGS_PATH_FEEDS, '看订阅源')
+  if (props.station === 5) destinations.set('/tags', '进叙事工坊')
   if (props.station === 3 && props.snapshot.tagQueue) destinations.set(settingsPathRuntimeQueue('tag'), '看队列')
   if (props.station === 4 && props.snapshot.embeddingQueue) destinations.set(settingsPathRuntimeQueue('embedding'), '看队列')
   return [...destinations]
@@ -45,9 +53,14 @@ const visibleActions = computed(() => {
   if (full.value) return actions.value
   return props.mode === 'full' && compact.value === 1 ? actions.value.slice(0, 1) : []
 })
-const stationLabels: Record<PanelStation, string> = { 1: '源健康', 2: '入库', 3: '打标队列', 4: '向量队列', 5: '归板', 7: '有效版块', 8: '日报产出', 10: '日报阅读' }
-const status = computed(() => summary.value.status ?? (alerts.value.length ? '需留意' : summary.value.main ? stationLabels[props.station] : null))
 const explanatoryStatus = computed(() => alerts.value[0]?.message)
+const status = computed(() => {
+  if (explanatoryStatus.value) return explanatoryStatus.value
+  if (summary.value.status) return summary.value.status
+  if (props.mode !== 'full' || showLoading.value) return null
+  if (props.station === 8) return '暂不清楚今天是否已出报'
+  return summary.value.main || summary.value.rows?.length ? '当前没有站点告警' : '该站暂无数据'
+})
 const rows = computed(() => {
   const source = summary.value.rows ?? []
   if (full.value) return props.station === 2 ? source.filter(([label]) => label === '来自') : source
@@ -126,6 +139,20 @@ const showLoading = computed(() => {
 })
 const stale = computed(() => relevantKeys[props.station].some(key => (full.value || !['recentArticles', 'reportGaps'].includes(key)) && props.snapshot.stale[key]))
 const asOf = computed(() => timeLabel(props.snapshot.dataAsOf))
+
+function runStationAction(path: string) {
+  const queue = props.station === 3 ? 'tag' : props.station === 4 ? 'embedding' : null
+  if (queue && path === settingsPathRuntimeQueue(queue)) {
+    emit('open-queue', queue)
+    return
+  }
+  if (path === DAILY_REPORT_DESTINATION) {
+    const date = props.derived.latestReportDate
+    if (date) emit('open-daily-report', { date })
+    return
+  }
+  goTo(path)
+}
 
 function goTo(path: string) {
   void navigateTo(path)
@@ -219,22 +246,21 @@ onBeforeUnmount(() => {
     ref="card" class="station-panel" :class="{ 'station-panel--full': mode === 'full' }"
     :data-home-panel="mode" :data-panel-station="station"
     :style="{ zIndex: Z_INDEX.homeStationPanel }"
-    :aria-label="mode === 'full' ? heading?.name : undefined" role="group"
+    :aria-label="mode === 'full' ? heading : undefined" role="group"
   >
     <div ref="scroller" class="station-panel__scroll" :tabindex="mode === 'full' ? -1 : undefined">
       <div ref="body" class="station-panel__body">
-        <p v-if="explanatoryStatus" class="station-panel__cause" data-panel-cause>{{ explanatoryStatus }}</p>
-        <header v-if="full || status" class="station-panel__heading">
-          <h3 v-if="full">{{ heading?.mark }} {{ heading?.name }}</h3>
-          <span v-if="status" class="station-panel__chip" :class="{ 'is-alert': alerts.length }">{{ status }}</span>
+        <header v-if="full" class="station-panel__heading">
+          <h3>{{ stationMark }} {{ heading }}</h3>
         </header>
+        <p v-if="status" :class="explanatoryStatus ? 'station-panel__cause' : 'station-panel__chip'" :data-panel-cause="explanatoryStatus !== undefined || undefined">{{ status }}</p>
         <p v-if="showLoading" class="station-panel__loading" data-panel-loading role="status">还在取…</p>
         <p v-if="summary.main" class="station-panel__main">{{ summary.main }}</p>
         <dl v-if="rows.length" class="station-panel__rows">
           <div v-for="[label, value] in rows" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
         </dl>
         <div v-if="visibleActions.length" class="station-panel__actions">
-          <AppButton v-for="[path, label] in visibleActions" :key="path" size="sm" variant="secondary" @click="goTo(path)">{{ label }}</AppButton>
+          <AppButton v-for="[path, label] in visibleActions" :key="path" size="sm" variant="secondary" @click="runStationAction(path)">{{ label }}</AppButton>
         </div>
         <template v-if="full">
           <template v-if="station === 1">
@@ -256,7 +282,7 @@ onBeforeUnmount(() => {
                 </li>
               </ul>
             </section>
-            <AppButton size="sm" variant="secondary" @click="emit('open-reading', {})">阅读全部文章</AppButton>
+            <AppButton v-if="!emptyFeeds" size="sm" variant="secondary" @click="emit('open-reading', {})">阅读全部文章</AppButton>
           </template>
           <template v-if="station === 2">
             <section v-if="ingestRows.length" class="station-panel__block">

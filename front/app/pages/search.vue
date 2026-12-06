@@ -11,6 +11,7 @@ import ArticlePreviewModal from '~/features/tags/components/ArticlePreviewModal.
 import { useSearch } from '~/features/search/composables/useSearch'
 import { useArticlesApi } from '~/api/articles'
 import { normalizeArticle, type ArticlePayload } from '~/api/normalizers/article'
+import { useBackNavigation } from '~/composables/useBackNavigation'
 import type { Article, SearchHit } from '~/types'
 
 /**
@@ -25,6 +26,9 @@ const {
 } = useSearch()
 
 const articlesApi = useArticlesApi()
+
+// 返回键：有来源回上一处，无来源停在 /search 自己（1.6）。
+const { href: backHref, goBack } = useBackNavigation('/search')
 
 // ---- 结果分区（review R-5 双命中归属）：扩展区只放扩展独占命中，主路+扩展双命中卡
 // 留在主区（chip 已同时展示两类命中理由）——主路命中不因叠加扩展词被整卡挪区 ----
@@ -127,9 +131,9 @@ function goReadFull(): void {
     <div class="search-topbar">
       <div class="search-topbar-inner">
         <div class="flex items-center gap-3">
-          <NuxtLink to="/" class="search-back-btn" title="返回首页">
+          <a :href="backHref" class="search-back-btn" title="返回上一处" @click="goBack">
             <Icon icon="mdi:arrow-left" width="16" />
-          </NuxtLink>
+          </a>
           <Icon icon="mdi:magnify" width="18" class="text-white/50" />
           <h1 class="search-page-title">文章搜索</h1>
         </div>

@@ -213,9 +213,12 @@ describe('首页文章阅读层', () => {
   it('切换文件夹两级，收藏与源筛选叠加，不自动刷新源', async () => {
     const wrapper = mountReading()
     await open(wrapper)
-    expect(wrapper.find('[aria-label="叙事工坊"], [aria-label="发现订阅源"], [aria-label="文章搜索"]').exists()).toBe(false)
+    // 1.5：embedded 阅读层保留三项跳转（曾因 embedded 被隐藏）
+    expect(wrapper.find('[aria-label="叙事工坊"], [aria-label="发现订阅源"], [aria-label="文章搜索"]').exists()).toBe(true)
     expect(wrapper.get('.app-sidebar').text()).toContain('关注标签')
     await wrapper.findAll('.category-btn')[0]!.trigger('click')
+    // 二级列表只留 feed：三项让位给「‹ 返回 + 文件夹名 + N 个源」
+    expect(wrapper.find('[aria-label="叙事工坊"], [aria-label="发现订阅源"], [aria-label="文章搜索"]').exists()).toBe(false)
     expect(wrapper.get('.reading-folder-name strong').text()).toBe('海岸')
     expect(wrapper.get('.reading-folder-name span').text()).toBe('1 个源')
     expect(wrapper.get('.app-sidebar').text()).not.toContain('内陆')

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { HomeAiHealthRoute, HomeMapSnapshot, RadarBoard } from '~/api'
 import {
+  DAILY_REPORT_DESTINATION,
   EMBEDDING_QUEUE_UNIT,
   HOME_AI_CAPABILITY as CAP,
   SETTINGS_PATH_AI_PROVIDERS,
@@ -9,6 +10,7 @@ import {
   SETTINGS_PATH_RUNTIME_SCHEDULERS,
   TAG_QUEUE_UNIT,
   aiConfigDestination,
+  alertedStationCount,
   alertedStations,
   capabilityState,
   dailyReportTodayState,
@@ -17,8 +19,10 @@ import {
   hasReportToday,
   isPipelineHalted,
   latestReportDate,
+  nextStep,
   reportsOnLatest,
   settingsPathRuntimeQueue,
+  stageAlerts,
   stationAlerts,
   top3Headlines,
 } from './deriveHomeMap'
@@ -117,7 +121,7 @@ describe('顶栏层 globalStatus：首个命中或 null', () => {
     expect(deriveHomeMap(s)).toMatchObject({ global: null, alerts: [], alertedStations: [], halted: false })
   })
 
-  it('同时满足多行条件时只返回顺序最靠前的一条（空库 > 暂停 > 没版块 > 没成稿 > 今天没日报）', () => {
+  it('同时满足多行条件时只返回顺序最靠前的一条（空库 > 暂停 > 没版块 > 没成稿）', () => {
     const tag = { pending: 0, processing: 0, completedToday: 7, failed: 0 }
     const noReportOverview = { date: '2026-12-05', boards: [boardRow({ boardId: '1', label: 'A', reportDate: '', reportTitle: '' })], topLanes: null }
     const all = snapshot({
@@ -132,10 +136,9 @@ describe('顶栏层 globalStatus：首个命中或 null', () => {
     expect(globalStatus({ ...all, feeds: snapshot().feeds })?.kind).toBe('analysis_paused')
     expect(globalStatus({ ...all, feeds: snapshot().feeds, analysisPaused: false })?.kind).toBe('no_boards')
     expect(globalStatus({ ...all, feeds: snapshot().feeds, analysisPaused: false, boards: snapshot().boards })?.kind).toBe('never_reported')
-    expect(globalStatus({ ...all, feeds: snapshot().feeds, analysisPaused: false, boards: snapshot().boards, overview: snapshot().overview })?.kind).toBe('no_report_today')
   })
 
-  it('五条文案骨架与动作标识逐字对表', () => {
+  it('四条文案骨架与动作标识逐字对表', () => {
     expect(globalStatus(snapshot({ feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] } }))).toEqual({
       kind: 'empty_library',
       message: '空库：整条线在等第一个订阅源',
@@ -156,10 +159,23 @@ describe('顶栏层 globalStatus：首个命中或 null', () => {
       message: '版块有了，还没成过一次稿',
       action: 'generate_report',
     })
-    expect(globalStatus(snapshot({ todayReports: { date: '2026-12-05', reports: [] } }))).toEqual({
-      kind: 'no_report_today',
-      message: '今天还没日报；最近一期 2026-12-05',
-      action: 'view_report',
+  })
+
+  it('⑧ 单独关注时只进聚合数量，保留读最近一期的动作', () => {
+    const s = snapshot({ todayReports: { date: '2026-12-05', reports: [] } })
+    expect(globalStatus(s)).toBeNull()
+    expect(alertedStationCount(s)).toBe(1)
+    expect(stationAlerts(s)).toMatchObject([{ station: 8, level: 'attention', action: 'read_latest_report' }])
+  })
+
+  it('③④ 停摆且 ⑧ 关注时，顶栏只聚合 3 站', () => {
+    const s = snapshot({
+      aiHealthy: false,
+      aiHealthRoutes: [route(CAP.topicTagging, false), route(CAP.embedding, false), route(CAP.feedDiscovery, true)],
+      todayReports: { date: '2026-12-05', reports: [] },
+    })
+    expect(deriveHomeMap(s)).toMatchObject({
+      global: null, alertedStations: [3, 4, 8], alertedStationCount: 3,
     })
   })
 
@@ -181,8 +197,8 @@ describe('顶栏层 globalStatus：首个命中或 null', () => {
     expect(globalStatus(snapshot({ boards: [], tagQueue: null }))).toBeNull()
     // overview 未知 → 不报「没成过稿」
     expect(globalStatus(snapshot({ overview: null }))).toBeNull()
-    // today 未知 → 不报「今天还没日报」
-    expect(globalStatus(snapshot({ todayReports: null }))).toBeNull()
+    // today 未知 → 不标 ⑧「今天未出报」
+    expect(stationAlerts(snapshot({ todayReports: null }))).toEqual([])
   })
 })
 
@@ -212,6 +228,7 @@ describe('站点层 stationAlerts：多站同时命中、表序输出', () => {
       '等首批 / 4 个源报错，② 空转中',
       '发现引擎不可达，刷新 / 问答会失败',
     ])
+    expect(alerts.map(a => a.level)).toEqual(['halted', 'halted', 'attention', 'attention', 'attention', 'halted'])
     // 动作去向：三条引擎都是「有 route 但不可达」→ 去配 AI 落 AI 供应商（spec 降级序）
     expect(alerts.map(a => [a.action, a.actionPath])).toEqual([
       ['configure_ai', SETTINGS_PATH_AI_PROVIDERS],
@@ -281,6 +298,80 @@ describe('站点层 stationAlerts：多站同时命中、表序输出', () => {
   })
 })
 
+describe('阶段告警与前景坞下一步', () => {
+  it('阶段取所属站最严重级，排在停摆之后的积压不降级', () => {
+    const s = snapshot({
+      aiHealthRoutes: [route(CAP.topicTagging, true), route(CAP.embedding, false), route(CAP.feedDiscovery, true)],
+      tagQueue: { pending: 246, processing: 1, completedToday: 50, failed: 3 },
+    })
+    expect(stationAlerts(s).map(a => [a.station, a.level])).toEqual([[4, 'halted'], [3, 'attention'], [3, 'attention']])
+    expect(stageAlerts(s)).toEqual([
+      { stage: 1, name: '文章', level: 'normal' },
+      { stage: 2, name: '打标', level: 'halted' },
+      { stage: 3, name: '版块', level: 'normal' },
+      { stage: 4, name: '日报', level: 'normal' },
+    ])
+  })
+
+  it('空库优先聚焦①，即使打标阶段停摆', () => {
+    const s = snapshot({ aiHealthRoutes: ALL_UNREACHABLE, feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] } })
+    expect(nextStep(s)).toEqual({ stage: 1, kind: 'in-place', station: 1, reason: '还没有订阅源', label: '去添加订阅源' })
+  })
+
+  it('全正常直接进入日报阅读层', () => {
+    expect(nextStep(snapshot())).toEqual({ stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason: '全线就绪', label: '读日报' })
+  })
+
+  it('从左到右选第一个异常，而不是选整个流程最严重的一站', () => {
+    const s = snapshot({ aiHealthRoutes: ALL_UNREACHABLE, feeds: { ...snapshot().feeds!, errors: 1 } })
+    expect(nextStep(s)).toEqual({ stage: 1, kind: 'in-place', station: 1, reason: '卡在文章', label: '处理订阅源' })
+  })
+
+  it('快照不可用时重试，不报就绪', () => {
+    expect(nextStep(null)).toEqual({ stage: null, kind: 'retry', reason: '读取失败', label: '重试' })
+  })
+
+  it('有最近一期且确认今日未出时才挂⑧关注，动作跳进日报阅读层', () => {
+    const s = snapshot({
+      overview: { date: '2026-12-05', boards: [row('1', 1, '头条')], topLanes: null },
+      todayReports: { date: '2026-12-05', reports: [] },
+    })
+    const alerts = stationAlerts(s)
+    expect(alerts).toEqual([{
+      station: 8,
+      kind: 'no_report_today',
+      level: 'attention',
+      message: '今天未出报（21:00 生成）',
+      action: 'read_latest_report',
+      actionPath: DAILY_REPORT_DESTINATION,
+    }])
+    expect(alerts[0]?.message).not.toContain('今日 0/12')
+    expect(stationAlerts({ ...s, todayReports: null })).toEqual([])
+    expect(stationAlerts({ ...s, overview: null })).toEqual([])
+    expect(nextStep(s)).toEqual({ stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason: '今日未出报', label: '读日报' })
+  })
+
+  it('③④ 停摆、⑧ 关注：去重站数和阶段同源，主动作聚焦③', () => {
+    const s = snapshot({
+      aiHealthRoutes: [route(CAP.topicTagging, false), route(CAP.embedding, false), route(CAP.feedDiscovery, true)],
+      tagQueue: { pending: 246, processing: 0, completedToday: 50, failed: 3 },
+      todayReports: { date: '2026-12-05', reports: [] },
+    })
+    const derived = deriveHomeMap(s)
+    expect(derived.alerts).toHaveLength(5)
+    expect([...new Set(derived.alerts.map(a => a.station))]).toEqual([3, 4, 8])
+    expect(alertedStationCount(s)).toBe(3)
+    expect(derived.alertedStationCount).toBe(3)
+    expect(derived.stageAlerts).toEqual(stageAlerts(s))
+    expect(derived.stageAlerts.filter(a => a.level !== 'normal')).toEqual([
+      { stage: 2, name: '打标', level: 'halted' },
+      { stage: 4, name: '日报', level: 'attention' },
+    ])
+    expect(derived.nextStep).toEqual(nextStep(s))
+    expect(nextStep(s)).toEqual({ stage: 2, kind: 'in-place', station: 3, reason: '卡在打标', label: '处理打标' })
+  })
+})
+
 describe('节点停机判定独立于诊断归属', () => {
   it('paused=false 且 ai_healthy=false → 停机，且顶栏无态势、站点层按 capability 打标', () => {
     const s = snapshot({ analysisPaused: false, aiHealthy: false, aiHealthRoutes: ALL_UNREACHABLE })
@@ -290,8 +381,14 @@ describe('节点停机判定独立于诊断归属', () => {
   })
 
   it('手动暂停 → 停机且顶栏是「分析已暂停」；未暂停且健康 → 不停机', () => {
-    expect(isPipelineHalted(snapshot({ analysisPaused: true }))).toBe(true)
-    expect(globalStatus(snapshot({ analysisPaused: true }))?.kind).toBe('analysis_paused')
+    const s = snapshot({ analysisPaused: true })
+    expect(isPipelineHalted(s)).toBe(true)
+    expect(globalStatus(s)?.kind).toBe('analysis_paused')
+    expect(stationAlerts(s).map(a => [a.station, a.kind, a.level])).toEqual([
+      [3, 'analysis_paused', 'halted'],
+      [4, 'analysis_paused', 'halted'],
+    ])
+    expect(stageAlerts(s)[1]?.level).toBe('halted')
     expect(isPipelineHalted(snapshot())).toBe(false)
   })
 

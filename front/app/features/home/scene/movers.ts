@@ -28,6 +28,7 @@ interface Ring {
   m: Mesh
   f: FlowDef
   ph: number
+  cyclesPerSecond: number
 }
 
 interface Cabin {
@@ -51,7 +52,37 @@ interface Truck {
   load: Mesh
 }
 
-export interface Dynamics {
+export type QueueSegment = 'trunk-tag' | 'trunk-embedding'
+export type ThroughputSegment = QueueSegment | 'harbor'
+
+export interface ThroughputControls {
+  setDensity(segment: ThroughputSegment, density: number): void
+  setSpeed(segment: QueueSegment, speed: number): void
+}
+
+export interface ThroughputSnapshot {
+  tagQueue?: { pending: number } | null
+  embeddingQueue?: { pending: number } | null
+  ingestStats?: { total: number } | null
+}
+
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
+
+export function applyThroughput(movers: ThroughputControls, snapshot: ThroughputSnapshot): void {
+  function applyQueue(segment: QueueSegment, pending: number | undefined): void {
+    if (pending === undefined || !Number.isFinite(pending)) return
+    const load = clamp01(pending / 300)
+    movers.setDensity(segment, 0.4 + 0.6 * load)
+    movers.setSpeed(segment, 1 - 0.5 * load)
+  }
+
+  applyQueue('trunk-tag', snapshot.tagQueue?.pending)
+  applyQueue('trunk-embedding', snapshot.embeddingQueue?.pending)
+  const total = snapshot.ingestStats?.total
+  if (total !== undefined && Number.isFinite(total)) movers.setDensity('harbor', 0.5 + 0.5 * clamp01(total / 500))
+}
+
+export interface Dynamics extends ThroughputControls {
   curves: Curves
   ships: Group[]
   shipBodies: { body: Group, cargo: Mesh[] }[]
@@ -172,7 +203,7 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   const ships = [makeShip(k, 'hullA'), makeShip(k, 'hullB'), makeShip(k, 'hullC')]
   const trucks = [makeTruck(k, 'crateB'), makeTruck(k, 'crateC'), makeTruck(k, 'crateA')]
   const paperTruck = makeTruck(k, 'plaster', 'sign') // 送报车：08 → ⑩
-  const rings: Ring[] = []
+  const ringsByFlow: Ring[][] = FLOWS.map(() => [])
   const cabins: Cabin[] = []
   FLOWS.forEach((f, fi) => {
     if (f.kind === 'pipe') {
@@ -180,7 +211,7 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
       for (let i = 0; i < 2; i++) {
         const m = k.dyn(['flowA', 'flowB', 'flowC'][(fi + i) % 3]!, new T.CylinderGeometry(0.68, 0.68, 0.42, 10), null, false)
         m.rotation.set(0, ang, Math.PI / 2)
-        rings.push({ m, f, ph: i / 2 + fi * 0.2 })
+        ringsByFlow[fi]!.push({ m, f, ph: i / 2 + fi * 0.2, cyclesPerSecond: 1 / 7 })
       }
     } else {
       for (let i = 0; i < 2; i++) {
@@ -240,13 +271,16 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   const craneLoad = k.dynBox('crateA', 1.0, 0.9, 1.0, crane)
   craneLoad.position.y = -1.15
   const cable = k.dynBox('iron', 0.08, 1, 0.08, null, false)
-  return {
+  const shipPool = ships.map(s => s.g)
+  const flowIndex: Record<QueueSegment, number> = { 'trunk-tag': 0, 'trunk-embedding': 1 }
+  const activeRingCounts = ringsByFlow.map(rings => rings.length)
+  const dynamics: Dynamics = {
     curves,
-    ships: ships.map(s => s.g),
+    ships: shipPool.slice(),
     shipBodies: ships.map(s => ({ body: s.body, cargo: s.cargo })),
     trucks,
     paperTruck,
-    rings,
+    rings: ringsByFlow.flat(),
     cabins,
     boats,
     beam,
@@ -267,5 +301,30 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
     anim: 0,
     c1: new T.Color(),
     c2: new T.Color(),
+    setDensity(segment, density) {
+      if (segment === 'harbor') {
+        const count = Math.round(shipPool.length * density)
+        if (count === dynamics.ships.length) return
+        for (const [i, ship] of shipPool.entries()) ship.visible = i < count
+        dynamics.ships = shipPool.slice(0, count)
+        return
+      }
+      const index = flowIndex[segment]
+      const pool = ringsByFlow[index]!
+      const count = Math.round(pool.length * density)
+      if (count === activeRingCounts[index]) return
+      activeRingCounts[index] = count
+      for (const [i, ring] of pool.entries()) ring.m.visible = i < count
+      dynamics.rings = ringsByFlow.flatMap((rings, i) => rings.slice(0, activeRingCounts[i]))
+    },
+    setSpeed(segment, speed) {
+      const rate = speed / 7
+      for (const ring of ringsByFlow[flowIndex[segment]]!) {
+        // 换速时保留已走过的相位，不让料环随 poll 跳位置。
+        ring.ph += dynamics.anim * (ring.cyclesPerSecond - rate)
+        ring.cyclesPerSecond = rate
+      }
+    },
   }
+  return dynamics
 }

@@ -5,7 +5,7 @@
  */
 import type { GeoKit } from './geometry'
 import { TRUNK_ARROW_SEGMENTS } from './routes'
-import { DECK_Y, LIFT, QUAY_Y, TOWN_Y, chevrons, crateStack, dashes, dashesZ, ground, height, lamp, road, tree } from './terrain'
+import { DECK_Y, LAND, LIFT, QUAY_Y, TOWN_Y, chevrons, coast, crateStack, dashes, dashesZ, ground, height, lamp, road, tree, uplands } from './terrain'
 
 export interface FlowDef {
   kind: 'pipe' | 'rope'
@@ -133,19 +133,61 @@ function ropeway(k: GeoKit, f: FlowDef): void {
   k.shadow(mx, mz, Math.abs(dx) + 2, Math.abs(dz) + 2, 0.4)
 }
 
-export function buildCityTexture(k: GeoKit): void {
-  const L = -240
-  const R = 320
-  ground(k, 'quay', L, -14, 6, 14, { step: 4 })
+function harborDetails(k: GeoKit, lighthouse: { x: number; z: number }): void {
+  for (const x of [-55, -43, -23, 8, 20, 42, 54, 66]) {
+    k.cyl('iron', x, QUAY_Y + 0.16, 14.17, 0.25, 0.31, 0.51, 6, { ink: false })
+    k.cyl('iron', x, QUAY_Y + 0.67, 14.17, 0.38, 0.26, 0.16, 6, { ink: false })
+  }
+  for (const x of [-55, -23, 8, 42, 54, 66]) {
+    ground(k, 'mark', x - 0.12, x + 0.12, 12.36, 13.53, { lift: LIFT.mark })
+    ground(k, 'mark', x - 1.15, x + 1.15, 12.26, 12.49, { lift: LIFT.mark })
+  }
+  k.cyl('quayWall', lighthouse.x, QUAY_Y - 0.08, lighthouse.z, 2.42, 2.66, 0.22, 10, { ink: false })
+  k.cyl('cap', lighthouse.x, QUAY_Y + 0.14, lighthouse.z, 2.16, 2.39, 0.2, 10, { ink: false })
+
+  for (const [x, z, role] of [[-61, 29, 'red'], [-47, 42, 'red'], [-31, 51, 'red'], [-19, 32, 'leaf'], [-5, 45, 'leaf'], [11, 55, 'leaf']] as const) {
+    k.cyl('iron', x, -0.23, z, 0.78, 0.65, 0.52, 8, { ink: false })
+    k.cyl(role, x, 0.29, z, 0.48, 0.65, 0.72, 8, { ink: false })
+    k.cyl('cap', x, 1.01, z, 0.38, 0.47, 0.15, 8, { ink: false })
+  }
+
+  const foam = k.groundBucket('mark')
+  for (const [x, z, length, width] of [
+    [-111, 25.0, 15, 0.31], [-92, 21.1, 14, 0.32], [-72, 16.6, 12, 0.34],
+    [-57, 16.6, 18, 0.28], [-40, 16.3, 11, 0.24], [-27, 17.3, 12, 0.26],
+    [8, 16.2, 8, 0.24], [22, 17.1, 13, 0.24], [39, 16.2, 14, 0.3],
+    [60, 17.3, 20, 0.28], [83, 16.6, 15, 0.32], [103, 21.5, 16, 0.30],
+    [126, 25.8, 17, 0.31], [-47, 19.5, 8, 0.16], [47, 20.0, 10, 0.19],
+  ] as const) {
+    const point = (i: number, edge: number): [number, number, number] => {
+      const t = i / 5
+      const taper = 4 * t * (1 - t)
+      return [x + (t - 0.5) * length, 0.025, z + taper * 0.58 + (t - 0.5) * 0.6 + edge * width * taper]
+    }
+    for (let i = 0; i < 5; i++) {
+      k.pushGroundTri(foam, ...point(i, 0), ...point(i, 1), ...point(i + 1, 1))
+      k.pushGroundTri(foam, ...point(i, 0), ...point(i + 1, 1), ...point(i + 1, 0))
+    }
+  }
+}
+
+export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }): void {
+  const { left: L, right: R, dockLeft, dockRight } = LAND
+  ground(k, 'grass2', L, dockLeft, 6, 14, { step: 6 })
+  ground(k, 'quay', dockLeft, -14, 6, 14, { step: 4 })
   ground(k, 'quay', -14, 4, 6, 9, { step: 1.5 })
-  ground(k, 'quay', 4, R, 6, 14, { step: 4 })
+  ground(k, 'quay', 4, dockRight, 6, 14, { step: 4 })
+  ground(k, 'grass2', dockRight, R, 6, 14, { step: 6 })
   ground(k, 'grass2', L, R, 2, 6, { step: 2 })
   ground(k, 'grass1', L, R, -26, 2, { step: 4 })
   ground(k, 'grass3', L, R, -32, -26, { step: 2 })
-  // 远景平地保留粗网格；ground 会在土岗边缘与其他层共用采样线。
-  ground(k, 'grass1', L, R, -150, -32, { step: 6 })
-  k.box('quayWall', (L + R) / 2, -3, 14.4, R - L, QUAY_Y + 3, 0.8, { ink: false })
-  k.box('cap', (L + R) / 2, QUAY_Y, 14.2, R - L, 0.16, 0.9, { ink: false })
+  // 田野是平的，省出的三角形留给海岸轮廓；坡带仍由 ground 保持原采样。
+  ground(k, 'grass1', L, R, LAND.back, -32, { step: 12 })
+  coast(k)
+  for (const [a, b] of [[dockLeft, -14], [4, dockRight]] as const) {
+    k.box('quayWall', (a + b) / 2, -3, 14.4, b - a, QUAY_Y + 3, 0.8, { ink: false })
+    k.box('cap', (a + b) / 2, QUAY_Y, 14.2, b - a, 0.16, 0.9, { ink: false })
+  }
   k.box('quayWall', -5, -3, 9.2, 18.8, QUAY_Y + 3, 0.6, { ink: false })
   k.box('quayWall', -14.2, -3, 11.6, 0.6, QUAY_Y + 3, 5.2, { ink: false })
   k.box('quayWall', 4.2, -3, 11.6, 0.6, QUAY_Y + 3, 5.2, { ink: false })
@@ -208,9 +250,8 @@ export function buildCityTexture(k: GeoKit): void {
     const x = 130 + i * 7 + k.rnd() * 2
     tree(k, x, -59 + k.rnd() * 2, 0.9 + k.rnd() * 0.5, 'leaf', (x - 124) % 12 <= 11 ? LIFT.plaza : LIFT.grass)
   }
-  for (let i = 0; i < 22; i++) tree(k, -230 + k.rnd() * 500, -112 - k.rnd() * 30, 1.0 + k.rnd() * 0.8)
-  for (let i = 0; i < 12; i++) k.cone('hill', -250 + i * 52 + k.rnd() * 20, TOWN_Y - 2, -158 - k.rnd() * 20, 40 + k.rnd() * 30, 10 + k.rnd() * 12, 6, { ry: k.rnd() * 1.2, ink: false })
-  for (let i = 0; i < 11; i++) k.cone('hillFar', -270 + i * 60 + k.rnd() * 24, TOWN_Y - 2, -206 - k.rnd() * 30, 58 + k.rnd() * 34, 15 + k.rnd() * 16, 6, { ry: k.rnd() * 1.2, ink: false })
+  for (let i = 0; i < 22; i++) tree(k, -230 + k.rnd() * 500, -102 - k.rnd() * 18, 1.0 + k.rnd() * 0.8)
+  uplands(k)
 
   // 行道树与路灯。x∈[12,60] 让开：原来这排正挡在 ⑨/⑩ 正面；⑦ 货场（x≥86）不放路灯，12 条线就是主角
   for (let x = -120; x <= 200; x += 9) {
@@ -291,4 +332,5 @@ export function buildCityTexture(k: GeoKit): void {
   k.cyl('stone', 32, 1.1, 25, 0.8, 1.05, 2.3, 8)
   k.box('lampHead', 32, 3.4, 25, 0.75, 0.55, 0.75, { ink: false })
   k.glows.push({ x: 32, y: 1.36, z: 25, r: 5 })
+  harborDetails(k, lighthouse)
 }
