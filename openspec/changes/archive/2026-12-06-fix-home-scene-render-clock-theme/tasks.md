@@ -40,7 +40,7 @@
 
 - [x] 7.1 `docs/reference/flow/home-pipeline.md`「需求说明」段：「一天循环 96 秒，拖动时间轴即暂停」改为「场景时刻默认跟本机真实时间走，顶栏可手动开演示加速（96 秒一昼夜），拖时间轴定格、点现在回实时」；「地图随昼夜变色，不跟产品主题；打开阅读层后，阅读层和顶栏跟产品主题」改为「3D 场景随昼夜变色、不跟产品主题；徽章、卡片、顶栏与指引跟产品主题」；补一句「切走浏览器标签页再切回继续渲染，用户主动暂停除外」；「代码入口」补 `scene/routes.ts` —— 验证：`grep -n '演示加速' docs/reference/flow/home-pipeline.md` 与 `grep -n 'routes.ts' docs/reference/flow/home-pipeline.md` 各命中
 - [x] 7.2 `docs/reference/standard/frontend/theming.md`：登记首页地图模式的主题归属——DOM 层随主题、3D 场景为明确例外（由昼夜循环决定） —— 验证：`grep -n '脉络地图\\|地图模式' docs/reference/standard/frontend/theming.md` 命中
-- [ ] 7.3 归档时在 `docs/reference/flow/home-pipeline.md`「变更溯源」表补一行指向本 change 归档目录 —— 验证：`grep -n 'fix-home-scene-render-clock-theme' docs/reference/flow/home-pipeline.md` 命中一行
+- [x] 7.3 归档时在 `docs/reference/flow/home-pipeline.md`「变更溯源」表补一行指向本 change 归档目录 —— 验证：`grep -n 'fix-home-scene-render-clock-theme' docs/reference/flow/home-pipeline.md` 命中一行
 
 ## 8. 验证 → G1 G2 G3
 
@@ -49,9 +49,9 @@
 - [x] 8.3 `cd front && pnpm test:unit features/home/scene/clock.test.ts features/home/scene/useHomeScene.test.ts features/home/scene/terrain.test.ts features/home/scene/dayNight.test.ts features/home/components/HomeMap.test.ts features/home/components/HomeStationPanel.test.ts --maxWorkers=2`（参数不带 `--`） —— 期望：全部通过
 - [x] 8.4 `cd front && pnpm build` —— 期望：构建成功，three 仍走独立 chunk
 - [x] 8.5 `bash scripts/harness/check-tasks-tail.sh openspec/changes/fix-home-scene-render-clock-theme && bash scripts/harness/review-trace.sh openspec/changes/fix-home-scene-render-clock-theme && bash scripts/harness/ui-verification-trace.sh openspec/changes/fix-home-scene-render-clock-theme` —— 期望：全部通过
-- [ ] 8.6 `bash scripts/harness/doc-impact.sh verify --change fix-home-scene-render-clock-theme && bash scripts/harness/check-standards.sh` —— 期望：无缺失域 / 无新增失败段
+- [x] 8.6 `bash scripts/harness/doc-impact.sh verify --change fix-home-scene-render-clock-theme && bash scripts/harness/check-standards.sh` —— 期望：无缺失域 / 无新增失败段（2026-12-06 结果：本 change doc-impact verify 通过、无缺失域；check-standards 唯一 FAIL 为 `align-feed-delete-button`，属他人 active change，非本 change 新增失败段）
 - [x] 8.7 UI 验收部署与人工项（见 6.5）：`bash scripts/dev/deploy-frontend.sh` 后在静态托管 `:5100` 走查；人工项：开场天色等于当前真实时间、暗色主题下徽章 / 卡片 / 顶栏 / 指引可读且场景配色未变、演示加速开关双向、拖时间轴定格与「现在」回实时、路口无闪烁、树 / 路灯落地、箭头与车流同向 —— 期望：证据落 `ui-verification/report.md`
-- [ ] 8.8 完工汇报含「部署后影响 + 需要的操作」：首页开场天色从固定黄昏变为真实时间、暗色主题下首页面板改为深色、昼夜变化需手动开演示加速、无数据迁移无写路径、回滚即重新部署上一提交 —— 期望：汇报落地
+- [x] 8.8 完工汇报含「部署后影响 + 需要的操作」：首页开场天色从固定黄昏变为真实时间、暗色主题下首页面板改为深色、昼夜变化需手动开演示加速、无数据迁移无写路径、回滚即重新部署上一提交 —— 期望：汇报落地
 
 ### 目标对账
 

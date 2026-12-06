@@ -66,3 +66,4 @@ flowchart LR
 | 日期 | 归档位置 | 说明 |
 | --- | --- | --- |
 | 2026-12-05 | `openspec/changes/archive/2026-12-05-add-home-pipeline-status-page/` | 首页 `/` 由三栏文章流改为十站脉络地图（本 flow 首版）：三维海岸城市 + 10 站徽章、hover 预览 / 点位完整卡、⑥⑨ 居中弹窗、① 三栏与 ⑩ 日报两个内嵌阅读层、14 步新手指引；新增 `GET /api/feeds/ingest-stats` 与 `articles.created_at` 索引迁移 `20261205_0001`；前端按源定时刷源退役 |
+| 2026-12-06 | `openspec/changes/archive/2026-12-06-fix-home-scene-render-clock-theme/` | 首版遗留四件修正：地面分层改坡带共用采样线 + polygonOffset、道具按面抬升；箭头折线与车流共用 `scene/routes.ts` 并修正朝向；渲染循环拆分主动 / 被动停并补 WebGL 上下文恢复；场景时刻改跟真实时间（live/demo/frozen，演示加速手动开启）；首页 DOM 层接产品主题而 3D 场景仍只随昼夜；相机 near 1→5 |
