@@ -16,15 +16,14 @@
  * 修正模式专属：
  * - **「更早」折叠带**（画布左缘）：当前首义集含窗口外节点时出现 —— 虚线分隔 +「更早 · N」
  *   + 首义虚线圆点纵向堆叠（**非比例折叠**，不按时间距离定位）；上限 6 个 +「+M」溢出；
- *   带内节点可点出同款节点卡、可勾选（与左栏「更早」分组同一份勾选态，双向同步）。
- * - **画布内确认条**：覆盖已有首义时就地确认（不叠弹窗）。
+ *   带内节点可在节点卡查看；修改首义只在挑选弹窗中进行。
  * - **节点卡写操作**（unify-lane-workbench D8）：聚焦后卡上直接「＋加入本泳道」/
- *   「⊘移出本泳道」/「↩加回」，当场生效（emit 意图，宿主统一走 useLaneCorrection）；
+ *   「⊘移出本泳道」/「↩加回」，都由 useLaneCorrection 加入草稿；
  *   **点画布本体仍只改选中态**（查看与选入分离不破）；active 只读与归属未知节点
  *   不提供写入口；按钮阻止冒泡。
  * - **节点卡标题完整展示**（实机反馈）：标题按需换行、不以省略号截断；
  * - **轻点空白取消聚焦**（实机反馈）：聚焦在场时点画布空白处 emit `clear-focus`（节点卡收起）；
- *   平移松手、落在节点 / 节点卡 / 缩放条 / 折叠带勾选框上的操作不算；
+ *   平移松手、落在节点 / 节点卡 / 缩放条上的操作不算；
  * - **话题带不画强调色横条**（实机反馈）：成员行上方只留标签与中性基线，与其它分区同形。
  * - **相关高亮**（D6）：焦点的一跳原关系 ∪ 推荐（relatedNodeIds 唯一入口）；
  *   其余节点弱化；取消聚焦恢复默认。
@@ -37,12 +36,10 @@
  * - **可拖性逐节点判定**：只读参照 / 折叠带 / 落库中（pendingIds）节点不可拖；
  * - **手势纪律**与编排画布一致：pointer 事件、4px 起拖阈值、拖拽期抑制文本选中、
  *   指针捕获只在判定为拖拽那一刻启用、拖完 250ms 内吞 click、Esc / pointercancel 取消；
- * - **即时落库、无草稿**：松手即 emit 既有 `add` / `remove` / `restore`（同一写路径、
- *   同一份成员集合）；落库中节点半透明且不可再拖（防重入）；
- * - **失败乐观回滚 + 节点内联标错**：分区由 props 派生，写失败即回原分区，
- *   错误以红描边 + `title` / `aria-live` 就地呈现（不弹窗、不中断连续拖拽）。
+ * - 松手只更新草稿；显式保存失败时节点保留草稿分区，并由保存回执标出错误。
  */
 import { computed, ref, useId, watch } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
 import {
   canvasContentPoint,
   estimateTextWidth,
@@ -75,8 +72,6 @@ const props = withDefaults(defineProps<{
   removedNodes: LaneCorrectionNode[]
   /** 窗外首义节点（「更早」折叠带）。 */
   foldNodes: LaneCorrectionNode[]
-  /** 已勾选的首义范围节点 id。 */
-  anchorSelection: string[]
   /** 画布选中（只改选中态）。 */
   focusId: string | null
   /** 加载中（骨架）。 */
@@ -85,28 +80,26 @@ const props = withDefaults(defineProps<{
   error: string | null
   /** 画布无节点可展示时的空态说明（null = 不展示）。 */
   emptyNote: string | null
-  /** 画布内确认条是否展开（覆盖已有首义）。 */
-  confirmVisible: boolean
-  /** 当前首义来源（确认条文案用）。 */
-  sourceLabel: string
   /** 质心推荐阈值（候选接近度→半径映射；与右栏同一口径）。 */
   matchThreshold?: number
   /** 窗口内两端可见的原关系（相关高亮共享入口的输入）。 */
   relations?: LaneRelation[]
-  /** 正在提交的节点 id（卡片按钮禁用，防重复提交；与左栏/右栏同一份）。 */
   pendingIds?: string[]
-  /**
-   * **已生效首义**节点 id（当前首义集里的成员）。
-   *
-   * 与「待提交勾选」（`anchorSelection`）是**两套标记**：左栏勾选但尚未提交的节点
-   * 画虚线环；当前首义集里的成员画实线环——两者可区分（D10 / 5.4）。
-   */
+  draftIds?: string[]
+  assignmentErrors?: Record<string, string>
+  readOnly?: boolean
+  /** 已保存首义用实线环；草稿首义用虚线环。 */
   anchorIds?: string[]
+  anchorDirty?: boolean
 }>(), {
   matchThreshold: 0.3,
   relations: () => [],
   pendingIds: () => [],
+  draftIds: () => [],
+  assignmentErrors: () => ({}),
+  readOnly: false,
   anchorIds: () => [],
+  anchorDirty: false,
 })
 
 const emit = defineEmits<{
@@ -114,18 +107,12 @@ const emit = defineEmits<{
   focus: [id: string]
   /** 点画布空白处 → 取消聚焦（节点卡收起）；平移松手与落在节点上的轻点不算。 */
   'clear-focus': []
-  /** 节点卡「＋加入本泳道」（显式写意图，当场生效）。 */
+  /** 节点卡「＋加入本泳道」→ 草稿。 */
   add: [id: string]
   /** 节点卡「⊘移出本泳道」（直接解除归属，不选去处）。 */
   remove: [id: string]
   /** 节点卡「↩加回」（本次移出的节点归回本泳道）。 */
   restore: [id: string]
-  /** 折叠带勾选 → 与左栏「首义范围」同一份选择集。 */
-  toggleAnchor: [id: string]
-  /** 确认条「继续重设」。 */
-  confirmApply: []
-  /** 确认条「取消」。 */
-  cancelApply: []
   /** 加载失败后的重试。 */
   retry: []
 }>()
@@ -248,7 +235,7 @@ const isPanning = ref(false)
 
 function onSurfacePointerDown(event: PointerEvent): void {
   const target = event.target as HTMLElement | null
-  if (target?.closest?.('.lcc-card, .lcc-zoom, button, .lcc-fold-check')) return
+  if (target?.closest?.('.lcc-card, .lcc-zoom, button')) return
   const surface = containerRef.value
   if (!surface) return
   // 命中可拖节点 → 接管手势为拖拽候选。
@@ -559,31 +546,12 @@ interface DragGesture {
   dragging: boolean
 }
 
-/**
- * 落库意图（松手即记；用于失败回滚与节点内联标错）。
- *
- * `to` = 期望落到的分区；写成功后 props 会按该分区变化 → 意图消解为成功；
- * 写失败则分区不变 → 节点留在原分区（回滚）+ 内联标错。
- */
-interface DropIntent {
-  from: NodeZone
-  to: NodeZone
-  /** 是否观察到过「落库中」（pendingIds 含该 id）——没观察到就不能判失败。 */
-  sawPending: boolean
-}
-
 const dragging = ref(false)
 const dragGhost = ref<{ x: number, y: number } | null>(null)
 const dragNodeId = ref<string | null>(null)
 const hoverZone = ref<DropZone>('none')
-/** 节点内联错误（写失败：不弹窗，就地红描边 + 文案）。 */
-const nodeErrors = ref<Record<string, string>>({})
-/** 最近一次失败文案（屏幕阅读器播报区）。 */
-const lastErrorMessage = ref('')
 
 let gesture: DragGesture | null = null
-/** 拖拽意图表（写成功后消解）。 */
-const dropIntents = new Map<string, DropIntent>()
 /** 拖完 250ms 内吞 click（防误触节点卡）。 */
 let lastDragAt = 0
 
@@ -612,7 +580,7 @@ function zoneOfNode(id: string): NodeZone {
  * 落库中（`pendingIds`）也不可拖（防重入）。
  */
 function isDraggable(id: string): boolean {
-  if (props.pendingIds.includes(id)) return false
+  if (props.readOnly || props.pendingIds.includes(id)) return false
   const zone = zoneOfNode(id)
   return zone === 'member' || zone === 'candidate' || zone === 'removed'
 }
@@ -670,50 +638,6 @@ function dropZoneClass(zone: DropZone): Record<string, boolean> {
   return {}
 }
 
-/** 节点内联错误写入 / 清除。 */
-function setNodeError(id: string, message: string): void {
-  nodeErrors.value = { ...nodeErrors.value, [id]: message }
-  lastErrorMessage.value = message
-}
-
-function clearNodeError(id: string): void {
-  if (!nodeErrors.value[id]) return
-  const next = { ...nodeErrors.value }
-  delete next[id]
-  nodeErrors.value = next
-}
-
-/**
- * 落库意图消解：写成功 → 分区已按 props 归位；写失败 → 分区未变 → 内联标错。
- *
- * 节点分区**完全由 props 派生**（不乐观改写本地成员集），所以「失败回滚」是
- * 天然的：写失败不改 props，节点就留在原分区。落库期间节点半透明（pendingIds），
- * 计数不跳变（与 ui-design「loading（拖拽落库）」一致）。
- */
-function resolveDropIntents(): void {
-  if (!dropIntents.size) return
-  for (const [id, intent] of [...dropIntents.entries()]) {
-    if (zoneOfNode(id) === intent.to) {
-      dropIntents.delete(id)
-      clearNodeError(id)
-      continue
-    }
-    if (props.pendingIds.includes(id)) {
-      intent.sawPending = true
-      continue
-    }
-    if (intent.sawPending) {
-      dropIntents.delete(id)
-      setNodeError(id, '落库失败，节点已回到原分区（可重试）')
-    }
-  }
-}
-
-watch(
-  [() => props.pendingIds, () => props.memberNodes, () => props.candidateNodes, () => props.removedNodes],
-  () => resolveDropIntents(),
-)
-
 /** 起拖：过 4px 阈值才启动（未过阈值的仍算点击，只改选中态）。 */
 function beginNodeDrag(event: PointerEvent): void {
   if (!gesture) return
@@ -731,15 +655,12 @@ function updateDragPoint(event: PointerEvent): void {
   hoverZone.value = zoneAtPoint(point)
 }
 
-/** 拖拽结算：松手即落库（无草稿 / 无应用 / 无撤销）。 */
 function applyDrop(id: string, target: DropZone): void {
+  if (!isDraggable(id)) return
   const action = dropAction(id, target)
-  if (!action) return
-  clearNodeError(id)
-  dropIntents.set(id, { from: zoneOfNode(id), to: action === 'remove' ? 'removed' : 'member', sawPending: false })
   if (action === 'add') emit('add', id)
   else if (action === 'remove') emit('remove', id)
-  else emit('restore', id)
+  else if (action === 'restore') emit('restore', id)
 }
 
 /** 复位拖拽态（Esc / pointercancel / 落点后）。 */
@@ -811,7 +732,7 @@ function appearanceOf(node: LaneCorrectionNode): LanePointAppearance {
   const related = focusRelatedIds.value?.has(node.id) ?? false
   return pointAppearance(distance, props.matchThreshold, member, readonlyFlag, BASE_POINT_RADIUS, Math.max(8, columnWidth.value), {
     removed: removedFlag,
-    anchor: isAnchorEffective(node.id) || isAnchorChecked(node.id) || props.foldNodes.some(item => item.id === node.id),
+    anchor: isAnchorEffective(node.id) || props.foldNodes.some(item => item.id === node.id),
     focus: props.focusId === node.id,
     related,
     dimmed: focusRelatedIds.value !== null && !related,
@@ -977,7 +898,7 @@ const cardWriteKind = computed<'add' | 'remove' | 'restore' | null>(() => {
   return null
 })
 
-const cardPending = computed(() => (cardNode.value ? props.pendingIds.includes(cardNode.value.id) : false))
+const cardDisabled = computed(() => props.readOnly || props.loading || !!props.error || (!!cardNode.value && props.pendingIds.includes(cardNode.value.id)))
 
 /** 卡片接近度（两把尺子不同名不同形：快照 / 估算）。 */
 const cardProximityText = computed(() => {
@@ -1022,12 +943,7 @@ function onNodeClick(node: LaneCorrectionNode): void {
   emit('focus', node.id)
 }
 
-/** 待提交勾选（左栏首义面板勾选、尚未提交）。 */
-function isAnchorChecked(id: string): boolean {
-  return props.anchorSelection.includes(id)
-}
-
-/** 已生效首义（当前首义集里的成员）——与待提交勾选各有独立可辨标记。 */
+/** 当前首义（有草稿时为预览）。 */
 function isAnchorEffective(id: string): boolean {
   return props.anchorIds.includes(id)
 }
@@ -1041,17 +957,6 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
 
 <template>
   <section class="lcc-center" data-testid="lane-correction-center">
-    <!-- 画布内确认条（覆盖已有首义时就地确认，不叠弹窗） -->
-    <div v-if="confirmVisible" class="lcc-confirm" data-testid="lane-anchor-confirm">
-      <p class="lcc-confirm__text">
-        当前首义来源：<b>{{ sourceLabel }}</b>。重设后判定基准会改变，继续？
-      </p>
-      <div class="lcc-confirm__actions">
-        <button type="button" class="lcc-confirm__btn" data-testid="lane-anchor-confirm-cancel" @click="emit('cancelApply')">取消</button>
-        <button type="button" class="lcc-confirm__btn lcc-confirm__btn--primary" data-testid="lane-anchor-confirm-ok" @click="emit('confirmApply')">继续重设</button>
-      </div>
-    </div>
-
     <div
       ref="containerRef"
       class="lcc-surface"
@@ -1085,7 +990,7 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
       <div v-else-if="error" class="lcc-error" role="alert" data-testid="lane-correction-error">
         <b>加载失败</b>
         <span>{{ error }}</span>
-        <button type="button" class="lcc-confirm__btn" data-testid="lane-correction-retry" @click="emit('retry')">重试</button>
+        <AppButton variant="secondary" size="sm" :disabled="readOnly" data-testid="lane-correction-retry" @click="emit('retry')">重试</AppButton>
       </div>
 
       <svg
@@ -1181,7 +1086,7 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
             'is-draggable': isDraggable(node.id),
             'is-locked': !isDraggable(node.id),
             'is-pending': pendingIds.includes(node.id),
-            'is-error': Boolean(nodeErrors[node.id]),
+            'is-error': Boolean(assignmentErrors[node.id]),
           }"
           :data-node="node.id"
           :data-testid="`lane-node-${node.id}`"
@@ -1189,23 +1094,15 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
           :style="`--proximity-fill: ${Math.round(appearances.get(node.id)?.strength ?? 0)}%`"
           tabindex="0"
           role="button"
-          :aria-label="`${node.date} · ${node.title}${nodeErrors[node.id] ? ' · ' + nodeErrors[node.id] : ''}`"
+          :aria-label="`${node.date} · ${node.title}${draftIds.includes(node.id) ? ' · 未保存' : ''}${assignmentErrors[node.id] ? ` · ${assignmentErrors[node.id]}` : ''}`"
           @click="onNodeClick(node)"
         >
-          <title>{{ node.title }} · {{ node.date }}{{ nodeErrors[node.id] ? ` · ${nodeErrors[node.id]}` : '' }}</title>
+          <title>{{ node.title }} · {{ node.date }}{{ draftIds.includes(node.id) ? ' · 未保存' : '' }}{{ assignmentErrors[node.id] ? ` · ${assignmentErrors[node.id]}` : '' }}</title>
           <circle class="lcc-hit" :cx="allPoints.get(node.id)?.x" :cy="allPoints.get(node.id)?.y" :r="Math.max(9, radiusOf(node) + 5)" />
-          <!-- 已生效首义：实线环（与待提交勾选的虚线环可区分） -->
           <circle
             v-if="isAnchorEffective(node.id)"
-            class="lcc-anchor-ring lcc-anchor-ring--effective"
-            :cx="allPoints.get(node.id)?.x"
-            :cy="allPoints.get(node.id)?.y"
-            :r="radiusOf(node) + 7"
-          />
-          <!-- 待提交勾选：虚线环 -->
-          <circle
-            v-if="isAnchorChecked(node.id)"
-            class="lcc-anchor-ring lcc-anchor-ring--pending"
+            class="lcc-anchor-ring"
+            :class="{ 'lcc-anchor-ring--effective': !anchorDirty }"
             :cx="allPoints.get(node.id)?.x"
             :cy="allPoints.get(node.id)?.y"
             :r="radiusOf(node) + 7"
@@ -1254,11 +1151,9 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
         </g>
 
         <!--
-          横向吸顶标签列（unify-lane-canvas-shell D5）：话题带两行标签 + 两个分区名
-          + 「更早」折叠带（含首义范围勾选框）。
+          横向吸顶标签列：话题带、两个分区名和可点开节点卡的「更早」折叠带。
 
-          - 宽度取 `axisX0`（150 ↔ 226，随折叠带存在与否），**不取 `LEFT_PAD`**：折叠带里的
-            勾选框是可点操作入口，随横滚消失即退化；
+          - 宽度取 `axisX0`，让标签和折叠带都不随横滚消失；
           - slot 内图元一律按**内容坐标**书写（`x = 14` / `LEFT_PAD` 起），横向位移由
             `LaneCanvasStickyRail` 外层整组一次性给足（`offset = scrollLeftLogical`）——
             图元自身再补一次位移就会偏移一个滚动量（双重平移）；
@@ -1281,7 +1176,7 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
           <text class="lcc-zone-label" x="14" :y="zones.zone2Line + 14">只读参照</text>
           <text class="lcc-zone-label" x="14" :y="zones.zone2Line + 26">属其它泳道</text>
 
-          <!-- 「更早」折叠带（窗口外首义节点；非比例折叠）也钉在列内：勾选框是可点入口 -->
+          <!-- 非比例折叠的窗外首义节点，只供查看。 -->
           <g v-if="hasFold" class="lcc-fold" data-testid="lane-fold-band">
             <rect class="lcc-fold-bg" :x="LEFT_PAD" y="4" :width="FOLD_W" :height="Math.max(40, zones.zone1Line - 20)" rx="7" />
             <line class="lcc-fold-sep" :x1="LEFT_PAD + FOLD_W + FOLD_GAP / 2" y1="2" :x2="LEFT_PAD + FOLD_W + FOLD_GAP / 2" :y2="zones.zone1Line - 10" />
@@ -1302,25 +1197,6 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
               <circle class="lcc-hit" :cx="allPoints.get(node.id)?.x" :cy="allPoints.get(node.id)?.y" r="11" />
               <circle class="lcc-point is-anchor" :cx="allPoints.get(node.id)?.x" :cy="allPoints.get(node.id)?.y" r="3.5" />
               <circle class="lcc-fold-ring" :cx="allPoints.get(node.id)?.x" :cy="allPoints.get(node.id)?.y" r="8" />
-            </g>
-            <g
-              v-for="node in foldShown"
-              :key="`fold-check-${node.id}`"
-              class="lcc-fold-check"
-              :class="{ 'is-on': isAnchorChecked(node.id) }"
-              :data-testid="`lane-fold-check-${node.id}`"
-              role="checkbox"
-              :aria-checked="isAnchorChecked(node.id)"
-              :aria-label="`首义范围：${node.title}`"
-              @click.stop="emit('toggleAnchor', node.id)"
-            >
-              <rect class="lcc-hit" :x="(allPoints.get(node.id)?.x ?? 0) + 10" :y="(allPoints.get(node.id)?.y ?? 0) - 7" width="14" height="14" />
-              <rect class="lcc-fold-box" :x="(allPoints.get(node.id)?.x ?? 0) + 12" :y="(allPoints.get(node.id)?.y ?? 0) - 5" width="10" height="10" rx="2" />
-              <path
-                v-if="isAnchorChecked(node.id)"
-                class="lcc-fold-tick"
-                :d="`M${(allPoints.get(node.id)?.x ?? 0) + 13.8} ${allPoints.get(node.id)?.y ?? 0} L${(allPoints.get(node.id)?.x ?? 0) + 16.3} ${(allPoints.get(node.id)?.y ?? 0) + 2.6} L${(allPoints.get(node.id)?.x ?? 0) + 20.4} ${(allPoints.get(node.id)?.y ?? 0) - 2.8}`"
-              />
             </g>
             <text v-if="foldOverflow > 0" class="lcc-fold-more" :x="LEFT_PAD + FOLD_W / 2" :y="(foldPoints.get(foldShown[foldShown.length - 1]?.id ?? '')?.y ?? 62) + 22" text-anchor="middle">
               +{{ foldOverflow }}
@@ -1395,15 +1271,12 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
         :style="{ left: `${dragGhost.x * zoom}px`, top: `${dragGhost.y * zoom}px` }"
       />
 
-      <!-- 节点内联失败播报（不弹窗；错误同时以红描边 + title 呈现在节点上） -->
-      <p class="lcc-live" aria-live="assertive" data-testid="lane-node-error-live">{{ lastErrorMessage }}</p>
-
       <!-- 画布无节点可展示 -->
       <p v-if="!loading && !error && emptyNote" class="lcc-note" data-testid="lane-correction-empty">
         {{ emptyNote }}
       </p>
 
-      <!-- 节点卡：跟随选中节点；卡上显式写操作（加入/移出/加回，当场生效） -->
+      <!-- 节点卡跟随选中节点，改归属只进草稿。 -->
       <div
         v-if="cardNode"
         ref="cardEl"
@@ -1416,52 +1289,52 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
           {{ cardNode.date }}<template v-if="cardProximityText"> · {{ cardProximityText }}</template>
         </span>
         <span class="lcc-card__meta">{{ cardStatus }}</span>
-        <span class="lcc-card__meta">{{ isAnchorChecked(cardNode.id) ? '首义来源节点' : '非首义来源节点' }}</span>
+        <span v-if="isAnchorEffective(cardNode.id)" class="lcc-card__meta">{{ anchorDirty ? '首义草稿' : '首义节点' }}</span>
+        <span v-if="draftIds.includes(cardNode.id)" class="lcc-card__draft" data-testid="lane-card-draft">未保存</span>
         <div v-if="cardWriteKind" class="lcc-card__actions">
-          <button
+          <AppButton
             v-if="cardWriteKind === 'add'"
-            type="button"
-            class="lcc-card__btn lcc-card__btn--add"
-            :disabled="cardPending"
+            variant="secondary"
+            size="sm"
+            :disabled="cardDisabled"
             data-testid="lane-card-add"
             @click.stop="emit('add', cardNode.id)"
-          >＋ 加入本泳道</button>
-          <button
+          >＋ 加入本泳道</AppButton>
+          <AppButton
             v-else-if="cardWriteKind === 'remove'"
-            type="button"
-            class="lcc-card__btn lcc-card__btn--remove"
-            :disabled="cardPending"
+            variant="danger"
+            size="sm"
+            :disabled="cardDisabled"
             data-testid="lane-card-remove"
             @click.stop="emit('remove', cardNode.id)"
-          >⊘ 移出本泳道</button>
-          <button
+          >⊘ 移出本泳道</AppButton>
+          <AppButton
             v-else-if="cardWriteKind === 'restore'"
-            type="button"
-            class="lcc-card__btn lcc-card__btn--add"
-            :disabled="cardPending"
+            variant="secondary"
+            size="sm"
+            :disabled="cardDisabled"
             data-testid="lane-card-restore"
             @click.stop="emit('restore', cardNode.id)"
-          >↩ 加回本泳道</button>
+          >↩ 加回本泳道</AppButton>
         </div>
       </div>
     </div>
 
-    <!-- 图例：尺寸图例（小圆—大圆）+ 两种首义标记 + 相关/弱化为正交标志 -->
+    <!-- 图例随首义保存状态切换。 -->
     <p class="lcc-legend" aria-label="图例">
       <span><i class="lcc-lg lcc-lg--member" />成员</span>
       <span class="lcc-lg-scale"><i class="lcc-lg lcc-lg--scale-sm" /><i class="lcc-lg lcc-lg--scale-lg" />候选大小=接近度</span>
-      <span><i class="lcc-lg lcc-lg--anchor-effective" />已生效首义</span>
-      <span><i class="lcc-lg lcc-lg--anchor-pending" />待提交勾选</span>
+      <span><i class="lcc-lg" :class="anchorDirty ? 'lcc-lg--anchor-draft' : 'lcc-lg--anchor-effective'" />{{ anchorDirty ? '首义草稿' : '已生效首义' }}</span>
       <span><i class="lcc-lg lcc-lg--out">⊘</i>已移出</span>
       <span><i class="lcc-lg lcc-lg--related" />相关</span>
     </p>
 
     <!-- 缩放控件 -->
     <div class="lcc-zoom" data-testid="lane-correction-zoom">
-      <button type="button" aria-label="缩小" data-testid="lane-zoom-out" @click="changeZoom(0.9)">－</button>
+      <AppButton variant="ghost" size="sm" aria-label="缩小" data-testid="lane-zoom-out" @click="changeZoom(0.9)">－</AppButton>
       <span class="lcc-zoom__readout" data-testid="lane-zoom-readout">{{ zoomPercent }}</span>
-      <button type="button" aria-label="放大" data-testid="lane-zoom-in" @click="changeZoom(1.1)">＋</button>
-      <button type="button" data-testid="lane-zoom-reset" @click="resetZoom">重置</button>
+      <AppButton variant="ghost" size="sm" aria-label="放大" data-testid="lane-zoom-in" @click="changeZoom(1.1)">＋</AppButton>
+      <AppButton variant="ghost" size="sm" data-testid="lane-zoom-reset" @click="resetZoom">重置</AppButton>
     </div>
   </section>
 </template>
@@ -1474,48 +1347,6 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-}
-
-.lcc-confirm {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-border-medium);
-  background: var(--color-bg-base);
-}
-
-.lcc-confirm__text {
-  margin: 0;
-  font-size: 12px;
-  color: var(--color-text-secondary);
-}
-
-.lcc-confirm__text b {
-  color: var(--color-text-primary);
-}
-
-.lcc-confirm__actions {
-  margin-left: auto;
-  display: flex;
-  gap: 8px;
-}
-
-.lcc-confirm__btn {
-  border: 1px solid var(--color-border-medium);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--color-text-primary);
-  font-size: 12px;
-  padding: 3px 10px;
-  cursor: pointer;
-}
-
-.lcc-confirm__btn--primary {
-  border-color: var(--color-accent);
-  background: var(--color-accent-subtle);
 }
 
 .lcc-surface {
@@ -1675,21 +1506,18 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
 
 .lcc-anchor-ring {
   fill: none;
-  stroke: var(--color-accent);
+  stroke: var(--color-accent-hover);
   stroke-width: 1.2;
   stroke-dasharray: 3 3;
-  opacity: 0.9;
   pointer-events: none;
 }
 
-/* 已生效首义 = 实线环；待提交勾选 = 虚线环（两套标记可区分，D10）。 */
 .lcc-anchor-ring--effective {
   stroke-width: 1.8;
   stroke-dasharray: none;
-  opacity: 1;
 }
 
-/* 取消选中 = 细圈；与「取消勾选 = 移除」（左栏破坏性描边）明确区分。 */
+/* 取消聚焦的细圈与成员段的移出操作区分。 */
 .lcc-focus-ring {
   fill: none;
   stroke: var(--color-text-primary);
@@ -1738,23 +1566,6 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
   stroke-width: 1.2;
   stroke-dasharray: 3 3;
   opacity: 0.9;
-  pointer-events: none;
-}
-
-.lcc-fold-box {
-  fill: var(--color-bg-base);
-  stroke: var(--color-accent);
-  stroke-width: 1;
-}
-
-.lcc-fold-check.is-on .lcc-fold-box {
-  fill: var(--color-accent);
-}
-
-.lcc-fold-tick {
-  fill: none;
-  stroke: var(--color-bg-base);
-  stroke-width: 1.4;
   pointer-events: none;
 }
 
@@ -1809,35 +1620,6 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
   margin-top: 4px;
 }
 
-.lcc-card__btn {
-  flex: 1;
-  border: 1px solid var(--color-border-medium);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--color-text-primary);
-  font-size: 12px;
-  padding: 3px 8px;
-  cursor: pointer;
-}
-
-.lcc-card__btn--add {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
-/* 移出与「取消聚焦」视觉区分：实心错误色。 */
-.lcc-card__btn--remove {
-  border-color: var(--color-error);
-  background: var(--color-error);
-  color: var(--color-bg-base);
-  font-weight: 600;
-}
-
-.lcc-card__btn:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
 /* 相关高亮 / 弱化（焦点在场时；取消聚焦恢复默认）。 */
 .lcc-node.is-related .lcc-point {
   stroke: var(--color-accent);
@@ -1861,9 +1643,14 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
   overflow-wrap: anywhere;
 }
 
-.lcc-card__meta {
+.lcc-card__meta,
+.lcc-card__draft {
   font-size: 11px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
+}
+
+.lcc-card__draft {
+  color: var(--color-accent-hover);
 }
 
 /* 落点分区：平时不显现，拖拽时高亮可落点分区、弱化不可落点区
@@ -1904,19 +1691,6 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
   opacity: 0.9;
   pointer-events: none;
   z-index: 4;
-}
-
-/* 落库失败播报区（屏幕阅读器；视觉错误在节点上）。 */
-.lcc-live {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 .lcc-legend {
@@ -1970,15 +1744,14 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
   background: color-mix(in srgb, var(--color-accent) 60%, transparent);
 }
 
-/* 两种首义标记：已生效 = 实线环；待提交勾选 = 虚线环。 */
 .lcc-lg--anchor-effective {
   border-radius: 50%;
-  border: 1.8px solid var(--color-accent);
+  border: 1.8px solid var(--color-accent-hover);
 }
 
-.lcc-lg--anchor-pending {
+.lcc-lg--anchor-draft {
   border-radius: 50%;
-  border: 1px dashed var(--color-accent);
+  border: 1px dashed var(--color-accent-hover);
 }
 
 .lcc-lg--related {
@@ -1999,27 +1772,6 @@ const foldShown = computed(() => props.foldNodes.slice(0, LANE_FOLD_MAX))
   background: var(--color-bg-base);
   font-size: 11px;
   color: var(--color-text-secondary);
-}
-
-.lcc-zoom button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 26px;
-  height: 26px;
-  border: 1px solid var(--color-border-medium);
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  font-size: 17px;
-  line-height: 1;
-  padding: 0 4px;
-  cursor: pointer;
-}
-
-.lcc-zoom button:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .lcc-zoom__readout {

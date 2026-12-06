@@ -216,10 +216,11 @@ func TestUpdateTopicAnchor_RejectsNonSectionIDBodies(t *testing.T) {
 	assert.Equal(t, topic.ID, *secRow.PersistentTopicID)
 }
 
-// TestUpdateTopicAnchor_RejectsNodeOfAnotherTopic covers the validation
-// contract on the HTTP surface: a node that does not belong to the lane is
-// rejected with 400 and nothing is written.
-func TestUpdateTopicAnchor_RejectsNodeOfAnotherTopic(t *testing.T) {
+// TestUpdateTopicAnchor_AcceptsSameBoardNodeOfAnotherTopic covers the range
+// opened by 3.1: a section belonging to another topic on the SAME board is a
+// legal anchor input — 首义 only redefines the topic, it never moves the
+// section's assignment.
+func TestUpdateTopicAnchor_AcceptsSameBoardNodeOfAnotherTopic(t *testing.T) {
 	r, db := setupAnchorHandlerPGTest(t)
 	boardID := seedAnchorBoard(t, db, "anchor-board")
 	reportID := seedAnchorReport(t, db, boardID, time.Now())
@@ -228,8 +229,37 @@ func TestUpdateTopicAnchor_RejectsNodeOfAnotherTopic(t *testing.T) {
 	otherTopic := seedAnchorTopicRow(t, db, boardID, "lane B", repository.TopicStatusActive)
 	good := seedAnchorSectionRow(t, db, reportID, "good", &topic.ID)
 	foreign := seedAnchorSectionRow(t, db, reportID, "foreign", &otherTopic.ID)
+	require.NoError(t, db.Model(&repository.DailyReportSection{}).Where("id = ?", foreign.ID).
+		Update("embedding", repository.FloatsToPgVector([]float64{0, 1, 0})).Error)
 
 	w := patchAnchor(t, r, topic.ID, `{"section_ids":[`+anchorIDStr(good.ID)+`,`+anchorIDStr(foreign.ID)+`]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var reloaded repository.BoardPersistentTopic
+	require.NoError(t, db.First(&reloaded, topic.ID).Error)
+	assertVecEqual(t, repository.FloatsToPgVector([]float64{0.5, 0.5, 0}), reloaded.Embedding)
+	assert.False(t, reloaded.CentroidPendingRecompute)
+
+	var moved repository.DailyReportSection
+	require.NoError(t, db.First(&moved, foreign.ID).Error)
+	require.NotNil(t, moved.PersistentTopicID)
+	assert.Equal(t, otherTopic.ID, *moved.PersistentTopicID, "首义不改被选段落的归属")
+}
+
+// TestUpdateTopicAnchor_RejectsCrossBoardNode is the rejection 3.1 kept: an
+// anchor node from another board is still invalid.
+func TestUpdateTopicAnchor_RejectsCrossBoardNode(t *testing.T) {
+	r, db := setupAnchorHandlerPGTest(t)
+	boardID := seedAnchorBoard(t, db, "anchor-board")
+	otherBoardID := seedAnchorBoard(t, db, "other-board")
+	reportID := seedAnchorReport(t, db, boardID, time.Now())
+	otherReportID := seedAnchorReport(t, db, otherBoardID, time.Now())
+
+	topic := seedAnchorTopicRow(t, db, boardID, "lane A", repository.TopicStatusActive)
+	good := seedAnchorSectionRow(t, db, reportID, "good", &topic.ID)
+	crossBoard := seedAnchorSectionRow(t, db, otherReportID, "cross-board", nil)
+
+	w := patchAnchor(t, r, topic.ID, `{"section_ids":[`+anchorIDStr(good.ID)+`,`+anchorIDStr(crossBoard.ID)+`]}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
 	var reloaded repository.BoardPersistentTopic

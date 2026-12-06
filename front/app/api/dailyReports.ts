@@ -233,6 +233,8 @@ export interface SectionTimelineNode {
    *  Mirrors `DailyReportSection.quality_breakdown`; null for historical
    *  sections (column added by the quality-scoring-observability change). */
   quality_breakdown?: DailyReportQualityEntry[] | null
+  /** Board timeline projects availability without returning the vector. */
+  has_embedding?: boolean
   // Persistent topic assignment (optional — historical/unmatched sections may lack it).
   persistent_topic_id?: number
   topic_match_distance?: number
@@ -521,6 +523,8 @@ export interface TopicLaneConstraint {
   margin: number | null
   maxDistance: number | null
   embeddingModel: string
+  anchor_source?: 'tag' | 'term'
+  anchor_hint?: string
   createdAt: string
   updatedAt: string
 }
@@ -542,6 +546,8 @@ function normalizeLaneConstraint(payload: TopicLaneConstraint): TopicLaneConstra
     margin: payload.margin ?? null,
     maxDistance: payload.maxDistance ?? null,
     embeddingModel: payload.embeddingModel ?? '',
+    anchor_source: payload.anchor_source,
+    anchor_hint: payload.anchor_hint,
     createdAt: payload.createdAt ?? '',
     updatedAt: payload.updatedAt ?? '',
   }

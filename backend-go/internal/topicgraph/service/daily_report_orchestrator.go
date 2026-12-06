@@ -109,7 +109,9 @@ func GenerateDailyReport(ctx context.Context, boardID uint, date time.Time) (*re
 			}
 		}
 	}
-	clusters, err := ClusterTagsLane(ctx, tags, existingTopics, tagEmb, topicBriefs, topicCfg, LoadLaneConstraintOption(existingTopics, tagIDs), WithLaneRecalledTags(laneRecalled))
+	laneOpt := LoadLaneConstraintOption(existingTopics, tagIDs)
+	laneOpt.LaneRecalled = laneRecalled
+	clusters, err := ClusterTagsLane(ctx, tags, existingTopics, tagEmb, topicBriefs, topicCfg, laneOpt)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("cluster tags (lane): %w", err)
 	}
@@ -329,6 +331,7 @@ func GenerateDailyReport(ctx context.Context, boardID uint, date time.Time) (*re
 		} else if len(embedResult.Embeddings) >= len(embedTexts) {
 			for j, idx := range embedIndices {
 				sections[idx].Embedding = repository.FloatsToPgVector(embedResult.Embeddings[j])
+				sections[idx].EmbeddingModel = embedResult.Model
 			}
 		}
 	}
@@ -345,6 +348,7 @@ func GenerateDailyReport(ctx context.Context, boardID uint, date time.Time) (*re
 		logging.Warnf("daily-report: section merge failed for board %d: %v", boardID, mergeErr)
 		// Non-fatal: continue with unmerged sections
 	}
+	prepareLaneFallbacks(sections, clusters, tags, existingTopics, laneOpt, topicCfg)
 
 	// Step 7.5: Watch materialization (watch-materialized-topic) — append the
 	// materialized-track sections after the regular pipeline and merge. Each
@@ -576,8 +580,8 @@ func loadDailyReportCollectConfig(db *gorm.DB) dailyReportCollectConfig {
 
 // laneRecallTagReason marks tags whose only admission evidence is the lane
 // channel (lane-first-recall). It is deliberately a new match_reason instead of
-// borrowing "weighted": the quality filter, the quality_breakdown payload and
-// the L3 gate all need to tell "board statistical guess" from "lane semantic
+// borrowing "weighted": quality filtering, display and fallback routing need
+// to distinguish a "board statistical guess" from a "lane semantic
 // witness" apart. Unknown reasons degrade safely downstream (MatchTier → the
 // weighted tier, the report UI → a neutral chip).
 const laneRecallTagReason = "lane_recall"
@@ -593,7 +597,7 @@ const laneRecallTagReason = "lane_recall"
 //
 // The returned `laneRecalled` set marks the tags whose seat in the candidate set
 // rests on lane evidence; `filterTagsByQuality` lets those through the
-// `kept >= 10` switch and the L3 gate refuses to let them seed a new lane.
+// `kept >= 10` switch without treating them as board-channel matches.
 //
 // The lane channel SHALL NOT write topic_tag_board_labels: a mount is a permanent
 // fact, a recall is a single-day decision.
@@ -800,7 +804,7 @@ func boardQualityMatchReason(reason string) bool {
 //
 // Tags denied by cross-board exclusivity are dropped. Everything returned in
 // `rescued` (plus everything successfully loaded from `newIDs`) forms the
-// laneRecalled marker set used by the quality filter and the L3 gate.
+// laneRecalled marker set used by the quality filter and fallback routing.
 func laneRecallAdmission(hits []repository.LaneRecalledTag, existingReason map[uint]string, allowed map[uint]bool) ([]uint, map[uint]bool) {
 	rescued := make(map[uint]bool)
 	newIDs := make([]uint, 0, len(hits))
@@ -861,6 +865,9 @@ func collectLaneRecalledTags(boardID uint, existing []repository.TagInput, start
 	allowed := laneRecallExclusivityAllowed(ordered, existingReason, boardID, collectCfg.ExclusiveGap)
 
 	newIDs, laneRecalled := laneRecallAdmission(ordered, existingReason, allowed)
+	for i := range existing {
+		existing[i].LaneRecallTopicID = hits[existing[i].ID].LaneID
+	}
 
 	var tags []repository.TagInput
 	var articleIDSets [][]uint
@@ -881,13 +888,14 @@ func collectLaneRecalledTags(boardID uint, existing []repository.TagInput, start
 		}
 		distance := hits[tag.ID].Distance
 		tags = append(tags, repository.TagInput{
-			ID:           tag.ID,
-			Label:        tag.Label,
-			Category:     tag.Category,
-			Description:  tag.Description,
-			ArticleCount: len(artIDs),
-			Source:       tag.Source,
-			MatchReason:  laneRecallTagReason,
+			ID:                tag.ID,
+			Label:             tag.Label,
+			Category:          tag.Category,
+			Description:       tag.Description,
+			ArticleCount:      len(artIDs),
+			Source:            tag.Source,
+			MatchReason:       laneRecallTagReason,
+			LaneRecallTopicID: hits[tag.ID].LaneID,
 			// Score carries the lane evidence that admitted the tag: cosine
 			// similarity to the witnessing lane's anchor (1 - distance). It is
 			// NOT a board score — MatchReason says where it came from.

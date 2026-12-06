@@ -86,7 +86,7 @@ func TestSelectAnchorableTopics_AgreementWithAssignment(t *testing.T) {
 		{ClusterLabel: "hits in-window-3", Embedding: vecStr(0.79, 0.49, 0), MatchedTopicID: &id3, LaneTier: "l2_llm"},
 	}
 
-	decisions := planTopicAssignments(sections, selected, cfg, reportDate)
+	decisions := planTopicAssignments(sections, selected, cfg, reportDate, nil)
 	require.Len(t, decisions, 2)
 
 	for _, d := range decisions {
@@ -112,7 +112,7 @@ func TestSelectAnchorableTopics_AgreementWithAssignment(t *testing.T) {
 	sectionForStale := []DailyReportSection{{
 		ClusterLabel: "misses stale", Embedding: vecStr(0.89, 0.39, 0), MatchedTopicID: &id4, LaneTier: "l2_llm",
 	}}
-	decisionsForStale := planTopicAssignments(sectionForStale, filteredSelected, cfg, reportDate)
+	decisionsForStale := planTopicAssignments(sectionForStale, filteredSelected, cfg, reportDate, nil)
 	require.Len(t, decisionsForStale, 1)
 	assert.Equal(t, TopicConfAutoNew, decisionsForStale[0].confidence,
 		"pointing at a filtered candidate must trigger auto_new, not anchor hit")
@@ -150,7 +150,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorHit_L1(t *testing.T) {
 		ClusterLabel: "AI 编程竞争", Embedding: vecStr(0.99, 0.01, 0),
 		MatchedTopicID: &mit, LaneTier: "l1_direct",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAnchorHit, dec[0].confidence)
 	assert.Equal(t, uint(12), dec[0].topicID)
@@ -176,7 +176,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorHit_L2(t *testing.T) {
 		MatchedTopicID: &mit,
 		LaneTier:       "l2_llm",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAnchorHit, dec[0].confidence, "must anchor, not open new candidate")
 	assert.Equal(t, uint(13), dec[0].topicID, "anchor to the lane-chosen topic, not the nearest")
@@ -193,7 +193,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorUsesEmbeddingFallback(t *testing.
 		ClusterLabel: "AI", Embedding: vecStr(0.99, 0.01, 0),
 		MatchedTopicID: &mit, LaneTier: "l1_direct",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAnchorHit, dec[0].confidence)
 	assert.Equal(t, uint(12), dec[0].topicID)
@@ -210,7 +210,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorTopicAbsentBecomesNew(t *testing.
 		ClusterLabel: "ghost", Embedding: vecStr(0.99, 0.01, 0),
 		MatchedTopicID: &missing, LaneTier: "l2_llm",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAutoNew, dec[0].confidence)
 	assert.Equal(t, "l3_new", dec[0].laneTier)
@@ -224,7 +224,7 @@ func TestPlanTopicAssignments_LaneDriven_L3New(t *testing.T) {
 	sections := []DailyReportSection{{
 		ClusterLabel: "量子计算商用", Embedding: vecStr(0, 1, 0), LaneTier: "l3_new",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAutoNew, dec[0].confidence)
 	assert.Equal(t, "l3_new", dec[0].laneTier)
@@ -236,7 +236,7 @@ func TestPlanTopicAssignments_LaneDriven_L3New(t *testing.T) {
 func TestPlanTopicAssignments_LaneDriven_Unmatched_EmptyEmbedding(t *testing.T) {
 	cfg := DefaultPersistentTopicConfig()
 	sections := []DailyReportSection{{ClusterLabel: "no embedding", Embedding: "", LaneTier: "l1_direct"}}
-	dec := planTopicAssignments(sections, nil, cfg, time.Now())
+	dec := planTopicAssignments(sections, nil, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfUnmatched, dec[0].confidence)
 	assert.Equal(t, "l1_direct", dec[0].laneTier)

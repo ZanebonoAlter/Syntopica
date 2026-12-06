@@ -92,6 +92,7 @@ type SectionTimelineNode struct {
 	ThreadCount      int             `json:"thread_count"`
 	ImageURL         string          `json:"image_url"`
 	QualityBreakdown json.RawMessage `json:"quality_breakdown"`
+	HasEmbedding     *bool           `json:"has_embedding,omitempty"` // projected by the board timeline
 	// Persistent topic assignment. All optional so historical / unmatched
 	// sections (persistent_topic_id IS NULL) still serialize cleanly.
 	PersistentTopicID *uint `json:"persistent_topic_id,omitempty"`
@@ -286,7 +287,18 @@ func (r *TopicGraphRepository) SaveReport(report *BoardDailyReport, sections []D
 			}
 		}
 
+		var replaced fallbackCandidateIDs
 		if findErr == nil {
+			for _, section := range sections {
+				if section.LaneFallback != nil {
+					var loadErr error
+					replaced, loadErr = loadReplacedFallbackCandidates(tx, report)
+					if loadErr != nil {
+						return fmt.Errorf("load same-day fallback candidates: %w", loadErr)
+					}
+					break
+				}
+			}
 			// Delete old threads
 			if err := tx.Where("report_id = ?", existing.ID).Delete(&DailyReportThread{}).Error; err != nil {
 				return fmt.Errorf("delete old threads: %w", err)
@@ -341,13 +353,23 @@ func (r *TopicGraphRepository) SaveReport(report *BoardDailyReport, sections []D
 			}
 		}
 
+		// Persist threads before assignment so ResolveSectionValidTagIDs can
+		// follow the related-article path in this transaction.
+		for secIdx, sec := range sections {
+			if secIdx < len(threadBatches) && len(threadBatches[secIdx]) > 0 {
+				if err := r.SaveThreads(tx, report.ID, sec.ID, threadBatches[secIdx]); err != nil {
+					return fmt.Errorf("save threads for section %d: %w", secIdx, err)
+				}
+			}
+		}
+
 		// Assign sections to persistent topics and advance the topic
 		// lifecycle, before rebuilding relations — the identity edges
 		// written by RebuildBoardRelations depend on persistent_topic_id
 		// being set. Best-effort non-fatal: a failure degrades to the old
 		// similarity-only graph rather than aborting the whole save.
 		if len(sections) > 0 {
-			if touched, assignErr := assignAndUpdateTopics(tx, report.SemanticBoardID, report.PeriodDate, sections); assignErr != nil {
+			if touched, assignErr := assignAndUpdateTopics(tx, report.SemanticBoardID, report.PeriodDate, sections, replaced); assignErr != nil {
 				logging.Warnf("SaveReport: topic assignment failed for board %d: %v", report.SemanticBoardID, assignErr)
 			} else {
 				touchedTopicIDs = touched
@@ -357,15 +379,6 @@ func (r *TopicGraphRepository) SaveReport(report *BoardDailyReport, sections []D
 		// Rebuild all relations for this board using bipartite matching
 		if err := RebuildBoardRelations(tx, report.SemanticBoardID); err != nil {
 			logging.Warnf("SaveReport: relation rebuild failed: %v", err)
-		}
-
-		// Save threads for each section (sections now have IDs after insertion)
-		for secIdx, sec := range sections {
-			if secIdx < len(threadBatches) && len(threadBatches[secIdx]) > 0 {
-				if err := r.SaveThreads(tx, report.ID, sec.ID, threadBatches[secIdx]); err != nil {
-					return fmt.Errorf("save threads for section %d: %w", secIdx, err)
-				}
-			}
 		}
 
 		// Key-event marker re-anchoring (add-topic-key-event-markers D1): the
@@ -845,6 +858,7 @@ func (r *TopicGraphRepository) GetBoardSectionTimeline(boardID uint, days int) (
 		SELECT ds.id, ds.report_id, bdr.period_date, ds.cluster_label,
 		       ds.quality_breakdown,
 		       ds.article_count,
+		       (ds.embedding IS NOT NULL) AS has_embedding,
 		       ds.persistent_topic_id,
 		       ds.topic_match_distance,
 		       ds.topic_match_confidence,

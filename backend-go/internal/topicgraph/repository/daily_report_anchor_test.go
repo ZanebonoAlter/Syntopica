@@ -209,10 +209,7 @@ func TestSetTopicAnchorFromSections_DeduplicatesSelection(t *testing.T) {
 	assert.Equal(t, int64(1), count)
 }
 
-// TestSetTopicAnchorFromSections_RejectsInvalidSelection covers task 2.3: a
-// chosen node that breaks any rule rejects the WHOLE write (no partial
-// result, no silent skip).
-func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
+func TestAnchorSelection_ResetRejectsInvalidSelection(t *testing.T) {
 	repo := setupManualTopicTestDB(t)
 	boardID := seedTestBoard(t, repo.db)
 	reportID := seedTestReport(t, repo.db, boardID, time.Now())
@@ -223,7 +220,6 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 	otherTopic := seedAnchorTopic(t, repo.db, otherBoardID, "lane B", TopicStatusActive, []float64{0, 0, 1})
 
 	good := seedAnchorSection(t, repo.db, reportID, "good", []float64{1, 0, 0}, &topic.ID)
-	crossTopic := seedAnchorSection(t, repo.db, reportID, "cross-topic", []float64{1, 0, 0}, &otherTopic.ID)
 	crossBoard := seedAnchorSection(t, repo.db, otherReportID, "cross-board", []float64{1, 0, 0}, &otherTopic.ID)
 	noVector := seedAnchorSection(t, repo.db, reportID, "no-vector", nil, &topic.ID)
 	dimMismatch := seedAnchorSection(t, repo.db, reportID, "dim", []float64{1, 0}, &topic.ID)
@@ -233,7 +229,6 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 		sectionIDs []uint
 		reason     string
 	}{
-		{"cross topic", []uint{good.ID, crossTopic.ID}, "not_in_topic"},
 		{"cross board", []uint{good.ID, crossBoard.ID}, "other_board"},
 		{"no vector", []uint{good.ID, noVector.ID}, "no_embedding"},
 		{"dimension mismatch", []uint{good.ID, dimMismatch.ID}, "dim_mismatch"},
@@ -248,6 +243,18 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 			var selErr *AnchorSelectionError
 			require.ErrorAs(t, err, &selErr)
 			assert.Equal(t, tc.reason, selErr.Reason)
+			assert.Equal(t, tc.sectionIDs[1], selErr.SectionID)
+
+			if tc.reason == "other_board" || tc.reason == "section_not_found" {
+				created, _, createErr := repo.CreateManualTopic(boardID, "invalid", tc.sectionIDs)
+				require.Nil(t, created)
+				var createSelectionErr *AnchorSelectionError
+				require.ErrorAs(t, createErr, &createSelectionErr)
+				assert.Equal(t, selErr, createSelectionErr)
+				var topics int64
+				require.NoError(t, repo.db.Model(&BoardPersistentTopic{}).Where("semantic_board_id = ?", boardID).Count(&topics).Error)
+				assert.EqualValues(t, 1, topics)
+			}
 
 			// Nothing was written: 首义 unchanged, no audit row, no flag.
 			var reloaded BoardPersistentTopic
@@ -260,6 +267,40 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 			assert.Zero(t, count)
 		})
 	}
+}
+
+func TestAnchorSelection_CreateAndResetAcceptSameBoardMembersAndNonMembers(t *testing.T) {
+	repo := setupManualTopicTestDB(t)
+	boardID := seedTestBoard(t, repo.db)
+	reportID := seedTestReport(t, repo.db, boardID, time.Now())
+	target := seedAnchorTopic(t, repo.db, boardID, "target", TopicStatusActive, []float64{0, 0, 1})
+	other := seedAnchorTopic(t, repo.db, boardID, "other", TopicStatusActive, []float64{0, 1, 0})
+	member := seedAnchorSection(t, repo.db, reportID, "member", []float64{1, 0, 0}, &target.ID)
+	otherMember := seedAnchorSection(t, repo.db, reportID, "other member", []float64{0, 1, 0}, &other.ID)
+	unassigned := seedAnchorSection(t, repo.db, reportID, "unassigned", []float64{0, 0, 1}, nil)
+	selection := []uint{member.ID, otherMember.ID, unassigned.ID}
+
+	result, err := repo.SetTopicAnchorFromSections(target.ID, selection, AnchorOperatorUser)
+	require.NoError(t, err)
+	assert.Equal(t, selection, result.SectionIDs)
+	var refreshed []DailyReportSection
+	require.NoError(t, repo.db.Where("id IN ?", selection).Order("id ASC").Find(&refreshed).Error)
+	require.Len(t, refreshed, 3)
+	assert.Equal(t, &target.ID, refreshed[0].PersistentTopicID)
+	assert.Equal(t, &other.ID, refreshed[1].PersistentTopicID)
+	assert.Nil(t, refreshed[2].PersistentTopicID)
+
+	noVector := seedAnchorSection(t, repo.db, reportID, "no vector", nil, nil)
+	wrongDim := seedAnchorSection(t, repo.db, reportID, "wrong dimension", []float64{0, 1}, nil)
+	created, skipped, err := repo.CreateManualTopic(boardID, "created", append(selection, noVector.ID, wrongDim.ID))
+	require.NoError(t, err)
+	assert.Equal(t, []uint{noVector.ID, wrongDim.ID}, skipped)
+	var reset BoardPersistentTopic
+	require.NoError(t, repo.db.First(&reset, target.ID).Error)
+	assertVecEqual(t, created.Embedding, reset.Embedding)
+	state, err := repo.GetTopicAnchorState(created.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, result.SectionIDs, state.SectionIDs)
 }
 
 // TestSetTopicAnchorFromSections_RejectsUnknownAndArchivedTopic covers the

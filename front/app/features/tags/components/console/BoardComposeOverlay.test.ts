@@ -177,6 +177,7 @@ describe('BoardComposeOverlay — 编排态入口与三栏（S1 / V16）', () =>
     expect(w.find('[data-testid="lane-compose-candidates"]').exists()).toBe(true)
     expect(w.find('[data-testid="lane-compose-canvas"]').exists()).toBe(true)
     expect(w.find('[data-testid="lane-compose-inspector"]').exists()).toBe(true)
+    expect(w.find('[data-testid="lane-correction-commands"]').exists()).toBe(false)
     // 已有 active 泳道默认隐藏（点不画）
     expect(w.find('[data-testid="lane-node-5"]').exists()).toBe(false)
     // 无默认勾选

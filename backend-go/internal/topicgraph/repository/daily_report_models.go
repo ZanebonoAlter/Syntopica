@@ -41,6 +41,8 @@ type BoardDailyReport struct {
 
 	// Sections must always serialize as an array (see Threads note above).
 	Sections []DailyReportSection `gorm:"foreignKey:ReportID" json:"sections"`
+
+	WrittenSectionTags *WrittenSectionTags `gorm:"-" json:"-"`
 }
 
 func (BoardDailyReport) TableName() string {
@@ -95,6 +97,8 @@ type BoardPersistentTopic struct {
 	SemanticBoardID uint      `gorm:"not null;index:idx_persistent_topics_board_status,priority:1" json:"semantic_board_id"`
 	Label           string    `gorm:"size:200;not null" json:"label"`
 	Description     string    `gorm:"type:text" json:"description"`
+	SubjectTerms    []string  `gorm:"serializer:json;type:jsonb" json:"-"`
+	SubjectAliases  []string  `gorm:"serializer:json;type:jsonb" json:"-"`
 	Embedding       string    `gorm:"type:vector" json:"-"`
 	Status          string    `gorm:"size:20;not null;default:candidate;index:idx_persistent_topics_board_status,priority:2" json:"status"`
 	Source          string    `gorm:"size:10;not null;default:auto" json:"source"`
@@ -224,6 +228,13 @@ type DailyReportSection struct {
 	TopicMatchDistance   float64 `json:"topic_match_distance"`
 	TopicMatchConfidence string  `gorm:"size:20" json:"topic_match_confidence,omitempty"`
 	TopicStatusAtReport  *string `gorm:"size:20" json:"topic_status_at_report"`
+	// The attempted topic and evidence at report write time, not current membership.
+	LaneMembershipEvidence JSON                 `gorm:"type:jsonb" json:"lane_membership_evidence,omitempty"`
+	EmbeddingModel         string               `gorm:"-" json:"-"`
+	LaneFallback           *LaneFallbackOptions `gorm:"-" json:"-"`
+	// LanePreferredHits lists the lanes whose preferred constraints the
+	// section's tags hit (nil = none judged → no arbitration, legacy behaviour).
+	LanePreferredHits []LanePreferredHit `gorm:"-" json:"-"`
 	// LaneTier records which lane produced this section's topic assignment:
 	// l1_direct (centroid strong match), l2_llm (LLM keep/switch), l3_new
 	// (new candidate). NULL on historical sections (pre-migration).
@@ -432,7 +443,8 @@ type TagInput struct {
 	// ArticleContext carries representative article titles + summaries for the LLM prompt so
 	// highlights/threads are grounded in actual event content, not just tag names. Populated in
 	// collectBoardTags from up to 3 representative articles per tag.
-	ArticleContext string `json:"article_context,omitempty"`
+	ArticleContext    string `json:"article_context,omitempty"`
+	LaneRecallTopicID uint   `json:"-"`
 }
 
 // ClusterGroup represents a group of tags clustered by the LLM.
@@ -445,9 +457,34 @@ type ClusterGroup struct {
 	MatchedTopicID *uint  `json:"matched_topic_id,omitempty"`
 	// Lane-driven clustering outcome (Wave2 fills these; Wave1 carries the
 	// fields so the struct/JSON shape is stable before the algorithm lands).
-	Decision      string `json:"decision,omitempty"`        // keep / switch / new (L2)
-	TargetTopicID *uint  `json:"target_topic_id,omitempty"` // L2 keep/switch target
-	Lane          string `json:"lane,omitempty"`            // l1 / l2 / l3
+	Decision       string          `json:"decision,omitempty"`        // keep / switch / new (L2)
+	TargetTopicID  *uint           `json:"target_topic_id,omitempty"` // L2 keep/switch target
+	Lane           string          `json:"lane,omitempty"`            // l1 / l2 / l3
+	LaneRejections []LaneRejection `json:"-"`
+}
+
+// LaneRejection carries a tag-level rejection into section assignment without
+// making a second copy of the group or writing another assignment.
+type LaneRejection struct {
+	TopicID uint   `json:"topic_id"`
+	Reason  string `json:"reason"`
+}
+
+type LaneFallbackOptions struct {
+	Rejections          []LaneRejection
+	BoardChannel        bool
+	ConstraintPassedIDs []uint
+}
+
+// LanePreferredHit is one lane whose preferred constraints a section's tag
+// set hits — the 同距仲裁 input (topic-lane-subject-evidence D7). The service
+// layer judges it with the day's tag vectors (the constraint engine lives
+// there) and carries it on the section; the assignment planner only compares
+// it against range evidence.
+type LanePreferredHit struct {
+	TopicID uint
+	// Terms are the preferred constraint terms that were hit (evidence text).
+	Terms []string
 }
 
 // Highlight represents a key highlight in the daily report.
@@ -752,12 +789,17 @@ type TopicLaneConstraint struct {
 	TermEmbedding string `gorm:"type:vector" json:"-"`
 	// EmbeddingModel is the vector space of TermEmbedding. Judgement SKIPS tags
 	// whose model differs (design D7：跨空间 tag 既不判满足也不判违反).
-	EmbeddingModel string    `gorm:"size:100;not null" json:"embedding_model"`
-	Mode           string    `gorm:"size:16;not null;default:required" json:"mode"`
-	Margin         *float64  `gorm:"type:numeric" json:"margin"`
-	MaxDistance    *float64  `gorm:"type:numeric" json:"max_distance"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	EmbeddingModel string `gorm:"size:100;not null" json:"embedding_model"`
+	// AnchorSource records whether the anchor came from a tag's semantic
+	// vector or the approximate bare-term embedding. It is provenance, not a
+	// judgement input.
+	AnchorSource string    `gorm:"size:16;not null;default:term" json:"anchor_source"`
+	AnchorHint   *string   `gorm:"type:text" json:"anchor_hint,omitempty"`
+	Mode         string    `gorm:"size:16;not null;default:required" json:"mode"`
+	Margin       *float64  `gorm:"type:numeric" json:"margin"`
+	MaxDistance  *float64  `gorm:"type:numeric" json:"max_distance"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 func (TopicLaneConstraint) TableName() string {

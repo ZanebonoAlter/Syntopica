@@ -1,17 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useLaneCorrection } from './useLaneCorrection'
 import { ref } from 'vue'
+import { flushPromises } from '@vue/test-utils'
 
 /**
  * 泳道修正工作面状态机用例（test-cases 故事 A / B / D 的取数与写路径落点）。
  *
  * 判据（机械断言）：
  * - 取数：窗口内成员、无归属候选、当前首义来源与节点集；
- * - 移除：写 `{topic_id: null}`（直接解除归属，不选去处）+ 节点进「已移出（本次）」；
- * - 加回：写 `{topic_id: 本泳道}` + toast「已加回」；
- * - 定首义：写 `{section_ids}` + 来源变「人工（选定的 N 个节点）」+ toast 含「立即生效」；
- * - 选择池边界：窗口内本泳道节点 + **全部更早成员**（数据全量、展示分层）；
- *   未属本话题的候选不入池；
+ * - **草稿与显式保存（I12）**：移除 / 加回 / 加入 / 定首义 / 改名 / 辅助标签都只改草稿，
+ *   `draftCount` = 工作副本与基线的差；保存前零写请求；`saveDraft()` 逐项提交、逐项回执，
+ *   部分失败只留失败项，重试不重提成功项；
+ * - 移除：进草稿 `{topic_id: null}`（直接解除归属，不选去处）+ 节点进「已移出（本次）」；
+ * - 首义：挑选弹窗确定直接进草稿；
+ * - 选择池 = **同版块全部段落**（topic-lane-subject-evidence 3.4）：本泳道 / 其它泳道 / 无归属三种来源，
+ *   无向量行入池但不可选；移出成员不改首义选择集（首义与归属独立）；
  * - 自动首义无节点集 → 无「更早」节点（不虚构）。
  */
 
@@ -23,9 +26,12 @@ const { reportsMock } = vi.hoisted(() => ({
   reportsMock: {
     getTopicLifeline: vi.fn(),
     getTopicAnchor: vi.fn(),
+    getBoardSectionTimeline: vi.fn(),
     setSectionAssignment: vi.fn(),
     updateTopicAnchor: vi.fn(),
     updateTopic: vi.fn(),
+    getTopicLaneConstraints: vi.fn(),
+    putTopicLaneConstraints: vi.fn(),
   },
 }))
 
@@ -84,26 +90,57 @@ const EARLY_MEMBERS = [
   { id: '150', reportId: '3', periodDate: '2026-10-05', clusterLabel: '更早的其它历史节点', persistentTopicId: '7', topicMatchDistance: 0.4, embedding: [0.9, 0.1] },
 ]
 
-function makeComposable() {
+/**
+ * 整版块时间线（`GET /semantic-boards/:id/section-timeline?days=0`）：窗口内四条 + 更早四条，
+ * 覆盖三种来源与一条无向量行（211）。
+ */
+const topic = (id: number, label: string, status = 'active') => ({ id, label, status, color: '#000', consecutive_hits: 1, can_activate: false })
+const TIMELINE = [
+  { id: 101, report_id: 1, period_date: '2026-11-10', cluster_label: '成员一', status: 'continuing', article_count: 1, thread_count: 1, has_embedding: true, persistent_topic_id: 7, persistent_topic: topic(7, 'AI 前沿') },
+  { id: 102, report_id: 1, period_date: '2026-11-12', cluster_label: '成员二', status: 'continuing', article_count: 1, thread_count: 1, has_embedding: true, persistent_topic_id: 7, persistent_topic: topic(7, 'AI 前沿') },
+  { id: 103, report_id: 1, period_date: '2026-11-11', cluster_label: '候选节点', status: 'emerging', article_count: 1, thread_count: 1, has_embedding: true },
+  { id: 104, report_id: 1, period_date: '2026-11-11', cluster_label: '别的泳道节点', status: 'continuing', article_count: 1, thread_count: 1, has_embedding: true, persistent_topic_id: 9, persistent_topic: topic(9, '别的泳道') },
+  { id: 109, report_id: 2, period_date: '2026-10-21', cluster_label: '窗外首义节点', status: 'ending', article_count: 1, thread_count: 1, has_embedding: true, persistent_topic_id: 7, persistent_topic: topic(7, 'AI 前沿') },
+  { id: 150, report_id: 3, period_date: '2026-10-05', cluster_label: '更早的其它历史节点', status: 'ending', article_count: 1, thread_count: 1, has_embedding: true, persistent_topic_id: 7, persistent_topic: topic(7, 'AI 前沿') },
+  { id: 210, report_id: 4, period_date: '2026-10-15', cluster_label: '别泳道的更早段落', status: 'ending', article_count: 1, thread_count: 1, has_embedding: true, persistent_topic_id: 9, persistent_topic: topic(9, '别的泳道') },
+  { id: 211, report_id: 5, period_date: '2026-09-30', cluster_label: '没有向量的历史段落', status: 'ending', article_count: 1, thread_count: 1, has_embedding: false },
+]
+
+/** 让整版块时间线可用（挑选弹窗打开时宿主会调 loadAnchorCandidates）。 */
+function seedTimeline() {
+  reportsMock.getBoardSectionTimeline.mockResolvedValue({ success: true, data: { sections: TIMELINE, relations: [] } })
+}
+
+function makeComposableWith(overrides: Partial<Parameters<typeof useLaneCorrection>[0]> = {}) {
   const laneLabel = ref('AI 前沿')
+  const renamed: string[] = []
   const state = useLaneCorrection({
     boardId: ref(3),
     topicId: ref(7),
     laneLabel,
-    onRenamed: () => { /* 宿主刷新名单 */ },
+    onRenamed: (label) => { renamed.push(label) },
+    ...overrides,
   })
-  return { state, laneLabel }
+  return { state, laneLabel, renamed }
+}
+
+function makeComposable() {
+  return makeComposableWith()
 }
 
 beforeEach(() => {
   persistentMock.getComposeCandidates.mockReset()
   reportsMock.getTopicLifeline.mockReset()
   reportsMock.getTopicAnchor.mockReset()
+  reportsMock.getBoardSectionTimeline.mockReset()
   reportsMock.setSectionAssignment.mockReset()
   reportsMock.updateTopicAnchor.mockReset()
   reportsMock.updateTopic.mockReset()
+  reportsMock.getTopicLaneConstraints.mockReset()
+  reportsMock.putTopicLaneConstraints.mockReset()
   notifyMock.success.mockReset()
   notifyMock.error.mockReset()
+  notifyMock.warn.mockReset()
 
   persistentMock.getComposeCandidates.mockResolvedValue({
     success: true,
@@ -123,6 +160,12 @@ beforeEach(() => {
   reportsMock.setSectionAssignment.mockResolvedValue({ success: true, data: { section_id: 1, topic_id: null } })
   reportsMock.updateTopicAnchor.mockResolvedValue({ success: true, data: null })
   reportsMock.updateTopic.mockResolvedValue({ success: true, data: null })
+  reportsMock.getTopicLaneConstraints.mockResolvedValue({ success: true, data: { constraints: [] } })
+  reportsMock.putTopicLaneConstraints.mockImplementation(async (topicId: number, constraints: Array<{ term: string, mode: 'required' | 'preferred' }>) => ({
+    success: true,
+    data: { constraints: constraints.map((row, index) => ({ ...row, id: index + 1, topicId, embeddingModel: 'x', createdAt: '', updatedAt: '' })) },
+  }))
+  seedTimeline()
   dynamicsMock.loadLaneDynamics.mockReset().mockResolvedValue({ success: false, error: 'not seeded' })
 })
 
@@ -232,60 +275,89 @@ describe('useLaneCorrection · 取数与派生', () => {
 })
 
 describe('useLaneCorrection · 移除与加回（故事 B）', () => {
-  it('取消勾选 = 直接解除归属（写 topic_id: null，不选去处），节点进「已移出（本次）」', async () => {
+  it('取消勾选先把节点移入「已移出（本次）」，显式保存才解除归属', async () => {
     const { state } = makeComposable()
     await state.load()
     const ok = await state.removeMember('101')
     expect(ok).toBe(true)
-    expect(reportsMock.setSectionAssignment).toHaveBeenCalledWith(101, null)
+    expect(reportsMock.setSectionAssignment).not.toHaveBeenCalled()
     expect(state.memberNodes.value.map(node => node.id)).toEqual(['102'])
     expect(state.removedNodes.value.map(node => node.id)).toEqual(['101'])
-    expect(notifyMock.success.mock.calls[0]![0]).toContain('不再归属任何泳道')
-    expect(notifyMock.success.mock.calls[0]![0]).toContain('仍可再参与候选')
+    expect(notifyMock.success).toHaveBeenLastCalledWith('已移出，保存后生效')
+    await state.saveDraft()
+    expect(reportsMock.setSectionAssignment).toHaveBeenCalledExactlyOnceWith(101, null)
+    expect(state.removedNodes.value.map(node => node.id)).toEqual(['101'])
   })
 
-  it('移除节点 → 首义范围选择集同步剔除（按钮计数不偏大，不带非本话题节点）', async () => {
+  it('移除成员不改首义选择集（首义与归属独立）；移出后该段落在候选池里标为无归属', async () => {
     const { state } = makeComposable()
     await state.load()
-    state.toggleAnchorNode('101')
-    state.toggleAnchorNode('102')
-    expect(state.anchorSelection.value.size).toBe(2)
+    await state.loadAnchorCandidates()
+    expect(state.requestAnchorApply(['101', '102'])).toBe(true)
     await state.removeMember('101')
-    expect(state.anchorSelection.value.has('101')).toBe(false)
-    expect(state.anchorSelection.value.has('102')).toBe(true)
-    expect(state.anchorSelection.value.size).toBe(1)
-    expect(state.anchorPool.value.map(node => node.id)).not.toContain('101')
+    expect(state.anchorSectionIds.value).toEqual([101, 102])
+    expect(state.anchorCandidates.value.find(node => node.id === '101')?.sourceGroup).toBe('none')
   })
 
-  it('加回：写 topic_id: 本泳道，节点回到成员列表', async () => {
+  it('已保存的移出可以加回：暂存时不写，保存才写 topic_id: 本泳道', async () => {
     const { state } = makeComposable()
     await state.load()
-    await state.removeMember('101')
-    const ok = await state.restoreMember('101')
+    state.removeMember('101')
+    await state.saveDraft()
+    const ok = state.restoreMember('101')
     expect(ok).toBe(true)
-    expect(reportsMock.setSectionAssignment).toHaveBeenLastCalledWith(101, 7)
+    expect(reportsMock.setSectionAssignment).toHaveBeenCalledExactlyOnceWith(101, null)
     expect(state.memberNodes.value.map(node => node.id)).toContain('101')
     expect(state.removedNodes.value).toHaveLength(0)
-    expect(notifyMock.success.mock.calls.at(-1)![0]).toContain('已加回')
+    expect(notifyMock.success).toHaveBeenLastCalledWith('已加回本泳道，保存后生效')
+    await state.saveDraft()
+    expect(reportsMock.setSectionAssignment).toHaveBeenLastCalledWith(101, 7)
   })
 
-  it('写失败 → 保留本轮未提交改动（成员集合不变），并报错', async () => {
+  it('未保存的移出再加回即撤销；保存失败仍展示草稿，放弃后回到已保存状态', async () => {
     reportsMock.setSectionAssignment.mockResolvedValue({ success: false, error: '移除失败' })
     const { state } = makeComposable()
     await state.load()
-    const ok = await state.removeMember('101')
-    expect(ok).toBe(false)
-    expect(state.memberNodes.value.map(node => node.id)).toContain('101')
+    state.removeMember('101')
+    state.restoreMember('101')
+    expect(state.draftCount.value).toBe(0)
+    expect(reportsMock.setSectionAssignment).not.toHaveBeenCalled()
+    state.removeMember('101')
+    expect(await state.saveDraft()).toEqual({ saved: 0, failed: 1 })
+    expect(state.memberNodes.value.map(node => node.id)).not.toContain('101')
     expect(state.actionError.value).toBe('移除失败')
+    state.discardDraft()
+    expect(state.memberNodes.value.map(node => node.id)).toContain('101')
+  })
+
+  it('切窗口时保留移出草稿，不把该成员重复显示在更早成员中', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    state.removeMember('101')
+    persistentMock.getComposeCandidates.mockResolvedValueOnce({
+      success: true,
+      data: {
+        sections: WINDOW_SECTIONS.filter(row => row.id !== '101'),
+        earlyMembers: [WINDOW_SECTIONS[0]],
+        relations: [],
+        matchThreshold: 0.3,
+        window: { from: '2026-11-11', to: '2026-11-13', days: 3 },
+      },
+    })
+    await state.setWindow(14)
+    expect(state.draftCount.value).toBe(1)
+    expect(state.earlierMemberNodes.value).toHaveLength(0)
+    expect(state.removedNodes.value).toMatchObject([{ id: '101', outsideWindow: true }])
+    expect(reportsMock.setSectionAssignment).not.toHaveBeenCalled()
+    state.discardDraft()
+    expect(state.earlierMemberNodes.value.map(node => node.id)).toEqual(['101'])
   })
 })
 
 describe('useLaneCorrection · 首义范围（故事 A）', () => {
-  it('提交选定节点 → 写 section_ids，来源变「人工（选定的 N 个节点）」，toast 含「立即生效」', async () => {
+  it('确认选定节点先进入草稿，保存后写 section_ids 并重读首义来源', async () => {
     const { state } = makeComposable()
     await state.load()
-    state.toggleAnchorNode('101')
-    state.toggleAnchorNode('102')
     // 写成功后重读首义（纯读）会看到刚落库的 override → 来源转为人工、节点集为刚提交的两个
     reportsMock.getTopicAnchor.mockResolvedValue({
       success: true,
@@ -298,12 +370,18 @@ describe('useLaneCorrection · 首义范围（故事 A）', () => {
         anchor_origin: { resolved: true, section_id: 101, title: '成员一', period_date: '2026-11-10' },
       },
     })
-    const ok = await state.applyAnchor()
-    expect(ok).toBe(true)
-    expect(reportsMock.updateTopicAnchor).toHaveBeenCalledWith(7, [101, 102])
+    expect(state.draftCount.value).toBe(0)
+    expect(state.requestAnchorApply(['101', '102'])).toBe(true)
+    expect(state.draftCount.value).toBe(1)
+    expect(notifyMock.success).toHaveBeenLastCalledWith('首义已加入待保存')
+    expect(reportsMock.updateTopicAnchor).not.toHaveBeenCalled()
+    expect(state.anchorDirty.value).toBe(true)
+    expect(state.anchorSourceLabel.value).toBe('自动（创建话题时写入）')
+    await state.saveDraft()
+    expect(reportsMock.updateTopicAnchor).toHaveBeenCalledExactlyOnceWith(7, [101, 102])
     expect(state.anchorSource.value).toBe('manual')
     expect(state.anchorSourceLabel.value).toBe('人工（选定的 2 个节点）')
-    expect(notifyMock.success.mock.calls.at(-1)![0]).toContain('立即生效')
+    expect(state.anchorDirty.value).toBe(false)
     // 写后重读一次（load 一次 + 写后一次），让只读块反映真实结果而不是写前的旧值
     expect(reportsMock.getTopicAnchor).toHaveBeenCalledTimes(2)
     expect(state.anchorOriginKind.value).toBe('resolved')
@@ -312,42 +390,86 @@ describe('useLaneCorrection · 首义范围（故事 A）', () => {
   it('写成功后重读失败：不抹掉刚写入的写入结论，但也不伪造「可考」', async () => {
     const { state } = makeComposable()
     await state.load()
-    state.toggleAnchorNode('101')
     reportsMock.getTopicAnchor.mockResolvedValue({ success: false, error: '读挂了' })
-    const ok = await state.applyAnchor()
-    expect(ok).toBe(true)
+    expect(state.requestAnchorApply(['101'])).toBe(true)
+    await state.saveDraft()
     expect(state.anchorSourceLabel.value).toBe('人工（选定的 1 个节点）')
     // 来源节点回到「读失败」态（保守），不得变成「创建时写入·来源不可考」
     expect(state.anchorOriginKind.value).toBe('error')
   })
 
-  it('已有首义时先出画布内确认条（不叠弹窗）', async () => {
+  it('重新挑选替换同一项首义草稿，选回已保存的集合则撤销该项', async () => {
     reportsMock.getTopicAnchor.mockResolvedValue({
       success: true,
       data: { topic_id: 7, source: 'manual', section_ids: [109], override_count: 1, effective_from: 'immediate' },
     })
     const { state } = makeComposable()
     await state.load()
-    state.toggleAnchorNode('101')
-    state.requestAnchorApply()
-    expect(state.anchorConfirmOpen.value).toBe(true)
+    expect(state.requestAnchorApply(['101'])).toBe(true)
+    expect(state.draftCount.value).toBe(1)
+    expect(state.requestAnchorApply(['102'])).toBe(true)
+    expect(state.anchorSectionIds.value).toEqual([102])
+    expect(state.draftCount.value).toBe(1)
+    expect(state.requestAnchorApply([])).toBe(false)
+    expect(state.anchorSectionIds.value).toEqual([102])
+    expect(state.requestAnchorApply(['109'])).toBe(true)
+    expect(state.draftCount.value).toBe(0)
     expect(reportsMock.updateTopicAnchor).not.toHaveBeenCalled()
-    await state.applyAnchor()
-    expect(state.anchorConfirmOpen.value).toBe(false)
+  })
+
+  it('提交时忽略无可用向量的行并提示被忽略条数（不让一次提交整体失败）', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    await state.loadAnchorCandidates()
+    expect(state.requestAnchorApply(['101', '211'])).toBe(true)
+    await state.saveDraft()
     expect(reportsMock.updateTopicAnchor).toHaveBeenCalledWith(7, [101])
+    expect(notifyMock.warn).toHaveBeenCalledWith('已忽略 1 条无可用向量的段落')
+  })
+
+  it('所选段落全部无向量：拒绝提交并说明原因（不发请求）', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    await state.loadAnchorCandidates()
+    expect(state.requestAnchorApply(['211'])).toBe(false)
+    expect(state.draftCount.value).toBe(0)
+    expect(reportsMock.updateTopicAnchor).not.toHaveBeenCalled()
+    expect(state.actionError.value).toContain('没有可用向量')
+  })
+
+  it('写入口单一：改名 / 归属 / 首义 / 标签都只在保存时调用 submitChange', async () => {
+    const submitted: string[] = []
+    const { state } = makeComposableWith({
+      submitChange: async (change) => {
+        submitted.push(change.kind)
+        return { success: true }
+      },
+    })
+    await state.load()
+    await state.removeMember('101')
+    await state.addMember('103')
+    state.requestAnchorApply(['101'])
+    state.commitRename('新名字')
+    state.addConstraint('模型')
+    expect(submitted).toEqual([])
+    await state.saveDraft()
+    expect(submitted).toEqual(['rename', 'assignment', 'assignment', 'anchor', 'constraint'])
+    expect(reportsMock.setSectionAssignment).not.toHaveBeenCalled()
+    expect(reportsMock.updateTopicAnchor).not.toHaveBeenCalled()
+    expect(reportsMock.updateTopic).not.toHaveBeenCalled()
+    expect(reportsMock.putTopicLaneConstraints).not.toHaveBeenCalled()
   })
 })
 
-describe('useLaneCorrection · 选择池边界（故事 D）', () => {
+describe('useLaneCorrection · 首义选择池 = 同版块全部段落（topic-lane-subject-evidence 3.4 / 故事 D）', () => {
   it('自动首义无节点集 → 无「更早」节点（不虚构）', async () => {
     const { state } = makeComposable()
     await state.load()
     expect(state.anchorNodes.value).toHaveLength(0)
     expect(state.earlierAnchorNodes.value).toHaveLength(0)
-    expect(state.anchorPool.value.map(node => node.id)).toEqual(['101', '102'])
   })
 
-  it('人工首义集含窗外节点 → 进「更早」分组（日期如实），选择池 = 窗口内节点 + 当前首义集', async () => {
+  it('人工首义集含窗外节点 → 进「更早」分组（日期如实），首义集里不在窗口 / 成员里的节点由时间线补全', async () => {
     reportsMock.getTopicAnchor.mockResolvedValue({
       success: true,
       data: { topic_id: 7, source: 'manual', section_ids: [109, 101], override_count: 1, effective_from: 'immediate' },
@@ -356,10 +478,23 @@ describe('useLaneCorrection · 选择池边界（故事 D）', () => {
     await state.load()
     expect(state.earlierAnchorNodes.value.map(node => node.id)).toEqual(['109'])
     expect(state.earlierAnchorNodes.value[0]!.date).toBe('2026-10-21')
-    expect(state.anchorPool.value.map(node => node.id).sort()).toEqual(['101', '102', '109'])
   })
 
-  it('后端给了全量口径 → 更早成员进池（全部成员可选），计数 = 窗口 + 更早', async () => {
+  it('人工首义集含既不在窗口也不在成员里的段落 → 打开时自动取时间线补全（不丢节点）', async () => {
+    reportsMock.getTopicAnchor.mockResolvedValue({
+      success: true,
+      data: { topic_id: 7, source: 'manual', section_ids: [210, 101], override_count: 1, effective_from: 'immediate' },
+    })
+    const { state } = makeComposable()
+    await state.load()
+    await flushPromises()
+    expect(reportsMock.getBoardSectionTimeline).toHaveBeenCalledWith(3, 0)
+    // 210 是别泳道的更早段落：首义可考、可展示，归属不动
+    expect(state.anchorNodes.value.map(node => node.id).sort()).toEqual(['101', '210'])
+    expect(state.earlierAnchorNodes.value[0]!.topicLabel).toBe('别的泳道')
+  })
+
+  it('后端给了全量口径 → 更早成员进池（接近度 = 1 − 锚定距离），计数 = 窗口 + 更早', async () => {
     persistentMock.getComposeCandidates.mockResolvedValue({
       success: true,
       data: {
@@ -379,12 +514,15 @@ describe('useLaneCorrection · 选择池边界（故事 D）', () => {
     expect(state.earlierMemberNodes.value[0]!.proximity).toBeCloseTo(0.69, 5)
     expect(state.earlierMemberNodes.value[0]!.outsideWindow).toBe(true)
 
-    // 选择池覆盖全部成员（窗口内 2 + 更早 2）；候选（103）不入池。
-    expect(state.anchorPool.value.map(node => node.id).sort()).toEqual(['101', '102', '109', '150'])
-    expect(state.anchorPool.value.map(node => node.id)).not.toContain('103')
-
-    // 全量计数（徽标「窗口 N · 全部 M」的 M）。
+    // 全量计数（徽标「窗口内 N · 全部 M」的 M）。
     expect(state.totalMemberCount.value).toBe(4)
+
+    await state.loadAnchorCandidates()
+    // 成员（含更早）在池里都是本泳道来源，接近度来自归属快照（更早成员行覆盖时间线行）
+    const pool = Object.fromEntries(state.anchorCandidates.value.map(node => [node.id, node]))
+    expect(pool['109']!.sourceGroup).toBe('self')
+    expect(pool['109']!.proximity).toBeCloseTo(0.69, 5)
+    expect(pool['150']!.sourceGroup).toBe('self')
   })
 
   it('窗口内成员为 0 但更早成员有向量 → 质心仍可算，候选区非空（回归：质心空导致候选全空）', async () => {
@@ -409,30 +547,131 @@ describe('useLaneCorrection · 选择池边界（故事 D）', () => {
     expect(state.recommendations.value.map(node => node.id)).toContain('103')
   })
 
-  it('后端未给全量口径（旧后端）→ 更早成员不可得，计数回退只显示窗口数', async () => {
+  it('后端未给全量口径（旧后端）→ 更早成员不可得，成员计数回退只显示窗口数', async () => {
     const { state } = makeComposable()
     await state.load()
     expect(state.earlyMembers.value).toBeNull()
     expect(state.totalMemberCount.value).toBeNull()
-    expect(state.anchorPool.value.map(node => node.id).sort()).toEqual(['101', '102'])
   })
 
-  it('更早的其它历史节点不在池内（未属本话题者不入池）', async () => {
+  it('候选池覆盖三种来源：本泳道 / 其它泳道 / 无归属；无向量行入池但不可选；计数「窗口内 N · 全部 M」', async () => {
     const { state } = makeComposable()
     await state.load()
-    expect(state.anchorPool.value.map(node => node.id)).not.toContain('150')
+    await state.loadAnchorCandidates()
+    const byId = Object.fromEntries(state.anchorCandidates.value.map(node => [node.id, node]))
+    expect(Object.keys(byId).sort()).toEqual(['101', '102', '103', '104', '109', '150', '210', '211'])
+    expect(byId['101']!.sourceGroup).toBe('self')
+    expect(byId['102']!.sourceGroup).toBe('self')
+    expect(byId['103']!.sourceGroup).toBe('none')
+    expect(byId['104']!.sourceGroup).toBe('other')
+    expect(byId['210']!.sourceGroup).toBe('other')
+    expect(byId['210']!.topicLabel).toBe('别的泳道')
+    expect(byId['211']!.sourceGroup).toBe('none')
+    expect(byId['211']!.hasEmbedding).toBe(false)
+    for (const id of ['101', '102', '103', '104', '109', '150', '210']) expect(byId[id]!.hasEmbedding).toBe(true)
+    // 窗口内 4 / 全部 8（M = 版块候选总数，与成员计数「全部 M」不是一把尺子）
+    expect(state.anchorWindowCount.value).toBe(4)
+    expect(state.anchorTotalCount.value).toBe(8)
+    // 默认时间范围 = 窗口内：池里只有窗口内 4 条
+    expect(state.anchorPool.value.map(node => node.id).sort()).toEqual(['101', '102', '103', '104'])
+    expect(state.anchorRangeCount.value).toBe(4)
+  })
+
+  it('来源分组过滤：self / other / none / all（纯前端）', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    await state.loadAnchorCandidates()
+    state.anchorDateRange.value = 'all'
+    const ids = (scope: 'all' | 'self' | 'other' | 'none') => {
+      state.anchorScope.value = scope
+      return state.anchorPool.value.map(node => node.id).sort()
+    }
+    expect(ids('all')).toEqual(['101', '102', '103', '104', '109', '150', '210', '211'])
+    expect(ids('self')).toEqual(['101', '102', '109', '150'])
+    expect(ids('other')).toEqual(['104', '210'])
+    expect(ids('none')).toEqual(['103', '211'])
+  })
+
+  it('时间范围过滤：窗口内 / 更早 / 近 30 天 / 全部（纯前端，不重新取数）', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    await state.loadAnchorCandidates()
+    reportsMock.getBoardSectionTimeline.mockClear()
+    const ids = (range: 'window' | 'early' | 'd30' | 'd90' | 'all') => {
+      state.anchorDateRange.value = range
+      return state.anchorPool.value.map(node => node.id).sort()
+    }
+    expect(ids('window')).toEqual(['101', '102', '103', '104'])
+    expect(ids('early')).toEqual(['109', '150', '210', '211'])
+    // 以最新日报日（窗口 to = 11-13）为底：近 30 天 = 10-15 ~ 11-13
+    expect(ids('d30')).toEqual(['101', '102', '103', '104', '109', '210'])
+    expect(ids('d90')).toEqual(['101', '102', '103', '104', '109', '150', '210', '211'])
+    expect(ids('all')).toEqual(['101', '102', '103', '104', '109', '150', '210', '211'])
+    expect(reportsMock.getBoardSectionTimeline).not.toHaveBeenCalled()
+  })
+
+  it('跨泳道节点归一：加入别泳道 / 无归属节点后它在池里变成本泳道；时间线未取时窗口内节点照样入池', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    // 时间线未取：窗口内节点（带向量）已在池里
+    expect(state.anchorCandidates.value.map(node => node.id).sort()).toEqual(['101', '102', '103', '104'])
+    await state.addMember('103')
+    await state.addMember('104')
+    const byId = Object.fromEntries(state.anchorCandidates.value.map(node => [node.id, node]))
+    expect(byId['103']!.sourceGroup).toBe('self')
+    expect(byId['103']!.topicLabel).toBe('AI 前沿')
+    expect(byId['104']!.sourceGroup).toBe('self')
+  })
+
+  it('时间线按版块取一次（缓存），切版块重取；失败置错误且下次重试', async () => {
+    const { state } = makeComposable()
+    reportsMock.getBoardSectionTimeline.mockResolvedValueOnce({ success: false, error: '时间线读取超时' })
+    expect(await state.loadAnchorCandidates()).toBe(false)
+    expect(state.anchorPoolError.value).toBe('时间线读取超时')
+    expect(state.anchorPoolLoading.value).toBe(false)
+    expect(await state.loadAnchorCandidates()).toBe(true)
+    expect(state.anchorPoolError.value).toBeNull()
+    expect(reportsMock.getBoardSectionTimeline).toHaveBeenCalledTimes(2)
+    // 已取到：再调不重取
+    await state.loadAnchorCandidates()
+    expect(reportsMock.getBoardSectionTimeline).toHaveBeenCalledTimes(2)
+    // 强制重试入口（弹窗「重试」）会重取
+    await state.loadAnchorCandidates(true)
+    expect(reportsMock.getBoardSectionTimeline).toHaveBeenCalledTimes(3)
+  })
+
+  it('迟到的旧版块时间线响应丢弃（切泳道 / 切版块后不改池）', async () => {
+    const boardId = ref(3)
+    const laneLabel = ref('AI 前沿')
+    const state = useLaneCorrection({ boardId, topicId: ref(7), laneLabel })
+    let resolveSlow!: (value: unknown) => void
+    reportsMock.getBoardSectionTimeline.mockImplementationOnce(() => new Promise(resolve => { resolveSlow = resolve }))
+    const slow = state.loadAnchorCandidates()
+    boardId.value = 4
+    reportsMock.getBoardSectionTimeline.mockResolvedValueOnce({
+      success: true,
+      data: { sections: [{ ...TIMELINE[0]!, id: 301, cluster_label: '新版块段落' }], relations: [] },
+    })
+    await state.loadAnchorCandidates()
+    resolveSlow({ success: true, data: { sections: TIMELINE, relations: [] } })
+    await slow
+    // 本实例未 load()（窗口内无节点）：时间线只落新版块的 301，旧版块的迟到响应被丢弃
+    expect(state.anchorCandidates.value.map(node => node.id)).toEqual(['301'])
   })
 })
 
 describe('useLaneCorrection · 泳道名就地编辑', () => {
-  it('改名成功 → 写 label 并提示「泳道名已更新」', async () => {
-    const { state, laneLabel } = makeComposable()
+  it('草稿改名抵御宿主刷新，显式保存后再通知宿主', async () => {
+    const { state, laneLabel, renamed } = makeComposable()
     await state.load()
-    const ok = await state.commitRename('新名字')
-    expect(ok).toBe(true)
-    expect(reportsMock.updateTopic).toHaveBeenCalledWith(7, { label: '新名字' })
+    expect(state.commitRename('新名字')).toBe(true)
+    state.syncLaneLabel('服务端旧名')
     expect(laneLabel.value).toBe('新名字')
-    expect(notifyMock.success.mock.calls.at(-1)![0]).toBe('泳道名已更新')
+    expect(reportsMock.updateTopic).not.toHaveBeenCalled()
+    expect(renamed).toEqual([])
+    await state.saveDraft()
+    expect(reportsMock.updateTopic).toHaveBeenCalledExactlyOnceWith(7, { label: '新名字' })
+    expect(renamed).toEqual(['新名字'])
   })
 
   it('空名拒绝（不发请求）', async () => {
@@ -442,6 +681,68 @@ describe('useLaneCorrection · 泳道名就地编辑', () => {
     expect(ok).toBe(false)
     expect(reportsMock.updateTopic).not.toHaveBeenCalled()
     expect(state.renameError.value).toBe('泳道名不能为空')
+  })
+})
+
+describe('useLaneCorrection · 辅助标签全量接口', () => {
+  it('增删和切模式只改草稿，保存时才提交，且不发送来源标记', async () => {
+    const base = { term: '模型', mode: 'required', margin: null, maxDistance: null }
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({
+      success: true,
+      data: { constraints: [{ ...base, anchor_source: 'term', anchor_hint: '裸词提示' }] },
+    })
+    const { state } = makeComposable()
+    await state.load()
+
+    expect(state.constraintDraft.value[0]).toMatchObject({ anchorSource: 'term', anchorHint: '裸词提示' })
+    expect(state.addConstraint('新词', 'required', 'new')).toBe(true)
+    expect(state.setConstraintMode('新词', 'preferred')).toBe(true)
+    expect(state.removeConstraint(base.term)).toBe(true)
+    expect(state.constraintDraft.value).toMatchObject([{ term: '新词', mode: 'preferred', selection: 'new' }])
+    expect(state.constraintDeleted.value[0]?.anchorSource).toBe('term')
+    expect(reportsMock.putTopicLaneConstraints).not.toHaveBeenCalled()
+
+    expect(await state.saveDraft()).toEqual({ saved: 2, failed: 0 })
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(7, [
+      { term: '新词', mode: 'preferred', margin: null, maxDistance: null },
+    ])
+  })
+
+  it('初始化保留服务端行；部分失败只重试对应意图，PUT 不夹带前一个失败项', async () => {
+    const base = { term: '模型', mode: 'required', margin: 0.12, maxDistance: 0.3 }
+    const failed = { term: '失败项', mode: 'required', margin: null, maxDistance: null }
+    const saved = { term: '成功项', mode: 'preferred', margin: null, maxDistance: null }
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({ success: true, data: { constraints: [base] } })
+    reportsMock.putTopicLaneConstraints.mockResolvedValueOnce({ success: false, error: '标签向量暂不可用' })
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.constraintCount.value).toBe(1)
+    expect(state.draftCount.value).toBe(0)
+    state.addConstraint(failed.term, 'required')
+    state.addConstraint(saved.term, 'preferred')
+    await state.load()
+    expect(reportsMock.getTopicLaneConstraints).toHaveBeenCalledTimes(1)
+    expect(reportsMock.putTopicLaneConstraints).not.toHaveBeenCalled()
+    expect(await state.saveDraft()).toEqual({ saved: 1, failed: 1 })
+    expect(reportsMock.putTopicLaneConstraints.mock.calls).toEqual([[7, [base, failed]], [7, [base, saved]]])
+    expect(state.draftCount.value).toBe(1)
+    expect(state.constraintDirtyTerms.value).toEqual(new Set([failed.term]))
+    expect(state.draftReceipts.value[0]?.error).toBe('标签向量暂不可用')
+    expect(await state.saveDraft()).toEqual({ saved: 1, failed: 0 })
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenCalledTimes(3)
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenLastCalledWith(7, [base, saved, failed])
+    expect(state.draftCount.value).toBe(0)
+  })
+
+  it('首读失败时禁止编辑；重试取到现有行才允许提交', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({ success: false, error: '读取超时' })
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.constraintsError.value).toBe('读取超时')
+    expect(state.addConstraint('短词')).toBe(false)
+    await state.loadConstraints()
+    expect(state.addConstraint('短词')).toBe(true)
+    expect(reportsMock.putTopicLaneConstraints).not.toHaveBeenCalled()
   })
 })
 
@@ -534,8 +835,9 @@ describe('useLaneCorrection · 时间视窗与本泳道曲线（unify-lane-workb
     expect(state.curveError.value).toBeNull() // 未知 ≠ 错误
   })
 
-  it('曲线失败保旧并可重试；写操作成功后自动重取', async () => {
+  it('曲线失败保旧并可重试；归属保存成功后自动重取', async () => {
     const { state } = makeComposable()
+    await state.load()
     dynamicsMock.loadLaneDynamics.mockResolvedValueOnce({
       success: true,
       data: { window: { windowDays: 365, hasReports: true, anchorDate: '2026-11-13', lanes: [
@@ -548,14 +850,16 @@ describe('useLaneCorrection · 时间视窗与本泳道曲线（unify-lane-workb
     await state.reloadCurve()
     expect(state.curveError.value).toBe('曲线失败')
     expect(state.curveSeries.value!.at(-1)!.value).toBe(2) // 保旧
-    // 写操作成功 → 重取曲线（removeMember 成功后）
+    // 归属草稿不触发重取，保存成功才刷新曲线。
     dynamicsMock.loadLaneDynamics.mockResolvedValueOnce({
       success: true,
       data: { window: { windowDays: 365, hasReports: true, anchorDate: '2026-11-13', lanes: [
         { topicId: '7', label: 'AI 前沿', timeline: [{ date: '2026-11-13', clueCount: 5 }] },
       ], candidates: [] } },
     })
-    await state.removeMember('101')
+    state.removeMember('101')
+    expect(dynamicsMock.loadLaneDynamics).toHaveBeenCalledTimes(2)
+    await state.saveDraft()
     await Promise.resolve() // fire-and-forget 重取落定
     await Promise.resolve()
     expect(dynamicsMock.loadLaneDynamics).toHaveBeenCalledTimes(3)
@@ -738,9 +1042,9 @@ describe('useLaneCorrection · 首义来源与滚动窗口归一（8.5）', () =
     expect(state.anchorSourceLabel.value).toBe('')
     expect(state.anchorSourceLabel.value).not.toContain('自动')
 
-    // 写入口实际可用：勾选 + 定首义照常发请求。
-    state.toggleAnchorNode('101')
-    await expect(state.applyAnchor()).resolves.toBe(true)
+    expect(state.requestAnchorApply(['101'])).toBe(true)
+    expect(reportsMock.updateTopicAnchor).not.toHaveBeenCalled()
+    await state.saveDraft()
     expect(reportsMock.updateTopicAnchor).toHaveBeenCalledWith(7, [101])
   })
 

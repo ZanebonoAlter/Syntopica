@@ -521,9 +521,13 @@ candidate→active 的激活门禁 SHALL 基于**累计命中次数**（`hit_cou
 
 ### Requirement: PersistentTopic 质心表示
 
-PersistentTopic 的 embedding 匹配锚点 SHALL 为「首义向量与滚动质心的加权混合」：`centroid = α·首义 embedding + (1-α)·最近 centroid_window 条命中 section embedding 等权均值`。α = `persistent_topic_centroid_anchor_weight`（默认 0.5，ai_settings 可配，见配置项）。manual 话题的首义为创建时所选 section 的均值向量，auto 话题的首义为首条命中 section 的内容 embedding——两者均持久化于 `board_persistent_topics.embedding`。
+PersistentTopic 的 embedding 匹配锚点 SHALL 为「首义向量与滚动质心的加权混合」：`centroid = α·首义 embedding + (1-α)·最近 centroid_window 条命中 section embedding 等权均值`。α = `persistent_topic_centroid_anchor_weight`（默认 0.5，ai_settings 可配，见配置项）。manual 话题的首义为创建时所选 section 的均值向量；**auto 话题的首义 SHALL 与 manual 同口径（创建/转正时选定 section 集的均值向量），SHALL NOT 直接沿用「生成该候选的那一条 section 原向量」**——后者与滚动均值天然分歧，使同一个 α 在两类话题上含义完全不同。首义均持久化于 `board_persistent_topics.embedding`。
 
 **首义 SHALL NOT 被算法改写**（算法只写 `centroid` 列）；首义 SHALL 允许**人工显式改写并留痕**（见「PersistentTopic 持久化数据模型」）。质心 SHALL 物化存储于 `board_persistent_topics.centroid` 列（与 embedding 同维度），section 新增或归属变更时增量更新。漂移 SHALL 有界：质心随话题下 section 的实际内容自适应移动（保留内容漂移打破标题回声闭环的能力），但首义以 α 权重持续锚定，滑出窗口的历史 section 不再使锚点脱离话题创建定义——防止宽口径话题质心漂移为「泛新闻磁铁」。
+
+**α SHALL NOT 被用作收紧或放宽归属范围的调节旋钮**：α 只决定「定义面」与「近期内容面」的混合比例。当首义与滚动均值同源（人工话题的常规情形）时，混合结果趋同于二者，调 α 不改变准入结论；当首义为单条样本时，提高 α 会使大批历史内容立即越界。边界收紧 SHALL 通过归属证据分层实现，SHALL NOT 依赖 α 取值。
+
+**质心学习 SHALL NOT 扩张话题的身份边界**：质心只用于匹配与诊断，自动归属累积不得改变话题的主体定义；边界变更 SHALL 只能由用户显式操作（重设首义、增删约束、调整主体词）触发。
 
 质心刷新范围 SHALL 为「当日 touched 话题」∪「`centroid_pending_recompute=true` 的话题」。后者保证人工修正（重设首义、移除节点、加回节点）在该话题**当日无新内容命中**时同样生效。
 
@@ -597,6 +601,36 @@ section embedding SHALL 基于 section 实际聚合内容生成（见 section-co
 - **GIVEN** topic #7 的 `embedding` 列为 E
 - **WHEN** 质心刷新轮执行
 - **THEN** 系统 SHALL 只更新 `centroid` 列，SHALL NOT 修改 `embedding` 列
+
+#### Scenario: 自动候选话题转正时首义口径统一
+
+- **GIVEN** 某候选话题由 auto 流程创建，其首义当前等于「生成该候选的那一条 section 原向量」
+- **WHEN** 该话题被用户显式转为 active
+- **THEN** 其首义 SHALL 按「转正时归属本话题、向量可用的全部 section 均值」重新确定并留痕（`source=promotion_members`）
+- **AND** SHALL NOT 继续以单条 section 原向量作为首义参与 α 混合
+- **AND** 该重定 SHALL NOT 在质心刷新轮中发生（刷新轮只写 `centroid` 列）
+
+#### Scenario: 无法确定选中集时保留原首义
+
+- **GIVEN** 某 auto 候选话题转正时没有任何可用的成员向量
+- **WHEN** 系统执行首义重定
+- **THEN** 原首义向量 SHALL 保持不变
+- **AND** 系统 SHALL 追加一条 `source=promotion_untraceable` 的留痕标记「不可考」
+- **AND** SHALL NOT 用滚动窗口均值或其他推测值填补
+
+#### Scenario: 调整 α 不改变归属准入
+
+- **GIVEN** 某人工话题的首义与最近窗口均值语义距离 < 0.03
+- **WHEN** α 在 0 与 1 之间取值
+- **THEN** 该话题的质心位置差异 SHALL 小于 0.03，归属准入结论 SHALL 不因此改变
+- **AND** 系统 SHALL NOT 把 α 当作边界收紧手段对外承诺
+
+#### Scenario: 质心学习不扩张身份边界
+
+- **GIVEN** 话题 L 连续多日吸收了语义偏离其首义的内容
+- **WHEN** 质心刷新轮执行
+- **THEN** 首义向量 SHALL 保持不变
+- **AND** 话题的主体词、约束等身份配置 SHALL 不被自动修改
 
 ### Requirement: 吸尘器 topic 检测
 

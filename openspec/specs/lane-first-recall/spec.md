@@ -13,16 +13,26 @@
 日报生成的候选标签收集 SHALL 包含两条召回通道，取并集：
 
 - **版块通道**（既有）：已挂载到本版块、`direction_mismatch=false`、`status=active`、`category=event`、当日有文章的标签。
-- **泳道通道**（本 change 新增）：对每条 `status=active` 且 `embedding IS NOT NULL` 的泳道，在**当日全量 event 标签池**（不限是否已挂载到本版块）中按语义向量召回距离最近的至多 `lane_recall_top_k` 个标签，且距离 SHALL 小于 `lane_recall_max_distance`。
+- **泳道通道**：对每条 `status=active` 且 `embedding IS NOT NULL` 的泳道，在**当日全量 event 标签池**（不限是否已挂载到本版块）中按语义向量召回距离最近的至多 `lane_recall_top_k` 个标签，且距离 SHALL 小于 `lane_recall_max_distance`。
 
 泳道通道 SHALL NOT 写入 `topic_tag_board_labels`（挂载记录是永久事实，召回是单日行为，两者不得混同）。
+
+**未挂载标签的准入 SHALL NOT 默认放行**：对既未挂载到本版块、也未挂载到任何别版块的标签，跨版块排他判定 SHALL 视为「无对立证据」而不是「通过排他」；此类标签 SHALL 额外满足泳道的主体证据要求（见 `lane-membership-evidence`）才可进入候选集。对已挂载到别版块且本版块无任何挂载证据的标签，SHALL 按「其他版块证据明显更强则排除」的既有口径判定，且同样 SHALL 满足主体证据要求。
 
 #### Scenario: 新事件标签经泳道通道进入候选集
 
 - **GIVEN** 某版块存在 active 泳道 L，某个 `weighted`（仅 1 篇文章支撑）的新事件标签 T 未挂载到该版块
 - **AND** T 到 L 质心的余弦距离小于 `lane_recall_max_distance`，且 T 在 L 的 Top-`lane_recall_top_k` 之内
+- **AND** T 满足 L 的主体证据要求（或 L 未配置主体词）
 - **WHEN** 生成该版块当日日报
 - **THEN** T SHALL 出现在候选集中，且 SHALL NOT 新增 `topic_tag_board_labels` 行
+
+#### Scenario: 无任何挂载的标签不因排他判定为空而放行
+
+- **GIVEN** 标签 T 未挂载到本版块，也未挂载到任何其他版块，且泳道 L 配置了主体词
+- **WHEN** 系统判定 T 是否可经泳道通道进入 L
+- **THEN** 系统 SHALL NOT 因「别版块分数为 0、本版块分数为 0」而直接放行
+- **AND** T SHALL 先满足 L 的主体证据要求
 
 #### Scenario: 当天没有专属新闻的泳道保持空白
 
@@ -57,23 +67,33 @@
 - **WHEN** 执行质量分级
 - **THEN** 这些经泳道召回的 `weighted` 标签 SHALL 保留；未经泳道召回的其他 `weighted` 标签 SHALL 按既有规则丢弃
 
-### Requirement: 泳道召回的标签 L2 判 new 时不得进入 L3
+### Requirement: 未锚定内容的落点与禁止重复落点
 
-经泳道通道召回的标签，若 L2 裁决结果为 `new`（不归属任何既有话题，含「switch 集外降级」情形），系统 SHALL 直接丢弃该标签，SHALL NOT 将其送入 L3 新叙事分组建新泳道。
+经泳道通道召回、但未被任何泳道锚定的标签或段落，系统 SHALL 为其指定且仅指定一个落点，优先级为：
 
-理由：L3 建新泳道的准入证据应当是版块级统计证据。经泳道通道进来的标签只有「离某泳道较近」这一条弱证据，若允许其自建新泳道，等于让第二道门变成新的污染入口（2026-10-04 非农事故的同类风险）。
+1. 若该标签在本版块存在版块通道归属，回落该版块通道产出的分组；
+2. 否则若存在满足其约束与主体证据的其他泳道，落到该泳道；
+3. 否则进入新建 candidate 泳道流程，且 SHALL 受既有的 candidate 累积命中门禁约束。
 
-L2 调用失败时的既有行为 SHALL 保持不变：`ClusterTagsLane` 返回错误、**该版块该轮生成失败**（不落半成品报告），SHALL NOT 退化为「整批降 L3 自建新泳道」。本要求只约束 L2 **成功返回 `new`** 的情形。
+系统 SHALL NOT 直接丢弃此类内容，SHALL NOT 让同一内容同时落到多个落点。确实无任何落点而丢弃时，系统 SHALL 记录可观测记录（含丢弃原因与主体证据占比）。
 
-#### Scenario: 泳道召回标签被 L2 判 new 时丢弃
+#### Scenario: L2 判 new 但存在版块通道归属时回落
 
-- **GIVEN** 标签 T 仅经泳道通道进入候选集
-- **WHEN** L2 裁决 T 为 `new`
-- **THEN** T SHALL 被丢弃，SHALL NOT 出现在 L3 分组中，SHALL NOT 成为新泳道的触发标签
+- **GIVEN** 标签 T 仅经泳道通道进入候选集，L2 裁决为 `new`（不归属任何既有话题），且 T 在本版块存在版块通道挂载
+- **WHEN** 系统处理 L2 结果
+- **THEN** T SHALL 回落到版块通道产出的分组
+- **AND** SHALL NOT 出现在任何泳道的锚定结果中，SHALL NOT 消失
 
-#### Scenario: L2 调用失败时该版块生成失败且不降级自建泳道
+#### Scenario: 无版块归属时进入 candidate 而不直接建 active 泳道
 
-- **GIVEN** 候选集中同时存在版块通道与泳道通道召回标签
-- **WHEN** L2 LLM 调用失败
-- **THEN** 系统 SHALL 返回错误、该版块该轮 SHALL NOT 落库报告（既有行为，保持不变）
-- **AND** 系统 SHALL NOT 退化为「整批降 L3」、SHALL NOT 借泳道召回标签自建新泳道
+- **GIVEN** 标签 T 仅经泳道通道进入候选集，L2 判 `new`，且本版块无该标签的版块通道归属
+- **WHEN** 系统处理 L2 结果
+- **THEN** T SHALL 进入新建 candidate 泳道流程
+- **AND** 该 candidate SHALL 受累积命中门禁约束，SHALL NOT 因单次命中直接落 active
+
+#### Scenario: 同一段落只落一处
+
+- **GIVEN** 某段落同时满足版块通道归属与某泳道的主体证据
+- **WHEN** 系统完成当日归属
+- **THEN** 该段落 SHALL 只出现在一个落点
+- **AND** 系统 SHALL 记录本次落点选择所依据的判定顺序

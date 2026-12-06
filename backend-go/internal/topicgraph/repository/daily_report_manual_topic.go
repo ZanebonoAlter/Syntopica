@@ -87,6 +87,7 @@ type ComposeCandidateSection struct {
 	PeriodDate           time.Time             `json:"period_date"`
 	ClusterLabel         string                `json:"cluster_label"`
 	Embedding            []float64             `json:"embedding,omitempty"`
+	HasEmbedding         bool                  `json:"has_embedding"`
 	PersistentTopicID    *uint                 `json:"persistent_topic_id,omitempty"`
 	TopicMatchConfidence string                `json:"topic_match_confidence,omitempty"`
 	PersistentTopic      *PersistentTopicBrief `json:"persistent_topic,omitempty"`
@@ -326,6 +327,7 @@ func (r *TopicGraphRepository) GetComposeCandidates(q ComposeCandidatesQuery) (C
 			PeriodDate:           rw.PeriodDate,
 			ClusterLabel:         rw.ClusterLabel,
 			Embedding:            vec,
+			HasEmbedding:         true,
 			PersistentTopicID:    rw.PersistentTopicID,
 			TopicMatchConfidence: rw.TopicMatchConfidence,
 		})
@@ -552,8 +554,8 @@ func formatComposeDate(t *time.Time) *string {
 
 // CreateManualTopic creates a new persistent topic with source=manual and
 // status=active, reassigning the given sections to it. The topic embedding is
-// the mean pooling of the selected sections' embeddings. Sections without valid
-// embeddings are skipped and returned. The entire operation runs in a single
+// the mean pooling of the selected sections' embeddings. Sections with
+// unusable vectors are skipped and returned. The writes run in a single
 // transaction: any step that fails (including the 首义留痕 append and
 // RebuildBoardRelations) rolls back the whole thing, leaving no half-created
 // topic.
@@ -573,12 +575,14 @@ func formatComposeDate(t *time.Time) *string {
 // 单侧内容殖民；而两次调用非原子，失败会留下「有泳道、无约束」的半成品。
 // 这与红线「手动建话题 SHALL 在建话题同一事务内追加首义留痕」同一条纪律。
 type ManualTopicConstraint struct {
-	Term        string
-	Mode        string
-	Anchor      string // pgvector literal
-	Model       string
-	Margin      *float64
-	MaxDistance *float64
+	Term         string
+	Mode         string
+	Anchor       string // pgvector literal
+	Model        string
+	Margin       *float64
+	MaxDistance  *float64
+	AnchorSource string
+	AnchorHint   *string
 }
 
 // CreateManualTopic creates a manual (source=manual, status=active) topic from the
@@ -590,59 +594,21 @@ func (r *TopicGraphRepository) CreateManualTopic(boardID uint, label string, sec
 // CreateManualTopicWithConstraints is CreateManualTopic plus optional auxiliary-label
 // constraints written in the SAME transaction.
 func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, label string, sectionIDs []uint, constraints []ManualTopicConstraint) (topic *BoardPersistentTopic, skipped []uint, err error) {
+	sectionIDs = dedupeSectionIDs(sectionIDs)
 	if len(sectionIDs) == 0 {
 		return nil, nil, fmt.Errorf("CreateManualTopic: no sections provided")
 	}
-
-	// Load sections with their embedding and period_date.
-	type secRow struct {
-		ID        uint
-		Embedding string
-		LaneTier  string
-		Day       time.Time
+	usables, rejected, err := r.loadAnchorSectionVectors(boardID, sectionIDs)
+	if err != nil {
+		return nil, nil, err
 	}
-	var rows []secRow
-	if err := r.db.Raw(`
-		SELECT s.id, s.embedding, s.lane_tier, r.period_date AS day
-		FROM daily_report_sections s
-		JOIN board_daily_reports r ON r.id = s.report_id
-		WHERE s.id IN ?
-		ORDER BY r.period_date ASC
-	`, sectionIDs).Scan(&rows).Error; err != nil {
-		return nil, nil, fmt.Errorf("CreateManualTopic: load sections: %w", err)
-	}
-
-	// Parse embeddings and collect date range.
-	type usable struct {
-		id       uint
-		vec      []float64
-		laneTier string
-		day      time.Time
-	}
-	var usables []usable
-	for _, rw := range rows {
-		v, err := repoParsePgVector(rw.Embedding)
-		if err != nil || len(v) == 0 {
-			skipped = append(skipped, rw.ID)
-			continue
-		}
-		// Validate dimension against first usable.
-		if len(usables) > 0 && len(v) != len(usables[0].vec) {
-			skipped = append(skipped, rw.ID)
-			continue
-		}
-		usables = append(usables, usable{id: rw.ID, vec: v, laneTier: rw.LaneTier, day: rw.Day})
+	for _, rejection := range rejected {
+		skipped = append(skipped, rejection.SectionID)
 	}
 	if len(usables) == 0 {
-		return nil, skipped, fmt.Errorf("CreateManualTopic: no section with a usable vector")
+		return nil, skipped, &rejected[0]
 	}
-
-	// Aggregate mean embedding.
-	vecs := make([][]float64, len(usables))
-	for i, u := range usables {
-		vecs[i] = u.vec
-	}
-	mean, _ := aggregateEmbeddings(vecs)
+	mean, _ := aggregateAnchorSamples(usables)
 
 	// Date range.
 	firstSeen := usables[0].day
@@ -679,19 +645,14 @@ func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, la
 
 		// Assign each usable section to the new topic.
 		for _, u := range usables {
-			dist := cosineDistance(u.vec, mean)
+			dist := cosineDistance(u.vector, mean)
 			tid := created.ID
 			if err := r.UpdateSectionTopicAssignment(tx, u.id, &tid, dist, TopicConfManual, u.laneTier, nil); err != nil {
 				return fmt.Errorf("CreateManualTopic: assign section %d: %w", u.id, err)
 			}
 		}
 
-		// 首义留痕：与建话题同事务（design D8）。
-		//
-		// 留痕必须与**实际构成首义向量**的节点集一致 —— 跳过无向量的 section
-		// 不计入（否则读端点会解析出一个与首义向量无关的节点集）。
-		// 写入失败 → 整个事务回滚：SHALL NOT 留下「有话题、无留痕」的半成品，
-		// 那正是「来源不可考」状态，本条要消除的就是它。
+		// 首义留痕只记实际参与聚合的节点，不包含被跳过的段落。
 		participating := make([]uint, 0, len(usables))
 		for _, u := range usables {
 			participating = append(participating, u.id)
@@ -709,6 +670,10 @@ func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, la
 
 		// 辅助标签约束：与建话题同事务（失败 → 整个建话题回滚，不留「有泳道、无约束」）。
 		for _, c := range constraints {
+			anchorSource := c.AnchorSource
+			if anchorSource == "" {
+				anchorSource = "term"
+			}
 			row := TopicLaneConstraint{
 				TopicID:        created.ID,
 				Term:           c.Term,
@@ -717,6 +682,8 @@ func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, la
 				Mode:           c.Mode,
 				Margin:         c.Margin,
 				MaxDistance:    c.MaxDistance,
+				AnchorSource:   anchorSource,
+				AnchorHint:     c.AnchorHint,
 			}
 			if err := tx.Create(&row).Error; err != nil {
 				return fmt.Errorf("CreateManualTopic: create constraint %q: %w", c.Term, err)

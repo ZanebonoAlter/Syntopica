@@ -372,66 +372,70 @@ func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []r
 	for _, t := range topics {
 		topicByID[t.ID] = t
 	}
+	tagByID := make(map[uint]repository.TagInput, len(tags))
+	for _, tag := range tags {
+		tagByID[tag.ID] = tag
+	}
 
 	buckets := BucketTagsByCentroid(tags, topics, tagEmbeddings, cfg)
 	l1 := buckets.L1
 	l2 := buckets.L2
 	laneOpts := laneConstraintOption(opts)
-	laneRecalled := laneOpts.LaneRecalled
-
-	// Lane-first-recall D4: tags admitted by the lane channel may only feed
-	// EXISTING lanes. A lane witness that still landed in the L3 bucket (no day
-	// embedding, or far from every anchorable topic) is dropped here instead of
-	// seeding a new narrative group.
-	l3pool, laneDropped := dropLaneRecalledTags(buckets.L3, laneRecalled)
-	if laneDropped > 0 {
-		logging.Warnf("daily-report: lane cluster dropped %d lane-recalled tags from the L3 pool (lane evidence must not seed new lanes)", laneDropped)
+	var l3pool []repository.TagInput
+	var laneOnlyGroups []repository.ClusterGroup
+	rejections := make(map[uint]repository.LaneRejection)
+	routeNew := func(tag repository.TagInput, topicID uint, reason string) {
+		if wasLaneRecalled(tag, laneOpts) || reason == laneConstraintRejected {
+			if topicID == 0 {
+				topicID = tag.LaneRecallTopicID
+			}
+			rejections[tag.ID] = repository.LaneRejection{TopicID: topicID, Reason: reason}
+			if !tagHasBoardChannel(tag, laneOpts) {
+				// No board group to return to. Keep the tag for section evidence
+				// and candidate assignment without enlarging the board L3 prompt.
+				laneOnlyGroups = append(laneOnlyGroups, repository.ClusterGroup{GroupName: tag.Label, TagIDs: []uint{tag.ID}, Lane: "l3"})
+				return
+			}
+		}
+		l3pool = append(l3pool, tag)
+	}
+	for _, tag := range buckets.L3 {
+		routeNew(tag, 0, "outside_lane_range")
 	}
 
-	// Fallback: too few ambiguous tags to justify any LLM call. L1 still
-	// aggregates per-topic; each L2 tag anchors to its nearest candidate
-	// (keep); each L3 tag forms its own group. Zero LLM calls.
+	var l2dec []l2Decision
 	if len(l2)+len(l3pool) <= 2 {
-		l2dec := make([]l2Decision, len(l2))
+		l2dec = make([]l2Decision, len(l2))
 		for i, a := range l2 {
 			l2dec[i] = l2Decision{tagID: a.Tag.ID, decision: "keep", targetTopicID: a.TopicID}
 		}
-		l3groups := make([]repository.ClusterGroup, 0, len(l3pool))
-		for _, t := range l3pool {
-			l3groups = append(l3groups, repository.ClusterGroup{GroupName: t.Label, TagIDs: []uint{t.ID}, Lane: "l3"})
+	} else {
+		system, user := buildL2Prompt(l2, topicByID, briefs, laneOpts.ConstraintsByTopic)
+		content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.decide_l2_tags")
+		if err != nil {
+			return nil, fmt.Errorf("l2 decide AI call failed: %w", err)
 		}
-		groups := assembleLaneGroups(l1, l2dec, l3groups)
-		groups = ApplyLaneConstraintGate(ctx, groups, tags, topics, briefs, cfg, laneOpts)
-		logging.Infof("daily-report: lane cluster (fallback, no LLM) %d tags → l1=%d l2=%d l3=%d groups=%d",
-			len(tags), len(l1), len(l2), len(l3pool), len(groups))
-		return groups, nil
+		l2dec = parseL2Response(content, l2)
 	}
 
-	// Normal path: L2 LLM adjudication over each tag's candidate set.
-	system, user := buildL2Prompt(l2, topicByID, briefs, laneOpts.ConstraintsByTopic)
-	content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.decide_l2_tags")
-	if err != nil {
-		return nil, fmt.Errorf("l2 decide AI call failed: %w", err)
-	}
-	l2dec := parseL2Response(content, l2)
-
-	// Route L2 "new" decisions (incl. off-shortlist downgrades) into the L3 pool.
-	// Lane-recalled tags are dropped instead (lane-first-recall D4): their only
-	// admission evidence is lane proximity, which justifies feeding an existing
-	// lane, not opening a new one.
-	l2Dropped := 0
 	for i, d := range l2dec {
-		if d.decision != "new" || i >= len(l2) {
-			continue
+		if d.decision == "new" {
+			routeNew(l2[i].Tag, l2[i].TopicID, "l2_new")
 		}
-		if laneRecalled[l2[i].Tag.ID] {
-			l2Dropped++
-			continue
-		}
-		l3pool = append(l3pool, l2[i].Tag)
 	}
-	if l2Dropped > 0 {
-		logging.Warnf("daily-report: lane cluster dropped %d lane-recalled tags adjudicated as new by L2 (no L3 seeding)", l2Dropped)
+
+	groups := ApplyLaneConstraintGate(ctx, assembleLaneGroups(l1, l2dec, nil), tags, topics, briefs, cfg, laneOpts)
+	kept := groups[:0]
+	for _, group := range groups {
+		if group.Lane == "l3" && groupWasLaneRecalled(group, tagByID, laneOpts) && len(group.LaneRejections) > 0 {
+			// Restore the board-backed tags to the actual board L3 input, not
+			// a copy of the rejected lane group. Lane-only tags stay separate.
+			for _, id := range group.TagIDs {
+				routeNew(tagByID[id], group.LaneRejections[0].TopicID, laneConstraintRejected)
+			}
+			continue
+		}
+		kept = append(kept, group)
 	}
 
 	// L3 new-narrative grouping.
@@ -462,8 +466,8 @@ func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []r
 		}
 	}
 
-	groups := assembleLaneGroups(l1, l2dec, l3groups)
-	groups = ApplyLaneConstraintGate(ctx, groups, tags, topics, briefs, cfg, laneOpts)
+	groups = append(append(kept, l3groups...), laneOnlyGroups...)
+	markLaneRejections(groups, rejections)
 	logging.Infof("daily-report: lane cluster %d tags → l1=%d l2=%d l3=%d groups=%d",
 		len(tags), len(l1), len(l2), len(l3pool), len(groups))
 	return groups, nil
@@ -592,11 +596,11 @@ type LaneOption struct {
 	// through article_topic_tags (NOT cluster_tag_ids — 92.8% dangling). Tags
 	// absent from the map cannot be judged and are skipped.
 	LabelVectors map[uint]repository.LaneLabelVector
-	// LaneRecalled marks tags whose seat in the candidate set rests on the lane
-	// recall channel (lane-first-recall D4). Such a tag SHALL NOT seed a new
-	// narrative group: lane proximity is a "belongs to this existing lane"
-	// signal, never a "a new lane should exist" signal.
+	// LaneRecalled marks tags admitted or rescued by lane recall. A rejected
+	// anchor still needs a landing; the marker is not proof of a board match.
 	LaneRecalled map[uint]bool
+	// A read error is not evidence that an alternate lane has no constraints.
+	ConstraintLoadFailed bool
 }
 
 // LaneConstraintOption is the historical name of LaneOption (introduced by
@@ -630,28 +634,23 @@ func laneConstraintOption(opts []LaneOption) LaneOption {
 		if opt.LaneRecalled != nil {
 			out.LaneRecalled = opt.LaneRecalled
 		}
+		out.ConstraintLoadFailed = out.ConstraintLoadFailed || opt.ConstraintLoadFailed
 	}
 	return out
 }
 
-// dropLaneRecalledTags removes lane-recalled tags from the L3 pool: the pool's
-// only purpose is to seed new narrative lanes, and lane evidence must not do
-// that (lane-first-recall D4 硬上界). Returns the filtered pool and the number
-// of dropped tags.
-func dropLaneRecalledTags(pool []repository.TagInput, laneRecalled map[uint]bool) ([]repository.TagInput, int) {
-	if len(laneRecalled) == 0 || len(pool) == 0 {
-		return pool, 0
-	}
-	kept := make([]repository.TagInput, 0, len(pool))
-	dropped := 0
-	for _, tag := range pool {
-		if laneRecalled[tag.ID] {
-			dropped++
-			continue
+func wasLaneRecalled(tag repository.TagInput, opt LaneOption) bool {
+	return tag.MatchReason == laneRecallTagReason || tag.LaneRecallTopicID != 0 || opt.LaneRecalled[tag.ID]
+}
+
+func markLaneRejections(groups []repository.ClusterGroup, byTag map[uint]repository.LaneRejection) {
+	for i := range groups {
+		for _, id := range groups[i].TagIDs {
+			if rejection, ok := byTag[id]; ok {
+				groups[i].LaneRejections = append(groups[i].LaneRejections, rejection)
+			}
 		}
-		kept = append(kept, tag)
 	}
-	return kept, dropped
 }
 
 // laneGroupLabelVectors projects a lane group's tag ids onto the judgeable
@@ -738,7 +737,7 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 	content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.constraint_l2_rework")
 	if err != nil {
 		logging.Warnf("daily-report: constraint rework AI call failed (%v) — %d violating lane group(s) degrade to new (SHALL NOT anchor a violating topic)", err, len(violating))
-		return downgradeLaneGroupsToNew(groups, violating, tagByID, opt.LaneRecalled)
+		return downgradeLaneGroupsToNew(groups, violating, tagByID)
 	}
 	decisions := parseL2Response(content, assigns)
 
@@ -758,7 +757,7 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 				target = 0
 			}
 		}
-		if target == 0 {
+		if target == 0 || (groupWasLaneRecalled(groups[idx], tagByID, opt) && groupHasBoardChannel(groups[idx].TagIDs, tagByID, opt)) {
 			toNew = append(toNew, idx)
 			continue
 		}
@@ -767,7 +766,29 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 		// 违例 group 的最终 lane_tier 仍是 l2_llm（spec：违例的 L1 直挂降级进 L2 band）。
 		groups[idx].Lane = "l2"
 	}
-	return downgradeLaneGroupsToNew(groups, toNew, tagByID, opt.LaneRecalled)
+	return downgradeLaneGroupsToNew(groups, toNew, tagByID)
+}
+
+func groupWasLaneRecalled(group repository.ClusterGroup, tags map[uint]repository.TagInput, opt LaneOption) bool {
+	for _, id := range group.TagIDs {
+		if wasLaneRecalled(tags[id], opt) {
+			return true
+		}
+	}
+	return false
+}
+
+func tagHasBoardChannel(tag repository.TagInput, opt LaneOption) bool {
+	return tag.MatchReason != laneRecallTagReason && (tag.MatchReason != "" || !wasLaneRecalled(tag, opt))
+}
+
+func groupHasBoardChannel(ids []uint, tags map[uint]repository.TagInput, opt LaneOption) bool {
+	for _, id := range ids {
+		if tag, ok := tags[id]; ok && tagHasBoardChannel(tag, opt) {
+			return true
+		}
+	}
+	return false
 }
 
 // buildLaneConstraintAssign renders one violating lane group as a single L2
@@ -923,54 +944,25 @@ func laneConstraintCoverageLabel(cov LaneConstraintCoverage) string {
 	}
 }
 
-// downgradeLaneGroupsToNew degrades the selected groups and removes any that
-// contain only lane-recalled tags: lane evidence must never seed a new lane,
-// including on the constraint-violation path.
-func downgradeLaneGroupsToNew(groups []repository.ClusterGroup, indexes []int, tagByID map[uint]repository.TagInput, laneRecalled map[uint]bool) []repository.ClusterGroup {
-	dropped := make(map[int]bool, len(indexes))
+func downgradeLaneGroupsToNew(groups []repository.ClusterGroup, indexes []int, tagByID map[uint]repository.TagInput) []repository.ClusterGroup {
 	for _, idx := range indexes {
-		group, keep := downgradeLaneGroupToNew(groups[idx], tagByID, laneRecalled)
-		if !keep {
-			dropped[idx] = true
-			continue
-		}
-		groups[idx] = group
+		groups[idx] = downgradeLaneGroupToNew(groups[idx], tagByID)
 	}
-	if len(dropped) == 0 {
-		return groups
-	}
-	out := make([]repository.ClusterGroup, 0, len(groups)-len(dropped))
-	for i, group := range groups {
-		if !dropped[i] {
-			out = append(out, group)
-		}
-	}
-	return out
+	return groups
 }
 
-// downgradeLaneGroupToNew turns a group into an L3 new-narrative group (no
-// topic anchor). Lane-recalled tags are removed first; an empty group is
-// discarded rather than creating a candidate from lane-only evidence. The
-// group name is filled from the first retained tag label.
-func downgradeLaneGroupToNew(group repository.ClusterGroup, tagByID map[uint]repository.TagInput, laneRecalled map[uint]bool) (repository.ClusterGroup, bool) {
-	if len(laneRecalled) > 0 {
-		kept := make([]uint, 0, len(group.TagIDs))
-		for _, id := range group.TagIDs {
-			if !laneRecalled[id] {
-				kept = append(kept, id)
-			}
-		}
-		group.TagIDs = kept
+const laneConstraintRejected = "required_constraint_uncovered"
+
+func downgradeLaneGroupToNew(group repository.ClusterGroup, tagByID map[uint]repository.TagInput) repository.ClusterGroup {
+	if group.MatchedTopicID != nil {
+		group.LaneRejections = append(group.LaneRejections, repository.LaneRejection{
+			TopicID: *group.MatchedTopicID, Reason: laneConstraintRejected,
+		})
 	}
-	if len(group.TagIDs) == 0 {
-		return repository.ClusterGroup{}, false
-	}
-	if group.GroupName == "" {
-		if t, ok := tagByID[group.TagIDs[0]]; ok {
-			group.GroupName = t.Label
-		}
+	if group.GroupName == "" && len(group.TagIDs) > 0 {
+		group.GroupName = tagByID[group.TagIDs[0]].Label
 	}
 	group.MatchedTopicID = nil
 	group.Lane = "l3"
-	return group, true
+	return group
 }

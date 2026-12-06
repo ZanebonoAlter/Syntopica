@@ -336,9 +336,14 @@ func TestResolveSectionValidTagIDs_IgnoresDanglingClusterTagIDs(t *testing.T) {
 		TagIDs: JSON(`[]`), RelatedArticleIDs: JSON(relatedIDs), Confidence: 0.9,
 	}).Error)
 
-	resolved, err := repo.ResolveSectionValidTagIDs([]uint{sectionID})
+	fallbackID := seedTestSectionWithTopic(t, db, reportID, "仅有快照标签", topic.ID, liveTag, danglingTagID)
+	missingID := seedTestSectionWithTopic(t, db, reportID, "仅有悬空标签", topic.ID, danglingTagID)
+	resolved, err := repo.ResolveSectionValidTagIDs([]uint{sectionID, fallbackID, missingID})
 	require.NoError(t, err)
-	assert.Equal(t, []uint{liveTag}, resolved[sectionID], "dangling cluster_tag_id SHALL NOT survive")
+	assert.Equal(t, []uint{liveTag}, resolved[sectionID], "live article edge wins")
+	assert.Equal(t, []uint{liveTag}, resolved[fallbackID], "keep only live IDs from the fallback")
+	assert.Contains(t, resolved, missingID)
+	assert.Empty(t, resolved[missingID], "there is no evidence when every reference is dangling")
 }
 
 // TestTopicLaneConstraint_GlobalDefaultsFromAISettings covers design D4: the
@@ -356,6 +361,36 @@ func TestTopicLaneConstraint_GlobalDefaultsFromAISettings(t *testing.T) {
 	cfg := LoadPersistentTopicConfig(db)
 	assert.InDelta(t, 0.08, cfg.ConstraintMarginDefault, 1e-9)
 	assert.InDelta(t, 0.42, cfg.ConstraintMaxDistanceDefault, 1e-9)
+}
+
+// TestLoadPersistentTopicConfig_PreferredTiebreakAndHitRate: the two keys
+// introduced by topic-lane-subject-evidence 4.1/4.2 are read from ai_settings
+// (红线「阈值可经 ai_settings 覆盖」); absent rows and invalid values fall back
+// to the defaults.
+func TestLoadPersistentTopicConfig_PreferredTiebreakAndHitRate(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defaults := DefaultPersistentTopicConfig()
+	assert.InDelta(t, 0.01, defaults.PreferredTiebreakMargin, 1e-12)
+	assert.InDelta(t, 0.4, defaults.SubjectTermHitRateMin, 1e-12)
+
+	cfg := LoadPersistentTopicConfig(db)
+	assert.InDelta(t, 0.01, cfg.PreferredTiebreakMargin, 1e-12, "无 seed 行 → 默认")
+	assert.InDelta(t, 0.4, cfg.SubjectTermHitRateMin, 1e-12)
+
+	for key, value := range map[string]string{
+		"persistent_topic_preferred_tiebreak_margin": "0.03",
+		"persistent_topic_subject_term_hit_rate_min": "0.25",
+	} {
+		require.NoError(t, db.Create(&models.AISettings{Key: key, Value: value}).Error)
+	}
+	cfg = LoadPersistentTopicConfig(db)
+	assert.InDelta(t, 0.03, cfg.PreferredTiebreakMargin, 1e-12)
+	assert.InDelta(t, 0.25, cfg.SubjectTermHitRateMin, 1e-12)
+
+	require.NoError(t, db.Model(&models.AISettings{}).
+		Where("key = ?", "persistent_topic_preferred_tiebreak_margin").Update("value", "1.5").Error)
+	cfg = LoadPersistentTopicConfig(db)
+	assert.InDelta(t, 0.01, cfg.PreferredTiebreakMargin, 1e-12, "越界值回退默认")
 }
 
 // TestTopicLaneConstraint_ListByTopicIDsBatch covers the batch read the lane

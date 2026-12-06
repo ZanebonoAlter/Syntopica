@@ -77,6 +77,7 @@ func GenerateAndSaveReport(ctx context.Context, boardID uint, date time.Time) (*
 		return nil, fmt.Errorf("save daily report: %w", err)
 	}
 
+	observeSavedReportTags(ctx, report, sections, threadBatches)
 	finalizeDailyReportHighlights(ctx, report, inputs)
 
 	// EvaluateWatchHits runs AFTER SaveReport (outside its transaction).
@@ -99,6 +100,27 @@ func GenerateAndSaveReport(ctx context.Context, boardID uint, date time.Time) (*
 	SpawnKeyEventRecommendationForReport(boardID, report.ID, sessionID)
 
 	return report, nil
+}
+
+func observeSavedReportTags(ctx context.Context, report *repository.BoardDailyReport, sections []repository.DailyReportSection, threadBatches [][]repository.DailyReportThread) {
+	// Read after commit, so no observation error can roll back the report.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	report.WrittenSectionTags = nil
+	written, err := repository.Repo.ObserveWrittenSectionTags(ctx, sections)
+	if err != nil {
+		logging.Warnf("daily-report: write-time tag observation missing report=%d: %v", report.ID, err)
+	} else {
+		report.WrittenSectionTags = &written
+	}
+
+	coverage, err := repository.Repo.ObserveSectionTagCoverage(ctx, sections, threadBatches)
+	if err != nil {
+		logging.Warnf("daily-report: effective tag coverage missing report=%d: %v", report.ID, err)
+		return
+	}
+	logging.Infof("daily-report: effective tag coverage report=%d determinable_sections=%d referenced_sections=%d effective_tags=%d",
+		report.ID, coverage.Determinable, coverage.Referenced, coverage.EffectiveTags)
 }
 
 // watchChatFunc mirrors airouter.Router.Chat so tests can inject a mock

@@ -13,6 +13,9 @@ import (
 // path; cross-domain callers now use topicgraph.Repo).
 var Repo = repository.Repo
 
+// WrittenSectionTags carries post-save reference counts to the daily-report scheduler.
+type WrittenSectionTags = repository.WrittenSectionTags
+
 // InitRepository initializes the topicgraph repository singleton.
 func InitRepository(db *gorm.DB) {
 	repository.InitRepository(db)

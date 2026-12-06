@@ -20,11 +20,16 @@ import {
 
 export type LaneConstraintPhase = 'idle' | 'loading' | 'ready' | 'error'
 
+export type LaneConstraintSelection = 'tag' | 'new'
+
 export interface LaneConstraintRow {
   term: string
   mode: 'required' | 'preferred'
   margin: number | null
   maxDistance: number | null
+  selection?: LaneConstraintSelection
+  anchorSource?: TopicLaneConstraint['anchor_source']
+  anchorHint?: TopicLaneConstraint['anchor_hint']
   /** 计算中的临时行（后有 anchor 返回前不可再操作）。 */
   computing: boolean
   /** 该行最近一次失败原因（保留 term 供重试）。 */

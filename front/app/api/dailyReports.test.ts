@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getMock, postMock, patchMock, deleteMock, buildQueryParamsMock } = vi.hoisted(() => ({
+const { getMock, postMock, putMock, patchMock, deleteMock, buildQueryParamsMock } = vi.hoisted(() => ({
   getMock: vi.fn(),
   postMock: vi.fn(),
+  putMock: vi.fn(),
   patchMock: vi.fn(),
   deleteMock: vi.fn(),
   buildQueryParamsMock: vi.fn(() => 'days=7'),
@@ -12,6 +13,7 @@ vi.mock('./client', () => ({
   apiClient: {
     get: getMock,
     post: postMock,
+    put: putMock,
     patch: patchMock,
     delete: deleteMock,
     buildQueryParams: buildQueryParamsMock,
@@ -19,6 +21,22 @@ vi.mock('./client', () => ({
 }))
 
 import { useDailyReportsApi } from './dailyReports'
+
+it('GET 和 PUT 的辅助标签响应保留锚来源和裸词提示', async () => {
+  getMock.mockResolvedValueOnce({
+    success: true,
+    data: { constraints: [{ term: '芯片', mode: 'required', anchor_source: 'term', anchor_hint: '未找到可用向量' }] },
+  })
+  putMock.mockResolvedValueOnce({
+    success: true,
+    data: { constraints: [{ term: '芯片', mode: 'required', anchor_source: 'tag' }] },
+  })
+  const api = useDailyReportsApi()
+  const loaded = await api.getTopicLaneConstraints(7)
+  const saved = await api.putTopicLaneConstraints(7, [{ term: '芯片', mode: 'required' }])
+  expect(loaded.data?.constraints[0]).toMatchObject({ anchor_source: 'term', anchor_hint: '未找到可用向量' })
+  expect(saved.data?.constraints[0]).toMatchObject({ anchor_source: 'tag' })
+})
 
 describe('useDailyReportsApi — active watch summaries', () => {
   beforeEach(() => {

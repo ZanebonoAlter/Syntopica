@@ -45,6 +45,13 @@ type TopicAnchorOrigin struct {
 	Title *string `json:"title"`
 	// PeriodDate is the source node's report period (YYYY-MM-DD); nil when not resolved.
 	PeriodDate *string `json:"period_date"`
+	// Reason names how the origin was established when it is not the plain
+	// creation/manual case (task 4.3): "promotion_members" — the 首义 was
+	// re-derived from the member set when the auto candidate was promoted and the
+	// node is a participating member; "promotion_untraceable" — the promotion
+	// could not determine the member set, the original anchor was kept and marked
+	// (resolved stays false). Empty for the default cases.
+	Reason string `json:"reason,omitempty"`
 }
 
 // CentroidWindowMember is one section that participates in the rolling
@@ -150,9 +157,20 @@ func (r *TopicGraphRepository) GetTopicAnchorState(topicID uint) (*TopicAnchorSt
 			First(&latest).Error; err != nil {
 			return nil, fmt.Errorf("load latest anchor override for topic %d: %w", topicID, err)
 		}
-		state.Source = TopicAnchorSourceManual
-		state.SectionIDs = parseAnchorInputSummary(latest.InputSummary)
-		state.EffectiveFrom = AnchorEffectiveFromImmediate
+		switch latest.Source {
+		case TopicAnchorSourceSelectedSections:
+			state.Source = TopicAnchorSourceManual
+			state.SectionIDs = parseAnchorInputSummary(latest.InputSummary)
+			state.EffectiveFrom = AnchorEffectiveFromImmediate
+		case TopicAnchorSourcePromotionMembers:
+			// System-derived at promotion (task 4.3): still an automatic anchor,
+			// but its member set is known, so the origin can resolve to a node.
+			state.SectionIDs = parseAnchorInputSummary(latest.InputSummary)
+			state.AnchorOrigin.Reason = TopicAnchorSourcePromotionMembers
+		case TopicAnchorSourcePromotionUntraceable:
+			// 不可考是终态：节点字段保持 null，不用「最早成员」顶替。
+			state.AnchorOrigin.Reason = TopicAnchorSourcePromotionUntraceable
+		}
 	}
 
 	if err := r.resolveAnchorOrigin(state); err != nil {
@@ -182,8 +200,8 @@ type anchorOriginSection struct {
 // 原顺序挑第一个仍存在的节点——「留痕顺序优先」的语义与逐条试同一结果。
 func (r *TopicGraphRepository) resolveAnchorOrigin(state *TopicAnchorState) error {
 	if len(state.SectionIDs) == 0 {
-		// 无留痕 / 留痕为空 → 来源不可考（无需取数）。
-		state.AnchorOrigin = TopicAnchorOrigin{Resolved: false}
+		// 无留痕 / 留痕为空 → 来源不可考（无需取数）；reason 保留调用方已写的说明。
+		state.AnchorOrigin.Resolved = false
 		return nil
 	}
 
@@ -216,11 +234,13 @@ func (r *TopicGraphRepository) resolveAnchorOrigin(state *TopicAnchorState) erro
 			SectionID:  &sourceID,
 			Title:      &title,
 			PeriodDate: &periodDate,
+			Reason:     state.AnchorOrigin.Reason,
 		}
 		return nil
 	}
 	// 无留痕 / 留痕节点均已不存在 → 来源不可考。
-	state.AnchorOrigin = TopicAnchorOrigin{Resolved: false}
+	state.AnchorOrigin.Resolved = false
+	state.AnchorOrigin.SectionID, state.AnchorOrigin.Title, state.AnchorOrigin.PeriodDate = nil, nil, nil
 	return nil
 }
 

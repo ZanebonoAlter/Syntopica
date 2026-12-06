@@ -14,6 +14,7 @@ import (
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/airouter"
 	"syntopica-backend/internal/platform/testutil"
+	tagmodels "syntopica-backend/internal/tagmanagement/models"
 	"syntopica-backend/internal/topicgraph/repository"
 )
 
@@ -516,6 +517,155 @@ func TestConstraint_UnchangedTermReusesStoredAnchor(t *testing.T) {
 	rows, err = repo.ListTopicLaneConstraints(topicID)
 	require.NoError(t, err)
 	assert.Len(t, rows, 1)
+}
+
+func seedLaneAnchorTag(t *testing.T, repo *repository.TopicGraphRepository, boardID uint, label, aliases string, vector []float64, model string) (uint, string) {
+	t.Helper()
+	db := repo.DB()
+	tag := models.TopicTag{
+		Label: label, Slug: "anchor-" + label + "-" + time.Now().Format("150405.000000000"),
+		Aliases: aliases, Status: "active", Category: "event",
+	}
+	require.NoError(t, db.Create(&tag).Error)
+	require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{TopicTagID: tag.ID, SemanticBoardID: boardID}).Error)
+	embedding := ""
+	if vector != nil {
+		embedding = repository.FloatsToPgVector(vector)
+		require.NoError(t, db.Create(&tagmodels.TopicTagEmbedding{
+			TopicTagID: tag.ID, EmbeddingType: "semantic", EmbeddingVec: embedding,
+			Dimension: len(vector), Model: model,
+		}).Error)
+		var stored tagmodels.TopicTagEmbedding
+		require.NoError(t, db.Where("topic_tag_id = ? AND embedding_type = ?", tag.ID, "semantic").First(&stored).Error)
+		embedding = stored.EmbeddingVec
+	}
+	return tag.ID, embedding
+}
+
+func TestConstraint_TagAnchorReusedByLabelAndAlias(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, aliases, term string
+	}{
+		{"label ignores case and whitespace", "DeepSeek", `[]`, "  deepseek  "},
+		{"alias ignores case and whitespace", "深度求索", `[" DSH "]`, "dsh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, topicID := setupLaneConstraintWriteTest(t)
+			topic, err := repo.GetTopic(topicID)
+			require.NoError(t, err)
+			_, storedVector := seedLaneAnchorTag(t, repo, topic.SemanticBoardID, tc.label, tc.aliases, []float64{0.6, 0.8}, "tag-model")
+			previous := laneConstraintEmbedFn
+			laneConstraintEmbedFn = func(context.Context, airouter.EmbeddingRequest, airouter.Capability) (*airouter.EmbeddingResult, error) {
+				t.Fatal("embedding service MUST NOT be called when a tag anchor is available")
+				return nil, nil
+			}
+			defer func() { laneConstraintEmbedFn = previous }()
+
+			rows, err := ReplaceTopicLaneConstraints(context.Background(), topicID, []LaneConstraintRequest{{Term: tc.term}})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, storedVector, rows[0].TermEmbedding, "must reuse the tag vector byte-for-byte")
+			assert.Equal(t, "tag-model", rows[0].EmbeddingModel)
+			assert.Equal(t, repository.LaneConstraintModeRequired, rows[0].Mode)
+			assert.Equal(t, LaneConstraintAnchorSourceTag, rows[0].AnchorSource)
+			assert.Nil(t, rows[0].AnchorHint)
+		})
+	}
+}
+
+func TestConstraint_TermFallbackReceiptAndMissingSemanticVector(t *testing.T) {
+	for _, withTag := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no matching tag", true: "tag without semantic vector"}[withTag], func(t *testing.T) {
+			repo, topicID := setupLaneConstraintWriteTest(t)
+			topic, err := repo.GetTopic(topicID)
+			require.NoError(t, err)
+			if withTag {
+				seedLaneAnchorTag(t, repo, topic.SemanticBoardID, "DeepSeek", `[]`, nil, "")
+			}
+			calls := 0
+			restore := stubEmbed(t, "DeepSeek event", []float64{0.3, 0.4}, "term-model", &calls)
+			defer restore()
+			rows, err := ReplaceTopicLaneConstraints(context.Background(), topicID, []LaneConstraintRequest{{Term: "DeepSeek"}})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, LaneConstraintAnchorSourceTerm, rows[0].AnchorSource)
+			require.NotNil(t, rows[0].AnchorHint)
+			assert.Contains(t, *rows[0].AnchorHint, "命中可能偏移")
+		})
+	}
+}
+
+func TestConstraint_ResaveUpgradesOnlyWhenTagMatches(t *testing.T) {
+	repo, topicID := setupLaneConstraintWriteTest(t)
+	calls := 0
+	restore := stubEmbed(t, "DeepSeek event", []float64{1, 0}, "term-model", &calls)
+	defer restore()
+	rows, err := ReplaceTopicLaneConstraints(context.Background(), topicID, []LaneConstraintRequest{{Term: "DeepSeek"}})
+	require.NoError(t, err)
+	oldVector := rows[0].TermEmbedding
+
+	topic, err := repo.GetTopic(topicID)
+	require.NoError(t, err)
+	tagID, tagVector := seedLaneAnchorTag(t, repo, topic.SemanticBoardID, "DeepSeek", `[]`, []float64{0, 1}, "tag-model")
+	rows, err = ReplaceTopicLaneConstraints(context.Background(), topicID, []LaneConstraintRequest{{Term: "DeepSeek"}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "matching tag MUST avoid embedding")
+	assert.Equal(t, tagVector, rows[0].TermEmbedding)
+	assert.Equal(t, LaneConstraintAnchorSourceTag, rows[0].AnchorSource)
+
+	require.NoError(t, repo.DB().Delete(&tagmodels.TopicTagBoardLabel{}, "topic_tag_id = ?", tagID).Error)
+	rows, err = ReplaceTopicLaneConstraints(context.Background(), topicID, []LaneConstraintRequest{{Term: "DeepSeek"}})
+	require.NoError(t, err)
+	assert.Equal(t, tagVector, rows[0].TermEmbedding, "unmatched saved term keeps its stored anchor")
+	assert.Equal(t, LaneConstraintAnchorSourceTag, rows[0].AnchorSource)
+	assert.NotEqual(t, oldVector, rows[0].TermEmbedding)
+}
+
+func TestConstraint_IncompatibleTagVectorFallsBackToTerm(t *testing.T) {
+	for _, tc := range []struct {
+		name, model string
+		dimension   int
+	}{
+		{"dimension mismatch", "current-model", 2},
+		{"model mismatch", "retired-model", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, topicID := setupLaneConstraintWriteTest(t)
+			topic, err := repo.GetTopic(topicID)
+			require.NoError(t, err)
+			seedLaneAnchorTag(t, repo, topic.SemanticBoardID, "DeepSeek", `[]`, make([]float64, tc.dimension), tc.model)
+			db := repo.DB()
+			liveTag := models.TopicTag{Label: "live", Slug: "live-" + time.Now().Format("150405.000000000"), Status: "active", Category: "event"}
+			require.NoError(t, db.Create(&liveTag).Error)
+			require.NoError(t, db.Create(&tagmodels.TopicTagEmbedding{TopicTagID: liveTag.ID, EmbeddingType: "semantic", EmbeddingVec: "[1,0,0]", Dimension: 3, Model: "current-model"}).Error)
+			article := models.Article{FeedID: 1, Title: "live", Link: "https://example.com/live-" + time.Now().Format("150405.000000000")}
+			require.NoError(t, db.Create(&article).Error)
+			require.NoError(t, db.Create(&models.ArticleTopicTag{ArticleID: article.ID, TopicTagID: liveTag.ID}).Error)
+			calls := 0
+			restore := stubEmbed(t, "DeepSeek event", []float64{1, 0, 0}, "current-model", &calls)
+			defer restore()
+			rows, err := ReplaceTopicLaneConstraints(context.Background(), topicID, []LaneConstraintRequest{{Term: "DeepSeek"}})
+			require.NoError(t, err)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, LaneConstraintAnchorSourceTerm, rows[0].AnchorSource)
+			assert.Equal(t, "current-model", rows[0].EmbeddingModel)
+		})
+	}
+}
+
+func TestConstraint_TagLookupIsScopedToBoard(t *testing.T) {
+	repo, topicID := setupLaneConstraintWriteTest(t)
+	otherBoard := models.SemanticLabel{Label: "other", Slug: "other-anchor-board", LabelType: "board", Status: "active"}
+	require.NoError(t, repo.DB().Create(&otherBoard).Error)
+	seedLaneAnchorTag(t, repo, otherBoard.ID, "DeepSeek", `[]`, []float64{0, 1}, "tag-model")
+	calls := 0
+	restore := stubEmbed(t, "DeepSeek event", []float64{1, 0}, "term-model", &calls)
+	defer restore()
+	rows, err := ReplaceTopicLaneConstraints(context.Background(), topicID, []LaneConstraintRequest{{Term: "DeepSeek"}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, LaneConstraintAnchorSourceTerm, rows[0].AnchorSource)
 }
 
 // TestConstraint_InvalidPayloadRejectedBeforeWrite covers the service-side

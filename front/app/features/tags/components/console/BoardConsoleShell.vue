@@ -243,6 +243,21 @@ function laneLabelOf(topicId: string): string {
 
 /** 修正工作面的泳道名。 */
 const correctionLaneLabel = computed(() => (correctionTopicId.value ? laneLabelOf(correctionTopicId.value) : ''))
+const correctionOverlay = ref<InstanceType<typeof BoardComposeOverlay> | null>(null)
+const correctionLaneOptions = computed(() => {
+  const options = new Map(allLanes.value.map(row => [row.topicId, row.label]))
+  for (const topic of boardTopics.value) {
+    const id = String(topic.id)
+    if (topic.status === 'archived') options.delete(id)
+    else if (!options.has(id)) options.set(id, topic.label)
+  }
+  return [...options].map(([value, label]) => ({ value, label }))
+})
+
+function requestLaneCorrection(topicId: string | number): void {
+  if (correctionTopicId.value) correctionOverlay.value?.requestLaneSwitch(topicId)
+  else openLaneCorrection(String(topicId))
+}
 
 /** 归档弹窗的泳道名。 */
 const archiveLaneLabel = computed(() => (archiveTopicId.value ? laneLabelOf(String(archiveTopicId.value)) : ''))
@@ -535,7 +550,7 @@ watch(boardIdRef, () => {
       @select-board="selectBoard"
       @retry-boards="handleRetryRail"
       @select-lane="wiring.selectLaneFromStage"
-      @edit-lane="overlays.openLaneCorrection"
+      @edit-lane="requestLaneCorrection"
       @archive-lane="overlays.openLaneArchive"
       @select-cell="wiring.selectCellFromStage"
       @select-date="wiring.selectDateFromStage"
@@ -613,12 +628,16 @@ watch(boardIdRef, () => {
     <!-- 泳道修正工作面（修正模式：两栏全屏画布；窄屏由壳层禁用入口） -->
     <BoardComposeOverlay
       v-if="correctionTopicId"
+      :key="correctionTopicId"
+      ref="correctionOverlay"
       mode="correction"
       :board-id="boardId"
       :board-label="boardLabel"
       :topic-id="Number(correctionTopicId)"
       :lane-label="correctionLaneLabel"
+      :lane-options="correctionLaneOptions"
       @renamed="handleLaneRenamed"
+      @switch-lane="topicId => openLaneCorrection(String(topicId))"
       @close="closeLaneCorrection"
     />
 
@@ -645,7 +664,7 @@ watch(boardIdRef, () => {
       v-model="topicManageOpen"
       :board-id="boardId"
       @changed="handleTopicsChanged"
-      @edit-lane="topicId => openLaneCorrection(String(topicId))"
+      @edit-lane="requestLaneCorrection"
     />
 
     <WatchManagePanel
