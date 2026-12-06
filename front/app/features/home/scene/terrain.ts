@@ -18,46 +18,64 @@ export function height(x: number, z: number): number {
   return TOWN_Y
 }
 
+export const LIFT = { grass: 0.02, plaza: 0.03, seam: 0.045, road: 0.06, curb: 0.08, mark: 0.09, chevron: 0.10 } as const
+
+// 各层共用坡带的采样线；小数行对应坡上的固定行道树、路灯。
+const SLOPE_ROWS = [[-33, -32, -31.2, -31, -30.4, -30, -29, -28, -27, -26], [2, 2.7, 3, 4, 5, 6]] as const
+
+function sampledHeight(x: number, z: number): number {
+  for (const rows of SLOPE_ROWS) {
+    const i = rows.findIndex((row) => row >= z)
+    if (i < 1) continue
+    const a = rows[i - 1]!
+    const b = rows[i]!
+    return height(x, a) + (height(x, b) - height(x, a)) * (z - a) / (b - a)
+  }
+  return height(x, z)
+}
+
 export interface GroundOpt {
-  /** 抬升层级（防 z-fighting）：草地 0.02 < 地坪 0.03 < 铺装缝 0.045 < 路面 0.06 < 标线 0.09 */
   lift?: number
   step?: number
+  stripIndex?: number
 }
 
 export function ground(k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, opt: GroundOpt = {}): void {
-  const lift = opt.lift ?? 0.02
+  const lift = (opt.lift ?? LIFT.grass) + (opt.stripIndex ?? 0) * 0.005
   const step = opt.step ?? 2
   const b = k.groundBucket(role)
-  for (let x = x0; x < x1 - 1e-6; x += step) {
-    for (let z = z0; z < z1 - 1e-6; z += step) {
-      const xa = x
-      const xb = Math.min(x + step, x1)
-      const za = z
-      const zb = Math.min(z + step, z1)
-      const ya = height(xa, za) + lift
-      const yb = height(xb, za) + lift
-      const yc = height(xb, zb) + lift
-      const yd = height(xa, zb) + lift
-      k.pushGroundTri(b, xa, ya, za, xa, yd, zb, xb, yc, zb)
-      k.pushGroundTri(b, xa, ya, za, xb, yc, zb, xb, yb, za)
+  const cuts = [z0, ...SLOPE_ROWS.flat().filter((z) => z > z0 && z < z1), z1]
+  for (let i = 1; i < cuts.length; i++) {
+    const from = cuts[i - 1]!
+    const to = cuts[i]!
+    const stride = SLOPE_ROWS.some((rows) => from >= rows[0] && to <= rows[rows.length - 1]!) ? 1 : step
+    for (let za = from; za < to - 1e-6; za += stride) {
+      const zb = Math.min(za + stride, to)
+      const ya = sampledHeight(x0, za) + lift
+      const yb = sampledHeight(x0, zb) + lift
+      for (let xa = x0; xa < x1 - 1e-6; xa += stride) {
+        const xb = Math.min(xa + stride, x1)
+        k.pushGroundTri(b, xa, ya, za, xa, yb, zb, xb, yb, zb)
+        k.pushGroundTri(b, xa, ya, za, xb, yb, zb, xb, ya, za)
+      }
     }
   }
 }
 
-export const road = (k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, lift = 0.06): void =>
-  ground(k, role, x0, x1, z0, z1, { lift, step: 1 })
+export const road = (k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, lift: number = LIFT.road, stripIndex = 0): void =>
+  ground(k, role, x0, x1, z0, z1, { lift, stripIndex })
 
-export function dashes(k: GeoKit, x0: number, x1: number, z: number, w = 0.22, gap = 3, len = 1.8, lift = 0.09): void {
-  for (let x = x0; x < x1 - len; x += gap) ground(k, 'mark', x, x + len, z - w / 2, z + w / 2, { lift, step: 1 })
+export function dashes(k: GeoKit, x0: number, x1: number, z: number, w = 0.22, gap = 3, len = 1.8, lift: number = LIFT.mark): void {
+  for (let x = x0; x < x1 - len; x += gap) ground(k, 'mark', x, x + len, z - w / 2, z + w / 2, { lift })
 }
 
-export function dashesZ(k: GeoKit, z0: number, z1: number, x: number, w = 0.22, gap = 3, len = 1.8, lift = 0.09): void {
-  for (let z = z0; z < z1 - len; z += gap) ground(k, 'mark', x - w / 2, x + w / 2, z, z + len, { lift, step: 1 })
+export function dashesZ(k: GeoKit, z0: number, z1: number, x: number, w = 0.22, gap = 3, len = 1.8, lift: number = LIFT.mark): void {
+  for (let z = z0; z < z1 - len; z += gap) ground(k, 'mark', x - w / 2, x + w / 2, z, z + len, { lift })
 }
 
 /** 回流道上的箭头标线 */
-export function chevrons(k: GeoKit, pts: readonly (readonly [number, number])[], lift = 0.1): void {
-  const b = k.groundBucket('mark')
+export function chevrons(k: GeoKit, pts: readonly (readonly [number, number])[], lift: number = LIFT.chevron): void {
+  const b = k.groundBucket('chevron')
   for (let i = 0; i < pts.length - 1; i++) {
     const [ax, az] = pts[i]!
     const [bx, bz] = pts[i + 1]!
@@ -71,12 +89,17 @@ export function chevrons(k: GeoKit, pts: readonly (readonly [number, number])[],
     for (let q = 0; q < n; q++) {
       const cx = ax + dx * ((q + 0.5) * len) / n
       const cz = az + dz * ((q + 0.5) * len) / n
-      const y = height(cx, cz) + lift
+      const leftX = cx - dx * s - px * s
+      const leftZ = cz - dz * s - pz * s
+      const rightX = cx - dx * s + px * s
+      const rightZ = cz - dz * s + pz * s
+      const tipX = cx + dx * s * 0.6
+      const tipZ = cz + dz * s * 0.6
       k.pushGroundTri(
         b,
-        cx + dx * s + px * s, y, cz + dz * s + pz * s,
-        cx + dx * s - px * s, y, cz + dz * s - pz * s,
-        cx - dx * s * 0.6, y, cz - dz * s * 0.6,
+        leftX, sampledHeight(leftX, leftZ) + lift, leftZ,
+        rightX, sampledHeight(rightX, rightZ) + lift, rightZ,
+        tipX, sampledHeight(tipX, tipZ) + lift, tipZ,
       )
     }
   }
@@ -111,19 +134,19 @@ export function windows(k: GeoKit, x: number, y: number, z: number, w: number, d
   }
 }
 
-export const plinth = (k: GeoKit, x: number, z: number, w: number, d: number, h = 0.45): void => {
-  k.box('base', x, height(x, z), z, w, h, d)
+export const plinth = (k: GeoKit, x: number, z: number, w: number, d: number, h = 0.45, lift: number = LIFT.grass): void => {
+  k.box('base', x, height(x, z) + lift, z, w, h, d)
 }
 
-export function lamp(k: GeoKit, x: number, z: number, h = 3.2): void {
-  const y = height(x, z)
+export function lamp(k: GeoKit, x: number, z: number, h = 3.2, lift: number = LIFT.grass): void {
+  const y = height(x, z) + lift
   k.cyl('iron', x, y, z, 0.07, 0.09, h, 6, { ink: false })
   k.box('lampHead', x, y + h, z, 0.34, 0.26, 0.34, { ink: false })
   k.glows.push({ x, y: y + 0.14, z, r: 5.4 })
 }
 
-export function tree(k: GeoKit, x: number, z: number, s = 1, kind?: string): void {
-  const y = height(x, z)
+export function tree(k: GeoKit, x: number, z: number, s = 1, kind?: string, lift: number = LIFT.grass): void {
+  const y = height(x, z) + lift
   const role = kind ?? k.pick(['leaf', 'leaf2', 'leaf3'])
   k.cyl('trunk', x, y, z, 0.16 * s, 0.22 * s, 1.3 * s, 5, { ink: false })
   if (k.rnd() < 0.5) {
@@ -134,12 +157,13 @@ export function tree(k: GeoKit, x: number, z: number, s = 1, kind?: string): voi
   }
 }
 
-export function crateStack(k: GeoKit, x: number, z: number, cols: number, rows: number, skip = 0): void {
-  const y = height(x, z)
+export function crateStack(k: GeoKit, x: number, z: number, cols: number, rows: number, skip = 0, lift: number = LIFT.grass): void {
   for (let c = 0; c < cols; c++) {
     for (let r = 0; r < rows; r++) {
       if (k.rnd() < 0.12 + skip) continue
-      k.box(k.pick(CRATES), x + c * 1.25, y, z + r * 1.25, 1.1, 1.1, 1.1, { ry: (k.rnd() - 0.5) * 0.12 })
+      const cx = x + c * 1.25
+      const cz = z + r * 1.25
+      k.box(k.pick(CRATES), cx, height(cx, cz) + lift, cz, 1.1, 1.1, 1.1, { ry: (k.rnd() - 0.5) * 0.12 })
     }
   }
 }

@@ -98,7 +98,8 @@ describe('首页日报层', () => {
     await flushPromises()
     expect(page.findComponent(desk).exists()).toBe(false)
     expect(document.activeElement).toBe(trigger.element)
-    expect(page.get('section').attributes('data-theme')).toBe('map')
+    // 控制条主题始终跟产品主题，关闭阅读层也不回退到固定的 map 浅色。
+    expect(page.get('section').attributes('data-theme')).toBe('dark')
   })
 
   it('无定位时使用最大日报日期，并按返回顺序取该期第一板', async () => {

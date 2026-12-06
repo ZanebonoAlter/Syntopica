@@ -42,10 +42,10 @@ vi.mock('../scene/useHomeScene', async () => {
   const { emptyStationPoints } = await import('../scene/stations')
   return {
     useHomeScene: () => ({
-      ready: ref(true), failed: ref(false), hour: ref(16.8), playing: ref(true),
+      ready: ref(true), failed: ref(false), hour: ref(16.8), playing: ref(true), clockMode: ref('live'),
       getStationScreenPoints: emptyStationPoints, setSpaceHotkey: vi.fn(),
       onStationPick: () => () => {}, onFrame: () => () => {}, pickStationAt: () => null,
-      setHour: vi.fn(), togglePlaying: vi.fn(),
+      setHour: vi.fn(), togglePlaying: vi.fn(), toggleDemo: vi.fn(), goNow: vi.fn(),
     }),
   }
 })

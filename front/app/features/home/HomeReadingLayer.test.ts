@@ -232,9 +232,10 @@ describe('首页文章阅读层', () => {
     expect(calls.refreshAllFeeds).toHaveBeenCalledOnce()
   })
 
-  it('主题只传给打开的控制条，空库指引仍在内容区', async () => {
+  it('控制条随产品主题，与阅读层开关无关；空库指引仍在内容区', async () => {
     empty = true
     const wrapper = mountReading()
+    expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('editorial')
     await open(wrapper)
     expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('editorial')
     await button(wrapper, '切换为深色模式').trigger('click')
@@ -242,7 +243,7 @@ describe('首页文章阅读层', () => {
     expect(wrapper.get('[data-overlay]').attributes('style')).toContain('--scene-color: teal')
     expect(wrapper.get('.content-panel').text()).toContain('添加 RSS 源')
     await button(wrapper, '返回地图').trigger('click')
-    expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('map')
+    expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('dark')
   })
 
   it('375px 降级：打开抽屉，Esc 先关抽屉；正文单栏先退列表', async () => {

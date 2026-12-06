@@ -5,21 +5,25 @@ import AppRangeInput from '~/components/ui/AppRangeInput.vue'
 import NotificationBell from '~/components/ui/NotificationBell.vue'
 import type { GlobalStatus, GlobalStatusAction } from '../composables/deriveHomeMap'
 import { formatClock } from '../scene/clock'
+import type { ClockMode } from '../scene/clock'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   status: GlobalStatus | null
   hour: number
   playing: boolean
+  clockMode: ClockMode
   sceneReady: boolean
   analysisPaused: boolean
   analysisLoading: boolean
-  theme?: 'map' | 'editorial' | 'dark'
-}>(), { theme: 'map' })
+  theme?: 'editorial' | 'dark'
+}>()
 
 const emit = defineEmits<{
   'status-action': [action: GlobalStatusAction]
   'set-hour': [hour: number]
   'toggle-play': []
+  'toggle-demo': []
+  'go-now': []
   'toggle-analysis': []
   'open-reading': []
   'tour-request': []
@@ -33,21 +37,16 @@ const STATUS_LABEL: Record<GlobalStatusAction, string> = {
   view_report: '看日报',
 }
 
-const clock = computed(() => formatClock(props.hour))
-const playLabel = computed(() => props.playing ? '暂停昼夜循环' : '播放昼夜循环')
-const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '暂停分析')
-const isNight = computed(() => props.hour < 6 || props.hour >= 19)
-const twilightMix = computed(() => {
-  const distance = Math.min(Math.abs(props.hour - 6), Math.abs(props.hour - 19))
-  return `${Math.round(Math.max(0, 1 - distance / 3) * 100)}%`
+const clock = computed(() => formatClock(props.hour, props.clockMode))
+const playLabel = computed(() => {
+  if (props.clockMode === 'frozen') return '定格中：点「现在」回到实时'
+  return props.playing ? '暂停昼夜循环' : '播放昼夜循环'
 })
+const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '暂停分析')
 </script>
 
 <template>
-  <header
-    class="home-control-bar" :data-control-theme="theme" :data-night="isNight || undefined"
-    :style="{ '--home-twilight': twilightMix }"
-  >
+  <header class="home-control-bar" :data-control-theme="theme">
     <div class="home-identity" data-home-target="identity">
       <strong>Syntopica</strong><span> · 脉络地图</span>
     </div>
@@ -69,11 +68,20 @@ const twilightMix = computed(() => {
       <AppTooltip :content="playLabel" placement="bottom">
         <AppButton
           class="home-icon size-8" variant="ghost" size="sm"
-          :aria-label="playLabel" :disabled="!sceneReady" @click="emit('toggle-play')"
+          :aria-label="playLabel" :disabled="!sceneReady || clockMode === 'frozen'" @click="emit('toggle-play')"
         >
           <Icon :icon="playing ? 'mdi:pause' : 'mdi:play'" width="18" aria-hidden="true" />
         </AppButton>
       </AppTooltip>
+      <AppButton
+        :variant="clockMode === 'demo' ? 'secondary' : 'ghost'" size="sm"
+        :aria-pressed="clockMode === 'demo'" :disabled="!sceneReady" @click="emit('toggle-demo')"
+      >
+        演示加速
+      </AppButton>
+      <AppButton variant="ghost" size="sm" :disabled="clockMode !== 'frozen'" @click="emit('go-now')">
+        现在
+      </AppButton>
       <AppRangeInput
         class="home-time-range"
         :model-value="hour" :min="0" :max="24" :step="0.01"
@@ -123,16 +131,14 @@ const twilightMix = computed(() => {
 
 <style scoped>
 .home-control-bar {
-  --bar-solid: #f6f1e7;
-  --bar-twilight: #f2dcbd;
-  --bar-surface: color-mix(in srgb, var(--bar-twilight) var(--home-twilight), var(--bar-solid));
-  --bar-ink: #1c2128;
-  --bar-line: color-mix(in srgb, currentColor 20%, transparent);
-  --bar-focus: #285764;
+  --bar-solid: var(--color-bg-elevated);
+  --bar-surface: var(--color-bg-base);
+  --bar-ink: var(--color-text-primary);
+  --bar-line: var(--color-border-medium);
+  --bar-focus: var(--color-input-focus);
   --ui-text: var(--bar-ink);
   --ui-text-highlighted: var(--bar-ink);
   --ui-bg-elevated: color-mix(in srgb, var(--bar-ink) 10%, var(--bar-surface));
-  color-scheme: light;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -142,19 +148,9 @@ const twilightMix = computed(() => {
   background: var(--bar-surface);
   border: 1px solid var(--bar-line);
   border-radius: 16px;
-  box-shadow: 0 8px 22px #10182224;
+  box-shadow: var(--shadow-medium);
   font-size: 13px;
 }
-
-.home-control-bar[data-control-theme='map'][data-night],
-.home-control-bar[data-control-theme='dark'] {
-  --bar-solid: #192535;
-  --bar-twilight: #29354a;
-  --bar-ink: #faf5e9;
-  --bar-focus: #acd8e0;
-  color-scheme: dark;
-}
-.home-control-bar:not([data-control-theme='map']) { --bar-surface: var(--color-bg-base); }
 
 .home-identity { flex: none; white-space: nowrap; }
 .home-status,
@@ -164,8 +160,8 @@ const twilightMix = computed(() => {
   min-width: 0;
   padding-inline: 8px 3px;
   border-radius: 8px;
-  color: #58390e;
-  background: #f1d9a6;
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-warning) 26%, var(--color-bg-elevated));
 }
 .home-status-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-status-action { flex: none; color: inherit; }
@@ -201,5 +197,5 @@ const twilightMix = computed(() => {
 .home-actions :deep(.header-btn) { color: var(--bar-ink); }
 .home-icon:active { background: var(--ui-bg-elevated); }
 .home-control-bar :deep(:focus-visible) { outline: 2px solid var(--bar-focus); outline-offset: 2px; }
-.home-status :deep(:focus-visible) { outline-color: #58390e; }
+.home-status :deep(:focus-visible) { outline-color: var(--color-text-primary); }
 </style>

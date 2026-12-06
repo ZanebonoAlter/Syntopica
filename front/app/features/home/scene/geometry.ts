@@ -76,6 +76,12 @@ export function positionOf(g: BufferGeometry): BufferAttribute | InterleavedBuff
   return p
 }
 
+const GROUND_LAYER: Readonly<Record<string, number>> = {
+  quay: 0, grass1: 0, grass2: 0, grass3: 0,
+  slab1: 1, slab2: 1, slab3: 1, field1: 1, field2: 1, field3: 1,
+  seam: 2, road: 3, street: 3, shoulder: 3, curb: 4, mark: 5, chevron: 6,
+}
+
 export class GeoKit {
   readonly T: ThreeModule
   readonly scene: Scene
@@ -86,6 +92,7 @@ export class GeoKit {
 
   /** 各材质角色攒的顶点 / 顶点色 / 墨线，flushKit 落地时读 */
   readonly batch = new Map<string, Bucket>()
+  readonly groundBatch = new Map<string, Bucket>()
   private readonly mats = new Map<string, MeshBasicMaterial>()
   private readonly owned: BufferGeometry[] = []
   private readonly extraMats: Material[] = []
@@ -121,16 +128,22 @@ export class GeoKit {
     return v
   }
 
-  matOf(role: string): MeshBasicMaterial {
-    let m = this.mats.get(role)
+  matOf(role: string, ground = false): MeshBasicMaterial {
+    const key = ground ? `ground:${role}` : role
+    let m = this.mats.get(key)
     if (m) return m
-    const def = PAL[role]
+    const def = PAL[role === 'chevron' ? 'mark' : role]
     if (def === undefined) throw new Error(`[home-scene] 调色板没有角色 ${role}`)
     const hex = typeof def === 'string' ? def : def.c
     const kind: MatKind = typeof def === 'string' ? 'base' : def.kind
     m = new this.T.MeshBasicMaterial({ vertexColors: true })
     this.reg.push({ m, base: new this.T.Color(hex), kind })
-    this.mats.set(role, m)
+    if (ground) {
+      m.polygonOffset = true
+      m.polygonOffsetFactor = -1
+      m.polygonOffsetUnits = -(GROUND_LAYER[role] ?? 0)
+    }
+    this.mats.set(key, m)
     return m
   }
 
@@ -150,18 +163,18 @@ export class GeoKit {
     return t
   }
 
-  private bucket(role: string): Bucket {
-    let b = this.batch.get(role)
+  private bucket(role: string, batch = this.batch): Bucket {
+    let b = batch.get(role)
     if (!b) {
       b = { pos: [], col: [], line: [] }
-      this.batch.set(role, b)
+      batch.set(role, b)
     }
     return b
   }
 
   /** 地面 / 标线路径：拿到角色桶后用 `pushGroundTri` 直接推三角形（不走 addGeom 的矩阵与墨线）。 */
   groundBucket(role: string): Bucket {
-    return this.bucket(role)
+    return this.bucket(role, this.groundBatch)
   }
 
   pushGroundTri(b: Bucket, ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number): void {
@@ -351,6 +364,7 @@ export class GeoKit {
     for (const t of this.textures) t.dispose()
     this.inkMat.dispose()
     this.batch.clear()
+    this.groundBatch.clear()
     this.owned.length = 0
     this.extraMats.length = 0
     this.textures.length = 0

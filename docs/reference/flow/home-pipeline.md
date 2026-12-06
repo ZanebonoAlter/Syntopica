@@ -8,7 +8,7 @@
 
 桌面 `/` 默认显示临海管线城、顶栏控制条与十个站名。顶栏只有遇到全局问题才显示「今日态势」；某一站出问题，只把该站徽章换成琥珀底，不加符号。默认不铺业务数字，通知只打未读红点。新手指引要手动点开，共 14 步，不用 `driver.js`；Esc、跳过或结束后回到指引按钮。
 
-画布只画场景，文字、徽章与可操作入口都在 DOM。相机可以自由旋转、缩放和平移；一天循环 96 秒，拖动时间轴即暂停。减少动态效果的设置只影响动画，不影响状态和按钮。WebGL 或场景加载失败时，徽章及其入口仍可用。地图随昼夜变色，不跟产品主题；打开阅读层后，阅读层和顶栏跟产品主题。窄于 768px 不加载地图，直接进入单栏阅读，文件夹从抽屉打开。
+画布只画场景，文字、徽章与可操作入口都在 DOM。相机可以自由旋转、缩放和平移；场景时刻默认跟本机真实时间走，顶栏可手动开「演示加速」（96 秒一昼夜），拖时间轴即定格、点「现在」回实时。减少动态效果的设置只影响动画，不影响状态和按钮。WebGL 或场景加载失败时，徽章及其入口仍可用；切走浏览器标签页再切回会继续渲染，用户主动暂停的除外。3D 场景随昼夜变色、不跟产品主题；徽章、卡片、顶栏与指引用产品主题；打开阅读层后，阅读层和顶栏跟产品主题。窄于 768px 不加载地图，直接进入单栏阅读，文件夹从抽屉打开。
 
 ## 链路设计
 
@@ -53,7 +53,7 @@ flowchart LR
 
 ## 代码入口
 
-- 页面与舞台：`front/app/pages/index.vue`、`front/app/features/home/components/HomeMap.vue`、`front/app/features/home/scene/`（仅地图模式动态加载 three.js）。
+- 页面与舞台：`front/app/pages/index.vue`、`front/app/features/home/components/HomeMap.vue`、`front/app/features/home/scene/`（仅地图模式动态加载 three.js；`scene/routes.ts` 是车流与路面箭头共用折线的唯一真源；`scene/clock.ts` 的 live / demo / frozen 三模式决定场景时刻）。
 - 数据归一和诊断：`front/app/api/homeMap.ts`、`front/app/features/home/composables/useHomeMapData.ts`、`front/app/features/home/composables/deriveHomeMap.ts`。
 - 卡片、弹窗、指引和原始文章阅读：`front/app/features/home/components/` 中的 `HomeStationPanel.vue`、`HomeFunctionDialog.vue`、`HomeTour.vue`、`HomeReadingLayer.vue`；底层阅读壳为 `front/app/features/shell/components/FeedLayoutShell.vue`。
 - 日报阅读层：`front/app/features/home/components/HomeDailyReportLayer.vue`，复用 `front/app/features/tags/components/daily-report/DailyReportDeskShell.vue` 与 `front/app/features/tags/components/DailyReportReader.vue`。

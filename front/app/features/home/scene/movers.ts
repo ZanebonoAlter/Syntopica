@@ -10,6 +10,7 @@ import { height } from './terrain'
 import { FLOWS } from './city'
 import type { FlowDef } from './city'
 import { BEAM_HEX, CRATES } from './palette'
+import { TRUNK_POLYLINE } from './routes'
 import type { TagLineParts } from './stationsHarbor'
 import type { TowerParts } from './stationTower'
 import type { HallParts } from './stationHall'
@@ -106,7 +107,7 @@ export function makeCurves(T: GeoKit['T']): Curves {
     ], true, 'catmullrom', 0.5),
     truck: path3(T, [[-2, 0.7], [10, 0.3], [20, 0.3], [25, 0.9], [20, 1.3], [10, 1.3], [-2, 1.3], [-7, 1.0], [-2, 0.7]]),
     // 起点 = ⑩ 意见箱：反馈不是凭空从 ⑩ 冒出来的
-    trunk: path3(T, [[35.6, -40.6], [33, -41.8], [29.5, -44.6], [25.5, -46.6], [22, -48.6], [22, -55], [-20, -55], [-62, -55], [-62, -30], [-62, -6], [-62, 7.4], [-46, 7.4]]),
+    trunk: path3(T, TRUNK_POLYLINE),
     paper: path3(T, [[86, -41], [86, -37.2], [80, -36.8], [50, -36.8], [42, -37], [42, -39.8], [42, -37], [50, -34.6], [80, -34.6], [86, -35.4], [86, -41]]),
   }
 }

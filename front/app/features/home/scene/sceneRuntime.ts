@@ -8,7 +8,7 @@
 import type { ThreeModule } from './types'
 import { buildCity } from './buildCity'
 import type { CityModel } from './buildCity'
-import { setClockHour, toggleClock, advanceClock } from './clock'
+import { toggleClock } from './clock'
 import type { DayClock } from './clock'
 import { CLICK_MOVE_PX, isStationClick, panTarget, pinchRadius, rotatePhi, rotateYaw, zoomRadius } from './cameraRig'
 import type { StationPoints } from './stations'
@@ -80,9 +80,9 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   container.appendChild(canvas)
 
   const scene = new T.Scene()
-  const city = buildCity(T, scene)
-  const { camera } = city
   const clock = opts.clock
+  const city = buildCity(T, scene, clock.hour)
+  const { camera } = city
   const orbit = city.orbit
 
   const frameCallbacks = new Set<FrameCallback>()
@@ -91,11 +91,14 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   let cssW = 1
   let cssH = 1
   let raf = 0
-  let wantRun = false
+  let userPaused = true
+  let running = false
   let last = 0
   let disposed = false
+  let contextLost = false
 
   function resize(): void {
+    if (disposed || contextLost) return
     const w = container.clientWidth
     const h = container.clientHeight
     if (w < 1 || h < 1) return
@@ -111,13 +114,13 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   resize()
 
   function frame(now: number): void {
+    if (disposed || !running) return
     raf = requestAnimationFrame(frame)
-    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000))
+    const elapsed = (now - last) / 1000
+    const dt = Math.min(0.05, Math.max(0, elapsed))
     last = now
-    if (clock.playing) {
-      advanceClock(clock, dt)
-      city.animate(dt)
-    }
+    clock.tick(elapsed)
+    if (clock.playing) city.animate(dt)
     city.updateCamera(dt)
     city.applyHour(clock.hour)
     const points = city.projectStations(cssW, cssH)
@@ -238,11 +241,24 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   }
 
   function onVisibility(): void {
-    if (document.hidden) {
-      stop()
-    } else if (wantRun) {
-      start()
-    }
+    if (disposed) return
+    if (document.hidden) suspend()
+    else resume()
+  }
+
+  function onContextLost(e: Event): void {
+    if (disposed) return
+    e.preventDefault()
+    contextLost = true
+    suspend()
+  }
+
+  function onContextRestored(): void {
+    if (disposed || !contextLost) return
+    contextLost = false
+    resize()
+    city.applyHour(clock.hour)
+    resume()
   }
 
   const onPointerUp = (e: PointerEvent): void => onPointerEnd(e, true)
@@ -255,19 +271,31 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   canvas.addEventListener('contextmenu', onContextMenu)
   window.addEventListener('keydown', onKeyDown)
   document.addEventListener('visibilitychange', onVisibility)
+  canvas.addEventListener('webglcontextlost', onContextLost)
+  canvas.addEventListener('webglcontextrestored', onContextRestored)
 
   function start(): void {
     if (disposed) return
-    wantRun = true
-    if (raf) return
+    userPaused = false
+    resume()
+  }
+
+  function resume(): void {
+    if (running || userPaused || disposed || contextLost || document.hidden) return
+    running = true
     last = performance.now()
     raf = requestAnimationFrame(frame)
   }
 
+  function suspend(): void {
+    if (!running) return
+    running = false
+    cancelAnimationFrame(raf)
+  }
+
   function stop(): void {
-    wantRun = false
-    if (raf) cancelAnimationFrame(raf)
-    raf = 0
+    userPaused = true
+    suspend()
   }
 
   return {
@@ -275,7 +303,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     city,
     clock,
     setHour(hour) {
-      setClockHour(clock, hour)
+      clock.setHour(hour)
       opts.onTick?.()
     },
     togglePlay() {
@@ -313,6 +341,8 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
       canvas.removeEventListener('contextmenu', onContextMenu)
       window.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('visibilitychange', onVisibility)
+      canvas.removeEventListener('webglcontextlost', onContextLost)
+      canvas.removeEventListener('webglcontextrestored', onContextRestored)
       frameCallbacks.clear()
       pickCallbacks.clear()
       city.dispose()

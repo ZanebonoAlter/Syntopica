@@ -16,15 +16,17 @@ import type { ThreeModule } from './types'
 export function flushKit(k: GeoKit, groundY: (x: number, z: number) => number): FlushResult {
   const T = k.T
   const scene = k.scene
-  for (const [role, b] of k.batch) {
-    if (!b.pos.length) continue
-    const g = new T.BufferGeometry()
-    g.setAttribute('position', new T.Float32BufferAttribute(b.pos, 3))
-    g.setAttribute('color', new T.Float32BufferAttribute(b.col, 3))
-    k.ownGeometry(g)
-    const m = new T.Mesh(g, k.matOf(role))
-    m.matrixAutoUpdate = false
-    scene.add(m)
+  for (const [batch, ground] of [[k.batch, false], [k.groundBatch, true]] as const) {
+    for (const [role, b] of batch) {
+      if (!b.pos.length) continue
+      const g = new T.BufferGeometry()
+      g.setAttribute('position', new T.Float32BufferAttribute(b.pos, 3))
+      g.setAttribute('color', new T.Float32BufferAttribute(b.col, 3))
+      k.ownGeometry(g)
+      const m = new T.Mesh(g, k.matOf(role, ground))
+      m.matrixAutoUpdate = false
+      scene.add(m)
+    }
   }
   const all: number[] = []
   for (const b of k.batch.values()) for (let i = 0; i < b.line.length; i++) all.push(b.line[i]!)

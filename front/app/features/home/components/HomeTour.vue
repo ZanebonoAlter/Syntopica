@@ -12,7 +12,7 @@ const target = (name: string) => `[data-home-target="${name}"]`
 const station = (id: number) => `[data-home-station="${id}"]`
 const steps = [
   { title: '这是首页脉络地图', body: '每栋楼对应一个处理环节，沿数据流从信源走到阅读。', targets: [target('identity')] },
-  { title: '拖动看一天的昼夜变化', body: '拖动时间轴切换时刻，播放键控制昼夜循环。', targets: [target('timeline')] },
+  { title: '拖动看一天的昼夜变化', body: '场景时间默认跟着本机真实时间走；拖动时间轴可定格到某个时刻（定格时播放键置灰，点「现在」回到实时）；想看昼夜快进就开「演示加速」。', targets: [target('timeline')] },
   { title: '设置', body: '在这里管理订阅源、AI 能力路由和系统选项。', targets: [target('settings')] },
   { title: '通知', body: '点击铃铛查看系统提醒，红点表示有未读消息。', targets: [target('notifications')] },
   { title: '暂停 / 恢复分析', body: '暂停后打标和向量处理不接新任务，抓取仍会继续。', targets: [target('analysis')] },
@@ -144,11 +144,11 @@ onUnmounted(() => {
           <rect v-for="r in holes" :key="r.key" :x="r.left" :y="r.top" :width="r.right - r.left" :height="r.bottom - r.top" rx="8" fill="black" />
         </mask>
         <marker :id="arrowId" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto">
-          <path d="M0 0 8 4 0 8Z" fill="#f1d9a6" />
+          <path d="M0 0 8 4 0 8Z" class="home-tour__marker" />
         </marker>
       </defs>
-      <rect width="100%" height="100%" fill="#161b24b8" :mask="`url(#${maskId})`" />
-      <g stroke="#f1d9a6" stroke-width="2" fill="none">
+      <rect width="100%" height="100%" class="home-tour__scrim" :mask="`url(#${maskId})`" />
+      <g class="home-tour__outline">
         <polyline v-for="line in lines" :key="line.key" :points="line.points" :marker-mid="`url(#${arrowId})`" />
         <rect v-for="r in holes" :key="r.key" :x="r.left" :y="r.top" :width="r.right - r.left" :height="r.bottom - r.top" rx="8" />
       </g>
@@ -178,6 +178,10 @@ onUnmounted(() => {
 <style scoped>
 .home-tour, .home-tour__shade { position: fixed; inset: 0; }
 .home-tour__shade { width: 100%; height: 100%; }
+/* 聚光灯遮罩在两个主题下都保持暗色；描边跟当前主题的告警色（与原型琥珀一脉，且对 70% 黑色遮罩在两种主题下都过 3:1）。 */
+.home-tour__scrim { fill: rgb(0 0 0 / 0.7); }
+.home-tour__outline { fill: none; stroke: var(--color-warning); stroke-width: 2; }
+.home-tour__marker { fill: var(--color-warning); }
 .home-tour__card {
   position: absolute;
   inset: 0 auto auto 0;

@@ -93,7 +93,7 @@ watch(narrow, (mobile) => {
   >
     <HomeMap
       ref="homeMap" :overlay-active="overlayActive"
-      :control-theme="overlayActive ? theme : 'map'" @open-reading="openReading" @open-daily-report="openDailyReport"
+      :control-theme="theme" @open-reading="openReading" @open-daily-report="openDailyReport"
     >
       <template #reading-layer>
         <HomeReadingLayer v-if="readingTarget" :target="readingTarget" @close="closeReading" />

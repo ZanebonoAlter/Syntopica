@@ -4,7 +4,8 @@
  * 溜槽）→ 建筑上的口（悬挑接货口 / 顶置料斗）」三段进建筑。接货口一律悬挑在立面上，不落地、不压路。
  */
 import type { GeoKit } from './geometry'
-import { DECK_Y, QUAY_Y, TOWN_Y, chevrons, crateStack, dashes, dashesZ, ground, height, lamp, road, tree } from './terrain'
+import { TRUNK_ARROW_SEGMENTS } from './routes'
+import { DECK_Y, LIFT, QUAY_Y, TOWN_Y, chevrons, crateStack, dashes, dashesZ, ground, height, lamp, road, tree } from './terrain'
 
 export interface FlowDef {
   kind: 'pipe' | 'rope'
@@ -141,6 +142,7 @@ export function buildCityTexture(k: GeoKit): void {
   ground(k, 'grass2', L, R, 2, 6, { step: 2 })
   ground(k, 'grass1', L, R, -26, 2, { step: 4 })
   ground(k, 'grass3', L, R, -32, -26, { step: 2 })
+  // 远景平地保留粗网格；ground 会在土岗边缘与其他层共用采样线。
   ground(k, 'grass1', L, R, -150, -32, { step: 6 })
   k.box('quayWall', (L + R) / 2, -3, 14.4, R - L, QUAY_Y + 3, 0.8, { ink: false })
   k.box('cap', (L + R) / 2, QUAY_Y, 14.2, R - L, 0.16, 0.9, { ink: false })
@@ -150,48 +152,46 @@ export function buildCityTexture(k: GeoKit): void {
   k.box('cap', -5, QUAY_Y, 9.3, 18.8, 0.16, 0.7, { ink: false })
 
   // 三张共享地坪（slab2 从 x=44 铺到 130：⑦ 长街专用）
-  ground(k, 'slab1', 10, 78, -10, -2, { lift: 0.03, step: 2 })
-  ground(k, 'slab2', 44, 130, -26, -10, { lift: 0.03, step: 2 })
-  ground(k, 'slab3', 14, 108, -52, -39, { lift: 0.03, step: 2 })
-  for (let x = 12; x < 78; x += 8) ground(k, 'seam', x, x + 0.12, -10, -2, { lift: 0.045, step: 2 })
-  for (let x = 46; x < 130; x += 8) ground(k, 'seam', x, x + 0.12, -26, -10, { lift: 0.045, step: 2 })
-  for (let x = 16; x < 108; x += 8) ground(k, 'seam', x, x + 0.12, -52, -39, { lift: 0.045, step: 2 })
+  ground(k, 'slab1', 10, 78, -10, -2, { lift: LIFT.plaza, step: 2 })
+  ground(k, 'slab2', 44, 130, -26, -10, { lift: LIFT.plaza, step: 2 })
+  ground(k, 'slab3', 14, 108, -52, -39, { lift: LIFT.plaza, step: 2 })
+  for (let x = 12; x < 78; x += 8) ground(k, 'seam', x, x + 0.12, -10, -2, { lift: LIFT.seam, step: 2 })
+  for (let x = 46; x < 130; x += 8) ground(k, 'seam', x, x + 0.12, -26, -10, { lift: LIFT.seam, step: 2 })
+  for (let x = 16; x < 108; x += 8) ground(k, 'seam', x, x + 0.12, -52, -39, { lift: LIFT.seam, step: 2 })
 
   road(k, 'road', -16, 84, -2, 2) // R3 港后货运路
   road(k, 'street', 14, 108, -14, -10) // R2 版块街
   road(k, 'road', L, R, -39, -32) // R5 城区主干道
   road(k, 'road', 30, 112, -57, -53) // R8 北后场道
-  road(k, 'road', -18, -14, -32, 11.4) // V1 纵街：港 → 城
+  road(k, 'road', -18, -14, -32, 11.4, LIFT.road, 1) // V1 纵街：港 → 城
   road(k, 'street', 36, 39, -32, -14) // V2
-  road(k, 'road', 80.5, 83.5, -53, 2) // V3 东脊纵街
+  road(k, 'road', 80.5, 83.5, -53, 2, LIFT.road, 1) // V3 东脊纵街
   road(k, 'street', -24, 34, 9.4, 11.4) // R1 港前路
   dashes(k, -16, 84, 0)
   dashes(k, L + 10, R - 10, -35.5, 0.3, 5, 2.6)
   dashesZ(k, -32, 11, -16)
   dashesZ(k, -53, 2, 82)
   dashes(k, 30, 112, -55)
-  for (const [x0, x1, z] of [[-16, 84, 2.1], [-16, 84, -2.1], [L, R, -39.1], [L, R, -31.9]] as const) ground(k, 'curb', x0, x1, z - 0.1, z + 0.1, { lift: 0.08, step: 2 })
+  for (const [x0, x1, z] of [[-16, 84, 2.1], [-16, 84, -2.1], [L, R, -39.1], [L, R, -31.9]] as const) ground(k, 'curb', x0, x1, z - 0.1, z + 0.1, { lift: LIFT.curb })
 
   // 回流道 ⑩ → ⑨ → ①：读者的意见与订阅建议沿城界绕回信源港
   road(k, 'road', -62, 30, -57, -53, 0.07)
-  road(k, 'road', 20, 24, -55, -50, 0.07)
-  road(k, 'road', -64, -60, -55, 6, 0.07)
+  road(k, 'road', 20, 24, -55, -50, 0.07, 1)
+  road(k, 'road', -64, -60, -55, 6, 0.07, 2)
   road(k, 'road', -62, -44, 6.4, 8.4, 0.07)
   road(k, 'shoulder', 26.5, 34.5, -47, -45.4, 0.07) // 读者步行小径：阅览室 → 咨询处
-  chevrons(k, [[22, -55], [-62, -55]])
-  chevrons(k, [[-62, -54], [-62, 8]])
-  chevrons(k, [[-61, 7.4], [-45, 7.4]])
-  crateStack(k, 58, -49, 4, 2, 0.25) // 08 西侧空地：货场 + 树
-  for (let i = 0; i < 6; i++) tree(k, 60 + i * 3.1 + k.rnd(), -43.4 + k.rnd() * 1.2, 0.8 + k.rnd() * 0.25)
+  for (const segment of TRUNK_ARROW_SEGMENTS) chevrons(k, segment)
+  crateStack(k, 58, -49, 4, 2, 0.25, LIFT.plaza) // 08 西侧空地：货场 + 树
+  for (let i = 0; i < 6; i++) tree(k, 60 + i * 3.1 + k.rnd(), -43.4 + k.rnd() * 1.2, 0.8 + k.rnd() * 0.25, undefined, LIFT.plaza)
 
   const fields = ['field1', 'field2', 'field3'] as const
   for (let i = 0; i < 14; i++) {
     const x0 = -200 + i * 12
-    ground(k, fields[i % 3]!, x0, x0 + 11, -96, -64, { lift: 0.03, step: 6 })
-    ground(k, fields[(i + 1) % 3]!, x0, x0 + 11, -64, -42, { lift: 0.03, step: 6 })
+    ground(k, fields[i % 3]!, x0, x0 + 11, -96, -64, { lift: LIFT.plaza, step: 6 })
+    ground(k, fields[(i + 1) % 3]!, x0, x0 + 11, -64, -42, { lift: LIFT.plaza, step: 6 })
     const x1 = 124 + i * 12
-    ground(k, fields[(i + 2) % 3]!, x1, x1 + 11, -96, -64, { lift: 0.03, step: 6 })
-    ground(k, fields[i % 3]!, x1, x1 + 11, -64, -42, { lift: 0.03, step: 6 })
+    ground(k, fields[(i + 2) % 3]!, x1, x1 + 11, -96, -64, { lift: LIFT.plaza, step: 6 })
+    ground(k, fields[i % 3]!, x1, x1 + 11, -64, -42, { lift: LIFT.plaza, step: 6 })
   }
   for (const [fx, fz] of [[-150, -72], [-96, -78], [-40, -72], [150, -74], [206, -68], [-180, -112], [250, -106], [20, -100]] as const) {
     const y = height(fx, fz)
@@ -200,8 +200,14 @@ export function buildCityTexture(k: GeoKit): void {
     k.box('win', fx + 1.4, y + 1.0, fz + 2.32, 1.0, 1.0, 0.12, { ink: false })
     k.box('winLit', fx - 1.4, y + 0.2, fz + 2.32, 0.9, 1.8, 0.12, { ink: false })
   }
-  for (let i = 0; i < 16; i++) tree(k, -140 + i * 6 + k.rnd() * 2, -61 + k.rnd() * 2, 0.9 + k.rnd() * 0.5, 'leaf2')
-  for (let i = 0; i < 12; i++) tree(k, 130 + i * 7 + k.rnd() * 2, -59 + k.rnd() * 2, 0.9 + k.rnd() * 0.5, 'leaf')
+  for (let i = 0; i < 16; i++) {
+    const x = -140 + i * 6 + k.rnd() * 2
+    tree(k, x, -61 + k.rnd() * 2, 0.9 + k.rnd() * 0.5, 'leaf2', (x + 200) % 12 <= 11 ? LIFT.plaza : LIFT.grass)
+  }
+  for (let i = 0; i < 12; i++) {
+    const x = 130 + i * 7 + k.rnd() * 2
+    tree(k, x, -59 + k.rnd() * 2, 0.9 + k.rnd() * 0.5, 'leaf', (x - 124) % 12 <= 11 ? LIFT.plaza : LIFT.grass)
+  }
   for (let i = 0; i < 22; i++) tree(k, -230 + k.rnd() * 500, -112 - k.rnd() * 30, 1.0 + k.rnd() * 0.8)
   for (let i = 0; i < 12; i++) k.cone('hill', -250 + i * 52 + k.rnd() * 20, TOWN_Y - 2, -158 - k.rnd() * 20, 40 + k.rnd() * 30, 10 + k.rnd() * 12, 6, { ry: k.rnd() * 1.2, ink: false })
   for (let i = 0; i < 11; i++) k.cone('hillFar', -270 + i * 60 + k.rnd() * 24, TOWN_Y - 2, -206 - k.rnd() * 30, 58 + k.rnd() * 34, 15 + k.rnd() * 16, 6, { ry: k.rnd() * 1.2, ink: false })
@@ -209,21 +215,22 @@ export function buildCityTexture(k: GeoKit): void {
   // 行道树与路灯。x∈[12,60] 让开：原来这排正挡在 ⑨/⑩ 正面；⑦ 货场（x≥86）不放路灯，12 条线就是主角
   for (let x = -120; x <= 200; x += 9) {
     if (Math.abs(x - 82) < 5 || Math.abs(x + 16) < 5 || (x > 12 && x < 60)) continue
-    tree(k, x, -40.8, 0.8 + k.rnd() * 0.3)
+    tree(k, x, -40.8, 0.8 + k.rnd() * 0.3, undefined, x >= 14 && x <= 108 ? LIFT.plaza : LIFT.grass)
   }
   tree(k, 13.4, -42.6, 0.85)
-  tree(k, 54.6, -42.2, 0.85)
-  tree(k, 56.8, -46.6, 0.8)
+  tree(k, 54.6, -42.2, 0.85, undefined, LIFT.plaza)
+  tree(k, 56.8, -46.6, 0.8, undefined, LIFT.plaza)
   for (let x = -120; x <= 200; x += 9) {
     if (Math.abs(x - 82) < 5 || Math.abs(x + 16) < 5) continue
     tree(k, x, -30.4, 0.8 + k.rnd() * 0.3)
   }
   for (let x = -110; x <= 190; x += 18) lamp(k, x, -31.2)
   for (let x = -12; x <= 80; x += 14) lamp(k, x, 2.7)
-  for (let x = 18; x <= 82; x += 16) lamp(k, x, -14.4)
+  for (let x = 18; x <= 82; x += 16) lamp(k, x, -14.4, undefined, x >= 44 ? LIFT.plaza : LIFT.grass)
   for (let x = 40; x <= 108; x += 17) lamp(k, x, -52.6)
   for (const z of [-48, -22, -6, 4]) lamp(k, -13.2, z)
-  for (const z of [-48, -30, -16, -4]) lamp(k, 84.3, z)
+  for (const z of [-48, -16]) lamp(k, 84.3, z, undefined, LIFT.plaza)
+  for (const z of [-30, -4]) lamp(k, 84.3, z)
   for (let i = 0; i < 10; i++) {
     const tx = 14 + k.rnd() * 90
     tree(k, tx > 99 && tx < 109 ? tx + 14 : tx, -27.8 - k.rnd() * 0.4, 0.7) // x∈[99,109] 让开 07 出发站房
@@ -267,12 +274,12 @@ export function buildCityTexture(k: GeoKit): void {
   road(k, 'shoulder', 55.4, 61, -10.4, -9.4, 0.07)
   road(k, 'shoulder', 55.4, 57.4, -64, -39, 0.07)
   road(k, 'shoulder', 25.5, 57.4, -64, -62, 0.07)
-  for (let z = -38.6; z < -32.4; z += 0.9) ground(k, 'mark', 55.5, 57.3, z, z + 0.45, { lift: 0.09, step: 1 })
+  for (let z = -38.6; z < -32.4; z += 0.9) ground(k, 'mark', 55.5, 57.3, z, z + 0.45, { lift: LIFT.mark })
   dashes(k, 56.0, 56.8, -21, 0.16, 1.4, 0.7, 0.1)
   dashes(k, 56.0, 56.8, -51, 0.16, 1.4, 0.7, 0.1)
   dashes(k, 30, 55, -63.2, 0.16, 1.6, 0.8, 0.1)
-  crateStack(k, 47, -23, 5, 3, 0.25) // 版块带前场：分拣货场（06 搬走后腾出的地块）
-  crateStack(k, 58.5, -24.5, 4, 2, 0.3)
+  crateStack(k, 47, -23, 5, 3, 0.25, LIFT.plaza) // 版块带前场：分拣货场（06 搬走后腾出的地块）
+  crateStack(k, 58.5, -24.5, 4, 2, 0.3, LIFT.plaza)
   k.box('shoulder', 64, DECK_Y + 0.02, -17.5, 9, 0.08, 5.5, { ink: false })
   for (let i = 0; i < 4; i++) k.box('mark', 61 + i * 2.2, DECK_Y + 0.1, -17.5, 0.14, 0.02, 4.4, { ink: false })
   for (let i = 0; i < 5; i++) tree(k, 68.5 + i * 2.3, -24.6 + k.rnd(), 0.78)

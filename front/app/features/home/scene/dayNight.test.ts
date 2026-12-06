@@ -4,13 +4,15 @@
  * @see openspec/changes/add-home-pipeline-status-page/specs/home-pipeline-map/spec.md 「渲染栈」
  */
 import { describe, expect, it } from 'vitest'
+import { createClock } from './clock'
 import { SKY, TINT, WATER, hexToRgb, nightFactor, sampleHour, sampleKeys, sunDirection } from './dayNight'
 
 const near = (a: number, b: number) => expect(a).toBeCloseTo(b, 10)
 
 describe('sampleHour 关键帧端点', () => {
   it('正午：tint 全 1，天顶 / 地平线 / 深水 / 浅水都等于表里的 hex，白天', () => {
-    const s = sampleHour(12)
+    const clock = createClock({ now: () => new Date(2026, 11, 5, 12).getTime() })
+    const s = sampleHour(clock.hour)
     expect(s.tint).toEqual({ r: 1, g: 1, b: 1 })
     expect(s.sky[0]).toEqual(hexToRgb('#6fa8d6'))
     expect(s.sky[1]).toEqual(hexToRgb('#d8e6ee'))

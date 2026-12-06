@@ -8,6 +8,7 @@ import AppPopover from '~/components/ui/AppPopover.vue'
 import NotificationBell from '~/components/ui/NotificationBell.vue'
 import { __mediaQueryClient, NARROW_VIEWPORT_QUERY } from '~/composables/useMediaQuery'
 import Index from '~/pages/index.vue'
+import HomeControlBar from './HomeControlBar.vue'
 import HomeMap from './HomeMap.vue'
 import { HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
 import { emptyStationPoints, STATION_DEFS } from '../scene/stations'
@@ -141,6 +142,7 @@ afterEach(() => {
 
 describe('首页脉络地图骨架', () => {
   it('在画布之前显示顶栏和恰好十个站名，未读只显示红点', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 5, 15, 30).getTime())
     const wrapper = mount(Index, { global: { components } })
     cleanup.push(() => wrapper.unmount())
     expect(wrapper.findComponent(HomeMap).exists()).toBe(true)
@@ -149,8 +151,8 @@ describe('首页脉络地图骨架', () => {
     expect(wrapper.findAll('button[data-home-station]').map(b => b.text())).toEqual(STATION_DEFS.map(s => `${s.mark} ${s.name}`))
     expect(wrapper.find('[data-testid="home-global-status"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="notification-badge"]').text()).toBe('')
-    expect(wrapper.text().match(/[0-9]+:[0-9]+/g)).toEqual(['16:48'])
-    expect(wrapper.text().replace('16:48', '')).not.toMatch(/[0-9]/)
+    expect(wrapper.text().match(/[0-9]+:[0-9]+/g)).toEqual(['15:30'])
+    expect(wrapper.text().replace('15:30', '')).not.toMatch(/[0-9]/)
     await settleScene()
     expect(importThree).toHaveBeenCalledTimes(1)
     expect(load).toHaveBeenCalledTimes(1)
@@ -351,16 +353,67 @@ describe('首页脉络地图骨架', () => {
     expect(wrapper.emitted('open-reading')).toEqual([[{}]])
   })
 
+  it('演示加速按钮往返切换时钟模式，控制条反映按下状态', async () => {
+    const wrapper = mountMap()
+    await settleScene()
+    const controls = wrapper.getComponent(HomeControlBar)
+    const demo = controls.get('button[aria-pressed]')
+    expect(demo.text()).toBe('演示加速')
+    expect(controls.props('clockMode')).toBe('live')
+    expect(demo.attributes('aria-pressed')).toBe('false')
+    await demo.trigger('click')
+    expect(controls.props('clockMode')).toBe('demo')
+    expect(demo.attributes('aria-pressed')).toBe('true')
+    expect(controls.get('button[aria-label="暂停昼夜循环"]').attributes()).not.toHaveProperty('disabled')
+    await demo.trigger('click')
+    expect(controls.props('clockMode')).toBe('live')
+    expect(demo.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('现在仅在定格时可用，点击取当前时刻并回实时', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 5, 15).getTime())
+    const wrapper = mountMap()
+    await settleScene()
+    const controls = wrapper.getComponent(HomeControlBar)
+    const now = controls.findAll('button').find(button => button.text() === '现在')!
+    expect(now.attributes()).toHaveProperty('disabled')
+    await wrapper.get('input[type="range"]').setValue('20')
+    expect(controls.props('clockMode')).toBe('frozen')
+    expect(now.attributes()).not.toHaveProperty('disabled')
+    expect(wrapper.get('.home-clock').text()).toBe('20:00')
+    await now.trigger('click')
+    expect(controls.props('clockMode')).toBe('live')
+    expect(wrapper.get('.home-clock').text()).toBe('15:00')
+    expect(now.attributes()).toHaveProperty('disabled')
+  })
+
+  it('控制条在阅读层打开时仍取产品主题', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 5, 15).getTime())
+    const layerStub = { template: '<div data-testid="layer" />' }
+    const wrapper = mount(Index, {
+      attachTo: document.body,
+      global: { components, stubs: { HomeReadingLayer: layerStub, HomeDailyReportLayer: layerStub } },
+    })
+    cleanup.push(() => wrapper.unmount())
+    const barTheme = () => wrapper.get('[data-home-control] [data-control-theme]').attributes('data-control-theme')
+    expect(barTheme()).toBe('editorial')
+    await wrapper.get('button[aria-label="文章"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="layer"]').exists()).toBe(true)
+    expect(barTheme()).toBe('editorial')
+  })
+
   it('减动模式不自动播放；拖动时间轴立即定位并暂停', async () => {
     mockViewport(1440, true)
     const wrapper = mountMap()
     await flushPromises()
-    expect(wrapper.find('[aria-label="播放昼夜循环"]').exists()).toBe(true)
-    await wrapper.get('button[aria-label="播放昼夜循环"]').trigger('click')
+    const play = wrapper.get('button[aria-label="播放昼夜循环"]')
+    expect(play.attributes()).not.toHaveProperty('disabled')
+    await play.trigger('click')
     expect(wrapper.find('[aria-label="暂停昼夜循环"]').exists()).toBe(true)
     await wrapper.get('input[type="range"]').setValue('21.5')
     expect(wrapper.get('.home-clock').text()).toBe('21:30')
-    expect(wrapper.find('[aria-label="播放昼夜循环"]').exists()).toBe(true)
+    expect(wrapper.get('button[aria-label="定格中：点「现在」回到实时"]').attributes()).toHaveProperty('disabled')
     await wrapper.get('input[type="range"]').setValue('24')
     expect(wrapper.get('.home-clock').text()).toBe('24:00')
     expect(wrapper.get<HTMLInputElement>('input[type="range"]').element.value).toBe('23.99')

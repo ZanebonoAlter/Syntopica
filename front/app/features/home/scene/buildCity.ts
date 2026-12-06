@@ -31,7 +31,6 @@ import { animateDynamics } from './animate'
 import { applyHour } from './dayNight'
 import type { DayNightCtx, HourSample } from './dayNight'
 import { INK_NIGHT_HEX, COOL_HEX, WARM_HEX } from './palette'
-import { INITIAL_HOUR } from './clock'
 import { createOrbit, fovForAspect, orbitPosition, stepOrbit } from './cameraRig'
 import type { OrbitState } from './cameraRig'
 
@@ -102,11 +101,11 @@ function captureStation(T: ThreeModule, k: GeoKit, def: StationDef, build: () =>
   return { box, topY: bb.topY }
 }
 
-export function buildCity(T: ThreeModule, scene: Scene): CityModel {
+export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): CityModel {
   const k = new GeoKit(T, scene)
   const fog = new T.Fog(FOG_HEX, FOG_NEAR, FOG_FAR)
   scene.fog = fog
-  const camera = new T.PerspectiveCamera(fovForAspect(1), 1, 1, 2600)
+  const camera = new T.PerspectiveCamera(fovForAspect(1), 1, 5, 2600)
   const orbit = createOrbit()
 
   let lighthouse!: Vector3
@@ -283,6 +282,6 @@ export function buildCity(T: ThreeModule, scene: Scene): CityModel {
       scene.clear()
     },
   }
-  model.applyHour(INITIAL_HOUR)
+  model.applyHour(initialHour)
   return model
 }

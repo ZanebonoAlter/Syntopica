@@ -172,14 +172,16 @@ onBeforeUnmount(() => {
   font-size: 12px;
   white-space: nowrap;
   pointer-events: auto;
-  color: #1c2128;
-  background: #f6f1e7f2;
-  box-shadow: 0 0 0 1px #3f3a314c, 0 4px 12px #0a0e1638;
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-bg-elevated) 95%, transparent);
+  box-shadow: 0 0 0 1px var(--color-border-strong), var(--shadow-medium);
 }
 .station-badge[data-offscreen]:not(:hover, :focus-visible) { opacity: 0.65; }
 .station-badge--amber {
-  background: #f1d9a6 linear-gradient(#9a6a18, #9a6a18) left / 2px 100% no-repeat;
+  background:
+    linear-gradient(var(--color-warning), var(--color-warning)) left / 2px 100% no-repeat,
+    color-mix(in srgb, var(--color-warning) 30%, var(--color-bg-elevated));
 }
-.station-badge[data-active] { box-shadow: 0 0 0 2px #b33737, 0 4px 12px #0a0e1638; }
-.station-badge:focus-visible { outline: 2px solid #285764; outline-offset: 2px; }
+.station-badge[data-active] { box-shadow: 0 0 0 2px var(--color-error), var(--shadow-medium); }
+.station-badge:focus-visible { outline: 2px solid var(--color-input-focus); outline-offset: 2px; }
 </style>

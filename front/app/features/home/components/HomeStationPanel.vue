@@ -341,11 +341,11 @@ onBeforeUnmount(() => {
   width: 252px;
   visibility: hidden;
   pointer-events: none;
-  border: 1px solid #81766185;
+  border: 1px solid var(--color-border-strong);
   border-radius: 10px;
-  background: #f5efe4;
-  color: #1c2128;
-  box-shadow: 0 7px 20px #22221930;
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-strong);
   font-size: 12px;
 }
 /* 外层只负责定位与裁切；滚动和焦点必须交给内层，否则 Chromium 会把浅蓝条重绘到 WebGL 画布上。 */
@@ -356,25 +356,25 @@ onBeforeUnmount(() => {
 .station-panel h3, .station-panel h4, .station-panel ul, .station-panel p, .station-panel dl { margin: 0; }
 .station-panel h3 { font-size: 14px; font-weight: 650; }
 .station-panel h4 { font-size: 12px; font-weight: 650; margin-bottom: 4px; }
-.station-panel__block small { font-weight: 400; color: #64594b; }
+.station-panel__block small { font-weight: 400; color: var(--color-text-secondary); }
 .station-panel__histogram > div { display: grid; grid-template-columns: 4.5em 1fr; align-items: center; padding-block: 2px; }
 .station-panel__histogram dd { display: flex; gap: 8px; align-items: center; margin: 0; white-space: nowrap; }
-.station-panel__bar { flex: 1; height: 6px; border-radius: 3px; background: #e4ded0; }
-.station-panel__bar i { display: block; height: 100%; border-radius: inherit; background: #817661; }
+.station-panel__bar { flex: 1; height: 6px; border-radius: 3px; background: var(--color-bg-sunken); }
+.station-panel__bar i { display: block; height: 100%; border-radius: inherit; background: var(--color-text-muted); }
 .station-panel__main { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; }
-.station-panel__loading { color: #64594b; font-size: 12px; }
-.station-panel__chip { width: fit-content; border-radius: 12px; padding: 1px 7px; background: #e4ded0; color: #4f4639; font-size: 11px; }
-.station-panel__chip.is-alert, .station-panel__cause { background: #f2dda9; color: #62440b; }
+.station-panel__loading { color: var(--color-text-secondary); font-size: 12px; }
+.station-panel__chip { width: fit-content; border-radius: 12px; padding: 1px 7px; background: var(--color-bg-sunken); color: var(--color-text-secondary); font-size: 11px; }
+.station-panel__chip.is-alert, .station-panel__cause { background: color-mix(in srgb, var(--color-warning) 26%, var(--color-bg-elevated)); color: var(--color-text-primary); }
 .station-panel__cause { padding: 5px 7px; border-radius: 4px; }
-.station-panel__block, .station-panel__footer, .station-panel__rows { border-top: 1px solid #8176613b; padding-top: 5px; }
+.station-panel__block, .station-panel__footer, .station-panel__rows { border-top: 1px solid var(--color-border-subtle); padding-top: 5px; }
 .station-panel__rows > div { display: flex; justify-content: space-between; gap: 8px; padding-block: 2px; }
 .station-panel__rows dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .station-panel ul { list-style: none; padding-inline-start: 0; }
-.station-panel li > span { display: block; color: #64594b; }
+.station-panel li > span { display: block; color: var(--color-text-secondary); }
 .station-panel li { padding-block: 2px; }
 .station-panel__row-button { width: 100%; justify-content: flex-start; flex-wrap: wrap; text-align: start; white-space: normal; }
 .station-panel__row-button strong { flex: 1 1 7em; min-width: 0; }
-.station-panel :deep(button) { color: #333026; }
-.station-panel :deep(button:hover) { background: #e5ddcd; }
-.station-panel__footer { font-size: 11px; color: #64594b; }
+.station-panel :deep(button) { color: var(--color-text-primary); }
+.station-panel :deep(button:hover) { background: var(--color-bg-hover); }
+.station-panel__footer { font-size: 11px; color: var(--color-text-secondary); }
 </style>

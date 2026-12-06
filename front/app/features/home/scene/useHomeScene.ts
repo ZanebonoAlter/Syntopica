@@ -2,13 +2,13 @@
  * 首页地图场景的 Vue 入口：只在地图模式（`enabled=true`）且有舞台容器时动态 `import('three')`，
  * 失败（加载被拒 / 无 WebGL2）时 `failed=true` 并 console.warn 一条，徽章 / 面板等 DOM 层照常可用。
  *
- * 时钟：96s 一昼夜、初始 16.8 时；`prefers-reduced-motion: reduce` 下初始不播。
- * `document.hidden` 停钟、`visibilitychange` 恢复（在 sceneRuntime 里）。
+ * 时钟默认跟随本机时刻；减动时保留打开时的真实时刻，演示加速由用户开启。
  */
 import { getCurrentScope, onScopeDispose, ref, toValue, watch } from 'vue'
 import type { MaybeRefOrGetter, Ref, WatchStopHandle } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
-import { createClock, setClockHour, toggleClock } from './clock'
+import { createClock, toggleClock } from './clock'
+import type { ClockMode } from './clock'
 import { emptyStationPoints } from './stations'
 import type { StationId } from './stations'
 import type { StationPoint } from './types'
@@ -20,10 +20,13 @@ export interface HomeSceneHandle {
   ready: Ref<boolean>
   /** 动态 import 失败或无 WebGL2 */
   failed: Ref<boolean>
-  /** 0–24；播放中每帧镜像（保留两位小数），直接写入等价于拖时间轴 */
+  /** 0–24；实时按分钟镜像，直接写入等价于拖时间轴 */
   hour: Ref<number>
   /** 昼夜循环在播；直接写入等价于播放 / 暂停 */
   playing: Ref<boolean>
+  clockMode: Readonly<Ref<ClockMode>>
+  toggleDemo(): void
+  goNow(): void
   /** 拖时间轴：定位并暂停 */
   setHour(hour: number): void
   /** 空格 / 播放键 */
@@ -45,11 +48,12 @@ export interface HomeSceneOptions {
 
 export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeRefOrGetter<boolean>, options: HomeSceneOptions = {}): HomeSceneHandle {
   const reduced = usePreferredReducedMotion()
-  const clock = createClock(reduced.value !== 'reduce')
+  const clock = createClock({ now: () => Date.now(), playing: () => reduced.value !== 'reduce' })
   const ready = ref(false)
   const failed = ref(false)
   const hour = ref(clock.hour)
   const playing = ref(clock.playing)
+  const clockMode = ref(clock.mode)
 
   let runtime: SceneRuntime | null = null
   let disposed = false
@@ -62,28 +66,26 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
   const pickCbs = new Set<StationPickCallback>()
 
   function mirror(): void {
-    const h = Math.round(clock.hour * 100) / 100
+    const h = clock.mode === 'live'
+      ? Math.floor(clock.hour * 60 + 1e-6) / 60
+      : Math.min(23.99, Math.round(clock.hour * 100) / 100)
     if (h !== lastMirror) {
       lastMirror = h
       hour.value = h
     }
     playing.value = clock.playing
+    clockMode.value = clock.mode
   }
 
   watch(hour, (h) => {
     if (h === lastMirror) return
-    setClockHour(clock, h)
+    clock.setHour(h)
     mirror()
   })
   watch(playing, (v) => {
-    clock.playing = v
+    if (v !== clock.playing) clock.playing = v
   })
-  watch(reduced, (r) => {
-    if (r === 'reduce' && clock.playing) {
-      clock.playing = false
-      mirror()
-    }
-  })
+  watch(reduced, mirror)
 
   function attachCallbacks(rt: SceneRuntime): void {
     for (const cb of frameCbs) frameUnsubs.set(cb, rt.onFrame(cb))
@@ -170,8 +172,17 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
     failed,
     hour,
     playing,
+    clockMode,
+    toggleDemo() {
+      clock.toggleDemo()
+      mirror()
+    },
+    goNow() {
+      clock.goNow()
+      mirror()
+    },
     setHour(h) {
-      setClockHour(clock, h)
+      clock.setHour(h)
       mirror()
     },
     togglePlay() {

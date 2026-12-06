@@ -33,6 +33,7 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 - 通过根元素 `data-theme="editorial|dark"` 切换
 - 使用 `useTheme()` composable 管理主题状态
 - 主题变量集中复用 `app/assets/css/main.css`
+- 首页脉络地图模式（`/`，未开阅读层）：站名徽章、站点卡、顶栏控制条、新手指引遮罩与舞台底色 SHALL 走本套 token（作用面同 Feed / Tags / TopicGraph），MUST NOT 因未打开阅读层而把控制条或徽章固定成浅色；3D 画布是**唯一登记在册的例外**——配色由场景昼夜时刻决定（`features/home/scene/palette.ts` + `dayNight.ts`），不读主题、MUST NOT 做成浅 / 暗双主题
 - Nuxt UI 的 dark 变体同判 `data-theme`（`main.css` 的 `@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *))`）；MUST NOT 给 `<html>` 加 `.dark` 类、MUST NOT 启用 `@nuxtjs/color-mode`（`nuxt.config.ts` `ui: { fonts: false, colorMode: false }`，两个布尔写 `false` 才不 installModule；字体走本地 `@fontsource/noto-serif-sc`，不启用 `@nuxt/fonts`）
 
 ### 第三方组件变量映射（Nuxt UI `--ui-*`）

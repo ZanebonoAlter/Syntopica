@@ -19,8 +19,8 @@ import { isPanelStation } from './homeStationSummary'
 
 const props = withDefaults(defineProps<{
   overlayActive?: boolean
-  controlTheme?: 'map' | 'editorial' | 'dark'
-}>(), { overlayActive: false, controlTheme: 'map' })
+  controlTheme?: 'editorial' | 'dark'
+}>(), { overlayActive: false })
 
 defineSlots<{
   'reading-layer'(): unknown
@@ -58,7 +58,7 @@ const analysisPaused = computed(() => data.snapshot.value.analysisPaused)
 const scene = useHomeScene(canvasHost, () => mounted.value && !narrow.value, {
   spaceHotkey: () => !overlayActive.value,
 })
-const { ready, failed, hour, playing } = scene
+const { ready, failed, hour, playing, clockMode } = scene
 
 onMounted(() => {
   mounted.value = true
@@ -230,9 +230,10 @@ function runStatusAction(action: GlobalStatusAction) {
       />
       <div ref="control" class="home-control" :style="{ zIndex: Z_INDEX.header }" data-home-control>
         <HomeControlBar
-          :status="derived.global" :hour="hour" :playing="playing" :scene-ready="ready"
+          :status="derived.global" :hour="hour" :playing="playing" :clock-mode="clockMode" :scene-ready="ready"
           :analysis-paused="analysisPaused" :analysis-loading="analysisLoading" :theme="controlTheme"
           @status-action="runStatusAction" @toggle-play="scene.togglePlay()" @set-hour="scene.setHour($event)"
+          @toggle-demo="scene.toggleDemo()" @go-now="scene.goNow()"
           @toggle-analysis="toggleAnalysis" @open-reading="emit('open-reading', {})" @tour-request="startTour"
         />
       </div>
@@ -278,7 +279,7 @@ function runStatusAction(action: GlobalStatusAction) {
   position: relative;
   height: 100dvh;
   overflow: hidden;
-  background: #c7d9d7;
+  background: var(--color-bg-base);
 }
 
 .home-canvas-host { position: absolute; inset: 0; }
