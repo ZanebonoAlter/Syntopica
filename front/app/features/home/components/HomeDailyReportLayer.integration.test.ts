@@ -35,7 +35,8 @@ vi.mock('~/features/tags/components/daily-report/DailyReportDeskShell.vue', () =
 }))
 
 const snapshot: HomeMapSnapshot = {
-  pollReconciled: false, analysisPaused: false, aiHealthy: true, aiHealthRoutes: [],
+  now: null, autoRefreshScheduler: null,
+  pollReconciled: false, pollFailed: false, analysisPaused: false, aiHealthy: true, aiHealthRoutes: [],
   tagQueue: null, embeddingQueue: null, unreadCount: 0, dailyReportScheduler: null, dataAsOf: null,
   feeds: null, articles: null, boards: null, todayReports: null, contentCompletion: null,
   catalogStatus: null, ingestStats: null, annotationCount: null, boardHitStats: null,

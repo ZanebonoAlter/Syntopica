@@ -24,14 +24,16 @@ export type { AppNotification, NotificationListResponse } from './notifications'
 export { useContentCompletionApi } from './contentCompletion'
 export { useHomeMapApi } from './homeMap'
 export type { RadarBoard, RadarOverview } from './normalizers/boardRadar'
-export { normalizeAiHealthRoute, normalizeDailyReportScheduler, HOME_AI_CAPABILITY } from './normalizers/homeMap'
+export { normalizeAiHealthRoute, normalizeAutoRefreshScheduler, normalizeDailyReportScheduler, HOME_AI_CAPABILITY } from './normalizers/homeMap'
 export type {
   HomeAiCapability,
   HomeAiHealthRoute,
   HomeArticleStats,
+  HomeAutoRefreshScheduler,
   HomeBoard,
   HomeBoardHitStats,
   HomeContentCompletion,
+  HomeDailyReportRun,
   HomeDailyReportScheduler,
   HomeFeedHitStats,
   HomeFeedItem,

@@ -12,6 +12,7 @@
  * 用 `global.components` 注册同名桩即可覆盖（外壳自己的单测就是这么钉透传契约的）。
  * 桩只管 DOM 形态与事件，不管样式、层级、定位——那些靠实机验收。
  */
+import { ProgressRoot } from 'reka-ui'
 import { cloneVNode, defineComponent, h, type PropType, type VNode } from 'vue'
 
 type MenuItem = { label?: string; value?: unknown; disabled?: boolean; onSelect?: () => void } | string
@@ -233,7 +234,7 @@ export const UTooltip = defineComponent({
   name: 'UTooltip',
   props: {
     text: String,
-    content: [String, Number] as PropType<unknown>,
+    content: null as PropType<unknown>,
     disabled: Boolean,
     delay: [Number, Object] as PropType<unknown>,
     placement: String,
@@ -320,4 +321,23 @@ export const UCalendar = defineComponent({
   },
 })
 
-export const nuxtUiStubs = { UButton, USelect, UPopover, UDropdownMenu, UTooltip, UCalendar }
+const UProgress = defineComponent({
+  name: 'UProgress',
+  props: {
+    modelValue: { type: Number, default: null },
+    max: Number,
+    size: String,
+    getValueLabel: Function as PropType<(value: number | null | undefined, max: number) => string | undefined>,
+    getValueText: Function as PropType<(value: number | null | undefined, max: number) => string | undefined>,
+  },
+  setup(props) {
+    return () => h('div', [h(ProgressRoot, {
+      modelValue: props.modelValue,
+      max: props.max,
+      getValueLabel: props.getValueLabel,
+      getValueText: props.getValueText,
+    })])
+  },
+})
+
+export const nuxtUiStubs = { UButton, USelect, UPopover, UDropdownMenu, UTooltip, UCalendar, UProgress }

@@ -25,6 +25,7 @@ const emit = defineEmits<{
   'open-reading': [payload: { feedId?: string; articleId?: string }]
   'open-daily-report': [payload: { boardId?: string; date: string }]
   'open-queue': [kind: 'tag' | 'embedding']
+  navigate: [path: string]
 }>()
 
 const card = ref<HTMLElement | null>(null)
@@ -38,12 +39,14 @@ const stationMark = computed(() => stationById(props.station).mark)
 const alerts = computed(() => props.derived.alerts.filter(a => a.station === props.station))
 const actionLabels: Record<StationAlertAction, string> = {
   configure_ai: '去配 AI', view_queue: '看队列', view_feeds: '看信源', read_latest_report: '读最近一期',
+  view_schedulers: '看调度器', go_workbench: '去叙事工坊', retry: '重试',
 }
+const notes = computed(() => props.derived.notes.filter(note => note.station === props.station))
 const emptyFeeds = computed(() => props.station === 1 && props.snapshot.feeds?.total === 0)
 const actions = computed(() => {
   if (emptyFeeds.value) return [[SETTINGS_PATH_FEEDS, '去添加订阅源']] as const
   const destinations = new Map(alerts.value.map(a => [a.actionPath, actionLabels[a.action]]))
-  if (props.station === 2 && !alerts.value.length) destinations.set(SETTINGS_PATH_FEEDS, '看订阅源')
+  if (props.station === 2 && !alerts.value.length && !notes.value.length) destinations.set(SETTINGS_PATH_FEEDS, '看订阅源')
   if (props.station === 5) destinations.set('/tags', '进叙事工坊')
   if (props.station === 3 && props.snapshot.tagQueue) destinations.set(settingsPathRuntimeQueue('tag'), '看队列')
   if (props.station === 4 && props.snapshot.embeddingQueue) destinations.set(settingsPathRuntimeQueue('embedding'), '看队列')
@@ -56,11 +59,18 @@ const visibleActions = computed(() => {
 const explanatoryStatus = computed(() => alerts.value[0]?.message)
 const status = computed(() => {
   if (explanatoryStatus.value) return explanatoryStatus.value
+  if (showLoading.value) return null
   if (summary.value.status) return summary.value.status
-  if (props.mode !== 'full' || showLoading.value) return null
-  if (props.station === 8) return '暂不清楚今天是否已出报'
+  if (props.mode !== 'full') return null
   return summary.value.main || summary.value.rows?.length ? '当前没有站点告警' : '该站暂无数据'
 })
+const visibleNotes = computed(() => notes.value.flatMap((note) => {
+  const message = note.message === status.value ? null : note.message
+  const action = note.action && (note.action !== 'read_latest_report' || props.derived.latestReportDate)
+    ? actionLabels[note.action] : null
+  if (!message && !action) return []
+  return [{ kind: note.kind, message, action, path: note.actionPath }]
+}))
 const rows = computed(() => {
   const source = summary.value.rows ?? []
   if (full.value) return props.station === 2 ? source.filter(([label]) => label === '来自') : source
@@ -155,7 +165,7 @@ function runStationAction(path: string) {
 }
 
 function goTo(path: string) {
-  void navigateTo(path)
+  emit('navigate', path)
 }
 
 function openBoard(id: string) {
@@ -263,6 +273,10 @@ onBeforeUnmount(() => {
           <AppButton v-for="[path, label] in visibleActions" :key="path" size="sm" variant="secondary" @click="runStationAction(path)">{{ label }}</AppButton>
         </div>
         <template v-if="full">
+          <div v-for="note in visibleNotes" :key="note.kind" class="station-panel__actions">
+            <small v-if="note.message">{{ note.message }}</small>
+            <AppButton v-if="note.action && note.path" size="sm" variant="ghost" @click="runStationAction(note.path)">{{ note.action }}</AppButton>
+          </div>
           <template v-if="station === 1">
             <section v-if="errorFeeds.length" class="station-panel__block">
               <h4>报错源</h4>
@@ -286,7 +300,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-if="station === 2">
             <section v-if="ingestRows.length" class="station-panel__block">
-              <h4>各源近 {{ snapshot.ingestStats?.hours }}h 入库</h4>
+              <h4>各源近 {{ snapshot.ingestStats?.hours }} 小时入库</h4>
               <dl class="station-panel__rows"><div v-for="feed in ingestRows" :key="feed.feedId"><dt>{{ feed.title }}</dt><dd>{{ count(feed.count) }} 篇</dd></div></dl>
             </section>
             <section v-if="completion" class="station-panel__block">

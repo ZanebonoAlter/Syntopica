@@ -10,7 +10,7 @@ import { usePollBundle } from '~/composables/usePollBundle'
 import { useSchedulerStatus } from '~/composables/useSchedulerStatus'
 import EmbeddingQueuePanel from '~/features/ai/components/EmbeddingQueuePanel.vue'
 import TagQueuePanel from '~/features/settings/components/TagQueuePanel.vue'
-import { deriveHomeMap, type GlobalStatusAction, type NextStep } from '../composables/deriveHomeMap'
+import { DAILY_REPORT_DESTINATION, deriveHomeMap, type GlobalStatusAction, type NextStep } from '../composables/deriveHomeMap'
 import { useHomeMapData } from '../composables/useHomeMapData'
 import { getSceneCameraControls } from '../scene/sceneRuntime'
 import { STATION_DEFS, type StationId } from '../scene/stations'
@@ -189,22 +189,22 @@ async function retrySnapshot() {
 function runDockAction(step: NextStep) {
   if (step.kind === 'retry') void retrySnapshot()
   else if (step.kind === 'in-place') focusAndOpenStation(step.station)
-  else if (step.destination === '/tags') openBoards()
-  else openLatestDailyReport()
+  else if (step.destination === DAILY_REPORT_DESTINATION) openLatestDailyReport()
+  else navigateToDestination(step.destination)
+}
+
+function navigateToDestination(path: string) {
+  void navigateTo(path)
 }
 
 function openBoards() {
-  void navigateTo('/tags')
+  navigateToDestination('/tags')
 }
 
-function openQueue(kind: 'tag' | 'embedding') {
+function openQueue(kind: 'tag' | 'embedding' = 'tag') {
   if (!queueOpen.value) queueTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
   queueKind.value = kind
   void nextTick(() => queueHeading.value?.focus())
-}
-
-function openTagQueue() {
-  openQueue('tag')
 }
 
 function closeQueue(restoreFocus = true) {
@@ -326,9 +326,10 @@ function runStatusAction(action: GlobalStatusAction) {
         </div>
         <div ref="control" class="home-control" :style="{ zIndex: Z_INDEX.header }" data-home-control>
           <HomeControlBar
-            :status="derived.global" :snapshot="controlSnapshot" :hour="hour" :playing="playing" :clock-mode="clockMode" :scene-ready="ready"
+            :status="derived.global" :derivation="derived" :snapshot="controlSnapshot" :hour="hour" :playing="playing" :clock-mode="clockMode" :scene-ready="ready"
+            :loading="!mounted || data.loading.value"
             :analysis-paused="analysisPaused" :analysis-loading="analysisLoading" :theme="controlTheme"
-            @focus-station="focusAndOpenStation" @retry="retrySnapshot"
+            @focus-station="focusAndOpenStation"
             @status-action="runStatusAction" @toggle-play="scene.togglePlay()" @set-hour="scene.setHour($event)"
             @toggle-demo="scene.toggleDemo()" @go-now="scene.goNow()"
             @toggle-analysis="toggleAnalysis" @open-reading="emit('open-reading', {})" @tour-request="startTour"
@@ -346,7 +347,7 @@ function runStatusAction(action: GlobalStatusAction) {
           :report-gaps="data.reportGaps.value"
           @open-reading="finishPanelAction(); emit('open-reading', $event)"
           @open-daily-report="finishPanelAction(); emit('open-daily-report', $event)"
-          @open-queue="openQueue"
+          @open-queue="openQueue" @navigate="navigateToDestination"
         />
         <AppDrawer v-if="queueOpen" open :label="queueTitle" width="420px" @close="closeQueue()">
           <template #head>
@@ -381,7 +382,7 @@ function runStatusAction(action: GlobalStatusAction) {
       v-if="!narrow" v-model:collapsed="dockCollapsed" :snapshot="data.snapshot.value" :derived="derived" :errors="data.errors"
       :loading="!mounted || data.loading.value" :snapshot-failed="data.snapshotReadFailed.value"
       @action="runDockAction" @retry="retrySnapshot" @open-reading="emit('open-reading', {})"
-      @manage-feeds="navigateTo('/settings?section=feeds')" @open-queue="openTagQueue"
+      @manage-feeds="navigateToDestination('/settings?section=feeds')" @open-queue="openQueue" @navigate="navigateToDestination"
       @open-boards="openBoards" @open-report="openLatestDailyReport"
     />
   </div>

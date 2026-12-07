@@ -3,43 +3,64 @@ import { computed } from 'vue'
 import type { HomeMapSnapshot } from '~/api'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppSkeleton from '~/components/ui/AppSkeleton.vue'
+import { isLaggingAnchor, tierLabel } from '~/features/tags/components/console/boardRadarHelpers'
+import type { StageLevel } from '../composables/deriveHomeMap'
+import HomeBoardRanking from './HomeBoardRanking.vue'
 import { activeBoards, count, percent } from './homeStationSummary'
 
-const props = defineProps<{ snapshot: HomeMapSnapshot; loading: boolean; failed: boolean; hotspots: number | null }>()
-const emit = defineEmits<{ retry: []; 'open-boards': [] }>()
+const props = defineProps<{ snapshot: HomeMapSnapshot; level: StageLevel; loading: boolean; empty: boolean }>()
+const emit = defineEmits<{ 'open-boards': [] }>()
 
-const empty = computed(() => activeBoards(props.snapshot)?.length === 0)
-const noHotspots = computed(() => props.hotspots === 0)
+const tierKind = { 热点: 'hot', 关注: 'attention', 常温: 'normal' } as const
+const active = computed(() => activeBoards(props.snapshot))
+const ranking = computed(() => {
+  const overview = props.snapshot.overview
+  const activeIds = active.value && new Set(active.value.map(board => board.id))
+  return (overview?.boards ?? []).flatMap((row) => {
+    if (activeIds && !activeIds.has(row.boardId)) return []
+    if (row.dataUnavailable || row.attention === null || isLaggingAnchor(row.anchorDate, overview?.date)) return []
+    const tier = tierLabel(row.attention)
+    return tier ? [{ id: row.boardId, label: row.label, attention: row.attention, tier: tierKind[tier], tierLabel: tier }] : []
+  }).sort((a, b) => b.attention - a.attention)
+})
+const normalCount = computed(() => ranking.value.filter(row => row.tier === 'normal').length)
 const rate = computed(() => {
-  const totals = props.snapshot.boardHitStats?.items.reduce((acc, row) => ({
+  const stats = props.snapshot.boardHitStats
+  if (stats?.windowDays !== 7) return null
+  const totals = stats.items.reduce((acc, row) => ({
     articles: acc.articles + row.articles,
     inBoard: acc.inBoard + row.inBoard,
   }), { articles: 0, inBoard: 0 })
   return totals?.articles ? percent(totals.inBoard / totals.articles) : null
 })
-const unavailable = computed(() => !empty.value && props.hotspots === null && rate.value === null)
-const label = computed(() => empty.value ? '去创建' : noHotspots.value ? '看全部板块' : '进叙事工坊')
+const verdict = computed(() => {
+  if (props.loading) return ''
+  if (props.empty) return '第一批标签打出来后才会有版块'
+  const top = ranking.value[0]
+  return top ? `${top.label} · ${top.tierLabel}档` : ''
+})
 </script>
 
 <template>
-  <template v-if="unavailable && loading">
-    <p class="dock-note">正在读取板块</p>
-    <AppSkeleton class="mt-2 h-4 w-24" aria-hidden="true" />
-  </template>
-  <template v-else-if="unavailable">
-    <p class="dock-metrics">{{ failed ? '读取失败' : '拿不到板块状态' }}</p>
-  </template>
-  <template v-else>
-    <p class="dock-metrics">
-      <template v-if="empty">还没有版块</template>
-      <template v-else>
-        <template v-if="hotspots">{{ count(hotspots) }} 个板块值得关注</template>
-        <template v-else-if="noHotspots">今天没有板块达到热点阈值</template>
-        <template v-if="rate !== null">{{ hotspots !== null ? ' · ' : '' }}归板率 {{ rate }}</template>
-      </template>
-    </p>
-    <AppButton class="dock-secondary" size="sm" variant="ghost" @click="emit('open-boards')">
-        {{ label }}
+  <p class="dock-verdict">{{ verdict }}</p>
+  <div class="dock-visual">
+    <AppSkeleton v-if="loading" variant="rect" height="100%" aria-hidden="true" />
+    <HomeBoardRanking
+      v-else-if="!empty && ranking.length" :rows="ranking"
+      :attention-count="ranking.length - normalCount" :normal-count="normalCount"
+    />
+  </div>
+  <div class="dock-meta">
+    <template v-if="!loading && !empty">
+      <span v-if="active" class="meta-secondary">活跃 {{ count(active.length) }} 个</span>
+      <span v-if="rate !== null" class="meta-secondary">归板率 {{ rate }}（近 7 天）</span>
+    </template>
+  </div>
+  <div class="dock-stage-action">
+    <template v-if="!loading && !empty">
+      <AppButton class="dock-secondary" size="sm" variant="ghost" @click="emit('open-boards')">
+        {{ level === 'unknown' ? '选叙事工坊' : '进叙事工坊' }}
       </AppButton>
-  </template>
+    </template>
+  </div>
 </template>

@@ -209,6 +209,36 @@ describe('usePollBundle — 页面可见性', () => {
 })
 
 describe('usePollBundle — 失败退避与旧值保留', () => {
+  it('最近一次对账是否失败落 `poll:failed`：失败置 true、成功即清；不改节拍、不动旧值', async () => {
+    const poll = usePollBundle()
+    const failed = useState<boolean>('poll:failed')
+    expect(failed.value).toBe(false)
+    poll.ensureStarted()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(failed.value).toBe(false)
+
+    getPollBundleMock.mockRejectedValue(new Error('down'))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(failed.value).toBe(true)
+    expect(useState<number>('notifications:unread-count').value).toBe(7)
+
+    // success=false 同样算失败，不清标
+    getPollBundleMock.mockResolvedValue({ ...bundleResponse(), success: false, data: null })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(3)
+    expect(failed.value).toBe(true)
+
+    // 恢复成功即清（节拍仍按退避走：2 次失败 → 120s 后才第 4 次）
+    getPollBundleMock.mockResolvedValue(bundleResponse())
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(4)
+    expect(failed.value).toBe(false)
+  })
   it('对账失败保留旧值；下次对账间隔不小于空闲下限（连续失败指数退避）', async () => {
     const poll = usePollBundle()
     poll.ensureStarted()

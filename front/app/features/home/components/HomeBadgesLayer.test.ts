@@ -2,8 +2,9 @@ import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import type { HomeMapSnapshot } from '~/api'
 import AppButton from '~/components/ui/AppButton.vue'
-import type { StationAlert } from '../composables/deriveHomeMap'
+import { deriveHomeMap, HOME_AI_CAPABILITY, type StationAlert } from '../composables/deriveHomeMap'
 import type { FrameCallback } from '../scene/sceneRuntime'
 import { emptyStationPoints, STATION_DEFS } from '../scene/stations'
 import HomeBadgesLayer from './HomeBadgesLayer.vue'
@@ -11,8 +12,8 @@ import HomeBadgesLayer from './HomeBadgesLayer.vue'
 it('告警只标在对应站；同站停摆优先，徽章文字仍只展示编号和主名', async () => {
   const alerts: StationAlert[] = [
     { station: 3, kind: 'analysis_paused', level: 'halted', message: '分析已暂停', action: 'view_queue', actionPath: '/settings' },
-    { station: 3, kind: 'tag_failed', level: 'attention', message: '20 篇打标失败', action: 'view_queue', actionPath: '/settings' },
-    { station: 8, kind: 'no_report_today', level: 'attention', message: '今天未出报', action: 'read_latest_report', actionPath: 'daily-report' },
+    { station: 3, kind: 'tag_backlog', level: 'attention', message: '排队 201 篇，在消化', action: 'view_queue', actionPath: '/settings' },
+    { station: 1, kind: 'feed_errors_majority', level: 'attention', message: '17 个源报错，超过一半', action: 'view_feeds', actionPath: '/settings' },
   ]
   const wrapper = mount(HomeBadgesLayer, {
     props: {
@@ -23,15 +24,15 @@ it('告警只标在对应站；同站停摆优先，徽章文字仍只展示编�
   })
   try {
     const tag = wrapper.get('[data-home-station="3"]')
-    const report = wrapper.get('[data-home-station="8"]')
+    const feed = wrapper.get('[data-home-station="1"]')
     expect(tag.attributes('data-level')).toBe('halted')
     expect(tag.attributes('data-active')).toBeDefined()
-    expect(report.attributes('data-level')).toBe('attention')
+    expect(feed.attributes('data-level')).toBe('attention')
     expect(wrapper.findAll('[data-level]')).toHaveLength(2)
     expect(wrapper.findAll('[data-home-station]').map(badge => badge.text().replace(/\s/g, '')))
       .toEqual(STATION_DEFS.map(station => `${station.mark}${station.name}`))
-    await report.trigger('click')
-    expect(wrapper.emitted('open-station')).toEqual([[8]])
+    await feed.trigger('click')
+    expect(wrapper.emitted('open-station')).toEqual([[1]])
   } finally {
     wrapper.unmount()
   }
@@ -71,6 +72,34 @@ function mountProjection(alerts: readonly StationAlert[] = [], stageHeight = 600
   }
 }
 
+it('源小部分报错、终态失败和未到出报点都不打徽章', () => {
+  const snapshot: HomeMapSnapshot = {
+    now: '2026-12-06T20:00:00+08:00', pollReconciled: true, pollFailed: false, analysisPaused: false, aiHealthy: true,
+    aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+      capability, routeName: 'default', primaryModel: 'm', vendor: 'v', reachable: true,
+    })),
+    tagQueue: { pending: 0, processing: 0, completedToday: 30, failed: 4 },
+    embeddingQueue: null, unreadCount: 0, dataAsOf: null,
+    autoRefreshScheduler: { status: 'idle', lastRunStartedAt: '' },
+    dailyReportScheduler: {
+      status: 'idle', isExecuting: false, scheduleTime: '20:45', scheduleDeadline: '23:30',
+      nextRun: null, lastRun: null, lastError: '', lastExecutionTime: null,
+    },
+    feeds: { total: 31, errors: 6, autoSummaryEnabled: 0, items: [] },
+    articles: null, boards: null, overview: null, todayReports: { date: '2026-12-06', reports: [] },
+    contentCompletion: null, catalogStatus: null, ingestStats: null, annotationCount: null, boardHitStats: null,
+    activeAuxiliaryLabelCount: null, compositeLabelCount: null, stale: {},
+  }
+  const { alerts, notes } = deriveHomeMap(snapshot)
+  const { wrapper, cleanup } = mountProjection(alerts)
+  try {
+    expect(notes.map(note => note.kind)).toEqual(['feed_errors_minor', 'tag_failed', 'report_schedule'])
+    expect(wrapper.findAll('[data-level]')).toHaveLength(0)
+  } finally {
+    cleanup()
+  }
+})
+
 function unliftedRoof(x: number, y: number) {
   const roof = { x, y, inFrustum: true }
   return { ...roof, roof }
@@ -96,7 +125,7 @@ function badgeCenter(wrapper: VueWrapper, id: number) {
 
 it('普通与告警引线分别连接屋顶，碰撞推开后只移动徽章侧端点', () => {
   const { wrapper, draw, cleanup } = mountProjection([
-    { station: 2, kind: 'tag_failed', level: 'attention', message: '20 篇打标失败', action: 'view_queue', actionPath: '/settings' },
+    { station: 2, kind: 'ingest_stalled', level: 'attention', message: '近 24 小时没有新文章进港', action: 'view_feeds', actionPath: '/settings' },
     { station: 3, kind: 'analysis_paused', level: 'halted', message: '分析已暂停', action: 'view_queue', actionPath: '/settings' },
   ])
   try {
@@ -290,7 +319,7 @@ it('回全景控件出现后只挡徽章本体；连续帧不再量控件，移�
 
 it('远景移除穿过其它徽章的告警引线，保留徽章与不相交的引线', () => {
   const { wrapper, draw, cleanup } = mountProjection([
-    { station: 2, kind: 'tag_failed', level: 'attention', message: '打标失败', action: 'view_queue', actionPath: '/settings' },
+    { station: 2, kind: 'ingest_stalled', level: 'attention', message: '近 24 小时没有新文章进港', action: 'view_feeds', actionPath: '/settings' },
   ])
   try {
     const points = emptyStationPoints()

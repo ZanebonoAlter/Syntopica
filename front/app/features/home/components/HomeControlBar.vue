@@ -3,15 +3,18 @@ import { computed, useId } from 'vue'
 import { Icon } from '@iconify/vue'
 import AppRangeInput from '~/components/ui/AppRangeInput.vue'
 import AppSkeleton from '~/components/ui/AppSkeleton.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import NotificationBell from '~/components/ui/NotificationBell.vue'
 import type { HomeMapSnapshot } from '~/api'
-import { alertedStationCount, alertedStations, hasReportStatusInputs, type GlobalStatus, type GlobalStatusAction, type HomeStationId } from '../composables/deriveHomeMap'
+import { hasReportStatusInputs, type GlobalStatus, type GlobalStatusAction, type HomeMapDerivation, type HomeStationId } from '../composables/deriveHomeMap'
 import { formatClock } from '../scene/clock'
 import type { ClockMode } from '../scene/clock'
 
 const props = defineProps<{
   status: GlobalStatus | null
+  derivation?: Pick<HomeMapDerivation, 'stuckCount' | 'attentionStageCount' | 'stuckStations' | 'stageAlerts'>
   snapshot?: (HomeMapSnapshot & { reportStatusLoading?: boolean }) | null
+  loading: boolean
   hour: number
   playing: boolean
   clockMode: ClockMode
@@ -43,15 +46,21 @@ const STATUS_LABEL: Record<GlobalStatusAction, string> = {
 
 const statusMessageId = useId()
 const statusMessage = computed(() => props.status?.kind === 'analysis_paused' ? '分析已暂停' : props.status?.message)
-const alertCount = computed(() => props.snapshot ? alertedStationCount(props.snapshot) : 0)
+const stuckCount = computed(() => props.derivation?.stuckCount ?? 0)
+const attentionCount = computed(() => props.derivation?.attentionStageCount ?? 0)
 const reportStatusReady = computed(() => !!props.snapshot && hasReportStatusInputs(props.snapshot))
 const statusReadFailed = computed(() => props.snapshot === null
   || (!!props.snapshot && !reportStatusReady.value && !props.snapshot.reportStatusLoading))
+const stageReadFailed = computed(() => !reportStatusReady.value
+  || props.snapshot?.pollFailed === true
+  || props.derivation?.stageAlerts.length !== 4
+  || props.derivation.stageAlerts.some(stage => stage.level === 'unknown'))
+/** 首拍 poll 还没回来也不算失败：继续显示骨架，避免闪一下「读取失败」。 */
+const awaitingFirstPoll = computed(() => !!props.snapshot && !props.snapshot.pollReconciled && props.snapshot.pollFailed !== true)
 let lastFocusedStation: HomeStationId | undefined
 
-function focusNextAlert() {
-  if (!props.snapshot) return
-  const stations = alertedStations(props.snapshot)
+function focusNextStuckStation() {
+  const stations = props.derivation?.stuckStations ?? []
   const currentIndex = lastFocusedStation === undefined ? -1 : stations.indexOf(lastFocusedStation)
   const next = stations[currentIndex + 1] ?? stations[0]
   if (next === undefined) return
@@ -73,7 +82,8 @@ const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '�
       <strong>Syntopica</strong><span> · 脉络地图</span>
     </div>
 
-    <span v-if="statusReadFailed" class="home-status home-status--error">读取失败</span>
+    <AppSkeleton v-if="loading || awaitingFirstPoll" class="home-status" width="80px" height="24px" label="正在读取今日态势" />
+    <span v-else-if="statusReadFailed" class="home-status home-status--error">读取失败</span>
     <div v-else-if="status" class="home-status home-status--attention home-status--global" data-testid="home-global-status" :data-full-message="statusMessage">
       <span :id="statusMessageId" class="home-status-message" :title="statusMessage">{{ statusMessage }}</span>
       <AppButton
@@ -87,11 +97,12 @@ const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '�
         {{ STATUS_LABEL[status.action] }}
       </AppButton>
     </div>
-    <AppButton v-else-if="alertCount" class="home-status home-status--attention" variant="ghost" size="sm" @click="focusNextAlert">
-      {{ alertCount }} 站需要关注
+    <AppButton v-else-if="stuckCount" class="home-status home-status--error" variant="ghost" size="sm" @click="focusNextStuckStation">
+      {{ stuckCount }} 处卡住
     </AppButton>
-    <span v-else-if="reportStatusReady" class="home-status home-status--normal">全线正常</span>
-    <AppSkeleton v-else class="home-status" width="80px" height="24px" label="正在读取今日态势" />
+    <span v-else-if="stageReadFailed" class="home-status home-status--error">读取失败</span>
+    <span v-else-if="attentionCount" class="home-status home-status--attention">{{ attentionCount }} 处留意</span>
+    <span v-else class="home-status home-status--normal">全线正常</span>
 
     <div class="home-timeline" data-home-target="timeline">
       <AppTooltip :content="playLabel" placement="bottom">
@@ -201,11 +212,13 @@ const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '�
   color: var(--color-text-primary);
 }
 .home-status--attention {
+  color: var(--color-warning-text);
   background: var(--color-warning-subtle);
   box-shadow: inset 2px 0 var(--color-warning);
 }
 .home-status--error {
-  background: var(--color-error-subtle, color-mix(in srgb, var(--color-error) 10%, var(--bar-surface)));
+  color: var(--color-error-text);
+  background: var(--color-error-subtle);
   box-shadow: inset 2px 0 var(--color-error);
 }
 .home-status--normal {
@@ -217,7 +230,7 @@ const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '�
 .home-status-action { flex: none; color: inherit; }
 .home-status--global:has(.home-status-action:focus-visible)::after {
   position: absolute;
-  z-index: 1;
+  z-index: v-bind('Z_INDEX.popover');
   inset-block-start: calc(100% + 4px);
   inset-inline-start: 0;
   inline-size: max-content;

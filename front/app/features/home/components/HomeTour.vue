@@ -18,7 +18,7 @@ const steps = [
   { title: '暂停 / 恢复分析', body: '暂停后打标和向量处理不接新任务，抓取仍会继续。', targets: [target('analysis')] },
   { title: '文章', body: '从这里直达原始文章的三栏阅读层。', targets: [target('articles')] },
   { title: '新手指引', body: '随时点击这个按钮重新开始指引。', targets: [target('tour')] },
-  { title: '每栋楼是一个站', body: '徽章写着编号和站名；浅底加一道左侧竖线的琥珀色表示这站需要关注，红色表示停摆。', targets: [station(1)] },
+  { title: '每栋楼是一个站', body: '徽章写着编号和站名；琥珀色表示关注，红色表示卡住。', targets: [station(1)] },
   { title: '文章沿管线变成日报', body: '主环从订阅源经抓取码头、打标车间、向量炉、标签库、叙事工坊、日报，走到读日报，再经发现订阅源回到订阅源。标签库另有一条只读搜索支线。', targets: ['[data-home-station]'], flow: true },
   { title: '悬停与点击', body: '悬停看状态和原因；点击看完整卡，操作入口在完整卡里。', targets: [station(1)] },
   { title: '点击打开弹窗', body: '点击文章搜索或发现订阅源，在地图上方打开对应弹窗。', targets: [station(6), station(9)] },

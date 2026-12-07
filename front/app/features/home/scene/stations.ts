@@ -49,7 +49,7 @@ export function stationById(id: StationId): StationDef {
 
 export function stationTitle(id: StationId): string {
   const { name, subtitle } = stationById(id)
-  return `${name} · ${subtitle}`
+  return name === subtitle ? name : `${name} · ${subtitle}`
 }
 
 export type StationPoints = Record<StationId, StationPoint>

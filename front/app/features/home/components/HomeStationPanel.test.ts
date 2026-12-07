@@ -13,7 +13,8 @@ import { fitStationCard, placeStationCard } from './homeStationPlacement'
 import type { PanelStation } from './homeStationSummary'
 
 const base: HomeMapSnapshot = {
-  pollReconciled: false, analysisPaused: false, aiHealthy: true, aiHealthRoutes: [],
+  now: null, autoRefreshScheduler: null,
+  pollReconciled: false, pollFailed: false, analysisPaused: false, aiHealthy: true, aiHealthRoutes: [],
   tagQueue: null, embeddingQueue: null, unreadCount: 0, dailyReportScheduler: null, dataAsOf: null,
   feeds: null, articles: null, boards: null, overview: null, todayReports: null, contentCompletion: null,
   catalogStatus: null, ingestStats: null, annotationCount: null, boardHitStats: null,
@@ -100,7 +101,7 @@ describe('站体面板', () => {
     const wrapper = panel(3, 'preview', { pollReconciled: true, aiHealthy: false, tagQueue: queue })
     expect(wrapper.findAll('button, [role="button"]')).toHaveLength(0)
     expect(wrapper.findAll('[data-panel-cause]')).toHaveLength(1)
-    expect(wrapper.get('[data-panel-cause]').text()).toContain('引擎不可达')
+    expect(wrapper.get('[data-panel-cause]').text()).toBe('打标引擎没配，46 篇在等')
     expect(wrapper.text()).toContain('46 篇排队')
     expect(wrapper.text()).not.toContain('打标车间')
     const normal = panel(3, 'preview', { tagQueue: { ...queue, failed: 0 } })
@@ -108,45 +109,43 @@ describe('站体面板', () => {
   })
 
   it('完整卡给告警动作，不弹模态；有路由不可达和无路由的去向不同', async () => {
-    const navigate = vi.fn()
-    vi.stubGlobal('navigateTo', navigate)
     const tag = panel(3, 'full', { pollReconciled: true, tagQueue: queue })
     expect(tag.find('[aria-modal], dialog, [data-overlay]').exists()).toBe(false)
-    expect(tag.findAll('button').map(b => b.text())).toEqual(['去配 AI', '看队列'])
+    expect(tag.findAll('button').map(b => b.text())).toEqual(['去配 AI', '看队列', '重试'])
     await tag.get('button').trigger('click')
-    expect(navigate).toHaveBeenLastCalledWith('/settings?section=capability-routes')
+    expect(tag.emitted('navigate')).toEqual([['/settings?section=capability-routes']])
     const embedding = panel(4, 'full', {
       pollReconciled: true,
       embeddingQueue: { ...queue, oldestPendingAgeSeconds: 90 },
       aiHealthRoutes: [{ capability: 'embedding', routeName: 'default', primaryModel: 'm', vendor: 'v', reachable: false }],
     })
+    expect(embedding.get('h3').text()).toBe('④ 向量炉')
     expect(embedding.text()).toContain('46 标签排队')
     expect(embedding.get('dl').text()).toContain('最老任务年龄1 分钟')
     await embedding.get('button').trigger('click')
-    expect(navigate).toHaveBeenLastCalledWith('/settings?section=ai-providers')
+    expect(embedding.emitted('navigate')).toEqual([['/settings?section=ai-providers']])
+    expect(embedding.get('[data-panel-cause]').text()).toBe('向量引擎连不上，46 标签在等')
   })
 
   it.each([
     [3, 'tag', { tagQueue: queue }],
     [4, 'embedding', { embeddingQueue: { ...queue, oldestPendingAgeSeconds: 90 } }],
   ] as const)('站点 %i 看队列发出 %s 事件，不跳设置页', async (station, kind, state) => {
-    const navigate = vi.fn()
-    vi.stubGlobal('navigateTo', navigate)
     const wrapper = panel(station, 'full', { pollReconciled: true, ...state })
     await wrapper.findAll('button').find(button => button.text() === '看队列')!.trigger('click')
     expect(wrapper.emitted('open-queue')).toEqual([[kind]])
-    expect(navigate).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === '重试')!.trigger('click')
+    expect(wrapper.emitted('open-queue')).toEqual([[kind], [kind]])
+    expect(wrapper.emitted('navigate')).toBeUndefined()
   })
 
   it('① 空库主操作是去添加订阅源', async () => {
-    const navigate = vi.fn()
-    vi.stubGlobal('navigateTo', navigate)
     const wrapper = panel(1, 'full', {
       feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] },
     })
     expect(wrapper.findAll('button').map(button => button.text())).toEqual(['去添加订阅源'])
     await wrapper.get('button').trigger('click')
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=feeds')
+    expect(wrapper.emitted('navigate')).toEqual([['/settings?section=feeds']])
     expect(wrapper.emitted('open-reading')).toBeUndefined()
   })
 
@@ -157,37 +156,43 @@ describe('站体面板', () => {
     expect(normal.emitted('open-reading')).toEqual([[{}]])
 
     const error = panel(1, 'full', {
-      feeds: { total: 2, errors: 1, autoSummaryEnabled: 0, items: [
+      pollReconciled: true, autoRefreshScheduler: { status: 'idle', lastRunStartedAt: '' },
+      feeds: { total: 3, errors: 1, autoSummaryEnabled: 0, items: [
         { id: 'a', title: '报错源', categoryId: '', refreshStatus: 'error', refreshError: '超时', articleSummaryEnabled: false, completionOnRefresh: false },
         { id: 'b', title: '正常源', categoryId: '', refreshStatus: 'success', articleSummaryEnabled: false, completionOnRefresh: false },
+        { id: 'c', title: '另一正常源', categoryId: '', refreshStatus: 'success', articleSummaryEnabled: false, completionOnRefresh: false },
       ] },
     })
     expect(error.findAll('button').map(button => button.text())).toEqual(['看信源', '阅读全部文章'])
     expect(error.text()).toContain('报错源')
     expect(error.text()).toContain('超时')
+    expect(error.text()).toContain('1 个源报错')
+    expect(error.find('[data-panel-cause]').exists()).toBe(false)
+    await error.get('button').trigger('click')
+    expect(error.emitted('navigate')).toEqual([['/settings?section=feeds']])
   })
 
-  it('② 补全失败看队列、空转看信源，待补全量纲是篇', async () => {
-    const navigate = vi.fn()
-    vi.stubGlobal('navigateTo', navigate)
+  it('② 补全失败看调度器、等首批看信源，待补全量纲是篇', async () => {
     const completion = {
       aiConfigured: true, isExecuting: false, pending: 2, processing: 1, completed: 8, blocked: 0, failed: 3,
       total: 14, nextRun: '', lastError: '',
       blockedReasons: { waitingForFirecrawl: 0, feedDisabled: 0, aiUnconfigured: 0, readyButMissingContent: 0 },
     }
     const failed = panel(2, 'full', {
-      feeds: { total: 2, errors: 0, autoSummaryEnabled: 1, items: [] },
+      pollReconciled: true, feeds: { total: 2, errors: 0, autoSummaryEnabled: 1, items: [] },
       articles: { unarchived: 1, unread: 0, favorite: 0 }, contentCompletion: completion,
     })
-    expect(failed.findAll('button').map(button => button.text())).toEqual(['看队列'])
+    expect(failed.findAll('button').map(button => button.text())).toEqual(['看调度器'])
+    expect(failed.text()).toContain('正文补全 3 篇失败')
+    expect(failed.find('[data-panel-cause]').exists()).toBe(false)
     expect(failed.get('dl').text()).toContain('待补全2 篇')
     expect(failed.text()).toContain('失败3 篇')
     await failed.get('button').trigger('click')
-    expect(navigate).toHaveBeenLastCalledWith('/settings?section=runtime-status&tab=schedulers')
+    expect(failed.emitted('navigate')).toEqual([['/settings?section=runtime-status&tab=schedulers']])
     expect(failed.emitted('open-queue')).toBeUndefined()
 
     const idle = panel(2, 'full', {
-      feeds: { total: 2, errors: 0, autoSummaryEnabled: 0, items: [] },
+      pollReconciled: true, feeds: { total: 2, errors: 0, autoSummaryEnabled: 0, items: [] },
       articles: { unarchived: 0, unread: 0, favorite: 0 },
     })
     expect(idle.findAll('button').map(button => button.text())).toEqual(['看信源'])
@@ -333,7 +338,7 @@ describe('站体面板', () => {
 
     const loaded = panel(2, 'full', { ingestStats: { hours: 24, total: 7, feeds: [] } })
     expect(loaded.find('[data-panel-loading]').exists()).toBe(false)
-    expect(loaded.text()).toContain('近 24h 入库 7 篇')
+    expect(loaded.text()).toContain('近 24 小时入库 7 篇')
   })
 
   it('抓取入库与向量排队缺段时不列，不用其它计数替代', () => {
@@ -341,15 +346,13 @@ describe('站体面板', () => {
     expect(dock.text()).not.toContain('入库')
     expect(dock.text()).not.toContain('150')
     const dockWithIngest = panel(2, 'preview', { ingestStats: { hours: 24, total: 7, feeds: [{ feedId: 'a', count: 7 }] } })
-    expect(dockWithIngest.text()).toContain('近 24h 入库 7 篇')
+    expect(dockWithIngest.text()).toContain('近 24 小时入库 7 篇')
     const embedding = panel(4, 'preview', { pollReconciled: true, aiHealthy: false })
     expect(embedding.text()).not.toMatch(/排队|清空|最老任务/)
-    expect(embedding.text()).toContain('引擎不可达')
+    expect(embedding.text()).toContain('向量引擎没配')
   })
 
   it('版块区只列有效版块，缺关注度不填档位，也不显示头条', async () => {
-    const navigate = vi.fn()
-    vi.stubGlobal('navigateTo', navigate)
     const wrapper = panel(7, 'full', {
       boards: [board, { ...board, id: 'old', label: '停用版块', status: 'disabled' }],
       overview: { boards: [radar], date: '2026-12-04', topLanes: null },
@@ -361,23 +364,27 @@ describe('站体面板', () => {
     expect(wrapper.find('[data-panel-tier]').exists()).toBe(false)
     const [row, workshop] = wrapper.findAll('button')
     await row!.trigger('click')
-    expect(navigate).toHaveBeenLastCalledWith('/tags?board=12')
     await workshop!.trigger('click')
-    expect(navigate).toHaveBeenLastCalledWith('/tags')
+    expect(wrapper.emitted('navigate')).toEqual([['/tags?board=12'], ['/tags']])
   })
 
   it('日报社显示最近一期，头条详情使用条目日期而非最近一期日期', async () => {
     const state = {
+      now: '2026-12-05T20:00:00+08:00', pollReconciled: true,
       overview: { boards: [
         { ...radar, attention: 18, dataUnavailable: false },
         { ...radar, boardId: '13', reportDate: '2026-12-04', reportTitle: '' },
       ], date: '2026-12-04', topLanes: null },
       todayReports: { date: '2026-12-05', reports: [] },
-      dailyReportScheduler: { isExecuting: false, scheduleTime: '21:00', scheduleDeadline: '', status: '' },
+      dailyReportScheduler: {
+        isExecuting: false, scheduleTime: '20:45', scheduleDeadline: '23:30', status: 'idle',
+        nextRun: null, lastRun: null, lastError: '', lastExecutionTime: null,
+      },
     }
     const preview = panel(8, 'preview', { ...state, dataAsOf: '2026-12-05T12:00:00Z' })
     expect(preview.text()).toContain('最近一期 2026-12-04 · 1/2 板有报')
-    expect(preview.text()).toContain('今天未出报（21:00 生成）')
+    expect(preview.text()).toContain('今晚 20:45 出报')
+    expect(preview.find('[data-panel-cause]').exists()).toBe(false)
     expect(preview.text()).not.toContain('今日')
     expect(preview.text()).not.toContain('数据截至')
     const full = panel(8, 'full', { ...state, dataAsOf: '2026-12-05T12:00:00Z' })
@@ -392,14 +399,12 @@ describe('站体面板', () => {
   it.each([[2, '看订阅源', '/settings?section=feeds'], [5, '进叙事工坊', '/tags']] as const)(
     '健康态的 %s 站可继续查看对应页面',
     async (station, label, path) => {
-      const navigate = vi.fn()
-      vi.stubGlobal('navigateTo', navigate)
       const wrapper = panel(station, 'full')
       expect(wrapper.text()).toContain('该站暂无数据')
       const action = wrapper.get('button')
       expect(action.text()).toBe(label)
       await action.trigger('click')
-      expect(navigate).toHaveBeenCalledWith(path)
+      expect(wrapper.emitted('navigate')).toEqual([[path]])
     },
   )
 

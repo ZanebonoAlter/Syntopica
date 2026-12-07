@@ -124,12 +124,29 @@ export interface FeedHitBoardRaw {
   articles: number
 }
 
-/** poll `schedulers[]` 里首页唯一消费的调度器行（daily_report）。 */
+/** poll `schedulers[]` 里首页消费的日报调度器行（daily_report）。 */
 export interface DailyReportSchedulerRaw {
-  is_executing?: boolean
   status?: string
+  /** 下次触发时刻：后端下发 epoch 秒（0 = 无）；兼容 ISO 字符串。 */
+  next_run?: number | string | null
+  is_executing?: boolean
   schedule_time?: string
   schedule_deadline?: string
+  /** `last_execution_time` 开跑即写（成功、失败都有）；`last_error` 失败才写、成功即清空。 */
+  database_state?: { last_error?: string | null, last_execution_time?: string | null } | null
+  /** 只在成功那次下发；skip 运行没有 report_count。 */
+  last_run_summary?: DailyReportRunSummaryRaw | null
+}
+
+export interface DailyReportRunSummaryRaw {
+  report_count?: number
+}
+
+/** poll `schedulers[]` 里的自动刷新行（auto_refresh）。 */
+export interface AutoRefreshSchedulerRaw {
+  status?: string
+  is_executing?: boolean
+  last_run_summary?: { started_at?: string } | null
 }
 
 // ── 归一后读模型（camelCase + 字符串 ID；组件 / composable 只消费这一组）──────────
@@ -159,13 +176,35 @@ export interface HomeQueueCounts {
   failed: number
 }
 
+/** 日报调度器最近一次**成功**执行的成稿数（只有成功那次才下发；skip 运行没有 report_count）。 */
+export interface HomeDailyReportRun {
+  /** 成稿数；后端没给为 null，MUST NOT 当 0。 */
+  reportCount: number | null
+}
+
 export interface HomeDailyReportScheduler {
   isExecuting: boolean
   status: string
-  /** 日报定时时刻（HH:MM，如 21:00）；缺省空串。 */
+  /** 日报定时时刻（HH:MM，如 21:00），服务器本地时间；缺省空串。 */
   scheduleTime: string
-  /** 兜底强制生成时刻（HH:MM）；缺省空串。 */
+  /** 兜底强制生成时刻（HH:MM），服务器本地时间；缺省空串。 */
   scheduleDeadline: string
+  /** 下次触发时刻（epoch 毫秒）；后端给 0 / 缺失为 null。 */
+  nextRun: number | null
+  /** 没成功跑过（含跑失败那次）为 null。 */
+  lastRun: HomeDailyReportRun | null
+  /** 最近一次执行的错误：'' = 那次跑成功，null = 没拿到（分不清成功与失败）。 */
+  lastError: string | null
+  /** 最近一次执行的开跑时刻（RFC3339，服务器时区），成功失败都写；没跑过 / 没拿到为 null。 */
+  lastExecutionTime: string | null
+}
+
+/** ① 推手与「自动刷新没在跑」判定的来源（poll `schedulers[auto_refresh]`）。 */
+export interface HomeAutoRefreshScheduler {
+  /** idle / running / stopped。 */
+  status: string
+  /** 最近一轮自动刷新的开始时刻（RFC3339，服务器时区）；没跑过为空串。 */
+  lastRunStartedAt: string
 }
 
 /** ① 信源港逐源只读摘要（来自 apiStore.feeds 的独立快照，per_page=10000 全量）。 */
@@ -346,6 +385,11 @@ export interface HomeMapSnapshot {
    * 队列计数都还是初始值，诊断按「未知」处理，不打「不可达」标。
    */
   pollReconciled: boolean
+  /**
+   * 最近一次 poll 对账失败（`usePollBundle` 的 `poll:failed`，成功即清）：旧值照用、判定照算，
+   * 顶栏据此显示「读取失败」。与 `pollReconciled` 互不影响。
+   */
+  pollFailed: boolean
   analysisPaused: boolean
   aiHealthy: boolean
   aiHealthRoutes: HomeAiHealthRoute[]
@@ -356,14 +400,21 @@ export interface HomeMapSnapshot {
   unreadCount: number
   /** poll `schedulers[daily_report]` 归一；清单里没有该行为 null。 */
   dailyReportScheduler: HomeDailyReportScheduler | null
+  /** poll `schedulers[auto_refresh]` 归一；对账成功后清单里没有该行 = 自动刷新没在跑。 */
+  autoRefreshScheduler: HomeAutoRefreshScheduler | null
   // ── 首屏只读端点 ──
   /**
-   * 卡底「数据截至」：最近一次首屏并行拉取**成功完成**的时刻（ISO）。
-   * 规则：本轮至少一个端点成功且没有任何一段沿用了旧值（无 stale）才刷新；
-   * 任一端点失败但保留旧值 → 不刷新（仍是上次成功那一刻）；从未成功过 → null。
-   * 懒加载（最近文章 / 缺口 / 推荐）不影响它。`poll.server_time` 前端零消费，不取它。
+   * 卡底「数据截至」：最近一轮首屏轻量快照全部成功时对应的 poll `server_time`（ISO）；
+   * 没有该时间时用快照完成时刻。规则：本轮至少一个端点成功且没有任何一段沿用了旧值（无 stale）
+   * 才刷新；任一端点失败但保留旧值 → 不刷新；从未成功过 → null。懒加载不影响它。
    */
   dataAsOf: string | null
+  /**
+   * poll `server_time`（RFC3339，带服务器时区偏移）= 日报日程判定的「现在」。
+   * 出报 / 兜底时刻是服务器本地 HH:MM，必须用这个时钟的日期与时区拼当天时刻再比较，
+   * 与浏览器时钟无关。poll 未对账为 null。
+   */
+  now: string | null
   feeds: HomeFeedsSummary | null
   articles: HomeArticleStats | null
   /** 只含 status=active。 */
@@ -405,6 +456,26 @@ function bool(value: unknown): boolean {
   return value === true
 }
 
+/** 语义上「可能未知」的字段：没下发就是 null，不兜 0 / 空串。 */
+function optionalNum(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function optionalStr(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+/** 后端 `next_run` 是 epoch 秒；兼容 ISO 字符串与毫秒，0 / 非法 → null。 */
+function epochMs(value: unknown): number | null {
+  const parsed = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value !== ''
+      ? (/^\d+$/.test(value) ? Number(value) : Date.parse(value))
+      : Number.NaN
+  if (!Number.isFinite(parsed) || parsed <= 0) return null
+  return parsed > 1e11 ? parsed : parsed * 1000
+}
+
 export function normalizeAiHealthRoute(raw: SchedulerAIHealthRoute): HomeAiHealthRoute {
   return {
     routeName: str(raw?.route_name),
@@ -417,11 +488,24 @@ export function normalizeAiHealthRoute(raw: SchedulerAIHealthRoute): HomeAiHealt
 
 export function normalizeDailyReportScheduler(raw: DailyReportSchedulerRaw | undefined): HomeDailyReportScheduler | null {
   if (!raw) return null
+  const summary = raw.last_run_summary
   return {
     isExecuting: raw.is_executing === true,
     status: str(raw.status),
     scheduleTime: str(raw.schedule_time),
     scheduleDeadline: str(raw.schedule_deadline),
+    nextRun: epochMs(raw.next_run),
+    lastRun: summary ? { reportCount: optionalNum(summary.report_count) } : null,
+    lastError: optionalStr(raw.database_state?.last_error),
+    lastExecutionTime: optionalStr(raw.database_state?.last_execution_time),
+  }
+}
+
+export function normalizeAutoRefreshScheduler(raw: AutoRefreshSchedulerRaw | undefined): HomeAutoRefreshScheduler | null {
+  if (!raw) return null
+  return {
+    status: str(raw.status),
+    lastRunStartedAt: str(raw.last_run_summary?.started_at),
   }
 }
 

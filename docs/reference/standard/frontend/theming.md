@@ -116,6 +116,7 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 | `AppPopover` | 锚定瞬时浮层容器（内胆 `UPopover`；行处理状态、通知面板、列表标题栏两个筛选面板） | `open`、`hostZ`、`disabled`、`mode`（`click` / `hover`）；`update:open`；插槽 `default`（触发器）/ `content` | 手写 `.head-pop` 面板、floating-ui 自绘 popover |
 | `AppDropdownMenu` | 锚定菜单（内胆 `UDropdownMenu`；顶栏溢出 / 订阅源更多 / 文章状态「更多操作」） | `open`、`hostZ`、`disabled`；`update:open`；插槽 `default` / `content` / `item` | 手写「更多」菜单、floating-ui 菜单 |
 | `AppTooltip` | 悬浮提示（内胆 `UTooltip`，层级 `toast`） | `content`、`disabled`、`placement`、`delay`（400） | 原生 `title=` 充当可访问名、floating-ui 自绘 tooltip |
+| `AppProgress` | 只读进度条：单段用 `UProgress`，分段及不确定态用 reka-ui `Progress`；减少动态效果时不做过渡 | `label`（可访问名）、`value`（`null` 为不确定态）、`max`、`secondary`（第二段）、`status`（`neutral` / `warning` / `error`）、`valueText`、`size`（`xs` / `sm` / `md`） | 手写 `role="progressbar"`、拼叠多条进度条 |
 | `AppSkeleton` | 骨架屏（统一 shimmer `--animate-skeleton`） | `variant`（`text` / `rect` / `circle`）、`width`、`height`、`lines`、`label`、`dataTestid` | 各自前缀的骨架屏类（`fsq-skeleton` / `obs-skeleton` 等）、纯 spinner 列表加载态 |
 | `AppPagination` | 「第 x / y 页 · 共 z 条」+ 上一页 / 下一页 | `page`、`total`、`perPage`、`ariaLabel`、`dataTestid`；`update:page` / `change` | 逐字重复的分页（`TagQueuePanel` / `EmbeddingQueuePanel` 两套） |
 | `AppSaveStatus` | 显式保存的状态行（规则见「保存反馈与破坏性确认」） | `status`（`idle` / `saving` / `saved` / `error`）、`error`、`dataTestid`；`retry` | 各写各的行内「保存中…/已保存」文案 |

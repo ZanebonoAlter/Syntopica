@@ -9,6 +9,7 @@ import NotificationBell from '~/components/ui/NotificationBell.vue'
 import { __mediaQueryClient, NARROW_VIEWPORT_QUERY } from '~/composables/useMediaQuery'
 import Index from '~/pages/index.vue'
 import HomeControlBar from './HomeControlBar.vue'
+import HomeForegroundDock from './HomeForegroundDock.vue'
 import HomeMap from './HomeMap.vue'
 import { HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
 import { emptyStationPoints, STATION_DEFS } from '../scene/stations'
@@ -21,7 +22,10 @@ const { importThree, load, navigateTo, notifySuccess, setAnalysisPaused } = vi.h
   setAnalysisPaused: vi.fn(),
 }))
 const snapshot = ref<HomeMapSnapshot>({
+  now: null,
+  autoRefreshScheduler: null,
   pollReconciled: false,
+  pollFailed: false,
   analysisPaused: false,
   aiHealthy: true,
   aiHealthRoutes: [],
@@ -45,11 +49,16 @@ const snapshot = ref<HomeMapSnapshot>({
   stale: {},
 })
 const initial = snapshot.value
-/** 顶栏态势三态要先用报告状态端点就绪（`hasReportStatusInputs`）；空板 / 空报即「就绪但没内容」。 */
+/** 空板 / 空报仍是端点成功，顶栏可展示已知的态势。 */
 const reportStatusReady = {
+  now: '2026-12-05T20:00:00+08:00',
+  dailyReportScheduler: {
+    status: 'idle', isExecuting: false, scheduleTime: '20:45', scheduleDeadline: '23:30',
+    nextRun: null, lastRun: null, lastError: '', lastExecutionTime: null,
+  },
   overview: { date: '2026-12-05', topLanes: null, boards: [] },
   todayReports: { date: '2026-12-05', reports: [] },
-} satisfies Pick<HomeMapSnapshot, 'overview' | 'todayReports'>
+} satisfies Pick<HomeMapSnapshot, 'overview' | 'todayReports' | 'now' | 'dailyReportScheduler'>
 const mediaClientDefault = __mediaQueryClient.value
 let pick: ((id: number | null) => void) | undefined
 
@@ -134,11 +143,42 @@ describe('前景坞接线', () => {
   })
 
   it('跳转型打开首页日报阅读层，不改变相机', async () => {
-    snapshot.value = { ...initial, ...reportStatusReady, articles: { unarchived: 4, unread: 2, favorite: 0 } }
+    const queue = { pending: 0, processing: 0, completedToday: 0, failed: 0 }
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true,
+      feeds: { total: 1, errors: 0, autoSummaryEnabled: 0, items: [] },
+      articles: { unarchived: 4, unread: 2, favorite: 0 }, ingestStats: { hours: 24, total: 4, feeds: [] },
+      autoRefreshScheduler: { status: 'idle', lastRunStartedAt: '' },
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+        capability, reachable: true, routeName: 'default', primaryModel: 'x', vendor: 'x',
+      })),
+      tagQueue: queue, embeddingQueue: queue,
+    }
     const wrapper = mountMap()
     await settleScene()
     await wrapper.get('[data-home-dock-primary]').trigger('click')
     expect(wrapper.emitted('open-daily-report')).toEqual([[{}]])
+    expect(focusStation).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [false, '去配 AI', '/settings?section=capability-routes'],
+    [true, '看调度器', '/settings?section=runtime-status&tab=schedulers'],
+  ] as const)('下一步把跨页动作直接交给设置（日报定时关闭：%s）', async (reportStopped, label, path) => {
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true,
+      dailyReportScheduler: reportStopped ? null : reportStatusReady.dailyReportScheduler,
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY)
+        .filter(capability => reportStopped || capability !== HOME_AI_CAPABILITY.topicTagging)
+        .map(capability => ({ capability, reachable: true, routeName: 'default', primaryModel: 'x', vendor: 'x' })),
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    const primary = wrapper.get('[data-home-dock-primary]')
+    expect(primary.text()).toBe(label)
+    await primary.trigger('click')
+    expect(navigateTo).toHaveBeenCalledExactlyOnceWith(path)
+    expect(wrapper.emitted('open-daily-report')).toBeUndefined()
     expect(focusStation).not.toHaveBeenCalled()
   })
 
@@ -154,8 +194,8 @@ describe('前景坞接线', () => {
     const wrapper = mountMap()
     await settleScene()
     const control = wrapper.findComponent(HomeControlBar)
-    const button = control.get('button.home-status--attention')
-    expect(button.text()).toBe('2 站需要关注')
+    const button = control.get('button.home-status--error')
+    expect(button.text()).toBe('1 处卡住')
     await button.trigger('click')
     expect(wrapper.get('[data-home-panel="full"]').attributes('data-panel-station')).toBe('3')
     await button.trigger('click')
@@ -174,8 +214,8 @@ describe('前景坞接线', () => {
     }
     const wrapper = mountMap()
     await settleScene()
-    const button = wrapper.getComponent(HomeControlBar).get('button.home-status--attention')
-    expect(button.text()).toBe('1 站需要关注')
+    const button = wrapper.getComponent(HomeControlBar).get('button.home-status--error')
+    expect(button.text()).toBe('1 处卡住')
     await button.trigger('click')
     expect(focusStation).toHaveBeenCalledExactlyOnceWith(9)
     expect(wrapper.text()).toContain('回全景')
@@ -195,6 +235,36 @@ describe('前景坞接线', () => {
     expect(wrapper.text()).toContain('回全景')
     expect(wrapper.emitted('open-daily-report')).toEqual([[{}]])
     expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+  })
+
+  it('坞的导航与双队列动作复用现有入口，未指定队列时打开打标', async () => {
+    const wrapper = mount(HomeMap, {
+      attachTo: document.body,
+      global: { components, stubs: { TagQueuePanel: true, EmbeddingQueuePanel: true } },
+    })
+    cleanup.push(() => wrapper.unmount())
+    await settleScene()
+    const dock = wrapper.getComponent(HomeForegroundDock)
+    dock.vm.$emit('navigate', '/settings?section=runtime-status&tab=schedulers')
+    expect(navigateTo).toHaveBeenCalledExactlyOnceWith('/settings?section=runtime-status&tab=schedulers')
+    dock.vm.$emit('open-queue', 'embedding')
+    await nextTick()
+    expect(document.querySelector('[role="dialog"] h2')?.textContent).toContain('向量队列')
+    dock.vm.$emit('open-queue')
+    await nextTick()
+    expect(document.querySelector('[role="dialog"] h2')?.textContent).toContain('打标队列')
+  })
+
+  it('poll 对账失败时顶栏显示读取失败，重试入口留在下一步', async () => {
+    snapshot.value = { ...initial, ...reportStatusReady, pollReconciled: false, pollFailed: true }
+    const wrapper = mountMap()
+    await settleScene()
+
+    const bar = wrapper.getComponent(HomeControlBar)
+    expect(bar.text()).toContain('读取失败')
+    expect(bar.text()).not.toMatch(/全线正常|重试/)
+    expect(bar.find('[aria-label="正在读取今日态势"]').exists()).toBe(false)
+    expect(wrapper.get('[data-home-dock-primary]').text()).toBe('重试')
   })
 
   it('重试走已有 poll 对账与首页快照入口', async () => {
@@ -287,9 +357,10 @@ describe('首页脉络地图骨架', () => {
   })
 
   it('暂停态势操作复用恢复分析和通知，不在渲染时执行', async () => {
-    snapshot.value = { ...initial, analysisPaused: true }
+    snapshot.value = { ...initial, ...reportStatusReady, pollReconciled: true, analysisPaused: true }
     const wrapper = mountMap()
     expect(setAnalysisPaused).not.toHaveBeenCalled()
+    await nextTick()
     const action = wrapper.get('[data-testid="home-global-status"] button')
     expect(action.text()).toBe('恢复分析')
     await action.trigger('click')
@@ -526,7 +597,7 @@ describe('首页脉络地图骨架', () => {
 
   it('日报入口复用快照里的最近一期日期', async () => {
     snapshot.value = {
-      ...initial,
+      ...initial, ...reportStatusReady, pollReconciled: true,
       overview: {
         date: '2026-12-05',
         topLanes: null,
@@ -536,7 +607,6 @@ describe('首页脉络地图骨架', () => {
           prev3Clues: null, heatRuleVersion: '', clueDays: null, dataDelayed: true, dataUnavailable: false, lanes: [],
         }],
       },
-      todayReports: { date: '2026-12-05', reports: [] },
     }
     const wrapper = mountMap()
     await settleScene()

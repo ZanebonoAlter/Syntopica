@@ -1,5 +1,5 @@
 import type { HomeMapSnapshot, HomeQueueCounts } from '~/api'
-import { dailyReportTodayState, reportsOnLatest, type HomeMapDerivation } from '../composables/deriveHomeMap'
+import { dailyReportTodayLabel, reportsOnLatest, type HomeMapDerivation } from '../composables/deriveHomeMap'
 import type { StationId } from '../scene/stations'
 
 export type PanelStation = Exclude<StationId, 6 | 9>
@@ -45,18 +45,6 @@ export function ageLabel(seconds: number) {
   return minutes < 60 ? `${minutes} 分钟` : `${count(Math.floor(minutes / 60))} 小时 ${minutes % 60} 分钟`
 }
 
-function todayLabel(snapshot: HomeMapSnapshot) {
-  switch (dailyReportTodayState(snapshot)) {
-    case 'out': return '今天已出报'
-    case 'generating': return '正在生成'
-    case 'notOut': {
-      const time = snapshot.dailyReportScheduler?.scheduleTime
-      return time ? `今天未出报（${time} 生成）` : '今天未出报'
-    }
-    default: return null
-  }
-}
-
 type Summary = { status?: string; main?: string; rows?: string[][] }
 export function stationSummary(station: PanelStation, snapshot: HomeMapSnapshot, derived: HomeMapDerivation): Summary {
   switch (station) {
@@ -68,7 +56,6 @@ export function stationSummary(station: PanelStation, snapshot: HomeMapSnapshot,
       }, undefined))
       const totals = hitTotals(snapshot)
       return {
-        status: feeds?.errors ? `${count(feeds.errors)} 个抓不动` : undefined,
         main: feeds ? `${count(feeds.total - feeds.errors)}/${count(feeds.total)} 源正常` : undefined,
         rows: [
           ...(lastRefresh ? [['最近抓取', lastRefresh]] : []),
@@ -79,8 +66,7 @@ export function stationSummary(station: PanelStation, snapshot: HomeMapSnapshot,
     case 2: {
       const { ingestStats, contentCompletion } = snapshot
       return {
-        status: contentCompletion?.failed ? `补全失败 ${count(contentCompletion.failed)}` : undefined,
-        main: ingestStats ? `近 ${ingestStats.hours}h 入库 ${count(ingestStats.total)} 篇` : undefined,
+        main: ingestStats ? `近 ${ingestStats.hours} 小时入库 ${count(ingestStats.total)} 篇` : undefined,
         rows: [
           ...(ingestStats ? [['来自', `${count(ingestStats.feeds.filter(feed => feed.count > 0).length)} 个源`]] : []),
           ...(contentCompletion ? [['待补全（仅自动总结）', `${count(contentCompletion.pending)} 篇`]] : []),
@@ -91,12 +77,10 @@ export function stationSummary(station: PanelStation, snapshot: HomeMapSnapshot,
     case 4: {
       const isTag = station === 3
       const queue = isTag ? snapshot.tagQueue : snapshot.embeddingQueue
-      const unreachable = derived.alerts.some(alert => alert.station === station && alert.action === 'configure_ai')
       const rows = queue ? queueRows(queue, isTag ? '篇' : '标签') : []
       const oldest = snapshot.embeddingQueue?.oldestPendingAgeSeconds
       if (!isTag && oldest != null) rows.push(['最老任务年龄', ageLabel(oldest)])
       return {
-        status: unreachable ? '引擎不可达' : derived.halted ? '分析已停' : undefined,
         main: queue ? `${count(queue.pending)} ${isTag ? '篇' : '标签'}排队` : undefined,
         rows,
       }
@@ -127,7 +111,7 @@ export function stationSummary(station: PanelStation, snapshot: HomeMapSnapshot,
     case 10: {
       const reports = reportsOnLatest(snapshot)
       return {
-        status: station === 8 ? todayLabel(snapshot) ?? undefined : undefined,
+        status: station === 8 ? dailyReportTodayLabel(snapshot) : undefined,
         main: reports ? `最近一期 ${station === 8 ? `${reports.date} · ` : ''}${reports.boardsWithReport}/${reports.boardsTotal} 板有报` : undefined,
         rows: station === 10 && snapshot.annotationCount !== null ? [['页边注', `${count(snapshot.annotationCount)} 条`]] : [],
       }

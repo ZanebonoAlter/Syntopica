@@ -3,7 +3,7 @@ import { effectScope, nextTick, reactive, ref } from 'vue'
 import type { EffectScope, Ref } from 'vue'
 import type { RssFeed } from '~/types'
 import type { SchedulerAIHealthRoute, SchedulerStatus } from '~/types/scheduler'
-import { hasReportToday, latestReportDate } from './deriveHomeMap'
+import { dailyReportTodayState, latestReportDate } from './deriveHomeMap'
 
 /**
  * 【永久·契约】首页脉络地图数据层（tasks 2.2 / 11.3）。
@@ -157,7 +157,7 @@ describe('首屏并行拉取', () => {
     useState<SchedulerAIHealthRoute[]>('scheduler:ai-health-routes').value = [
       { route_name: 'default', capability: 'topic_tagging', primary_model: 'm', vendor: 'v', reachable: false },
     ]
-    useState<SchedulerStatus[]>('poll:schedulers').value = [{ name: 'daily_report', is_executing: true, status: 'running', schedule_time: '21:00', schedule_deadline: '23:30' } as SchedulerStatus]
+    useState<SchedulerStatus[]>('poll:schedulers').value = schedulerRows()
     useState<number>('tag-queue-progress:last').value = 1
     useState<number>('notifications:unread-count').value = 7
     const data = useHomeMapData()
@@ -198,10 +198,119 @@ describe('首屏并行拉取', () => {
     expect(s.embeddingQueue).toBeNull()
     expect(s.unreadCount).toBe(7)
     expect(s.aiHealthRoutes).toEqual([{ routeName: 'default', capability: 'topic_tagging', primaryModel: 'm', vendor: 'v', reachable: false }])
-    expect(s.dailyReportScheduler).toEqual({ isExecuting: true, status: 'running', scheduleTime: '21:00', scheduleDeadline: '23:30' })
-    // 组件层 / composable 可见的形状里不该残留 snake_case
-    expect(JSON.stringify(s)).not.toMatch(/_enabled|_count|_id"|tag_count|ref_count|report_date|feed_id/)
+    expect(s.dailyReportScheduler).toEqual({
+      isExecuting: false,
+      status: 'idle',
+      scheduleTime: '20:45',
+      scheduleDeadline: '23:30',
+      nextRun: Date.parse('2026-12-06T20:45:00+08:00'),
+      lastRun: { reportCount: 11 },
+      lastError: '',
+      lastExecutionTime: '2026-12-06T20:45:00+08:00',
+    })
+    expect(s.autoRefreshScheduler).toEqual({ status: 'idle', lastRunStartedAt: '2026-12-06T20:24:14+08:00' })
+    // 组件层 / composable 可见的形状里不该残留 snake_case，也不该把其余 15 个调度器整段透传
+    expect(JSON.stringify(s)).not.toMatch(/_enabled|_count|_id"|tag_count|ref_count|report_date|feed_id|log_cleanup|firecrawl/)
+    expect(s).not.toHaveProperty('schedulers')
     expect(Object.values(s.stale).some(Boolean)).toBe(false)
+  })
+})
+
+/** poll `schedulers[]` 的真实 wire 形状（2026-12-06 本机实测，节选三行）：next_run 是 epoch 秒。 */
+function schedulerRows(): SchedulerStatus[] {
+  return [
+    { name: 'log_cleanup', status: 'idle', check_interval: 3600, next_run: 1796572876, is_executing: false, description: '清理日志' } as SchedulerStatus,
+    {
+      name: 'auto_refresh',
+      status: 'idle',
+      check_interval: 60,
+      next_run: 1796569276,
+      is_executing: false,
+      last_run_summary: { started_at: '2026-12-06T20:24:14+08:00', scanned_feeds: 31, due_feeds: 11, triggered_feeds: 11, trigger_source: 'scheduled' },
+    } as SchedulerStatus,
+    {
+      name: 'daily_report',
+      status: 'idle',
+      check_interval: 0,
+      next_run: 1796561100,
+      is_executing: false,
+      schedule_time: '20:45',
+      schedule_deadline: '23:30',
+      database_state: { last_error: '', last_execution_time: '2026-12-06T20:45:00+08:00', success_rate: 100 } as SchedulerStatus['database_state'],
+      last_run_summary: {
+        started_at: '2026-12-06T20:45:00+08:00',
+        finished_at: '2026-12-06T20:56:31+08:00', report_count: 11, trigger_source: 'scheduled', backfilled_count: 0,
+      } as SchedulerStatus['last_run_summary'],
+    } as SchedulerStatus,
+  ]
+}
+
+describe('调度器行归一：放开日报字段、只留首页要用的两行', () => {
+  it('跑失败的真实形状：有 last_execution_time + last_error、没有 last_run_summary；skip 运行没有 report_count；都没给就是 null', () => {
+    useState<SchedulerStatus[]>('poll:schedulers').value = [{
+      name: 'daily_report',
+      status: 'idle',
+      next_run: 0,
+      is_executing: false,
+      schedule_time: '20:45',
+      schedule_deadline: '23:30',
+      database_state: { last_error: 'failed to collect board IDs: boom', last_execution_time: '2026-12-06T20:45:00+08:00' } as SchedulerStatus['database_state'],
+    } as SchedulerStatus]
+    useState<number>('tag-queue-progress:last').value = 1
+    const data = useHomeMapData()
+    expect(data.snapshot.value.dailyReportScheduler).toEqual({
+      isExecuting: false,
+      status: 'idle',
+      scheduleTime: '20:45',
+      scheduleDeadline: '23:30',
+      nextRun: null,
+      lastRun: null,
+      lastError: 'failed to collect board IDs: boom',
+      lastExecutionTime: '2026-12-06T20:45:00+08:00',
+    })
+    // skip 运行：有 last_run_summary 但没有 report_count → null（不兜 0）；后端没给 last_error / last_execution_time → null
+    useState<SchedulerStatus[]>('poll:schedulers').value = [{
+      name: 'daily_report',
+      status: 'idle',
+      is_executing: true,
+      schedule_time: '20:45',
+      schedule_deadline: '23:30',
+      last_run_summary: { started_at: '2026-12-06T20:45:00+08:00' } as SchedulerStatus['last_run_summary'],
+    } as SchedulerStatus]
+    expect(useHomeMapData().snapshot.value.dailyReportScheduler).toEqual({
+      isExecuting: true,
+      status: 'idle',
+      scheduleTime: '20:45',
+      scheduleDeadline: '23:30',
+      nextRun: null,
+      lastRun: { reportCount: null },
+      lastError: null,
+      lastExecutionTime: null,
+    })
+    // 清单里没有 auto_refresh → null（对账成功后即「没在跑」）
+    expect(data.snapshot.value.autoRefreshScheduler).toBeNull()
+  })
+
+  it('next_run 兼容 ISO 字符串与毫秒；非法值不编', () => {
+    const row = (nextRun: unknown) => ({ name: 'daily_report', status: 'idle', next_run: nextRun, schedule_time: '20:45', schedule_deadline: '23:30' }) as SchedulerStatus
+    useState<number>('tag-queue-progress:last').value = 1
+    const nextRunOf = (value: unknown) => {
+      useState<SchedulerStatus[]>('poll:schedulers').value = [row(value)]
+      return useHomeMapData().snapshot.value.dailyReportScheduler?.nextRun
+    }
+    expect(nextRunOf('2026-12-06T20:45:00+08:00')).toBe(Date.parse('2026-12-06T20:45:00+08:00'))
+    expect(nextRunOf(1796561100000)).toBe(Date.parse('2026-12-06T20:45:00+08:00'))
+    expect(nextRunOf(null)).toBeNull()
+    expect(nextRunOf('not a time')).toBeNull()
+  })
+})
+
+describe('now：日报日程判定用的服务器时钟', () => {
+  it('取 poll.server_time；未对账为 null', async () => {
+    const data = useHomeMapData()
+    expect(data.snapshot.value.now).toBeNull()
+    await publishPoll(1, '2026-12-06T20:25:00+08:00')
+    expect(data.snapshot.value.now).toBe('2026-12-06T20:25:00+08:00')
   })
 })
 
@@ -338,6 +447,7 @@ describe('poll 分发态：只读既有键，不自己发请求', () => {
     await data.load()
     const s = data.snapshot.value
     expect(s.pollReconciled).toBe(false)
+    expect(s.pollFailed).toBe(false)
     expect(s.tagQueue).toBeNull()
     expect(s.embeddingQueue).toBeNull()
     expect(requestedUrls().some(u => u === '/poll' || u.startsWith('/schedulers') || u.startsWith('/tag-queue') || u.startsWith('/embedding'))).toBe(false)
@@ -354,11 +464,21 @@ describe('poll 分发态：只读既有键，不自己发请求', () => {
     await data.load()
     expect(data.snapshot.value).toMatchObject({
       pollReconciled: true,
+      pollFailed: false,
       tagQueue: { pending: 24, processing: 0, completedToday: 208, failed: 3 },
       embeddingQueue: { pending: 2, processing: 0, completedToday: 641, failed: 0 },
       analysisPaused: true,
       aiHealthy: false,
     })
+  })
+
+  it('最近一次对账失败原样进快照（pollFailed），不影响 pollReconciled；数据层不自己重试', async () => {
+    useState<number>('tag-queue-progress:last').value = 1
+    useState<boolean>('poll:failed').value = true
+    const data = useHomeMapData()
+    await data.load()
+    expect(data.snapshot.value).toMatchObject({ pollReconciled: true, pollFailed: true, tagQueue: { pending: 0, processing: 0, completedToday: 0, failed: 0 } })
+    expect(requestedUrls().some(u => u === '/poll')).toBe(false)
   })
 })
 
@@ -451,7 +571,7 @@ describe('轻量快照随 poll 对账刷新', () => {
     useState<boolean>('embedding-queue-progress:ready').value = true
     const data = useHomeMapData()
     await data.load()
-    expect(hasReportToday(data.snapshot.value)).toBe(false)
+    expect(data.snapshot.value.todayReports?.reports).toEqual([])
     expect(latestReportDate(data.snapshot.value)).toBe('2026-12-04')
     expect(data.snapshot.value.embeddingQueue).not.toBeNull()
 
@@ -459,7 +579,8 @@ describe('轻量快照随 poll 对账刷新', () => {
     useState<boolean>('embedding-queue-progress:ready').value = false
     await publishPoll(1, '2026-12-05T21:01:00+08:00')
     await data.load()
-    expect(hasReportToday(data.snapshot.value)).toBe(true)
+    // /today 有行就判「已出」，即使此时向量段缺失、调度器行没落地
+    expect(dailyReportTodayState(data.snapshot.value)).toBe('out')
     expect(latestReportDate(data.snapshot.value)).toBe('2026-12-04')
     expect(data.snapshot.value.embeddingQueue).toBeNull()
   })

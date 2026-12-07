@@ -123,7 +123,8 @@ export interface SchedulerStatus {
 	description?: string
 	running?: boolean
 	check_interval: number
-	next_run?: string | null
+	/** 后端 `SchedulerStatusResponse.NextRun` 是 int64 → JSON 里是 **epoch 秒**；兼容 ISO 字符串。 */
+	next_run?: number | string | null
 	ai_configured?: boolean
 	is_executing?: boolean
 	database_state?: SchedulerTask

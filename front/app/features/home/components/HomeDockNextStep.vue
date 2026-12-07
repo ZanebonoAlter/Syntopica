@@ -8,7 +8,7 @@ const emit = defineEmits<{ action: [step: NextStep] }>()
 </script>
 
 <template>
-  <section class="dock-next" aria-label="下一步">
+  <section class="dock-next" aria-label="下一步" :aria-busy="loading">
     <h2 class="dock-next-label">下一步</h2>
     <template v-if="loading">
       <p class="dock-note">正在读取态势</p>

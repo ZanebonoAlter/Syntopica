@@ -33,6 +33,8 @@ export const POLL_BACKOFF_MAX_MS = 300_000
 
 interface PollStates {
   serverTime: Ref<string | null>
+  /** 最近一次对账是否失败（成功即清）；消费点据此写「读取失败」，旧值照用。 */
+  failed: Ref<boolean>
   schedulers: Ref<SchedulerStatus[]>
   analysisPaused: Ref<boolean>
   analysisPausedAt: Ref<string>
@@ -63,6 +65,7 @@ function bindStates(): PollStates {
     states = {
       // ── 分发目标：三个既有消费点的全局 state（键名与各 composable 一致）──
       serverTime: useState<string | null>('poll:server-time', () => null),
+      failed: useState<boolean>('poll:failed', () => false),
       schedulers: useState<SchedulerStatus[]>('poll:schedulers', () => []),
       analysisPaused: useState<boolean>('scheduler:analysis-paused', () => false),
       analysisPausedAt: useState<string>('scheduler:analysis-paused-at', () => ''),
@@ -151,7 +154,10 @@ async function reconcile(): Promise<boolean> {
   try {
     const { getPollBundle } = usePollApi()
     const response: PollBundleResponse = await getPollBundle()
-    if (!response.success || !response.data) return false
+    if (!response.success || !response.data) {
+      s.failed.value = true
+      return false
+    }
     s.serverTime.value = response.server_time ?? null
 
     // 调度器状态：数组缺失/非数组保留旧值；顶层语义仅在调度器分支更新时同步
@@ -189,9 +195,11 @@ async function reconcile(): Promise<boolean> {
     if (response.data.notifications && !s.browsingSessionActive.value) {
       s.unreadCount.value = response.data.notifications.unread
     }
+    s.failed.value = false
     return true
   } catch {
-    // 静默降级：失败保留旧值 + 退避（由 fire 的调度逻辑处理），不转错误态
+    // 静默降级：失败保留旧值 + 退避（由 fire 的调度逻辑处理），不转错误态；只给消费点留一个「最近一次失败」标记
+    s.failed.value = true
     return false
   }
 }
@@ -246,6 +254,8 @@ export function usePollBundle() {
   return {
     /** 调度器状态列表（分发目标，供热态判定与消费点读取） */
     schedulers: s.schedulers,
+    /** 最近一次对账是否失败（分发目标，键 `poll:failed`） */
+    failed: s.failed,
     reconcile,
     reconcileNow,
     ensureStarted,

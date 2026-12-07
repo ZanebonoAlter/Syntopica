@@ -13,6 +13,8 @@
  * 为 null，MUST NOT 当 0 / 断言已清空。
  *
  * `dataAsOf`：最近一轮轻量快照全成功时对应的 poll 服务端时间；没有该时间时用快照完成时刻。
+ * `now`：同一份 poll `server_time` 原样透传，供日报日程判定（出报 / 兜底是服务器本地时刻）。
+ * `pollFailed`：usePollBundle 的「最近一次对账失败」原样透传（旧值照用，顶栏据此写「读取失败」）。
  *
  * 本层零 URL、零 snake_case：端点字符串与字段归一都在 `~/api`（门面 `useHomeMapApi`）。
  */
@@ -22,6 +24,7 @@ import { usePollBundle } from '~/composables/usePollBundle'
 import { useApiStore } from '~/stores/api'
 import {
   normalizeAiHealthRoute,
+  normalizeAutoRefreshScheduler,
   normalizeDailyReportScheduler,
   useHomeMapApi,
 } from '~/api'
@@ -52,6 +55,8 @@ export type {
 
 /** poll 里日报调度器的规范名（`schedulers[daily_report]`）。 */
 export const DAILY_REPORT_SCHEDULER = 'daily_report'
+/** poll 里自动刷新调度器的规范名（`schedulers[auto_refresh]`）。 */
+export const AUTO_REFRESH_SCHEDULER = 'auto_refresh'
 
 const LIGHT_SNAPSHOT_KEYS = [
   'articles',
@@ -131,6 +136,7 @@ export function useHomeMapData() {
   /** 最近一次 poll 对账成功时间戳（0 = 从未成功）——当作「poll 已对账过」的凭证。 */
   const tagQueueLastReconciledAt = useState<number>('tag-queue-progress:last', () => 0)
   const pollServerTime = useState<string | null>('poll:server-time', () => null)
+  const pollFailed = useState<boolean>('poll:failed', () => false)
   const embeddingQueueStatus = useState<NonNullable<HomeMapSnapshot['embeddingQueue']>>('embedding-queue-progress:status', () => ({ ...EMPTY_QUEUE_COUNTS }))
   const embeddingQueueReady = useState<boolean>('embedding-queue-progress:ready', () => false)
   const unreadCount = useState<number>('notifications:unread-count', () => 0)
@@ -308,6 +314,9 @@ export function useHomeMapData() {
   const dailyReportScheduler = computed(() =>
     normalizeDailyReportScheduler(schedulers.value.find(s => s.name === DAILY_REPORT_SCHEDULER)),
   )
+  const autoRefreshScheduler = computed(() =>
+    normalizeAutoRefreshScheduler(schedulers.value.find(s => s.name === AUTO_REFRESH_SCHEDULER)),
+  )
 
   const snapshot = computed<HomeMapSnapshot & { reportStatusLoading: boolean }>(() => ({
     reportStatusLoading: loading.value && (
@@ -316,6 +325,7 @@ export function useHomeMapData() {
     ),
     // poll 已成功对账过（以 tag-queue-progress:last 为证）：之前引擎可达性 / 队列计数都是初始值
     pollReconciled: tagQueueLastReconciledAt.value > 0,
+    pollFailed: pollFailed.value,
     analysisPaused: analysisPaused.value,
     aiHealthy: aiHealthy.value,
     aiHealthRoutes: aiHealthRoutes.value.map(normalizeAiHealthRoute),
@@ -324,6 +334,8 @@ export function useHomeMapData() {
     embeddingQueue: embeddingQueueReady.value ? { ...embeddingQueueStatus.value } : null,
     unreadCount: unreadCount.value,
     dailyReportScheduler: dailyReportScheduler.value,
+    autoRefreshScheduler: autoRefreshScheduler.value,
+    now: pollServerTime.value,
     dataAsOf: dataAsOf.value,
     feeds: feeds.value,
     articles: articles.value,

@@ -23,7 +23,15 @@ const emit = defineEmits<{
 const title = computed(() => stationTitle(props.kind === 'search' ? 6 : 9))
 const capability = computed(() => props.kind === 'search' ? HOME_AI_CAPABILITY.embedding : HOME_AI_CAPABILITY.feedDiscovery)
 const snapshot = computed(() => props.data.snapshot.value)
-const unreachable = computed(() => capabilityState(snapshot.value, capability.value) === 'unreachable')
+const engineState = computed(() => capabilityState(snapshot.value, capability.value))
+const engineNotice = computed(() => {
+  const state = engineState.value
+  if (state !== 'unconfigured' && state !== 'unreachable') return null
+  const reason = state === 'unconfigured' ? '没配' : '连不上'
+  return props.kind === 'search'
+    ? `语义搜索引擎${reason}，仅关键词可用`
+    : `发现引擎${reason} · 刷新与问答会失败，候选目录仍可浏览`
+})
 const configLink = computed(() => aiConfigDestination(snapshot.value, capability.value))
 type RecommendationAction = 'accept' | 'dismiss'
 type RecommendationResult =
@@ -161,8 +169,8 @@ onUnmounted(() => {
       <AppButton icon="mdi:close" aria-label="关闭" variant="ghost" size="sm" @click="emit('close')" />
     </template>
     <div ref="content" class="home-function">
-      <div v-if="unreachable" class="home-function__notice" data-home-function-notice>
-        <p>{{ kind === 'search' ? '语义搜索未配置，仅关键词可用' : '发现引擎未配置 · 刷新与问答会失败，候选目录仍可浏览' }}</p>
+      <div v-if="engineNotice" class="home-function__notice" data-home-function-notice>
+        <p>{{ engineNotice }}</p>
         <NuxtLink :to="configLink">去配 AI</NuxtLink>
       </div>
 

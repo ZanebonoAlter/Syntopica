@@ -3,14 +3,19 @@ import { computed, onMounted, useId } from 'vue'
 import { Icon } from '@iconify/vue'
 import type { HomeMapDataKey, HomeMapSnapshot } from '~/api'
 import AppButton from '~/components/ui/AppButton.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import { isLaggingAnchor, tierLabel } from '~/features/tags/components/console/boardRadarHelpers'
-import { HOME_STATION_MARK, nextStep, reportsOnLatest, type HomeMapDerivation, type NextStep, type StageAlert } from '../composables/deriveHomeMap'
+import {
+  HOME_STATION_MARK, STAGE_STATIONS, nextStep, reportsOnLatest,
+  type HomeMapDerivation, type HomeStageId, type NextStep, type StageLevel,
+} from '../composables/deriveHomeMap'
 import HomeDockArticles from './HomeDockArticles.vue'
 import HomeDockBoards from './HomeDockBoards.vue'
 import HomeDockNextStep from './HomeDockNextStep.vue'
 import HomeDockReport from './HomeDockReport.vue'
 import HomeDockTagging from './HomeDockTagging.vue'
-import { count } from './homeStationSummary'
+import HomeStagePill from './HomeStagePill.vue'
+import { activeBoards, count } from './homeStationSummary'
 
 const props = defineProps<{
   snapshot: HomeMapSnapshot
@@ -24,7 +29,8 @@ const emit = defineEmits<{
   retry: []
   'open-reading': []
   'manage-feeds': []
-  'open-queue': []
+  'open-queue': [kind?: 'tag' | 'embedding']
+  navigate: [path: string]
   'open-boards': []
   'open-report': []
 }>()
@@ -50,25 +56,55 @@ function toggle() {
   }
 }
 
-const hasStageData = computed(() => {
-  if (props.snapshotFailed) return false
-  const s = props.snapshot
-  return s.feeds?.total === 0 || !!(s.articles || s.ingestStats || s.tagQueue || s.boards || s.overview || s.todayReports)
-})
-const reportReadFailed = computed(() => (
-  (props.snapshot.overview === null && props.errors.overview !== undefined)
-  || (props.snapshot.todayReports === null && props.errors.todayReports !== undefined)
-))
-const step = computed(() => hasStageData.value && !reportReadFailed.value ? props.derived.nextStep : nextStep(null))
-const loadingStep = computed(() => props.loading && !reportReadFailed.value && step.value.kind === 'retry')
-const highlighted = computed(() => {
-  if (step.value.kind === 'retry') return null
-  if (props.snapshot.feeds?.total === 0) return 1
-  return props.derived.stageAlerts.find(stage => stage.level !== 'normal')?.stage ?? null
-})
-function highlight(stage: StageAlert) {
-  return highlighted.value === stage.stage ? (stage.level === 'halted' ? 'halted' : 'attention') : undefined
+const step = computed(() => props.snapshotFailed ? nextStep(null) : props.derived.nextStep)
+const loadingStep = computed(() => props.loading && !props.snapshotFailed && (!props.snapshot.pollReconciled || step.value.kind === 'retry'))
+const highlighted = computed(() => props.derived.highlightedStage)
+const emptyLibrary = computed(() => props.snapshot.feeds?.total === 0)
+const latest = computed(() => reportsOnLatest(props.snapshot))
+
+const badges = {
+  normal: { label: '在流', tone: 'success' },
+  attention: { label: '关注', tone: 'warning' },
+  halted: { label: '卡住', tone: 'error' },
+  unknown: { label: '读取失败', tone: 'neutral' },
+} as const
+const emptyLabels = { 1: '等首批', 2: '等文章进来', 3: '还没有版块', 4: '还没出过报' } as const
+
+function stageBadge(stage: HomeStageId, level: StageLevel, empty: boolean) {
+  if (empty) return { label: emptyLabels[stage], tone: 'neutral' } as const
+  if (level !== 'normal') return badges[level]
+  if (stage === 3) return { label: '今日最热', tone: 'neutral' } as const
+  if (stage === 4) {
+    switch (props.derived.dailyReport) {
+      case 'not-due': return { label: '今晚出报', tone: 'neutral' } as const
+      case 'waiting-queue': return { label: '等队列', tone: 'neutral' } as const
+      case 'generating': return { label: '生成中', tone: 'neutral' } as const
+      case 'out':
+      case 'empty-run': return { label: '已出', tone: 'success' } as const
+    }
+  }
+  return badges.normal
 }
+
+const stages = computed(() => props.derived.stageAlerts.map(({ stage, name, level }) => {
+  const s = props.snapshot
+  const stations: readonly number[] = STAGE_STATIONS[stage]
+  const alerts = props.derived.alerts.filter(alert => stations.includes(alert.station))
+  const fetchFailed = (stage === 1 && ((!s.articles && props.errors.articles) || (!s.ingestStats && props.errors.ingestStats)))
+    || ((stage === 3 || stage === 4) && !s.overview && props.errors.overview)
+    || (stage === 4 && !s.todayReports && props.errors.todayReports)
+  const loading = props.loading && !props.snapshotFailed && !fetchFailed && level === 'unknown'
+  const activeCount = activeBoards(s)?.length ?? s.overview?.boards.length
+  const empty = stage === 1 || stage === 2 ? emptyLibrary.value
+    : stage === 3 ? level === 'normal' && activeCount === 0
+      : level === 'normal' && !latest.value && props.derived.dailyReport !== 'out' && (emptyLibrary.value || activeCount === 0)
+  return {
+    stage, name, level, loading, empty,
+    badge: stageBadge(stage, level, empty),
+    alert: alerts.find(alert => alert.level === level),
+    notes: props.derived.notes.filter(note => note.stage === stage),
+  }
+}))
 
 const hotspots = computed(() => {
   const overview = props.snapshot.overview
@@ -78,12 +114,12 @@ const hotspots = computed(() => {
 
 const summary = computed(() => {
   const s = props.snapshot
-  const latest = reportsOnLatest(s)
+  const coverage = latest.value
   return [
     loadingStep.value ? '正在读取态势' : step.value.reason,
-    s.ingestStats ? `今日入库 ${count(s.ingestStats.total)}` : null,
+    s.ingestStats ? `近 24 小时入库 ${count(s.ingestStats.total)} 篇` : null,
     hotspots.value ? `${count(hotspots.value)} 个板块值得关注` : null,
-    latest ? `日报 ${count(latest.boardsWithReport)}/${count(latest.boardsTotal)}` : null,
+    coverage ? `日报 ${count(coverage.boardsWithReport)}/${count(coverage.boardsTotal)}` : null,
   ].filter(Boolean).join(' · ')
 })
 </script>
@@ -93,31 +129,34 @@ const summary = computed(() => {
     <div v-show="!collapsed" :id="contentId" class="dock-track" role="region" aria-label="四阶段流程">
       <ol class="dock-stages">
         <li
-          v-for="stage in derived.stageAlerts" :key="stage.stage" class="dock-stage"
-          :data-stage="stage.stage" :data-highlight="highlight(stage)"
-          :data-alert="stage.level === 'normal' ? highlight(stage) : stage.level"
+          v-for="stage in stages" :key="stage.stage" class="dock-stage"
+          :data-stage="stage.stage" :data-highlight="highlighted === stage.stage ? 'halted' : undefined"
+          :data-alert="!stage.empty && (stage.level === 'attention' || stage.level === 'halted') ? stage.level : undefined"
         >
-          <h2 class="dock-stage-title">
-            <span><span aria-hidden="true">{{ HOME_STATION_MARK[stage.stage] }}</span> {{ stage.name }}</span>
-            <span v-if="stage.stage !== 4" class="dock-connector" aria-hidden="true" />
-          </h2>
+          <header class="dock-stage-head">
+            <h2 class="dock-stage-title">
+              <span><span aria-hidden="true">{{ HOME_STATION_MARK[stage.stage] }}</span> {{ stage.name }}</span>
+              <span v-if="stage.stage !== 4" class="dock-connector" aria-hidden="true" />
+            </h2>
+            <HomeStagePill v-if="!stage.loading" v-bind="stage.badge" />
+          </header>
           <HomeDockArticles
-            v-if="stage.stage === 1" :snapshot="snapshot" :loading="loading"
-            :failed="snapshotFailed || !!(errors.articles || errors.ingestStats)"
-            @retry="emit('retry')" @open-reading="emit('open-reading')" @manage-feeds="emit('manage-feeds')"
+            v-if="stage.stage === 1" :snapshot="snapshot" :loading="stage.loading" :empty="stage.empty"
+            :alert="stage.alert" :notes="stage.notes" @navigate="emit('navigate', $event)"
+            @open-reading="emit('open-reading')" @manage-feeds="emit('manage-feeds')"
           />
           <HomeDockTagging
-            v-else-if="stage.stage === 2" :snapshot="snapshot" :loading="loading" :failed="!hasStageData"
-            :derived="derived" @retry="emit('retry')" @open-queue="emit('open-queue')"
+            v-else-if="stage.stage === 2" :snapshot="snapshot" :loading="stage.loading" :empty="stage.empty"
+            :alert="stage.alert" :alerts="derived.alerts" :notes="stage.notes"
+            @retry="emit('retry')" @open-queue="emit('open-queue', $event)" @navigate="emit('navigate', $event)"
           />
           <HomeDockBoards
-            v-else-if="stage.stage === 3" :snapshot="snapshot" :loading="loading"
-            :hotspots="hotspots" :failed="snapshotFailed || !!(errors.boards || errors.overview)"
-            @retry="emit('retry')" @open-boards="emit('open-boards')"
+            v-else-if="stage.stage === 3" :snapshot="snapshot" :level="stage.level" :loading="stage.loading" :empty="stage.empty"
+            @open-boards="emit('open-boards')"
           />
           <HomeDockReport
-            v-else :snapshot="snapshot" :loading="loading"
-            :failed="snapshotFailed || !!(errors.overview || errors.todayReports)"
+            v-else :snapshot="snapshot" :level="stage.level" :loading="stage.loading" :empty="stage.empty"
+            :alert="stage.alert" :latest="latest" @navigate="emit('navigate', $event)"
             @open-report="emit('open-report')" @open-boards="emit('open-boards')"
           />
         </li>
@@ -126,7 +165,7 @@ const summary = computed(() => {
     </div>
     <p v-if="collapsed" class="dock-summary">{{ summary }}</p>
     <AppButton
-      class="dock-toggle size-8" size="sm" variant="ghost" :aria-expanded="!collapsed"
+      class="dock-toggle size-8" size="sm" variant="ghost" :style="{ zIndex: Z_INDEX.homeBadges }" :aria-expanded="!collapsed"
       :aria-controls="contentId" :aria-label="collapsed ? '展开前景坞' : '折叠前景坞'" @click="toggle"
     >
       <Icon :icon="collapsed ? 'mdi:chevron-up' : 'mdi:chevron-down'" class="size-4" aria-hidden="true" />
@@ -167,8 +206,13 @@ const summary = computed(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: calc(var(--spacing) * 4) calc(var(--spacing) * 5) calc(var(--spacing) * 3);
+  padding: 12px 12px 10px;
   border-inline-end: 1px solid var(--color-border-medium);
+}
+
+.dock-stage {
+  container-type: inline-size;
+  padding-block: 10px 3px;
 }
 
 .dock-stage[data-alert]::before {
@@ -182,31 +226,39 @@ const summary = computed(() => {
 .dock-stage[data-alert='attention'] {
   --dock-rule: var(--color-warning);
   --dock-heading: var(--color-warning-text);
+  background: var(--color-warning-subtle);
 }
 
 .dock-stage[data-alert='halted'] {
   --dock-rule: var(--color-error);
   --dock-heading: var(--color-error-text);
+  background: var(--color-error-subtle);
 }
 
-.dock-stage[data-highlight='attention'] { background: var(--color-warning-subtle); }
-.dock-stage[data-highlight='halted'] { background: var(--color-error-subtle); }
+.dock-stage-head {
+  display: flex;
+  flex: 0 0 20px;
+  align-items: center;
+  gap: calc(var(--spacing) * 2);
+  white-space: nowrap;
+}
 
 .dock-stage-title {
   display: flex;
+  flex: 1;
   align-items: center;
-  gap: calc(var(--spacing) * 3);
-  margin: 0 0 calc(var(--spacing) * 1);
-  color: var(--dock-heading, var(--color-text-secondary));
+  gap: calc(var(--spacing) * 2);
+  margin: 0;
+  color: var(--dock-heading, var(--color-text-primary));
   font-family: var(--font-serif);
-  font-size: var(--text-lg);
+  font-size: var(--text-base);
   font-weight: var(--font-weight-bold);
+  line-height: 20px;
 }
 
 .dock-connector {
   position: relative;
   flex: 1;
-  margin-inline-end: calc(var(--spacing) * -3);
   block-size: 1px;
   background: var(--color-border-strong);
   pointer-events: none;
@@ -224,18 +276,110 @@ const summary = computed(() => {
   content: '';
 }
 
-.dock-track :deep(.dock-metrics), .dock-track :deep(.dock-reason) {
+.dock-track :deep(.dock-verdict) {
+  flex: 0 0 28px;
+  min-block-size: 0;
+  margin: 0;
+  color: var(--dock-heading, var(--color-text-secondary));
+  font-size: 12px;
+  line-height: 14px;
+  overflow-wrap: anywhere;
+}
+
+.dock-track :deep(.dock-visual) {
+  flex: 0 0 96px;
+  min-inline-size: 0;
+}
+
+.dock-track :deep(.dock-visual-split) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.dock-track :deep(.dock-big-number) {
   font-family: var(--font-serif);
-  font-size: var(--text-base);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--text-base--line-height);
+  font-size: 28px;
+  font-weight: var(--font-weight-bold);
+  line-height: 32px;
+}
+
+.dock-track :deep(.dock-visual-label),
+.dock-track :deep(.dock-meta),
+.dock-track :deep(.dock-action-sub) {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.dock-track :deep(.dock-meta) {
+  display: flex;
+  flex: 0 0 26px;
+  align-items: center;
+  line-height: 13px;
+}
+
+.dock-track :deep(.meta-link + .meta-link)::before,
+.dock-track :deep(.meta-secondary + .meta-secondary)::before,
+.dock-track :deep(.dock-meta-group + .dock-meta-group)::before,
+.dock-track :deep(.meta-refresh:has(+ .meta-link))::after,
+.dock-track :deep(.meta-queue-object)::after {
+  content: ' · ' / '';
+  white-space: pre;
+  text-decoration: none;
+}
+
+.dock-track :deep(.meta-link) {
+  flex: none;
+  gap: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dock-track :deep(.dock-meta-group) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.dock-track :deep(.dock-stage-action) {
+  display: flex;
+  flex: 0 0 24px;
+  margin-block-start: auto;
+  white-space: nowrap;
+}
+
+@container (width < 300px) {
+  .dock-track :deep(.meta-refresh-prefix) { display: none; }
+}
+
+@container (width < 285px) {
+  .dock-track :deep(.meta-qualifier-terminal) { display: none; }
+}
+
+@container (width < 245px) {
+  .dock-track :deep(.meta-qualifier-label) { display: none; }
+  .dock-track :deep(.meta-refresh) { display: none; }
+}
+
+@media (width < 1240px) {
+  .dock-stage,
+  .dock-track :deep(.dock-next) { padding-block: 6px 3px; }
+  .dock-track :deep(.dock-meta) { flex-basis: 14px; }
+  .dock-track :deep(.meta-secondary),
+  .dock-track :deep(.meta-qualifier-terminal),
+  .dock-track :deep(.meta-qualifier-label) { display: none; }
 }
 
 .dock-track :deep(.dock-note) {
-  margin-block-start: calc(var(--spacing) * 1);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
-  line-height: var(--text-sm--line-height);
 }
 
 .dock-track :deep(.dock-next) {
@@ -244,8 +388,7 @@ const summary = computed(() => {
   background: var(--color-bg-elevated);
 }
 
-.foreground-dock:has([data-highlight='attention']) { --dock-next-rule: var(--color-warning); }
-.foreground-dock:has([data-highlight='halted']) { --dock-next-rule: var(--color-error); }
+.foreground-dock:has([data-highlight='halted'][data-alert='halted']) { --dock-next-rule: var(--color-error); }
 
 .dock-track :deep(.dock-next-label) {
   padding-inline-end: calc(var(--spacing) * 9);
@@ -256,8 +399,10 @@ const summary = computed(() => {
 
 .dock-track :deep(.dock-reason) {
   margin-block-start: calc(var(--spacing) * 2);
-  font-size: var(--text-xl);
-  line-height: var(--text-xl--line-height);
+  font-family: var(--font-serif);
+  font-size: var(--text-2xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--text-2xl--line-height);
 }
 
 .dock-track :deep(.dock-secondary), .dock-track :deep(.dock-primary) {
@@ -265,9 +410,8 @@ const summary = computed(() => {
 }
 
 .dock-track :deep(.dock-secondary) {
-  align-self: flex-start;
-  margin-block-start: calc(var(--spacing) * 2);
-  padding-inline: 0;
+  flex: none;
+  padding: 0;
   background: transparent;
   color: var(--color-text-primary);
   font-weight: var(--font-weight-semibold);
@@ -295,7 +439,6 @@ const summary = computed(() => {
 .dock-toggle {
   position: absolute;
   inset: calc(var(--spacing) * 2) calc(var(--spacing) * 3) auto auto;
-  z-index: 2;
   border: 1px solid var(--color-text-secondary);
   background: var(--color-bg-base);
   color: var(--color-text-primary);

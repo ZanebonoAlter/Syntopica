@@ -232,20 +232,24 @@ describe('首页功能弹窗', () => {
   })
 
   it.each([
-    ['discovery', 'feed_discovery', '发现引擎未配置 · 刷新与问答会失败，候选目录仍可浏览'],
-    ['search', 'embedding', '语义搜索未配置，仅关键词可用'],
-  ] as const)('%s 只在对应能力不可达时显示横幅，两条去配 AI 入口', async (kind, capability, message) => {
+    ['discovery', 'feed_discovery', '发现引擎'],
+    ['search', 'embedding', '语义搜索引擎'],
+  ] as const)('%s 区分引擎没配和连不上，健康或未知时不显示横幅', async (kind, capability, engine) => {
     getRecommendations.mockResolvedValue({ success: true, data: [] })
     const { open, snapshot } = mountDialog(kind)
     open.value = true
     await flushPromises()
-    expect(notice()?.textContent).toContain(message)
+    expect(notice()?.textContent).toContain(`${engine}没配`)
     expect(notice()?.querySelector('a')?.getAttribute('href')).toBe('/settings?section=capability-routes')
     const route = { capability, routeName: 'default', vendor: 'vendor', primaryModel: 'm', reachable: false }
     snapshot.value = { ...snapshot.value, aiHealthRoutes: [route] }
     await flushPromises()
+    expect(notice()?.textContent).toContain(`${engine}连不上`)
     expect(notice()?.querySelector('a')?.getAttribute('href')).toBe('/settings?section=ai-providers')
     snapshot.value = { ...snapshot.value, aiHealthRoutes: [{ ...route, reachable: true }] }
+    await flushPromises()
+    expect(notice()).toBeNull()
+    snapshot.value = { ...snapshot.value, pollReconciled: false, aiHealthRoutes: [] }
     await flushPromises()
     expect(notice()).toBeNull()
   })
