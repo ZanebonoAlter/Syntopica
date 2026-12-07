@@ -214,7 +214,7 @@ identity（同 persistent_topic）
 - **关键事件注记（回看侧）**：`backend-go/internal/topicgraph/repository/key_event_markers.go`（注记模型与人工动作，状态机与指纹详见 `flow/daily-report.md` §关键事件注记）、`handler/key_event_handler.go`（话题读端 confirmed + 注记维护端点 + **版块级批量读** `listBoardKeyEventMarkers`）、`GetTopicLifeline`（生命线 `key_events` 字段装配）；前端 `front/app/features/tags/composables/useTopicKeyEvents.ts`（共享缓存单例）+ `front/app/features/tags/components/KeyEventMarkerActions.vue`（注记动作组件：现只有 `mode="review"` 一处挂载在日报 `daily-report/DailyReportTopicSection.vue` 的 thread header，`history`/`overview` 两模式暂无挂载点）。原 `BoardThreadBrowser.vue`（lanes ★n / 焦点合并轴 + 失效快照同轴注记）已随 rework-workshop-into-radar-and-desk 8.4 物理删除，**话题总览泳道视图不复存在**——回看数据仍由 `GetTopicLifeline` 的 `key_events` 字段提供。
 - **前端**：`front/app/features/tags/components/SectionLifecyclePanel.vue`（section 生命周期面板，当前无挂载点）、`front/app/features/tags/components/daily-report/`（`SectionAnchorBadge.vue` / `SectionQualityExplore.vue` 等话题锚定与血缘展示）、`front/app/features/tags/components/console/{ObservationMatrix,BoardConsoleShell}.vue`（话题泳道的现行宿主：L1 版块态势页矩阵）；`front/tests/e2e/` 现只剩 `baseline.spec.ts`（原 `topic-graph.spec.ts` 已删）。
 
-泳道修正的辅助标签弹窗先搜索现有标签；无匹配时才可选择直接创建短词。新增、移除和切换模式只进入草稿，仍由顶部「保存」提交。草稿中新建的短词标「新建词」；已保存的约束以接口返回的锚来源为准，`anchor_source: term` 显示「裸词近似」。搜索结果只决定提交的标签名，不保证后端一定找到本版块可用的语义向量。
+泳道修正的辅助标签弹窗先搜索现有标签，结果排在前面的下拉里（优先用现有标签）；「直接创建『输入的词』」常驻下拉末项——搜到沾边结果、搜索中、搜索失败时都在，只有结果里已有完全同名的标签时才不重复出现。不点选直接点「添加」、或在没有高亮项时回车，即按输入的词新建；回车时若有高亮项则选中该项（方向键只在搜索完成后才移动高亮，结果返回不会把高亮换位）。输入词与某条结果完全同名（忽略首尾空白与大小写）时按选中该标签处理（草稿里不标「新建词」）；输入框失焦只收起下拉，不丢已完成的搜索结果，所以点「添加」时的同名判定仍然有效。新增、移除和切换模式只进入草稿，仍由右栏顶部「保存」提交。草稿中新建的短词标「新建词」；已保存的约束以接口返回的锚来源为准，`anchor_source: term` 显示「裸词近似」。搜索结果决定候选列表和草稿里的「新建词」标记，不决定后端锚来源（锚向量仍按后端规则：本版块同名/同别名标签有可用向量就复用，否则用裸词近似）。
 
 ## 变更溯源
 

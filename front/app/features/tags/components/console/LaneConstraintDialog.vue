@@ -40,20 +40,24 @@ const activeIndex = ref(-1)
 const expanded = computed(() => searchState.value !== 'closed')
 const canSearch = computed(() => props.modelValue && !props.loading && !props.error && !props.disabled)
 const options = computed(() => {
-  if (searchState.value !== 'ready') return []
-  return results.value.length
-    ? results.value.map(tag => ({ label: tag.label, tag }))
-    : [{ label: term.value.trim(), tag: null }]
+  const typed = term.value.trim()
+  if (!expanded.value || !typed) return []
+  const list = searchState.value === 'ready' ? results.value.map(tag => ({ label: tag.label, tag })) : []
+  if (results.value.some(tag => sameName(tag.label, typed))) return list
+  return [...list, { label: typed, tag: null }]
 })
 let timer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let composing = false
 
+function sameName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase()
+}
+
 function dismissSearch(): void {
   clearTimeout(timer)
   generation++
   searchState.value = 'closed'
-  results.value = []
   activeIndex.value = -1
 }
 
@@ -62,6 +66,7 @@ function queueSearch(): void {
   const query = term.value.trim()
   if (!canSearch.value || !query || selection.value || composing) return
   const request = generation
+  results.value = []
   searchState.value = 'loading'
   timer = setTimeout(async () => {
     if (request !== generation || !canSearch.value) return
@@ -111,7 +116,7 @@ function onSearchKeydown(event: KeyboardEvent): void {
   }
   if (event.isComposing || composing) return
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    if (!options.value.length) {
+    if (searchState.value !== 'ready') {
       if (!expanded.value) queueSearch()
       return
     }
@@ -122,12 +127,14 @@ function onSearchKeydown(event: KeyboardEvent): void {
     void nextTick(() => document.getElementById(optionId(activeIndex.value))?.scrollIntoView?.({ block: 'nearest' }))
   } else if (event.key === 'Enter' && expanded.value) {
     event.preventDefault()
-    choose(activeIndex.value)
+    if (activeIndex.value >= 0) choose(activeIndex.value)
+    else submit()
   }
 }
 
 function clearForm(): void {
   dismissSearch()
+  results.value = []
   term.value = ''
   mode.value = 'required'
   selection.value = null
@@ -151,10 +158,11 @@ function modeLabel(value: Mode): string {
 
 function submit(): void {
   const value = term.value.trim()
-  if (!value || !selection.value || !canSearch.value) return
+  if (!value || !canSearch.value) return
   duplicate.value = props.rows.some(row => row.term === value)
   if (duplicate.value) return
-  emit('add', value, mode.value, selection.value)
+  const pick = selection.value ?? (results.value.some(tag => sameName(tag.label, value)) ? 'tag' : 'new')
+  emit('add', value, mode.value, pick)
   clearForm()
 }
 </script>
@@ -235,6 +243,7 @@ function submit(): void {
             @compositionstart="composing = true; dismissSearch()"
             @compositionend="onCompositionEnd"
           />
+          <!-- 按下不抢输入框焦点：否则下拉先收起、弹窗重排，click 会落空（得点两下） -->
           <AppButton
             variant="secondary"
             size="sm"
@@ -242,12 +251,19 @@ function submit(): void {
             :aria-pressed="mode === 'required'"
             :disabled="disabled"
             data-testid="lane-constraint-draft-mode"
+            @mousedown.prevent
             @click="mode = otherMode(mode)"
           >{{ modeLabel(mode) }}</AppButton>
-          <AppButton type="submit" size="sm" :disabled="disabled || !selection" data-testid="lane-constraint-submit">添加</AppButton>
+          <AppButton
+            type="submit"
+            size="sm"
+            :disabled="disabled || !term.trim()"
+            data-testid="lane-constraint-submit"
+            @mousedown.prevent
+          >添加</AppButton>
           <div v-if="expanded" class="lcd-search">
             <p v-if="searchState === 'loading'" class="lcd-meta" role="status">搜索中…</p>
-            <p v-else-if="searchState === 'error'" class="lcd-meta" role="status">搜索失败，修改关键词后重试</p>
+            <p v-else-if="searchState === 'error'" class="lcd-meta" role="status">搜索失败，可直接创建或修改关键词后重试</p>
             <p v-else-if="!results.length" class="lcd-meta" role="status">没有匹配的标签</p>
             <div :id="listId" class="lcd-options scroll-thin" role="listbox" aria-label="标签搜索结果" :aria-busy="searchState === 'loading'">
               <AppButton

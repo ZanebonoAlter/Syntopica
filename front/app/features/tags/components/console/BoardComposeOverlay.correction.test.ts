@@ -87,10 +87,14 @@ async function stageRename(w: CorrectionWrapper, label: string): Promise<void> {
 
 async function addConstraint(w: CorrectionWrapper, term: string): Promise<void> {
   const dialog = () => w.get(byId('lane-constraint-dialog'))
+  // 只认搜索完成后的结果行：loading 态列表里已经有「直接创建」，会点成新建分支
+  const matchedOption = () => dialog()
+    .findAll('[role="listbox"][aria-busy="false"] [role="option"]')
+    .find(option => option.text().includes('技术 · 1 条'))
   searchTags.mockResolvedValue({ success: true, data: [{ id: 1, label: term, category: '技术', feed_count: 1 }] })
   await dialog().get(`${byId('lane-constraint-term')} input`).setValue(term)
-  await vi.waitFor(() => expect(dialog().find('[role="option"]').exists()).toBe(true))
-  await dialog().get('[role="option"]').trigger('click')
+  await vi.waitFor(() => expect(matchedOption()).toBeTruthy())
+  await matchedOption()!.trigger('click')
   await dialog().get('form').trigger('submit')
 }
 
@@ -489,6 +493,7 @@ describe('BoardComposeOverlay · 辅助标签草稿', () => {
     await trigger().trigger('click')
     const rows = () => w.findAll(byId('lane-constraint-row'))
     expect(rows()[2]!.text()).toContain('开源')
+    expect(rows()[2]!.text()).not.toContain('新建词')
     await rows()[0]!.get(byId('lane-constraint-mode')).trigger('click')
     expect(rows()[0]!.get(byId('lane-constraint-mode')).text()).toBe('偏好')
     await rows()[1]!.get(byId('lane-constraint-remove')).trigger('click')
