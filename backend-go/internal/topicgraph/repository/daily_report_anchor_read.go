@@ -103,7 +103,8 @@ type TopicAnchorState struct {
 	Source string `json:"source"`
 	// SectionIDs is the current anchor node set. Empty for an auto anchor:
 	// an auto anchor is a single vector, it has no node list to show.
-	SectionIDs []uint `json:"section_ids"`
+	SectionIDs        []uint `json:"section_ids"`
+	DroppedSectionIDs []uint `json:"dropped_section_ids"`
 	// OverrideCount is the topic's 首义留痕条数 (topic_anchor_overrides rows).
 	// A manual topic created through CreateManualTopic contributes one
 	// creation-trail row, so it counts here too (design D9).
@@ -145,10 +146,11 @@ func (r *TopicGraphRepository) GetTopicAnchorState(topicID uint) (*TopicAnchorSt
 	}
 
 	state := &TopicAnchorState{
-		TopicID:       topicID,
-		Source:        TopicAnchorSourceAuto,
-		SectionIDs:    []uint{},
-		OverrideCount: int(count),
+		TopicID:           topicID,
+		Source:            TopicAnchorSourceAuto,
+		SectionIDs:        []uint{},
+		DroppedSectionIDs: []uint{},
+		OverrideCount:     int(count),
 	}
 	if count > 0 {
 		var latest TopicAnchorOverride
@@ -157,6 +159,7 @@ func (r *TopicGraphRepository) GetTopicAnchorState(topicID uint) (*TopicAnchorSt
 			First(&latest).Error; err != nil {
 			return nil, fmt.Errorf("load latest anchor override for topic %d: %w", topicID, err)
 		}
+		// 留痕里的 id 可能已随日报重跑失效；解析后由 resolveAnchorOrigin 剔除并单列回报。
 		switch latest.Source {
 		case TopicAnchorSourceSelectedSections:
 			state.Source = TopicAnchorSourceManual
@@ -190,7 +193,7 @@ type anchorOriginSection struct {
 	PeriodDate time.Time
 }
 
-// resolveAnchorOrigin fills state.AnchorOrigin from the trail's node set.
+// resolveAnchorOrigin splits the trail's node set while resolving its origin.
 //
 // 可考 = 留痕里有一个仍然存在的节点；不可考 = 没有留痕（自动首义只有一条向量）
 // 或留痕里的节点都已被删除。后者一律返回 null —— 不得拿「最早成员」顶替
@@ -205,6 +208,9 @@ func (r *TopicGraphRepository) resolveAnchorOrigin(state *TopicAnchorState) erro
 		return nil
 	}
 
+	// 内连接（与写端点 loadAnchorSectionVectors 同一口径）：小节行还在、但它的日报行
+	// 没了的孤儿节点在本路径查不出来 → 与写端点一致地算「失效引用」剔除，
+	// SHALL NOT 一边说「有效」一边在写入时被丢掉。
 	var rows []anchorOriginSection
 	err := r.db.Raw(`
 		SELECT s.id AS id, s.cluster_label AS title, rpt.period_date AS period_date
@@ -220,10 +226,15 @@ func (r *TopicGraphRepository) resolveAnchorOrigin(state *TopicAnchorState) erro
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
+	alive := make([]uint, 0, len(state.SectionIDs))
 	for _, sectionID := range state.SectionIDs {
 		row, ok := byID[sectionID]
 		if !ok {
-			// 该节点已被删除 → 试下一个留痕节点。
+			state.DroppedSectionIDs = append(state.DroppedSectionIDs, sectionID)
+			continue
+		}
+		alive = append(alive, sectionID)
+		if state.AnchorOrigin.Resolved {
 			continue
 		}
 		sourceID := row.ID
@@ -236,11 +247,8 @@ func (r *TopicGraphRepository) resolveAnchorOrigin(state *TopicAnchorState) erro
 			PeriodDate: &periodDate,
 			Reason:     state.AnchorOrigin.Reason,
 		}
-		return nil
 	}
-	// 无留痕 / 留痕节点均已不存在 → 来源不可考。
-	state.AnchorOrigin.Resolved = false
-	state.AnchorOrigin.SectionID, state.AnchorOrigin.Title, state.AnchorOrigin.PeriodDate = nil, nil, nil
+	state.SectionIDs = alive
 	return nil
 }
 

@@ -22,8 +22,11 @@ import (
 // the 首义 is defined by "which nodes define this lane", which the canvas
 // shows.
 //
-// Response: topic_id / source / selected_sections / override_count /
-// effective_from. effective_from is always "immediate": the fact layer changes
+// Response: topic_id / source / selected_sections / dropped_section_ids /
+// override_count / effective_from. selected_sections are the nodes that
+// actually participated in aggregation; dropped_section_ids are the chosen ids
+// that no longer exist (their daily report was regenerated) and were skipped —
+// stale references are reported, never fatal. effective_from is always "immediate": the fact layer changes
 // now and the centroid is recomputed right after the write commits, so the
 // next lane judgement already uses the new anchor.
 func updateTopicAnchor(c *gin.Context) {

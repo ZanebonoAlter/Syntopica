@@ -100,6 +100,40 @@ async function typeSearch(w: ReturnType<typeof mountDialog>, text: string) {
   await flushPromises()
 }
 
+describe('LaneAnchorPickerDialog · 失效节点', () => {
+  const droppedBlock = '[data-testid="lane-anchor-picker-dropped"]'
+
+  it('无失效节点时提示区整块不渲染', () => {
+    expect(mountDialog({ droppedIds: [] }).find(droppedBlock).exists()).toBe(false)
+  })
+
+  it('只列节点 id 和失效原因，一键剔除不提交，确定时才交给草稿', async () => {
+    const w = mountDialog({ anchorIds: ['s1'], droppedIds: ['9931'] })
+    expect(w.get(droppedBlock).get('li').findAll('span').map(span => span.text())).toEqual(['#9931', '已随日报重生成失效'])
+    expect(w.get('[data-testid="lane-anchor-picker-count"]').text()).toContain('已选 2')
+
+    await w.get('[data-testid="lane-anchor-picker-drop"]').trigger('click')
+    expect(w.get(droppedBlock).text()).toBe('已剔除 1 个失效节点，首义范围已更新')
+    expect(w.get('[data-testid="lane-anchor-picker-count"]').text()).toBe('已选 1')
+    expect(w.emitted('confirm')).toBeUndefined()
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+
+    await w.get('[data-testid="lane-anchor-picker-confirm"]').trigger('click')
+    expect(w.emitted('confirm')).toEqual([[['s1'], ['9931']]])
+  })
+
+  it('读取中与读取失败都不在失效节点区重复渲染：读取态与重试只由首义来源只读块承担', async () => {
+    const w = mountDialog({ originKind: 'loading' })
+    expect(w.find(droppedBlock).exists()).toBe(false)
+    expect(w.get('[data-testid="lane-anchor-picker-origin-loading"]').text()).toBe('读取中…')
+
+    await w.setProps({ originKind: 'error' })
+    expect(w.find(droppedBlock).exists()).toBe(false)
+    await w.get('[data-testid="lane-anchor-picker-origin-retry"]').trigger('click')
+    expect(w.emitted('retryOrigin')).toHaveLength(1)
+  })
+})
+
 describe('LaneAnchorPickerDialog · 默认态', () => {
   it('标题说明「不改变段落归属」；列表分窗口内一组（更早成员在窗口内范围下只给预告数、折叠）', () => {
     const w = mountDialog()

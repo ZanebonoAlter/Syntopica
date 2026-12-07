@@ -41,6 +41,7 @@ const props = withDefaults(defineProps<{
   boardCandidates: LaneAnchorCandidate[]
   /** 当前首义集（含草稿），用于预勾及行内「首义」标记。 */
   anchorIds: string[]
+  droppedIds?: string[]
   /** 时间范围 / 来源分组（宿主持有）。 */
   dateRange: LaneAnchorDateRange
   scope: LaneAnchorScope
@@ -59,6 +60,7 @@ const props = withDefaults(defineProps<{
   centroid: LaneCentroidScope | null
 }>(), {
   anchorIds: () => [],
+  droppedIds: () => [],
   originTitle: null,
   originDate: null,
   centroid: null,
@@ -68,7 +70,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [open: boolean]
   /** 「确定」：将会话选择写入工作面草稿。 */
-  confirm: [ids: string[]]
+  confirm: [ids: string[], dropped?: string[]]
   'update:dateRange': [range: LaneAnchorDateRange]
   'update:scope': [scope: LaneAnchorScope]
   /** 候选取数失败后的「重试」。 */
@@ -95,6 +97,8 @@ const SEARCH_DEBOUNCE_MS = 300
 
 // ── 会话态（每次打开重置） ────────────────────────────────────────────────
 const session = ref<Set<string>>(new Set())
+const sessionDrops = ref<string[]>([])
+const droppedSet = computed(() => new Set(props.droppedIds))
 const query = ref('')
 const debouncedQuery = ref('')
 const originOpen = ref(false)
@@ -108,7 +112,8 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 watch(() => props.modelValue, (open) => {
   if (!open) return
-  session.value = new Set(props.anchorIds)
+  session.value = new Set([...props.anchorIds, ...props.droppedIds])
+  sessionDrops.value = []
   query.value = ''
   debouncedQuery.value = ''
   originOpen.value = false
@@ -142,8 +147,16 @@ function close(): void {
 
 function confirm(): void {
   if (!session.value.size) return
-  emit('confirm', [...session.value])
+  if (sessionDrops.value.length) emit('confirm', [...session.value], sessionDrops.value)
+  else emit('confirm', [...session.value])
   close()
+}
+
+const pendingDrops = computed(() => props.droppedIds.filter(id => !sessionDrops.value.includes(id)))
+
+function dropStaleNodes(): void {
+  session.value = new Set([...session.value].filter(id => !droppedSet.value.has(id)))
+  sessionDrops.value = [...sessionDrops.value, ...pendingDrops.value]
 }
 
 function toggle(id: string): void {
@@ -165,7 +178,7 @@ function matchesScope(node: LaneAnchorCandidate): boolean {
 }
 
 /** 当前可见行（时间范围 + 来源 + 标题搜索）。 */
-const visible = computed(() => props.candidates.filter(matchesSearch))
+const visible = computed(() => props.candidates.filter(node => !droppedSet.value.has(node.id) && matchesSearch(node)))
 const windowRows = computed(() => visible.value.filter(node => !node.outsideWindow))
 const earlierRows = computed(() => visible.value.filter(node => node.outsideWindow))
 const visibleIds = computed(() => new Set(visible.value.map(node => node.id)))
@@ -173,7 +186,7 @@ const visibleIds = computed(() => new Set(visible.value.map(node => node.id)))
 /** 时间范围 = 窗口内时，「更早成员」只给预告数（全版块里窗口外且命中来源 + 搜索的行数）。 */
 const narrowScope = computed(() => props.dateRange === 'window')
 const earlierPreview = computed(() => (narrowScope.value
-  ? props.boardCandidates.filter(node => node.outsideWindow && matchesScope(node) && matchesSearch(node)).length
+  ? props.boardCandidates.filter(node => node.outsideWindow && !droppedSet.value.has(node.id) && matchesScope(node) && matchesSearch(node)).length
   : earlierRows.value.length))
 
 /** 当前时间范围（不含搜索）是否有段落：区分「范围无段落」与「筛选无结果」两种空态。 */
@@ -312,6 +325,33 @@ const centroidCountText = computed(() => {
           </details>
         </div>
       </details>
+
+      <!-- 失效节点区：只在读出结果后出现（读取态与重试由上方「首义来源」只读块承担，同一个请求不重复给两个重试按钮） -->
+      <section
+        v-if="pendingDrops.length || sessionDrops.length"
+        class="lap-source"
+        aria-label="失效节点"
+        data-testid="lane-anchor-picker-dropped"
+      >
+        <div class="lap-source__content scroll-thin">
+          <ul v-if="pendingDrops.length" class="lap-source__list">
+            <li v-for="id in pendingDrops" :key="id" class="lap-source__item">
+              <span class="lap-source__title">#{{ id }}</span>
+              <span class="lap-source__meta">已随日报重生成失效</span>
+            </li>
+          </ul>
+          <AppButton
+            v-if="pendingDrops.length"
+            variant="ghost"
+            size="sm"
+            data-testid="lane-anchor-picker-drop"
+            @click="dropStaleNodes"
+          >剔除失效节点</AppButton>
+          <p v-if="sessionDrops.length" role="status">
+            已剔除 {{ sessionDrops.length }} 个失效节点，首义范围已更新
+          </p>
+        </div>
+      </section>
 
       <!-- 筛选：搜索（300ms 防抖）/ 时间范围 / 来源；屏上只显当前值（I8） -->
       <div class="lap-filters">

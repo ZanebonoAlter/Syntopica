@@ -32,7 +32,7 @@
  */
 import { computed, ref, shallowRef, type Ref } from 'vue'
 import { useDailyReportsApi } from '~/api/dailyReports'
-import type { SectionTimelineNode, TopicAnchorCentroid, TopicAnchorOrigin, TopicAnchorState, TopicLaneConstraint } from '~/api/dailyReports'
+import type { SectionTimelineNode, TopicAnchorCentroid, TopicAnchorOrigin, TopicAnchorState, TopicAnchorWriteResult, TopicLaneConstraint } from '~/api/dailyReports'
 import { SECTION_TIMELINE_ALL_DAYS } from '~/api/otherTopicObservation'
 import { usePersistentTopicsApi } from '~/api/persistentTopics'
 import type { ComposeCandidate, ComposeEarlyMember, ComposeRelation } from '~/api/persistentTopics'
@@ -115,6 +115,7 @@ export interface LaneCorrectionWriteResult {
   success: boolean
   error?: string
   constraints?: TopicLaneConstraint[]
+  anchor?: TopicAnchorWriteResult
 }
 
 /** 草稿项的保存回执（逐项；失败项留在草稿里）。 */
@@ -227,7 +228,7 @@ export interface LaneAssignmentDraftItem {
 interface LaneDraftItem {
   key: string
   label: string
-  commit: () => Promise<void>
+  commit: () => Promise<void | string>
 }
 
 export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
@@ -238,7 +239,10 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
   const submitChange: NonNullable<UseLaneCorrectionOptions['submitChange']> = opts.submitChange ?? (async (change) => {
     switch (change.kind) {
       case 'assignment': return setSectionAssignment(change.sectionId, change.topicId)
-      case 'anchor': return updateTopicAnchor(change.topicId, change.sectionIds)
+      case 'anchor': {
+        const res = await updateTopicAnchor(change.topicId, change.sectionIds)
+        return { success: res.success, error: res.error, anchor: res.data }
+      }
       case 'rename': return updateTopic(change.topicId, { label: change.label })
       case 'constraint': {
         const res = await putTopicLaneConstraints(change.topicId, change.constraints)
@@ -305,6 +309,10 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
   const anchorSourceConfirmed = ref(false)
   /** 当前首义节点集（人工改写的选定节点；自动首义恒为空）。 */
   const anchorSectionIds = ref<number[]>([])
+  const reportedAnchorDrops = ref<number[]>([])
+  const anchorDraftDrops = ref<number[]>([])
+  const knownStaleIds = ref(new Set<number>())
+  const droppedAnchorIds = computed(() => reportedAnchorDrops.value.filter(id => !anchorDraftDrops.value.includes(id)))
 
   // ── 首义来源与滚动窗口（只读块；读失败不阻断写入口） ─────────────────────
   /** 首义来源读取中（骨架 / 「读取中」）。 */
@@ -471,6 +479,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     if (anchorSource.value !== 'manual') return []
     const out: LaneCorrectionNode[] = []
     for (const rawId of anchorSectionIds.value) {
+      if (knownStaleIds.value.has(rawId)) continue
       const id = String(rawId)
       const inWindow = windowNodes.value.find(node => node.id === id)
       const node = inWindow
@@ -698,6 +707,8 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
    */
   function applyAnchorState(data: TopicAnchorState): void {
     const keepDraft = anchorDirty.value
+    reportedAnchorDrops.value = data.dropped_section_ids ?? []
+    for (const id of reportedAnchorDrops.value) knownStaleIds.value.add(id)
     baselineAnchor.value = { manual: data.source === 'manual', sectionIds: [...(data.section_ids ?? [])] }
     if (!keepDraft) {
       anchorSource.value = baselineAnchor.value.manual ? 'manual' : 'auto'
@@ -1092,7 +1103,8 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
 
   /** 首义草稿：工作副本（source / 节点集）≠ 基线。 */
   const anchorDirty = computed<boolean>(() => (
-    anchorSource.value !== (baselineAnchor.value.manual ? 'manual' : 'auto')
+    anchorDraftDrops.value.length > 0
+    || anchorSource.value !== (baselineAnchor.value.manual ? 'manual' : 'auto')
     || !sameNumberSet(anchorSectionIds.value, baselineAnchor.value.sectionIds)
   ))
 
@@ -1118,12 +1130,32 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     else savedRemovedIds.value.delete(item.sectionId)
   }
 
-  async function commitAnchorItem(sectionIds: number[]): Promise<void> {
+  function pruneStaleAnchorDraft(): void {
+    const dropped = anchorSectionIds.value.filter(id => knownStaleIds.value.has(id))
+    if (!dropped.length) return
+    anchorSectionIds.value = anchorSectionIds.value.filter(id => !knownStaleIds.value.has(id))
+    anchorDraftDrops.value = [...new Set([...anchorDraftDrops.value, ...dropped])]
+    notifyWarn(`已剔除 ${dropped.length} 个失效节点（日报重生成后已不存在）`)
+  }
+
+  async function commitAnchorItem(): Promise<string | void> {
+    pruneStaleAnchorDraft()
+    const sectionIds = [...anchorSectionIds.value]
+    if (!sectionIds.length) throw new Error('所选节点已随日报重跑失效，请重新挑选')
     const res = await submitChange({ kind: 'anchor', topicId: opts.topicId.value, sectionIds })
     if (!res.success) throw new Error(res.error || '首义保存失败')
-    baselineAnchor.value = { manual: true, sectionIds: [...sectionIds] }
+    const result = res.anchor
+    const serverDrops = result?.dropped_section_ids ?? []
+    const dropped = new Set([...anchorDraftDrops.value, ...serverDrops])
+    for (const id of serverDrops) knownStaleIds.value.add(id)
+    const savedIds = result?.selected_sections ?? sectionIds.filter(id => !dropped.has(id))
+    baselineAnchor.value = { manual: true, sectionIds: [...savedIds] }
+    anchorSectionIds.value = [...savedIds]
+    anchorDraftDrops.value = []
+    reportedAnchorDrops.value = []
     anchorSourceConfirmed.value = true
     void reloadAnchor()
+    if (dropped.size) return `已剔除 ${dropped.size} 个失效节点`
   }
 
   async function commitConstraintItem(item: LaneConstraintDraftItem): Promise<void> {
@@ -1154,8 +1186,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
       })
     }
     if (anchorDirty.value) {
-      const ids = [...anchorSectionIds.value]
-      items.push({ key: 'anchor', label: '重设首义', commit: () => commitAnchorItem(ids) })
+      items.push({ key: 'anchor', label: '重设首义', commit: commitAnchorItem })
     }
     for (const item of constraintItems.value) {
       const verb = item.op === 'add' ? '新增辅助标签' : item.op === 'delete' ? '删除辅助标签' : '切换标签模式'
@@ -1169,6 +1200,12 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
 
   async function saveDraft(): Promise<LaneDraftSaveResult | null> {
     if (draftSaving.value || loading.value) return null
+    if (anchorDirty.value) pruneStaleAnchorDraft()
+    for (const id of assignmentChanges.value.keys()) {
+      if (!knownStaleIds.value.has(Number(id))) continue
+      assignmentChanges.value.delete(id)
+      notifyWarn(`节点 #${id} 已被日报重生成替换，已从待保存中移除`)
+    }
     const items = draftItems.value
     if (!items.length) return { saved: 0, failed: 0 }
     draftSaving.value = true
@@ -1181,12 +1218,19 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     try {
       for (const item of items) {
         try {
-          await item.commit()
-          draftReceipts.value.push({ key: item.key, label: item.label, ok: true, error: null })
+          const note = await item.commit()
+          const label = note ? `${item.label} · ${note}` : item.label
+          draftReceipts.value.push({ key: item.key, label, ok: true, error: null })
           saved += 1
           refreshCurve ||= item.key.startsWith('assignment:')
         } catch (e) {
           const error = e instanceof Error ? e.message : '保存失败'
+          if (item.key.startsWith('assignment:') && error.includes('已被日报重生成替换')) {
+            const id = item.key.slice('assignment:'.length)
+            knownStaleIds.value.add(Number(id))
+            assignmentChanges.value.delete(id)
+            notifyWarn(`节点 #${id} 已被日报重生成替换，已从待保存中移除`)
+          }
           draftReceipts.value.push({ key: item.key, label: item.label, ok: false, error })
           actionError.value ??= error
           failed += 1
@@ -1208,6 +1252,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     assignmentChanges.value.clear()
     anchorSource.value = baselineAnchor.value.manual ? 'manual' : 'auto'
     anchorSectionIds.value = [...baselineAnchor.value.sectionIds]
+    anchorDraftDrops.value = []
     opts.laneLabel.value = baselineLabel.value
     renameError.value = null
     constraintDraft.value = (constraintBaseline.value ?? []).map(row => ({ ...row }))
@@ -1303,7 +1348,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
   // ── 归属变更（只改草稿；保存后才落库）────────────────────────────────────
   function stageAssignment(node: LaneCorrectionNode, owner: string): boolean {
     const id = Number(node.id)
-    if (!Number.isSafeInteger(id) || id <= 0 || loading.value || draftSaving.value) return false
+    if (!Number.isSafeInteger(id) || id <= 0 || knownStaleIds.value.has(id) || loading.value || draftSaving.value) return false
     actionError.value = null
     editedNodes.value.set(node.id, node)
     if (owner === baselineAssignment.value.get(node.id)) assignmentChanges.value.delete(node.id)
@@ -1343,7 +1388,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
   }
 
   /** 挑选弹窗「确定」的唯一入口：只更新草稿，保存时才写首义。 */
-  function requestAnchorApply(selection: readonly string[]): boolean {
+  function requestAnchorApply(selection: readonly string[], dropped: readonly string[] = []): boolean {
     if (draftSaving.value || !selection.length) return false
     // 兜住预勾集合里可能残留的无向量节点。未取到详情的历史节点不等于无向量。
     const noVector = new Set(anchorCandidates.value.filter(node => !node.hasEmbedding).map(node => node.id))
@@ -1358,6 +1403,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     actionError.value = null
     anchorSource.value = 'manual'
     anchorSectionIds.value = ids
+    anchorDraftDrops.value = [...new Set([...anchorDraftDrops.value, ...dropped.map(Number).filter(id => knownStaleIds.value.has(id))])]
     if (anchorDirty.value) notifySuccess('首义已加入待保存')
     return true
   }
@@ -1440,6 +1486,7 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     // 首义
     anchorSource,
     anchorSectionIds,
+    droppedAnchorIds,
     anchorSourceLabel,
     anchorNodes,
     earlierAnchorNodes,

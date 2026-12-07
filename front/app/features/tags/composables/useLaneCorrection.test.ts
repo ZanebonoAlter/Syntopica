@@ -169,6 +169,72 @@ beforeEach(() => {
   dynamicsMock.loadLaneDynamics.mockReset().mockResolvedValue({ success: false, error: 'not seeded' })
 })
 
+describe('useLaneCorrection · 失效引用', () => {
+  it('只剔除读端确认失效的 id，保留本地未加载的历史节点，并在回执合计读写两端的剔除', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.requestAnchorApply(['101', '9931', '7777', '7788'])).toBe(true)
+    reportsMock.getTopicAnchor.mockResolvedValueOnce({
+      success: true,
+      data: { source: 'manual', section_ids: [101], dropped_section_ids: [9931] },
+    })
+    await state.reloadAnchor()
+    expect(state.droppedAnchorIds.value).toEqual([9931])
+    reportsMock.updateTopicAnchor.mockResolvedValue({
+      success: true,
+      data: { selected_sections: [101, 7777], dropped_section_ids: [7788] },
+    })
+    reportsMock.getTopicAnchor.mockResolvedValue({
+      success: true,
+      data: { source: 'manual', section_ids: [101, 7777], dropped_section_ids: [] },
+    })
+
+    expect(await state.saveDraft()).toEqual({ saved: 1, failed: 0 })
+    expect(reportsMock.updateTopicAnchor).toHaveBeenCalledExactlyOnceWith(7, [101, 7777, 7788])
+    expect(notifyMock.warn).toHaveBeenCalledWith(expect.stringContaining('已剔除 1 个失效节点'))
+    expect(state.draftReceipts.value[0]).toMatchObject({ ok: true, label: '重设首义 · 已剔除 2 个失效节点' })
+    expect(state.anchorSectionIds.value).toEqual([101, 7777])
+    expect(state.draftCount.value).toBe(0)
+  })
+
+  it('一键剔除即使不改变有效节点集，也能进入草稿，显式保存时才重写首义', async () => {
+    reportsMock.getTopicAnchor.mockResolvedValueOnce({
+      success: true,
+      data: { source: 'manual', section_ids: [101], dropped_section_ids: [9931] },
+    })
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.requestAnchorApply(['101'], ['9931'])).toBe(true)
+    expect(state.draftCount.value).toBe(1)
+    expect(reportsMock.updateTopicAnchor).not.toHaveBeenCalled()
+    await state.saveDraft()
+    expect(reportsMock.updateTopicAnchor).toHaveBeenCalledExactlyOnceWith(7, [101])
+    expect(state.draftReceipts.value[0]?.label).toContain('已剔除 1 个失效节点')
+  })
+
+  it('归属回报节点已被替换时移出草稿，其它项继续保存、普通错误可重试', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    state.removeMember('101')
+    state.removeMember('102')
+    state.requestAnchorApply(['103'])
+    reportsMock.setSectionAssignment
+      .mockResolvedValueOnce({ success: false, error: '该节点已被日报重生成替换' })
+      .mockResolvedValueOnce({ success: false, error: '不属于当前版块' })
+
+    expect(await state.saveDraft()).toEqual({ saved: 1, failed: 2 })
+    expect(state.draftNodeIds.value).toEqual(['102'])
+    expect(notifyMock.warn).toHaveBeenCalledWith(expect.stringContaining('#101 已被日报重生成替换'))
+    expect(state.draftReceipts.value).toEqual([
+      expect.objectContaining({ key: 'assignment:101', ok: false, error: '该节点已被日报重生成替换' }),
+      expect.objectContaining({ key: 'assignment:102', ok: false, error: '不属于当前版块' }),
+      expect.objectContaining({ key: 'anchor', ok: true }),
+    ])
+    await state.saveDraft()
+    expect(reportsMock.setSectionAssignment.mock.calls).toEqual([[101, null], [102, null], [102, null]])
+  })
+})
+
 describe('useLaneCorrection · 取数与派生', () => {
   it('成员按窗口内归属计数，候选只取无归属节点，其它泳道只读', async () => {
     const { state } = makeComposable()

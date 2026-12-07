@@ -1642,7 +1642,10 @@ func createManualTopic(c *gin.Context) {
 		},
 	}
 	if len(skipped) > 0 {
-		resp["message"] = fmt.Sprintf("%d 条 section 因无向量被跳过", len(skipped))
+		// 成因中性：skipped 里既有「无可用向量 / 维度不一致」的，也有「已随日报重跑失效」的
+		// （loadAnchorSectionVectors 现在把查无此行的 id 也算 skipped）。写死「因无向量」会把
+		// 失效引用说成向量问题，与服务端「失效引用与选错不混为一谈」的口径相反。
+		resp["message"] = fmt.Sprintf("%d 条 section 不可用（节点已不存在或无可用向量），已跳过", len(skipped))
 	}
 	c.JSON(http.StatusOK, resp)
 }

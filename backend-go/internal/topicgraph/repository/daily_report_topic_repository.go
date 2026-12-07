@@ -1330,8 +1330,7 @@ var (
 // has to fix — silently skipping a node would make "N nodes selected" a lie.
 type AnchorSelectionError struct {
 	SectionID uint
-	// Reason is a stable machine-readable code: section_not_found /
-	// other_board / no_embedding / dim_mismatch.
+	// Reason is a stable machine-readable code: other_board / no_embedding / dim_mismatch.
 	Reason  string
 	Message string
 }
@@ -1343,8 +1342,9 @@ type AnchorFromSectionsResult struct {
 	TopicID uint `json:"topic_id"`
 	// Source is the input mode ("selected_sections").
 	Source string `json:"source"`
-	// SectionIDs are the chosen nodes (deduplicated).
-	SectionIDs []uint `json:"selected_sections"`
+	// SectionIDs are the nodes that participated in aggregation (deduplicated).
+	SectionIDs        []uint `json:"selected_sections"`
+	DroppedSectionIDs []uint `json:"dropped_section_ids"`
 	// OverrideCount is how many times the topic's 首义 has been rewritten by
 	// hand (the number of audit rows).
 	OverrideCount int `json:"override_count"`
@@ -1368,8 +1368,8 @@ type AnchorFromSectionsResult struct {
 // refreshCentroidsAfterCommit), so the correction takes effect on the very
 // next lane judgement instead of the next daily report.
 //
-// Validation is all-or-nothing: sections must be on the same board and have
-// usable, same-dimension embeddings. Their current topic assignments are unchanged.
+// Missing sections are reported and skipped. Existing sections must be on
+// the same board and have usable, same-dimension embeddings. Their current topic assignments are unchanged.
 func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionIDs []uint, operator string) (*AnchorFromSectionsResult, error) {
 	unique := dedupeSectionIDs(sectionIDs)
 	if len(unique) == 0 {
@@ -1387,12 +1387,20 @@ func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionI
 		return nil, ErrTopicArchived
 	}
 
-	samples, rejected, err := r.loadAnchorSectionVectors(topic.SemanticBoardID, unique)
+	samples, dropped, rejected, err := r.loadAnchorSectionVectors(topic.SemanticBoardID, unique)
 	if err != nil {
 		return nil, err
 	}
 	if len(rejected) > 0 {
 		return nil, &rejected[0]
+	}
+
+	if len(samples) == 0 {
+		return nil, errAllAnchorSectionsStale
+	}
+	selected := make([]uint, 0, len(samples))
+	for _, sample := range samples {
+		selected = append(selected, sample.id)
 	}
 
 	mean, skipped := aggregateAnchorSamples(samples)
@@ -1417,7 +1425,7 @@ func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionI
 			TopicID:      topicID,
 			NewEmbedding: newEmbedding,
 			Source:       TopicAnchorSourceSelectedSections,
-			InputSummary: anchorInputSummary(unique),
+			InputSummary: anchorInputSummary(selected),
 			Operator:     operator,
 		}
 		if oldEmbedding != "" {
@@ -1442,11 +1450,12 @@ func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionI
 	}
 
 	return &AnchorFromSectionsResult{
-		TopicID:       topicID,
-		Source:        TopicAnchorSourceSelectedSections,
-		SectionIDs:    unique,
-		OverrideCount: int(overrideCount),
-		EffectiveFrom: AnchorEffectiveFromImmediate,
+		TopicID:           topicID,
+		Source:            TopicAnchorSourceSelectedSections,
+		SectionIDs:        selected,
+		DroppedSectionIDs: dropped,
+		OverrideCount:     int(overrideCount),
+		EffectiveFrom:     AnchorEffectiveFromImmediate,
 	}, nil
 }
 
@@ -1473,11 +1482,12 @@ type anchorSectionRow struct {
 	Day       time.Time
 }
 
+var errAllAnchorSectionsStale = errors.New("所选节点已随日报重跑失效，请重新挑选")
+
 // loadAnchorSectionVectors validates samples for both manual creation and reset.
-// Current topic membership is not an eligibility criterion. Missing and
-// cross-board IDs are fatal; vector failures are returned separately so manual
+// Cross-board IDs are fatal. Vector failures are returned separately so manual
 // creation can report its legacy skips while reset rejects the entire selection.
-func (r *TopicGraphRepository) loadAnchorSectionVectors(boardID uint, sectionIDs []uint) ([]anchorSectionSample, []AnchorSelectionError, error) {
+func (r *TopicGraphRepository) loadAnchorSectionVectors(boardID uint, sectionIDs []uint) ([]anchorSectionSample, []uint, []AnchorSelectionError, error) {
 	var rows []anchorSectionRow
 	if err := r.db.Raw(`
 		SELECT s.id, s.embedding, rpt.semantic_board_id AS board_id,
@@ -1486,31 +1496,29 @@ func (r *TopicGraphRepository) loadAnchorSectionVectors(boardID uint, sectionIDs
 		JOIN board_daily_reports rpt ON rpt.id = s.report_id
 		WHERE s.id IN ?
 	`, sectionIDs).Scan(&rows).Error; err != nil {
-		return nil, nil, fmt.Errorf("load anchor sections for board %d: %w", boardID, err)
+		return nil, nil, nil, fmt.Errorf("load anchor sections for board %d: %w", boardID, err)
 	}
 	return validateAnchorSectionVectors(boardID, sectionIDs, rows)
 }
 
-func validateAnchorSectionVectors(boardID uint, sectionIDs []uint, rows []anchorSectionRow) ([]anchorSectionSample, []AnchorSelectionError, error) {
+func validateAnchorSectionVectors(boardID uint, sectionIDs []uint, rows []anchorSectionRow) ([]anchorSectionSample, []uint, []AnchorSelectionError, error) {
 	byID := make(map[uint]anchorSectionRow, len(rows))
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
 
 	samples := make([]anchorSectionSample, 0, len(sectionIDs))
+	dropped := []uint{}
 	var rejected []AnchorSelectionError
 	dim := 0
 	for _, id := range sectionIDs {
 		row, ok := byID[id]
 		if !ok {
-			return nil, nil, &AnchorSelectionError{
-				SectionID: id,
-				Reason:    "section_not_found",
-				Message:   fmt.Sprintf("节点 %d 不存在", id),
-			}
+			dropped = append(dropped, id)
+			continue
 		}
 		if row.BoardID != boardID {
-			return nil, nil, &AnchorSelectionError{
+			return nil, nil, nil, &AnchorSelectionError{
 				SectionID: id,
 				Reason:    "other_board",
 				Message:   fmt.Sprintf("节点 %d 不属于当前版块", id),
@@ -1537,7 +1545,7 @@ func validateAnchorSectionVectors(boardID uint, sectionIDs []uint, rows []anchor
 		}
 		samples = append(samples, anchorSectionSample{id: id, vector: vec, laneTier: row.LaneTier, day: row.Day})
 	}
-	return samples, rejected, nil
+	return samples, dropped, rejected, nil
 }
 
 // dedupeSectionIDs removes duplicates while keeping the caller's order.

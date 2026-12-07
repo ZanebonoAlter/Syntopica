@@ -29,7 +29,7 @@ func TestValidateAnchorSectionVectors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ids := dedupeSectionIDs([]uint{1, tc.id})
-			samples, rejected, err := validateAnchorSectionVectors(boardID, ids, rows)
+			samples, dropped, rejected, err := validateAnchorSectionVectors(boardID, append([]uint{99}, ids...), rows)
 			if tc.reason == "other_board" {
 				var selectionErr *AnchorSelectionError
 				require.ErrorAs(t, err, &selectionErr)
@@ -39,6 +39,7 @@ func TestValidateAnchorSectionVectors(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			assert.Equal(t, []uint{99}, dropped)
 			if tc.reason != "" {
 				require.Len(t, rejected, 1)
 				assert.Equal(t, tc.id, rejected[0].SectionID)

@@ -229,10 +229,9 @@ func TestAnchorSelection_ResetRejectsInvalidSelection(t *testing.T) {
 		sectionIDs []uint
 		reason     string
 	}{
-		{"cross board", []uint{good.ID, crossBoard.ID}, "other_board"},
+		{"cross board", []uint{good.ID, crossBoard.ID, 999999}, "other_board"},
 		{"no vector", []uint{good.ID, noVector.ID}, "no_embedding"},
 		{"dimension mismatch", []uint{good.ID, dimMismatch.ID}, "dim_mismatch"},
-		{"unknown section", []uint{good.ID, 999999}, "section_not_found"},
 	}
 
 	for _, tc := range cases {
@@ -245,7 +244,7 @@ func TestAnchorSelection_ResetRejectsInvalidSelection(t *testing.T) {
 			assert.Equal(t, tc.reason, selErr.Reason)
 			assert.Equal(t, tc.sectionIDs[1], selErr.SectionID)
 
-			if tc.reason == "other_board" || tc.reason == "section_not_found" {
+			if tc.reason == "other_board" {
 				created, _, createErr := repo.CreateManualTopic(boardID, "invalid", tc.sectionIDs)
 				require.Nil(t, created)
 				var createSelectionErr *AnchorSelectionError
@@ -292,9 +291,12 @@ func TestAnchorSelection_CreateAndResetAcceptSameBoardMembersAndNonMembers(t *te
 
 	noVector := seedAnchorSection(t, repo.db, reportID, "no vector", nil, nil)
 	wrongDim := seedAnchorSection(t, repo.db, reportID, "wrong dimension", []float64{0, 1}, nil)
-	created, skipped, err := repo.CreateManualTopic(boardID, "created", append(selection, noVector.ID, wrongDim.ID))
+	created, skipped, err := repo.CreateManualTopic(boardID, "created", append(selection, 999999, noVector.ID, wrongDim.ID))
 	require.NoError(t, err)
-	assert.Equal(t, []uint{noVector.ID, wrongDim.ID}, skipped)
+	assert.Equal(t, []uint{999999, noVector.ID, wrongDim.ID}, skipped)
+	missing, _, err := repo.CreateManualTopic(boardID, "invalid", []uint{999999})
+	require.ErrorContains(t, err, "所选节点已随日报重跑失效")
+	assert.Nil(t, missing)
 	var reset BoardPersistentTopic
 	require.NoError(t, repo.db.First(&reset, target.ID).Error)
 	assertVecEqual(t, created.Embedding, reset.Embedding)

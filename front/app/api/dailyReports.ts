@@ -99,6 +99,7 @@ export interface TopicAnchorState {
   topic_id: number
   source: 'auto' | 'manual'
   section_ids: number[]
+  dropped_section_ids?: number[]
   /** 人工改写次数（留痕条数）。 */
   override_count: number
   /** 生效时机；人工改写为 `immediate`（提交后质心立即重算），自动首义为空串。 */
@@ -173,8 +174,9 @@ export interface TopicAnchorWriteResult {
   topic_id: number
   /** 输入模式；当前恒为 `selected_sections`。 */
   source: string
-  /** 去重后的选定节点 id。 */
+  /** 实际参与聚合的节点 id（去重；已随重跑失效的 id 已剔除，见 `dropped_section_ids`）。 */
   selected_sections: number[]
+  dropped_section_ids?: number[]
   /** 该话题首义被人工改写的累计次数（留痕行数）。 */
   override_count: number
   /** 生效时机；恒为 `immediate`。 */

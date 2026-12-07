@@ -776,6 +776,7 @@ onBeforeUnmount(() => {
         :candidates="correction.anchorPool.value"
         :board-candidates="correction.anchorCandidates.value"
         :anchor-ids="anchorIdList"
+        :dropped-ids="correction.droppedAnchorIds.value.map(String)"
         :date-range="correction.anchorDateRange.value"
         :scope="correction.anchorScope.value"
         :loading="correction.anchorPoolLoading.value"

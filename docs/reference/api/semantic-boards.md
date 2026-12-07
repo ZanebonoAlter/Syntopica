@@ -1328,13 +1328,13 @@ Response `data`：
 }
 ```
 
-`skipped` 列出因无 embedding 或维度不一致被跳过的 section ID；非空时响应额外带 `message` 字段说明跳过数量（如 `"3 条 section 因无向量被跳过"`）。
+`skipped` 列出被跳过的 section ID，涵盖两类：无 embedding / 维度不一致，以及**已随日报重跑失效**（该 id 在 `daily_report_sections` 里已无此行）。非空时响应额外带 `message` 字段说明跳过数量，文案成因中性（如 `"3 条 section 不可用（节点已不存在或无可用向量），已跳过"`）——不得把失效引用说成「因无向量」。
 
 错误情况（均返回 400）：
 
 - `label` 为空。
 - `section_ids` 为空。
-- 可用 section 数为 0（所有选中 section 都无可用向量）—— 事务不提交，返回错误。
+- 可用 section 数为 0 —— 事务不提交，返回错误（无可用向量 → 同旧口径拒绝；全部已随日报重跑失效 → 文案「所选节点已随日报重跑失效，请重新挑遑」）。
 - 带 `constraints` 且锚向量算不出（embedding 不可用 / 空向量 / 维度不一致）—— 返回 `503`，文案含具体短词与可操作原因；**话题不创建、约束不落任何行**。
 - 事务任一步失败（含 `RebuildBoardRelations` 失败）—— 整事务回滚。
 

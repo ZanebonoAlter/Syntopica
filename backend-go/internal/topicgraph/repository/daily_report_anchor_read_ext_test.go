@@ -102,7 +102,8 @@ func TestAnchorReadExt_OriginSkipsDeletedTrailNodes(t *testing.T) {
 	state, err := repo.GetTopicAnchorState(topic.ID)
 	require.NoError(t, err)
 	assert.Equal(t, TopicAnchorSourceManual, state.Source)
-	assert.Equal(t, []uint{deletedSectionID, s2.ID}, state.SectionIDs)
+	assert.Equal(t, []uint{s2.ID}, state.SectionIDs)
+	assert.Equal(t, []uint{deletedSectionID}, state.DroppedSectionIDs)
 
 	// 顺序优先 + 删除跳过：第一个存在的留痕节点 = s2。
 	assert.True(t, state.AnchorOrigin.Resolved)
@@ -204,6 +205,16 @@ func TestAnchorReadExt_ReadHasNoWriteSideEffects(t *testing.T) {
 	topic := seedAnchorTopic(t, repo.db, boardID, "lane A", TopicStatusActive, []float64{0, 0, 1})
 	s1 := seedAnchorSection(t, repo.db, reportID, "s1", []float64{1, 0, 0}, &topic.ID)
 	seedAnchorSection(t, repo.db, reportID, "s2", []float64{0, 1, 0}, &topic.ID)
+	// 留痕里带一个已删除的 id：让这次读真的走到「拆分 alive / dropped」分支
+	// （resolveAnchorOrigin 的早退路径不算覆盖，红线 25 的零写保证要对新分支同样成立）。
+	const deletedSectionID uint = 987654
+	require.NoError(t, repo.db.Create(&TopicAnchorOverride{
+		TopicID:      topic.ID,
+		NewEmbedding: FloatsToPgVector([]float64{0, 1, 0}),
+		Source:       TopicAnchorSourceSelectedSections,
+		InputSummary: fmt.Sprintf("[%d,%d]", s1.ID, deletedSectionID),
+		Operator:     AnchorOperatorUser,
+	}).Error)
 	// A persisted centroid + a pending flag are already there — the read must
 	// leave both exactly as they are.
 	require.NoError(t, repo.db.Model(&BoardPersistentTopic{}).Where("id = ?", topic.ID).
@@ -216,6 +227,8 @@ func TestAnchorReadExt_ReadHasNoWriteSideEffects(t *testing.T) {
 	state, err := repo.GetTopicAnchorState(topic.ID)
 	require.NoError(t, err)
 	require.NotNil(t, state)
+	// 确认真的走了拆分分支（否则这条用例只验证了一个早退路径）。
+	require.Equal(t, []uint{deletedSectionID}, state.DroppedSectionIDs)
 	after := snapshotAnchorSideEffects(t, repo, topic.ID, s1.ID)
 
 	assert.Equal(t, before, after, "reading the anchor must not change any row, value or flag")

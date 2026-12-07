@@ -489,7 +489,8 @@ Request：
 
 - `section_ids` 必填：选定的泳道节点（section）id 列表；空数组 → `400`。
 - **只接受节点 id 列表**：传自然语言描述字符串 → `400`（首义只有一种输入模式，不做向量化）。
-- 每个选中节点必须同时满足：属于同一 board、embedding 存在且维度一致；任一不满足 → **整体拒绝**（不静默跳过、不落库）。
+- 每个选中节点必须同时满足：属于同一 board、embedding 存在且维度一致；除「节点已不存在」外，任一不满足 → **整体拒绝**（不静默跳过、不落库）。
+- **失效引用例外**（fix-lane-anchor-stale-section-ids）：节点 id 若已随日报重跑被删除（`daily_report_sections` 里已无此行），系统 SHALL 把它当**失效引用**剔除后照常写入其余节点，并在响应里回报剔除清单；全部节点都失效 → `400` 可读拒绝（不写空首义）。跨版块 / 无可用向量 / 维度不一致**不适用**本例外，仍整体拒绝。
 - **不要求当前归属该话题**（topic-lane-subject-evidence D2）：本话题成员、同版块别的泳道的段落、同版块无归属段落都可选——首义表达「我认为哪些内容属于这条泳道」，不是「只能从已收进来的段落里挑」。建泳道与重设首义两处范围规则一致。
 - **定首义不改归属**：被选段落的 `persistent_topic_id` 保持原样，本接口只写首义向量 + 留痕；把别的话题的段落选进首义 ≠ 把它收进本话题。
 - **跨版块仍拒绝**：节点属其它版块 → `400`（文案「节点 N 不属于当前版块」），整体不落库。
@@ -501,13 +502,15 @@ Response `data`：
   "topic_id": 7,
   "source": "selected_sections",
   "selected_sections": [101, 105, 110],
+  "dropped_section_ids": [9931],
   "override_count": 2,
   "effective_from": "immediate"
 }
 ```
 
 - `source` 恒为 `selected_sections`（首义的输入模式）。
-- `selected_sections` = 去重后的选定节点 id。
+- `selected_sections` = 去重后**实际参与聚合**的节点 id（失效引用已剔除）。
+- `dropped_section_ids` = 本次被剔除的**失效引用** id 列表（已随日报重跑被删除的节点）；无则为空数组。新留痕的输入摘要也只记 `selected_sections`，不会把失效 id 再写进去。
 - `override_count` = 该话题首义被人工改写的累计次数（`topic_anchor_overrides` 行数）。
 - `effective_from` 恒为 `immediate`：事实层（首义向量）在事务内立即改；质心在**事务提交成功后立即重算**并清 `centroid_pending_recompute`（复用 `RefreshBoardCentroids` 单话题路径，失败保留标记供下一次日报生成重试），因此随后触发的同板块日报重生成会直接使用新锚点。
 
@@ -517,7 +520,7 @@ Response `data`：
 
 | 状态 | 条件 |
 | ---- | ---- |
-| 400 | body 不是 id 数组 / `section_ids` 缺失或为空 / 节点不存在 / 节点属其它版块 / 节点无可用向量 / 节点向量维度与其它节点不一致（**不再要求节点属该话题**） |
+| 400 | body 不是 id 数组 / `section_ids` 缺失或为空 / **选中的节点全部已失效**（文案点明「已随日报重跑失效」）/ 节点属其它版块 / 节点无可用向量 / 节点向量维度与其它节点不一致（**不再要求节点属该话题**；**部分**节点不存在不再是错误，剔除后照常写入并在 `dropped_section_ids` 回报） |
 | 404 | 话题不存在 |
 | 409 | 话题已归档（archived 泳道不可改首义） |
 
@@ -555,7 +558,8 @@ Response `data`：
 ```
 
 - `source`：`auto` = 首义是创建话题时写入的（无节点集）/ `manual` = 首义由人工选定的节点范围定义，**或由手动建泳道在创建时留痕**（align-lane-correction-workface 起：建话题事务内追加一行留痕，故手动建的泳道读出来是 `manual` 且节点集可解）。
-- `section_ids`：当前首义节点集（取 `topic_anchor_overrides` 最新一行反解，可能含当前取数窗口之外的节点）；`source=auto` 时为空数组——自动首义只有一条向量，没有对应节点列表，接口不得虚构；**唯一例外**是转正时按成员均值重定过首义的 auto 话题（`anchor_origin.reason=promotion_members`），此时 `source` 仍是 `auto` 但 `section_ids` 给出转正时参与聚合的成员。
+- `section_ids`：当前首义节点集（取 `topic_anchor_overrides` 最新一行反解，可能含当前取数窗口之外的节点；**只含当前仍然存在的节点**——已随日报重跑被删除的节点被剔除，见 `dropped_section_ids`）；`source=auto` 时为空数组——自动首义只有一条向量，没有对应节点列表，接口不得虚构；**唯一例外**是转正时按成员均值重定过首义的 auto 话题（`anchor_origin.reason=promotion_members`），此时 `source` 仍是 `auto` 但 `section_ids` 给出转正时参与聚合的成员。
+- `dropped_section_ids`：**失效引用**清单（留痕里引用了、但已被日报重跑删除的节点 id）；无则为空数组。消费方据此提示用户「N 个节点已随日报重生成失效」并可一键剔除。
 - `override_count`：**该话题的首义留痕条数**（`topic_anchor_overrides` 行数，含手动建泳道时那一条）；0 行即 `auto`。
 - `effective_from`：`manual` 为 `immediate`；`auto` 为空串（已在用）。
 - `anchor_origin`：**首义来源节点**（只读）。`resolved=true` 时给出 `section_id` / `title` / `period_date`，取最新留痕行里第一个仍存在的节点；`resolved=false` 时三者**均为 `null`**（`source=auto` 且无留痕、或留痕节点已被删除）——**接口不得用「最早成员」等推测值顶替**。`source` 与 `anchor_origin.resolved` 是两件事：前者说「谁写的」，后者说「写的是哪条节点、现在还查得到吗」。
@@ -652,7 +656,7 @@ Response `data`：
 | 状态 | 条件 |
 | ---- | ---- |
 | 400 | body 非法（`topic_id` 缺失 / 非数字 / 非正数 / 字符串）/ 目标泳道属其它版块 |
-| 404 | section 不存在 / 目标话题不存在 |
+| 404 | section 不存在（**文案点明「该节点已被日报重生成替换」**，与「目标话题不存在」区分）/ 目标话题不存在 |
 | 409 | 该节点无归属可移除 / 该节点已属其它泳道（改挂被拒）/ 目标泳道已归档 |
 | 500 | 其它失败（含关系重建失败 → 整体回滚） |
 

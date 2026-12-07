@@ -598,15 +598,19 @@ func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, la
 	if len(sectionIDs) == 0 {
 		return nil, nil, fmt.Errorf("CreateManualTopic: no sections provided")
 	}
-	usables, rejected, err := r.loadAnchorSectionVectors(boardID, sectionIDs)
+	usables, dropped, rejected, err := r.loadAnchorSectionVectors(boardID, sectionIDs)
 	if err != nil {
 		return nil, nil, err
 	}
+	skipped = dropped
 	for _, rejection := range rejected {
 		skipped = append(skipped, rejection.SectionID)
 	}
 	if len(usables) == 0 {
-		return nil, skipped, &rejected[0]
+		if len(rejected) > 0 {
+			return nil, skipped, &rejected[0]
+		}
+		return nil, skipped, errAllAnchorSectionsStale
 	}
 	mean, _ := aggregateAnchorSamples(usables)
 
