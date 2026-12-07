@@ -390,7 +390,7 @@ sequenceDiagram
 **中央画布交互口径**（`console/LaneCorrectionCanvas.vue`）：点节点只 = 选中查看（节点卡跟随，标题完整换行展示、不以省略号截断）；**轻点画布空白处 = 取消聚焦**（节点卡收起；平移松手、落在节点 / 节点卡 / 缩放条 / 折叠带勾选框上的操作不算，零写请求）；归属变更走拖拽或节点卡按钮（即时落库）；话题带只画标签与中性基线，不画强调色横条（align-lane-correction-workface 实机反馈补丁）。
 
 - **左右不重复**：推荐只在右栏（`LaneRecommendationList.vue`），左栏（`LaneMemberList.vue`）收窄为成员/更早成员/本次已移出三组 + 首义（`LaneAnchorScope.vue`）；两侧各自独立纵向不均匀截断（块内滚动、操作按钮不被裁掉）。
-- **显式卡片写入**：节点卡（跟随选中节点）上直接给「＋加入本泳道 / ⊘移出本泳道 / 加回来」，右栏「＋加入」与卡上按钮走**同一** `useLaneCorrection` 的 `addMember/removeMember/restoreMember`，一次显式动作 = 一次既有归属 PATCH；点画布本体/Enter 只改选中态（查看与选入分离）。写操作只写事实层：不动 `hit_count` / `consecutive_hits` / `status`（红线 20），移出不弹二次确认，首义仍只由左栏发起（次日生效）。
+- **显式卡片写入**：节点卡（跟随选中节点）上直接给「＋加入本泳道 / ⊘移出本泳道 / 加回来」，右栏「＋加入」与卡上按钮走**同一** `useLaneCorrection` 的 `addMember/removeMember/restoreMember`，一次显式动作 = 一次既有归属 PATCH；点画布本体/Enter 只改选中态（查看与选入分离）。写操作只写事实层：不动 `hit_count` / `consecutive_hits` / `status`（红线 20），移出不弹二次确认，首义由挑选弹窗提交、落库后即重算质心（旧的「次日生效」语义已废）。
 - **时间窗是模态本地态**：新建/修正各自持已提交范围 + 控件草稿 + 手势预览 + 请求序号，**不写 router/query**（矩阵深链 `days/start/end` 不被覆盖）；`preview` 不取数，`commit` 校验通过才取候选，失败恢复旧范围并保留草稿/旧清单；修正档 7/14/30/365（可编排上限 365，与后端 `ComposeWindowMaxDays` 同源）。
 - **曲线口径（两条不混用）**：编辑曲线 = **本泳道逐日线索数**（`lane-dynamics?days=365` 目标 topicId）；新增曲线 = **全部可选线索数**（`compose-candidates?days=365&omit_embeddings=1` 后按日聚合非 active/无归属 section 的 `clue_count`，含无归属节点、不扣草稿已选）。两者都是 365 天历史参考，**不是**可编排范围；曲线未知不补 0（缺字段 / null = 未知，已知 0 照画）。轻量参数与窗口错误码见 [api/semantic-boards.md](../api/semantic-boards.md) §编排 / 修正工作面的候选读取。
 - **修正质心含窗口外成员**：推荐质心 = 窗口内有效成员 + `early_members[].embedding`（后端全量成员口径），否则窗口内成员为 0 时质心为空、候选区全空；更早成员本身不上画布（只在左栏分组与节点卡可见）。
@@ -673,6 +673,7 @@ handler 出处：`tagmanagement/handler/{tag_queue,embedding_queue,merge_reembed
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 | ------ | ------ | ------ | ---------- |
+| 2026-12-07 | add-daily-report-regenerate-entry | 泳道修正工作面的首义生效时机口径：人工重设首义与归属变更在**落库提交后立即重算质心**（旧的「次日生效」语义作废，`effective_from` 由 `next_report` 改 `immediate`） | [`openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry`](../../../openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry) |
 | 2026-12-04 | key-event-group-degrade | 关键事件行退化粒度由**整行**改为**逐组**：空间不足先按同日组降级（成本降序、选中日组不参与），放得下的组照常显示完整标题，整行收起只作兜底；降级组节点由 `MM.DD ★N` 改为「日期 + 计数点阵」（≤5 条画点、>5 条或列宽 <88px 退回 `★N`），并在节点下方就地竖排展开当日事件列表（完整标题、不截断、自适折行增高、多列表避让），悬停 `title` 同样列当日全部标题。修的是「事件最密最长的行反而被整行撤标题」的反向激励（版块 1980 的 LLM 生态行 14 天档 5 组 8 条 → 整行只剩 5 个计数胶囊）；不截断 / 列宽 64px 下限 / 4 层上限 / 卡片 / 取数全不动 | [archive/2026-12-05-key-event-group-degrade](../../../openspec/changes/archive/2026-12-05-key-event-group-degrade) |
 | 2026-12-04 | topic-lane-subject-evidence | 泳道工作面首义挑选池放开到同版块全部段落、跨版块不入池、定首义不改被选段落归属（红线 42）；落点展示以 `lane_membership_evidence.landing` 为准、不得拿 `lane_tier` 当落点、不可判定不显示成 0%（红线 43）；后端口径见 `flow/daily-report.md` 红线 72/77/78 | [topic-lane-subject-evidence](../../../openspec/changes/archive/2026-12-06-topic-lane-subject-evidence)（已归档 2026-12-06） |
 | 2026-11-26 | merge-lane-ops-specs | 泳道操作/档案视图合并 5→2：`lane-ops`（新建，23 req）收颈泳道的人工修正、动态视图与趋势区块、热度量纲（矩阵排序与雷达分档的唯一口径）；`workshop-board-console`（就地扩容至 33 req）吸收文章档案视图（原文「与『矩阵』同层切换」）。radar / 两支画布保持独立 | [archive/2026-11-26-merge-lane-ops-specs](../../../openspec/changes/archive/2026-11-26-merge-lane-ops-specs/) |

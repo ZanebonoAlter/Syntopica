@@ -10,13 +10,13 @@
 
 ### Requirement: 人工重设泳道首义
 
-<!-- from: lane-manual-correction (2026-11-16 lane-manual-correction-loop) -->
+<!-- from: lane-ops (2026-11-16 lane-manual-correction-loop)；本 change 把首义修正的质心重算从「下一次日报生成」提前到「事务提交后立即」 -->
 
 系统 SHALL 提供人工重设 PersistentTopic 首义向量（`board_persistent_topics.embedding`）的能力。首义是话题的「定义面」，是质心公式 `centroid = α·首义 + (1-α)·滚动均值` 中承载话题身份的那一半。
 
 首义 SHALL 通过**手动选择话题节点范围**来设定：用户选定一组 section（节点），系统 SHALL 按 mean pooling 聚合其 embedding 作为新首义（与既有手动建话题的聚合口径一致）。首义 SHALL NOT 通过自然语言描述设定——用户对「这条泳道是什么」的描述，其可操作的形态就是「哪些节点定义它」，画布上 SHALL 看得见当时选了哪些节点。
 
-写入端点 SHALL 为 `PATCH /api/daily-reports/topics/:id/anchor`，请求体 SHALL 携带 `section_ids`（选定节点的 id 列表）。响应 SHALL 返回 `topic_id`、新首义来源（`selected_sections`）、该话题的人工改写次数、以及生效时机标记 `next_report`。
+写入端点 SHALL 为 `PATCH /api/daily-reports/topics/:id/anchor`，请求体 SHALL 携带 `section_ids`（选定节点的 id 列表）。响应 SHALL 返回 `topic_id`、新首义来源（`selected_sections`）、该话题的人工改写次数、以及生效时机标记 `immediate`。
 
 配套读端点 SHALL 为 `GET /api/daily-reports/topics/:id/anchor`（纯读，不产生任何写入）。响应 SHALL 为**向后兼容扩展**：既有字段（`topic_id` / `source` / `section_ids` / `override_count` / `effective_from`）SHALL 全部保留，新增字段 SHALL 只增不改。
 
@@ -32,7 +32,9 @@
 
 **算法 SHALL NOT 改写首义**——首义列只允许人工显式写入；质心滚动刷新 SHALL 只写 `centroid` 列，SHALL NOT 触碰 `embedding` 列。
 
-重设首义 SHALL NOT 在写入事务内立即重算质心。写入后系统 SHALL 将该话题标记为待重算（`centroid_pending_recompute=true`），由下一次日报生成统一重算——修正只影响往后，SHALL NOT 改写任何已有输出。
+重设首义的事务 SHALL NOT 在**事务内**重算质心：事务内 SHALL 只写首义向量、追加留痕、置 `centroid_pending_recompute=true`。**事务提交成功后**，系统 SHALL 立即对该话题重算质心并清空待重算标记（复用 `RefreshBoardCentroids` 的单话题路径），使修正对**下一次**日报生成立即生效；修正 SHALL NOT 改写任何已有输出（历史 section 的归属与快照不变）。立即重算失败 SHALL 保留 `centroid_pending_recompute=true` 供下一次日报生成重试，SHALL NOT 回滚已完成的首义写入。
+
+注：下列场景标题沿用既有措辞（「次日生效」是历史措辞，实际口径以本段为准——落库提交后立即重算）。场景标题改名走主 spec 的过期条款清理路径，MODIFIED 块不改标题。
 
 改写 SHALL 留痕：系统 SHALL 在 `topic_anchor_overrides` 表追加一行，记录 `topic_id`、改写前向量、改写后向量、输入模式（`selected_sections`）、输入摘要（选定的 section id 列表）、操作者、时间。留痕 SHALL 只追加，SHALL NOT 被后续改写覆盖或删除。
 
@@ -40,7 +42,7 @@
 
 - **GIVEN** topic #7「Claude Code 工具链」当前归属 12 条 section，用户选定其中 3 条（#101/#105/#110），三者 embedding 聚合得向量 V
 - **WHEN** 用户提交重设首义（`section_ids=[101,105,110]`）
-- **THEN** 系统 SHALL 将 `board_persistent_topics.embedding` 写为 V，SHALL 在 `topic_anchor_overrides` 追加一行留痕（记录改前值、改后值 V、section id 列表、操作者、时间），SHALL 将该话题标记 `centroid_pending_recompute=true`，SHALL NOT 在本事务内改写 `centroid` 列
+- **THEN** 系统 SHALL 将 `board_persistent_topics.embedding` 写为 V，SHALL 在 `topic_anchor_overrides` 追加一行留痕（记录改前值、改后值 V、section id 列表、操作者、时间），SHALL 在事务内将该话题标记 `centroid_pending_recompute=true`，SHALL NOT 在本事务内改写 `centroid` 列
 
 #### Scenario: 首义不接受自然语言输入
 
@@ -61,21 +63,21 @@
 
 #### Scenario: 写入后质心次日生效
 
-- **GIVEN** topic #7 的 `centroid` 列当前为 C_old（由旧首义算出），且 #7 已被标记 `centroid_pending_recompute=true`
-- **WHEN** 下一次日报生成完成、post-commit 质心刷新轮处理到 #7
-- **THEN** #7 的 `centroid` SHALL 按新首义与当时的滚动窗口均值重算为 C_new，SHALL 清空 `centroid_pending_recompute` 标记；C_old 在此之前 SHALL 保持不变
+- **GIVEN** topic #7 的 `centroid` 列当前为 C_old（由旧首义算出）
+- **WHEN** 重设首义的事务提交成功
+- **THEN** 系统 SHALL 立即按新首义与当前滚动窗口均值重算 `centroid` 为 C_new 并清空 `centroid_pending_recompute`；随后触发的同板块日报重生成 SHALL 使用 C_new 判定，SHALL NOT 再等「下一次日报生成」
 
 #### Scenario: 无新内容命中也仍会重算
 
 - **GIVEN** topic #7 被标记 `centroid_pending_recompute=true`，但次日日报没有任何 section 命中 #7（#7 不进入当日 touched 集合）
-- **WHEN** 下一次日报生成完成
-- **THEN** #7 SHALL 仍被纳入本次质心刷新范围并按新首义重算（待重算标记 SHALL 独立于 touched 集合触发纳入），SHALL NOT 停留在旧质心上
+- **WHEN** 首义写入事务提交成功
+- **THEN** #7 SHALL 在提交后立即被重算（即时重算不依赖 touched 集合）；若即时重算失败，标记 SHALL 保留，下一次日报生成时 #7 SHALL 仍被纳入刷新范围
 
 #### Scenario: 重算失败保留待重算标记
 
-- **GIVEN** topic #7 被标记 `centroid_pending_recompute=true`
-- **WHEN** 质心刷新轮处理 #7 时计算失败
-- **THEN** 系统 SHALL 保留 #7 的 `centroid_pending_recompute=true`（下次继续重试），SHALL NOT 静默清除标记，SHALL NOT 中断其余话题的刷新
+- **GIVEN** topic #7 已被标记 `centroid_pending_recompute=true`
+- **WHEN** 即时重算或质心刷新轮处理 #7 时计算失败
+- **THEN** 系统 SHALL 保留 #7 的 `centroid_pending_recompute=true`（下次继续重试），SHALL NOT 静默清除标记，SHALL NOT 中断其余话题的刷新，SHALL NOT 回滚已提交的首义写入
 
 #### Scenario: 首义列不被算法改写
 
@@ -111,7 +113,7 @@
 
 ### Requirement: 泳道节点归属变更（移除与加回）
 
-<!-- from: lane-manual-correction (2026-11-16 lane-manual-correction-loop) -->
+<!-- from: lane-ops (2026-11-16 lane-manual-correction-loop)；本 change 把受影响话题的质心重算从「下一次日报生成」提前到「事务提交后立即」 -->
 
 系统 SHALL 提供把 section 在「不归属任何泳道」与「归属某条泳道」之间切换的人工能力，两个方向共用一个端点：
 
@@ -126,7 +128,7 @@
 
 加回 SHALL 用于把**无归属**的 section 挂回泳道；**已归属**的 section 改挂到 B 泳道 SHALL 仅在**来源泳道为 candidate（动态）**时允许 —— 改挂语义 SHALL NOT 从 active（已转正）泳道取走节点（用户表达的是「它不该在这儿」而非「它该在那儿」；已转正泳道的素材不因编辑而流动）。改挂 SHALL 追加归属留痕（记录来源与目标泳道）并 SHALL 把**来源与目标两条泳道**均置待重算。
 
-归属变更 SHALL 在单个事务内完成，写入 `daily_report_sections` 的归属快照列：
+归属变更 SHALL 在单个事务内完成，写入 `daily_report_sections` 的归属快照列。
 
 系统 SHALL 记录人工归属变更留痕（变更时间、变更前的话题 id、动作 `detach`/`attach`），SHALL 使「这条内容为什么被移出 / 为什么被加回」可追溯。
 
@@ -134,7 +136,9 @@
 
 归属变更 SHALL NOT 变更任何话题的 `hit_count` / `consecutive_hits` / `first_seen_date` / `last_seen_date`（命中计数属算法所有），SHALL NOT 变更任何话题的 `status`（归档只能由用户显式操作触发）。
 
-归属变更 SHALL NOT 在事务内立即重算质心。归属变更 SHALL 将**受影响的话题**（移除时为被移除时其所属的话题；加回时为目标话题）标记为 `centroid_pending_recompute=true`，由下一次日报生成统一重算——质心滚动窗口随 section 移出/移入自然收缩或扩张。
+归属变更 SHALL NOT 在**事务内**重算质心。事务内 SHALL 只写归属快照与留痕，并把**受影响的话题**（移除时为被移除时其所属的话题；加回时为目标话题）标记为 `centroid_pending_recompute=true`。**事务提交成功后**，系统 SHALL 立即对受影响话题重算质心并清空标记，使修正对下一次日报生成立即生效；立即重算失败 SHALL 保留标记供下一次日报生成重试，SHALL NOT 回滚归属变更。
+
+加回的边界口径：section 已属目标话题时 SHALL 幂等成功（200，不追加留痕、不重复置标记）；加回时 section 无可用 embedding SHALL 允许，`topic_match_distance` 写 NULL（不虚构 0 值）；校验顺序为「话题存在 → 同 board → 非 archived → 无归属/幂等」。
 
 #### Scenario: 单条 section 解除归属
 
@@ -147,7 +151,11 @@
 - **WHEN** 用户执行移除
 - **THEN** 请求体 SHALL NOT 需要目标话题参数，系统 SHALL NOT 校验或列举其它泳道，SHALL NOT 弹出目标话题选择
 
-加回的边界口径：section 已属目标话题时 SHALL 幂等成功（200，不追加留痕、不重复置标记）；加回时 section 无可用 embedding SHALL 允许，`topic_match_distance` 写 NULL（不虚构 0 值）；校验顺序为「话题存在 → 同 board → 非 archived → 无归属/幂等」。
+#### Scenario: 移除后质心立即按窗口收缩
+
+- **GIVEN** topic #8 的质心按包含 section #501 的窗口算出
+- **WHEN** 用户移除 #501 且事务提交成功
+- **THEN** 系统 SHALL 立即按**不含 #501** 的滚动窗口重算 #8 的质心并清空待重算标记，SHALL NOT 等到下一次日报生成
 
 #### Scenario: 加回本次被移除的节点
 
@@ -157,9 +165,9 @@
 
 #### Scenario: 加回后质心窗口重新纳入
 
-- **GIVEN** topic #8 因移除 section #501 而被标记 `centroid_pending_recompute=true`，其滚动窗口已不含 #501
-- **WHEN** 用户把 #501 加回 #8
-- **THEN** #8 SHALL 仍被标记为待重算，且下一次日报生成时其质心 SHALL 按**重新包含 #501** 的滚动窗口重算
+- **GIVEN** topic #8 因移除 section #501 而被标记 `centroid_pending_recompute=true`，其质心已按不含 #501 的窗口重算
+- **WHEN** 用户把 #501 加回 #8 且事务提交成功
+- **THEN** #8 SHALL 在提交后立即按**重新包含 #501** 的滚动窗口重算质心并清空待重算标记，SHALL NOT 等到下一次日报生成
 
 #### Scenario: 加回目标校验
 
@@ -177,7 +185,7 @@
 
 - **GIVEN** section #502 当前归属 topic #9（status=candidate，尚未转正）
 - **WHEN** 用户把该节点加入本泳道 topic #20
-- **THEN** 系统 SHALL 允许改挂：节点归属改为 topic #20，SHALL 追加归属留痕（来源 topic #9 → 目标 topic #20），SHALL 把 topic #9 与 topic #20 **两条泳道**均置待重算（centroid_pending_recompute=true）
+- **THEN** 系统 SHALL 允许改挂：节点归属改为 topic #20，SHALL 追加归属留痕（来源 topic #9 → 目标 topic #20），SHALL 把 topic #9 与 topic #20 **两条泳道**均置待重算（centroid_pending_recompute=true），并在事务提交后立即对两条泳道重算质心
 
 #### Scenario: 归属变更触发关系重建
 
@@ -193,7 +201,7 @@
 
 - **GIVEN** topic #8 在 2026-11-10 归属 3 条 section（#501/#502/#503）
 - **WHEN** 用户对 #8 执行 `detach-date`（period_date=2026-11-10）
-- **THEN** 系统 SHALL 在单事务内把该日归属 #8 的全部 3 条 section 解除归属（逐条按单条移除口径写列并留痕），并触发一次 `RebuildBoardRelations`
+- **THEN** 系统 SHALL 在单事务内把该日归属 #8 的全部 3 条 section 解除归属（逐条按单条移除口径写列并留痕），并触发一次 `RebuildBoardRelations`；提交后 SHALL 立即重算 #8 的质心
 
 #### Scenario: 被移除内容仍可再参与候选
 
@@ -211,40 +219,48 @@
 
 - **GIVEN** topic #8 的 `centroid` 列为 C_old
 - **WHEN** 归属变更事务提交
-- **THEN** #8 的 `centroid` 列 SHALL 保持 C_old 不变（不立即重算），但 #8 SHALL 被标记 `centroid_pending_recompute=true`
+- **THEN** 事务内 `centroid` SHALL 保持 C_old；事务提交成功后系统 SHALL 立即重算为 C_new 并清空 `centroid_pending_recompute`（原「保持 C_old 直到下一次日报」的时序由本 change 取代）
 
 ### Requirement: 人工修正的派生值刷新时机
 
-<!-- from: lane-manual-correction (2026-11-16 lane-manual-correction-loop) -->
+<!-- from: lane-ops (2026-11-16 lane-manual-correction-loop)；本 change 只把「质心」提前到写入后立即重算，真空统计与泳道快照仍由日报生成刷新 -->
 
 系统 SHALL 区分「人工可写的持久事实」与「算法每日重算的派生缓存」，人工修正 SHALL 只落在前者。
 
-质心（`centroid`）、吸尘器标记（`is_vacuum` / `vacuum_strong` / `vacuum_mid`）、泳道快照（`topic_lane_snapshots`）SHALL 为派生缓存。人工修正 SHALL NOT 直接写入这些列，SHALL NOT 提供「立即重算」的人工触发端点。
+质心（`centroid`）、吸尘器标记（`is_vacuum` / `vacuum_strong` / `vacuum_mid`）、泳道快照（`topic_lane_snapshots`）SHALL 为派生缓存。人工修正 SHALL NOT 直接写入这些列；系统 SHALL NOT 新增「立即重算某话题质心」的人工触发端点（质心的即时重算是首义/归属写入的副作用，既有的一次性存量重算入口 `POST /api/daily-reports/recompute-topic-centroids` 不属于人工逐话题触发）。
 
-修正生效 SHALL 依赖下一次日报生成的既有刷新机制：
+修正生效时机 SHALL 为：
 
-- 质心刷新 SHALL 覆盖「当日 touched 话题」∪「`centroid_pending_recompute=true` 的话题」；
-- 真空统计 SHALL 在日报生成后按整板重算（既有机制）；
-- 泳道快照 SHALL 在日报生成后按整板结算（既有机制）。
+- **质心**：写入事务提交成功后 SHALL 立即重算受影响话题并清 `centroid_pending_recompute`；立即重算失败 SHALL 保留标记，由下一次日报生成的既有刷新机制重试——该机制 SHALL 覆盖「当日 touched 话题」∪「`centroid_pending_recompute=true` 的话题」；
+- **真空统计**：SHALL 在日报生成后按整板重算（既有机制，不提前）；
+- **泳道快照**：SHALL 在日报生成后按整板结算（既有机制，不提前）。
 
 派生值刷新失败 SHALL NOT 中断其余话题的刷新（既有逐话题隔离语义）。
+
+注：下列场景标题沿用既有措辞（「次日重算」是历史措辞，实际口径以本段为准——落库提交后立即重算，等下一次日报生成的只剩失败重试）。场景标题改名走主 spec 的过期条款清理路径，MODIFIED 块不改标题。
 
 #### Scenario: 无立即重算端点
 
 - **WHEN** 检查对外 API
-- **THEN** 系统 SHALL NOT 暴露「立即重算某话题质心」的人工触发端点；质心重算只有日报生成后的自动路径与既有的存量一次性重算入口（`POST /api/daily-reports/recompute-topic-centroids`）
+- **THEN** 系统 SHALL NOT 新增「立即重算某话题质心」的人工触发端点；质心的即时重算只作为首义/归属写入的副作用发生，另有既有的存量一次性重算入口（`POST /api/daily-reports/recompute-topic-centroids`）
 
 #### Scenario: 派生缓存不被人工直写
 
 - **GIVEN** topic #7 的 `is_vacuum=true`、`centroid` 为某值
 - **WHEN** 用户执行重设首义或剔除节点
-- **THEN** 系统 SHALL NOT 写 `is_vacuum` / `vacuum_strong` / `vacuum_mid` / `topic_lane_snapshots` 各列，SHALL 只写人工事实列与待重算标记
+- **THEN** 系统 SHALL NOT 手工写 `is_vacuum` / `vacuum_strong` / `vacuum_mid` / `topic_lane_snapshots` 各列，SHALL 只写人工事实列与待重算标记（随后由即时重算写 `centroid`）
 
 #### Scenario: 修正后受影响话题次日重算
 
-- **GIVEN** topic #8 与 #20 均被标记 `centroid_pending_recompute=true`
-- **WHEN** 次日日报生成完成
-- **THEN** #8 与 #20 的质心 SHALL 均按新的滚动窗口重算（#8 的窗口不再含被剔除的 section，#20 的窗口含新移入的 section），SHALL NOT 因当日无新内容命中而漏算
+- **GIVEN** topic #8 与 #20 分别因剔除/加回被标记 `centroid_pending_recompute=true`
+- **WHEN** 两次写入事务各自提交成功
+- **THEN** #8 与 #20 的质心 SHALL 在提交后立即按新的滚动窗口重算（#8 的窗口不再含被剔除的 section，#20 的窗口含新移入的 section），并各自在重算成功后清空标记；真空统计与泳道快照 SHALL 仍等下一次日报生成
+
+#### Scenario: 真空统计与快照仍等日报生成
+
+- **GIVEN** 用户刚完成一次归属变更，质心已立即重算
+- **WHEN** 查看 `is_vacuum` 与 `topic_lane_snapshots`
+- **THEN** 两者 SHALL 保持变更前的值，直到下一次日报生成后的既有整板刷新结算
 
 ### Requirement: 人工修正留痕与可追溯
 

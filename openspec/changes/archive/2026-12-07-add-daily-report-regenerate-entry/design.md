@@ -53,7 +53,7 @@
 
 ### D5. 控制台沿用既有生成对话框，只补预填 props
 
-- **结论**：`DailyReportGenerateDialog.vue` 增加 `initialDate?: string` 与 `initialBoardId?: number` 两个可选 prop（缺省仍为 `todayKey()` / 全部板块），对话框内部 `selectedDate` / `selectedBoardId` 用它们初始化；`BoardConsoleShell` 打开对话框时传当前 `selectedDate` 与当前 `boardId`。不新增按钮、不加右键菜单。
+- **结论**：`DailyReportGenerateDialog.vue` 增加 `initialDate?: string` 与 `initialBoardId?: number` 两个可选 prop（缺省仍为 `todayKey()` / 全部板块），对话框内部 `selectedDate` / `selectedBoardId` 用它们初始化；`BoardConsoleShell` 打开对话框时传当前 `selectedDate` 与当前 `boardId`。入口**复用既有对话框**（不新开第二个对话框、不加右键菜单）；控制台顶栏另加一枚「重生成 MM/DD」按钮，打开同一个对话框、同一套确认与请求口径。
 - **落点**：`front/app/features/tags/components/DailyReportGenerateDialog.vue:selectedDate`
 - **取舍**：否掉「矩阵日期格右键菜单」——会在既有矩阵交互范式外新增一种入口形态，且移动端/触屏不可用；否掉「复制一个只服务历史日期的对话框」——两份日期与进度逻辑会立刻分叉。
 
@@ -86,9 +86,9 @@
 - **落点**：`backend-go/internal/topicgraph/repository/daily_report_topic_repository.go:SetTopicAnchorFromSections`
 - **取舍**：否掉「不改时序，只在 UI 上标『次日生效』」——用户改完首义的诉求是「马上重跑一天看效果」，次日生效等于入口白做；否掉「在写事务内直接算质心」——违反既有「事务内不重算」约束，且聚合查询要走事务外连接；否掉「前端在提交后额外调 recompute 端点」——两次请求之间存在竞态，且全板重算成本远大于单话题。
 
-### D9. 生效徽标改为「立即生效」，去掉次日语义
+### D9. 生效徽标去掉次日语义
 
-- **结论**：修正工作面顶部徽标组从「立即生效 / 次日日报生效 / 无需保存」改为「立即生效 / 无需保存」；`LaneConstraintScope` 的块头徽标同步改为「立即生效」；`dailyReports.ts` 里 `effective_from` 的类型注释与测试 fixture 从 `next_report` 改 `immediate`（响应字段保留，值变化）。
+- **结论**：修正工作面顶部徽标组 SHALL NOT 再出现「次日日报生效」；`LaneConstraintScope` 的块头徽标同步去掉次日语义；`dailyReports.ts` 里 `effective_from` 的类型注释与测试 fixture 从 `next_report` 改 `immediate`（响应字段保留，值变化）。徽标组的**最终措辞**由工作面草稿化改造统一（现为「保存后生效」，非草稿态的即时生效项为「立即生效」），本 change 只拥有「去掉次日语义」这一条。
 - **落点**：`front/app/features/tags/components/console/BoardComposeOverlay.vue`
 - **取舍**：否掉「保留『次日日报生效』但只标注在首义旁」——徽标是结论型组件，留一枚已无对象的徽标会直接误导；否掉「改成『质心已重算』」——用户关心的是修正是否生效，不是内部计算步骤。
 

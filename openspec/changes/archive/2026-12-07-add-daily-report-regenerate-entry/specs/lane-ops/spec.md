@@ -26,6 +26,8 @@
 
 重设首义的事务 SHALL NOT 在**事务内**重算质心：事务内 SHALL 只写首义向量、追加留痕、置 `centroid_pending_recompute=true`。**事务提交成功后**，系统 SHALL 立即对该话题重算质心并清空待重算标记（复用 `RefreshBoardCentroids` 的单话题路径），使修正对**下一次**日报生成立即生效；修正 SHALL NOT 改写任何已有输出（历史 section 的归属与快照不变）。立即重算失败 SHALL 保留 `centroid_pending_recompute=true` 供下一次日报生成重试，SHALL NOT 回滚已完成的首义写入。
 
+注：下列场景标题沿用既有措辞（「次日生效」是历史措辞，实际口径以本段为准——落库提交后立即重算）。场景标题改名走主 spec 的过期条款清理路径，MODIFIED 块不改标题。
+
 改写 SHALL 留痕：系统 SHALL 在 `topic_anchor_overrides` 表追加一行，记录 `topic_id`、改写前向量、改写后向量、输入模式（`selected_sections`）、输入摘要（选定的 section id 列表）、操作者、时间。留痕 SHALL 只追加，SHALL NOT 被后续改写覆盖或删除。
 
 #### Scenario: 选定节点范围重设首义
@@ -112,6 +114,8 @@
 
 内容本身 SHALL NOT 被删除——无论移除还是加回，section 行、其 embedding、正文与线索全部保留，后续仍可再参与候选。
 
+端点 SHALL 为 `PATCH /api/daily-reports/sections/:id/assignment`，请求体 SHALL 携带 `topic_id`：`null` 表示移除（解除归属），数值表示加回到该泳道。批量移除端点 SHALL 为 `POST /api/daily-reports/topics/:id/detach-date`，请求体 SHALL 携带 `period_date`，用于一次移除某一天归属该话题的全部节点。
+
 校验 SHALL 区分两个方向：
 
 加回 SHALL 用于把**无归属**的 section 挂回泳道；**已归属**的 section 改挂到 B 泳道 SHALL 仅在**来源泳道为 candidate（动态）**时允许 —— 改挂语义 SHALL NOT 从 active（已转正）泳道取走节点（用户表达的是「它不该在这儿」而非「它该在那儿」；已转正泳道的素材不因编辑而流动）。改挂 SHALL 追加归属留痕（记录来源与目标泳道）并 SHALL 把**来源与目标两条泳道**均置待重算。
@@ -125,6 +129,8 @@
 归属变更 SHALL NOT 变更任何话题的 `hit_count` / `consecutive_hits` / `first_seen_date` / `last_seen_date`（命中计数属算法所有），SHALL NOT 变更任何话题的 `status`（归档只能由用户显式操作触发）。
 
 归属变更 SHALL NOT 在**事务内**重算质心。事务内 SHALL 只写归属快照与留痕，并把**受影响的话题**（移除时为被移除时其所属的话题；加回时为目标话题）标记为 `centroid_pending_recompute=true`。**事务提交成功后**，系统 SHALL 立即对受影响话题重算质心并清空标记，使修正对下一次日报生成立即生效；立即重算失败 SHALL 保留标记供下一次日报生成重试，SHALL NOT 回滚归属变更。
+
+加回的边界口径：section 已属目标话题时 SHALL 幂等成功（200，不追加留痕、不重复置标记）；加回时 section 无可用 embedding SHALL 允许，`topic_match_distance` 写 NULL（不虚构 0 值）；校验顺序为「话题存在 → 同 board → 非 archived → 无归属/幂等」。
 
 #### Scenario: 单条 section 解除归属
 
@@ -217,11 +223,13 @@
 
 修正生效时机 SHALL 为：
 
-- **质心**：写入事务提交成功后 SHALL 立即重算受影响话题并清 `centroid_pending_recompute`；立即重算失败 SHALL 保留标记，由下一次日报生成的既有刷新机制重试；
+- **质心**：写入事务提交成功后 SHALL 立即重算受影响话题并清 `centroid_pending_recompute`；立即重算失败 SHALL 保留标记，由下一次日报生成的既有刷新机制重试——该机制 SHALL 覆盖「当日 touched 话题」∪「`centroid_pending_recompute=true` 的话题」；
 - **真空统计**：SHALL 在日报生成后按整板重算（既有机制，不提前）；
 - **泳道快照**：SHALL 在日报生成后按整板结算（既有机制，不提前）。
 
 派生值刷新失败 SHALL NOT 中断其余话题的刷新（既有逐话题隔离语义）。
+
+注：下列场景标题沿用既有措辞（「次日重算」是历史措辞，实际口径以本段为准——落库提交后立即重算，等下一次日报生成的只剩失败重试）。场景标题改名走主 spec 的过期条款清理路径，MODIFIED 块不改标题。
 
 #### Scenario: 无立即重算端点
 

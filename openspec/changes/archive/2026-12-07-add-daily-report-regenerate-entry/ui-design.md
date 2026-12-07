@@ -13,7 +13,7 @@
 | A 阅读页「重新生成这天」 | `front/app/features/tags/components/DailyReportReader.vue` 的 `.drm-toolbar`（日期导航条） | 新增一个按钮，位于「较新一期」与关闭/返回之间。`mode === 'desk'` 与 `mode === 'overlay'` 都显示（两种模式看的是同一天的日报，重生成诉求一致）。文案「重新生成这天」，`data-testid="reader-regenerate"` |
 | B 控制台按选中日生成 | `front/app/features/tags/components/console/BoardConsoleHeader.vue`（顶栏）+ `BoardConsoleShell.vue` 打开 `DailyReportGenerateDialog.vue` | 顶栏新增「重生成 MM/DD」按钮（`data-testid="console-generate"`，仅在 `selectedDate` 非空时渲染，点击 `generateOpen = true`）；对话框补 `initialDate` / `initialBoardId` 两个 prop，控制台打开时传当前 `selectedDate` + 当前板块（原来是空态默认 `todayKey()` + 全部板块）。日期输入加 `min`（窗口下界） |
 | C 完成后就地刷新 | `DailyReportReader.vue` | 生成完成事件到达后 `reader.loadReports()`；页边注按既有 session 重新拉取。无布局变化 |
-| D 生效时机徽标 | `front/app/features/tags/components/console/BoardComposeOverlay.vue`、`LaneConstraintScope.vue` | 徽标组从「立即生效 / 次日日报生效 / 无需保存」改为「立即生效 / 无需保存」；首义与归属修正的质心提交后立即重算，徽标跟随真实行为 |
+| D 生效时机徽标 | `front/app/features/tags/components/console/BoardComposeOverlay.vue`、`LaneConstraintScope.vue` | 徽标 SHALL NOT 再出现「次日日报生效」（次日语义去掉）；首义与归属修正的质心提交后立即重算，徽标跟随真实行为。徽标组的最终措辞随工作面草稿化统一为「保存后生效 / 立即生效」（现实现状） |
 
 入口 A 只在**日报已存在**时出现（`reader.selectedDetail.value` 非空）；空态仍用既有「生成这一天」，两个按钮不同屏出现。
 
@@ -76,6 +76,6 @@
 - 组件测试（新建）：`front/app/features/tags/components/DailyReportReader.regenerate.test.ts` — 覆盖按钮三态、取消确认不发请求、确认后以 `{date: 当期, board_id}` 调 `generateDailyReport`、完成后调用 `loadReports`。
 - 组件测试（扩展既有）：`front/app/features/tags/components/DailyReportGenerateDialog.test.ts` — `initialDate` / `initialBoardId` 预填、`min` 边界、窗口文案。
 - 集成测试（扩展既有）：`front/app/features/tags/components/console/BoardConsoleShell.integration.test.ts` — 选中 12-01 后顶栏出现「重生成 12/01」，点击打开对话框且日期预填为 12-01、板块为当前板。
-- 组件测试（扩展既有）：`front/app/features/tags/components/console/BoardComposeOverlay.correction.test.ts` — 徽标断言改为「立即生效无需保存」。
+- 组件测试（扩展既有）：`front/app/features/tags/components/console/BoardComposeOverlay.correction.test.ts` — 徽标断言改为不含「次日日报生效」（工作面草稿化后为「保存后生效」）。
 - 组件测试（扩展既有）：`front/app/features/tags/components/console/LaneConstraintScope.test.ts` — 块头徽标断言改为「立即生效」。
-- 人工验证：`openspec/changes/add-daily-report-regenerate-entry/ui-verification/report.md` 建账 — 打开 12-01 板块日报 → 点「重新生成这天」→ 确认 → 看到进度 → 正文就地更新；再验证 10 天前日期在控制台对话框里不可选；改一次首义后徽标称「立即生效」。
+- 人工验证：`openspec/changes/add-daily-report-regenerate-entry/ui-verification/report.md` 建账 — 打开 12-01 板块日报 → 点「重新生成这天」→ 确认 → 看到进度 → 正文就地更新；再验证 10 天前日期在控制台对话框里不可选（提交按钮禁用 + 窗口下界说明）；改一次首义后徽标不再称「次日日报生效」。
