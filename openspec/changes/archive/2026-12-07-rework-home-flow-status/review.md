@@ -152,3 +152,12 @@
 - 审毕无发现（审查范围：测试质量——12 文件单跑全绿；结构为用户故事主线 + 两条有来源的 Bug 回归 + 日报状态机 it.each 边界，无逐 Scenario 白盒账本、无快照测试；除 R-1 指出的夹具形状外，toMatchObject 均为合理的子集断言）
 - 审毕无发现（审查范围：文档一致——theming.md 的 AppProgress 登记行与 map.md 的组件 / 函数入口与代码一致；flow 文档三处漂移见 R-7）
 - 审毕无发现（审查范围：settings 四条去向路由与 runtime-status 两个 tab 在 SettingsWorkspace.vue / legacyRedirects.ts 均存在）
+
+## 目标对账
+
+- G1：到了
+  - 依据：判定层改四分法（通断 / 快慢 / 瑕疵 / 日程），源报错只做脚注或关注、日报未到点 / 等队列 / 兜底强制都不算卡住；`deriveHomeMap.test.ts`「6 个源报错 + 日报未到点 → 四格在流、下一步『全线就绪』」；截图 `ui-verification/a1-s1-all-clear-editorial-1440x900.png`（6 个源报错、未到点，顶栏「全线正常」）
+- G2：到了
+  - 依据：四格 = 判词胶囊 + 一个主视觉 + 推手 + 一个动作；② 两条队列各一条进度条带模型名，没配换成「去配 AI」直达能力路由；`HomeForegroundDock.test.ts` / `AppProgress.test.ts`；截图 `a1-s1-all-clear-editorial-1440x900.png`（四格四件套）、`a4-s4-embedding-unconfigured-editorial-1440x900.png`（虚线空槽 + 「去配 AI」）
+- G3：到了
+  - 依据：日报日程态机 `dailyReportTodayState()`，按 `schedule_time` 墙钟判未到点、队列未清判等队列、过了兜底 + 15 分钟无报或跑失败才卡住；`deriveHomeMap.test.ts` 日程用例；截图 `a1-s1-all-clear-editorial-1440x900.png`（「今晚 21:00 出报」）、`a5-s5-report-waiting-queue-editorial-1440x900.png`（「等打标清空再出报（还剩 40 篇）· 最晚 23:30」，顶栏全线正常）、`a13-s6c-report-run-failed-editorial-1440x900.png`（跑失败亮灯）
