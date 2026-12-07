@@ -146,3 +146,37 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     expect(wrapper.emitted('update-feed')!.some(args => args[1] === 'tagging_enabled')).toBe(false)
   })
 })
+
+describe('FeedDetailEditor 删除入口（align-feed-delete-button）', () => {
+  it('删除按钮走标准危险图标控件，并保留可访问名称', () => {
+    const wrapper = mountEditor()
+    const delBtn = wrapper.get('button[aria-label="删除订阅源"]')
+
+    // 危险实心 + 小尺寸标签透传（AppButton → UButton）
+    expect(delBtn.attributes('data-color')).toBe('error')
+    expect(delBtn.attributes('data-variant')).toBe('solid')
+    expect(delBtn.attributes('data-size')).toBe('sm')
+    // 图标模式 + 固定方形：AppButton 在 iconOnly 下清掉库内边距，图标不被压缩
+    expect(delBtn.classes().join(' ')).toContain('size-[34px]')
+    // 旧自绘样式类不得回归
+    expect(delBtn.classes()).not.toContain('feed-detail__delete-btn')
+  })
+
+  it('刷新中（loading）删除按钮不可用', async () => {
+    const wrapper = mountEditor()
+    expect(wrapper.get('button[aria-label="删除订阅源"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.setProps({ loading: true })
+    expect(wrapper.get('button[aria-label="删除订阅源"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('点击删除只发 delete-feed 事件，不自行删数据', async () => {
+    const wrapper = mountEditor()
+    await wrapper.get('button[aria-label="删除订阅源"]').trigger('click')
+
+    // 独占：只发 delete-feed（`click` 是 trigger 自带的原生事件），不顺带触发保存/刷新事件
+    const customEvents = Object.keys(wrapper.emitted()).filter(name => name !== 'click')
+    expect(customEvents).toEqual(['delete-feed'])
+    expect(wrapper.emitted('delete-feed')![0]).toEqual(['7'])
+  })
+})

@@ -153,8 +153,10 @@ function formatStatus(feed: RssFeed): string {
         </AppTooltip>
         <AppTooltip content="删除订阅源">
           <AppButton
-            variant="ghost"
-            class="feed-detail__delete-btn"
+            variant="danger"
+            size="sm"
+            icon-only
+            class="size-[34px]"
             aria-label="删除订阅源"
             :disabled="loading"
             @click="emit('delete-feed', feed.id)"
@@ -436,30 +438,6 @@ function formatStatus(feed: RssFeed): string {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-}
-
-.feed-detail__delete-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border: 1px solid var(--color-border-medium);
-  border-radius: 8px;
-  background: var(--color-bg-elevated);
-  color: var(--color-error);
-  cursor: pointer;
-  transition: background var(--duration-fast), border-color var(--duration-fast);
-}
-
-.feed-detail__delete-btn:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.1);
-  border-color: var(--color-error);
-}
-
-.feed-detail__delete-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .feed-detail__field--category {
