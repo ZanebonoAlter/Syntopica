@@ -18,6 +18,10 @@
 
 **相机**：`focusStation(id)` 近景聚焦（半径约 44、保留当前 yaw / phi、遮挡时先按半径 ×1.25 退让最多 6 次再抬仰角、减少动态效果下瞬时切换），画布上另有「回全景」控件回默认机位。遮挡检测复用建站时的真实包围盒（含 ④ 烟囱），⑩ 避开 ④ 已回归。
 
+**三维场景**：机器停下时，机构停在原位，窗灯熄灭，站体褪色、墨线转灰；旁边站的暖窗与环境墨线照旧。抓取码头门机、打标压头和向量炉的烟随各自的处理节奏快慢变化。这些动作与车流都是示意，不拿车数换算业务量。
+
+**近看与远看**：道路有三层实体厚度，树冠由两层锥体构成，窗洞有进深。岸壁和地形前缘错开，给沙滩留出开口；拉远时海天可以融成雾，但仍要看得清岛陆边界。
+
 **车流吞吐映射**：`movers` 暴露 `setDensity(segment, v)` / `setSpeed(segment, v)`；打标 / 向量两段按队列 `pending / 300` 映射（密度 0.4→1、速度 1→0.5），港侧按近 24h 入库量 `0–500` 映射（密度 0.5→1）；只在 poll 对账戳变化时更新一次，不新增每帧重算；缺失段保留上一份参数（不归零）。车船数量仍是**风格化示意**，不得宣称实时。
 
 画布只画场景，文字、徽章与可操作入口都在 DOM。相机可以自由旋转、缩放和平移；场景时刻默认跟本机真实时间走，顶栏可手动开「演示加速」（96 秒一昼夜），拖时间轴即定格、点「现在」回实时。减少动态效果的设置只影响动画，不影响状态和按钮。WebGL 或场景加载失败时，徽章及其入口仍可用；切走浏览器标签页再切回会继续渲染，用户主动暂停的除外。3D 场景随昼夜变色、不跟产品主题；徽章、卡片、顶栏与指引用产品主题；打开阅读层后，阅读层和顶栏跟产品主题。窄于 768px 不加载地图，直接进入单栏阅读，文件夹从抽屉打开。
@@ -58,6 +62,15 @@ flowchart LR
 
 三条管线的分工：**告警**只留通断（卡住，拿主动作）与快慢（关注，只铺底），顶栏计数、坞高亮、下一步、徽章都从这一份取；**脚注**（几个源报错、终态失败、等首批）不亮灯、不计数；**日报日程**（未到点 / 等队列清空 / 正在成稿 / 0 板成稿）是日程句与事实句，只有「跑失败」和「该出没出」两条回灌到告警。判据缺失（poll 未对账、端点失败且无旧值）时该阶段是未知，显示「读取失败」+「重试」，不判正常也不判卡住。
 
+### 既有轮询怎么驱动三维场景
+
+`/api/poll` → `usePollBundle` → `useHomeMapData` → `HomeMap` / `useHomeScene`。轮询答复在分发前按请求发出顺序筛选，被较新快照取代的答复直接丢弃；旧失败不清新样本，也不触发退避。没有增加请求。
+
+- **停机看开关，不看告警归谁**。③ 打标车间、④ 向量炉只读 `isPipelineHalted()`（见不变量 3）；⑨ 订阅咨询处只在 `capabilityState('feed_discovery') === 'unreachable'` 时停机。用本轮实际收到的停机信号，即使没有队列段也照常更新。停机时机构停表、窗灯全灭、站体去饱和、墨线转灰；恢复从原相位立即接着走。源报错、失败篇数、终态失败都不触发这套画面。
+- **三个机构各算各的节奏**。② 门机取相邻两拍的 `ingestStats.total` 增量；入库响应异步返回，用两份样本自己的时间戳算间隔，不借轮询到达时刻。③ 压头取 `tagQueue.completedToday`，④ 烟取 `embeddingQueue.completedToday`，两路分别采样，不相加。`rate` 是速度倍率，周期 = 基准周期 ÷ `rate`，调速不跳相位；炉火不新增动画类型。六类情况不更新倍率：① 段缺失或 `ready=false`；② 旧样本已标过期（`stale`）；③ 本轮未对账；④ 采样间隔过短；⑤ 增量为负或队列样本跨零点；⑥ 入库响应虽成功但没给有效的 `total`。这些情况都返回 `rate=null`，沿用上次节奏，不按 0 或「已清空」处理。
+- **阶段卡住只减少下游交通**。阶段成员复用 `STAGE_STATIONS = { 1: [1, 2], 2: [3, 4], 3: [5, 7], 4: [8, 10] }`。取首个确认卡住（`halted`）的阶段 `s`，只清 `stage > s` 路段上的车船等移动物（mover），不清该阶段成员站的路段，也不冻机构、不熄灯。关注（`attention`）或未知（`unknown`）不触发清空；恢复用当时的基础密度。
+- **⑧ 日报社跟既有日程派生走**。当天接口有新鲜结果、派生确认「正在成稿」才开印；不能只看 `isExecuting`，`nextRun` 只用于判断「未到点」。兜底生成时两个队列都非空仍是「等待」，不画异常。同一天首次从未出到已出才发一趟送报车；打开首页时当天已经出报，不补发。
+
 主环为 ① → ② → ③ → ④ → ⑤ → ⑦ → ⑧ → ⑩ → ⑨ → ①；⑤ → ⑥ 是检索支线。地图不参与真实处理链调度。下表按**主名（页面名）**索引，原站名作副标、只在站点卡 / 弹窗标题出现（两者对照见「需求说明」）：
 
 | 站 | 看什么、能去哪 |
@@ -87,6 +100,14 @@ flowchart LR
 8. **首页只复用既有 `/api/poll` 轮询，不得新开定时拉取或在首屏拉昂贵详情**：沿用 60 秒最多 4 次的轮询预算；日报缺口、最近文章、待定推荐等到相应卡片或弹窗打开再拉。首页复用启动闸获取的源数据，不用阅读层按分类筛出来的源列表算全站规模。前端 ID 和字段命名只在 API 层或 `useApiStore` 归一。首页内嵌的队列面板 MUST 传 `autoRefresh=false`，关掉面板自带的 30s / 5s 定时器与 WS 触发刷新，只保留打开时首拉、手动刷新和「重试失败任务」（设置页内的默认行为不变）。轻量快照只随既有 poll 节拍重拉（同周期每端点至多一次、同端点不并发、失败保留上一份并标过期），卡底「数据截至」取 `poll.server_time`；贵端点仍按需懒加载。
 9. **日报卡的最近一期与今天有无出报要分别判断，不得把出报失败或当日无料猜成具体状态；今天的出报态按后端真实日程判——未到点、到点等两个队列清空、兜底时刻强制生成都不算异常，只有那次跑完记了错误、过了兜底时刻再宽限 15 分钟仍无日报且调度器不在执行、或日报定时被关（已关闭 / 不在清单）而今天还没出报，才算卡住**：最近一期取各版块日报日期最大值；今天有无用当天日报接口。今日态依次取首个命中：今天已有日报 →「已出」；调度器没开（已关闭或不在清单）→ 卡住「定时没开」；调度器在执行、两个队列没清 →「等打标清空再出报（还剩 N 篇）· 最晚 HH:MM」；执行中队列已清 →「正在成稿」；现在早于出报时刻 →「今晚 HH:MM 出报 · 还有 N 分」；今天那次跑完、0 板成稿 →「今天跑了 · 0 板成稿」（事实句）；跑完且记了错误 → 卡住「跑失败」；过了兜底时刻再宽限 15 分钟仍无日报且调度器不在执行 → 卡住「该出没出」。出报时刻与兜底时刻读调度器字段，MUST NOT 写死 21:00；「还有 N 分」= `next_run − poll.server_time`，随每拍 poll 重算，不另起定时器。队列段缺失时不写「还剩 N 篇」，也不把「等队列」当成队列已清空。头条取概览现有顺序的前三行，跳过无可用关注度或标题的行；每条保存自己的版块和日报日期。
 
+10. **首页场景的停机通道不等队列，也不把站点诊断当停机信号**：按站隔离机构、窗灯、颜色与墨线，状态翻转才切换停机效果；邻站和环境保持原样，机构恢复时从原相位继续。
+11. **首页场景的机构采样不可信时必须保留上次节奏，不补 0、不猜队列已清空，也不引入 `throughput_per_min`**：用既有计数的两次有效样本算增量。调速只改周期，不跳相位；首次只有一份样本时也不猜速度。
+12. **首页场景只有确认阶段卡住才能清下游路段；日报社不得单凭调度器执行位开印**：阶段通断与站体停机是两条线；送报车以当天已出为凭据，同日最多发一趟。
+13. **首页海面渐变必须走 shader uniform，不得重写顶点色；场景色留在场景内，不登记到 `theming.md`**：水面与天空共用 `SKY_COLOR`。远景 `r > 250` 用单独的雾策略，240–260 窄带内连续插值量化为 32 档，档位不变就不写；远山山脊单独缩放 `fogFactor`，不把中景的雾一起改掉。
+14. **首页三维场景的预算上限是 600 次 draw call、12 万三角形、DPR 2，绘图缓冲不超过 3840×2160**：本轮场景实测 458 次 draw call、约 6.1 万三角形。每帧新增材质写、顶点色写均为 0；唯一例外是 `applyHour` 的材质写入次数由 74 增至 75（`hill +1`）。实例矩阵写单列，不拿它冲抵材质或顶点色写。
+15. **首页场景的 4K 帧时间只在 Windows 实机验收；树莓派只验加载完成且可交互，不记帧率**：Windows 默认机位帧时间中位数 ≤16.7 ms，且无持续 >50 ms；树莓派的结果不能代替 Windows 验收。
+16. **首页轮询在分发前必须按请求发出顺序淘汰被较新答复取代的结果**：迟到的失败不能清掉新样本，也不能触发退避；沿用原有请求数。
+
 ## 代码入口
 
 - 页面与舞台：`front/app/pages/index.vue`、`front/app/features/home/components/HomeMap.vue`、`front/app/features/home/scene/`（仅地图模式动态加载 three.js；`scene/routes.ts` 是车流与路面箭头共用折线的唯一真源；`scene/clock.ts` 的 live / demo / frozen 三模式决定场景时刻）。
@@ -95,6 +116,9 @@ flowchart LR
 - 卡片、弹窗、指引和原始文章阅读：`front/app/features/home/components/` 中的 `HomeStationPanel.vue`、`HomeFunctionDialog.vue`、`HomeTour.vue`、`HomeReadingLayer.vue`；底层阅读壳为 `front/app/features/shell/components/FeedLayoutShell.vue`。
 - 日报阅读层：`front/app/features/home/components/HomeDailyReportLayer.vue`，复用 `front/app/features/tags/components/daily-report/DailyReportDeskShell.vue` 与 `front/app/features/tags/components/DailyReportReader.vue`。
 - 车流吞吐与相机：`front/app/features/home/scene/movers.ts`（`setDensity()` / `setSpeed()`，只在 poll 对账戳变化时调用）、`front/app/features/home/scene/cameraRig.ts` 的 `focusStation()`（近景聚焦 + 遮挡退让）。
+- 场景信号：`front/app/features/home/components/HomeMap.vue:77` / `:85`（`stageCut` / `sceneReport`）、`front/app/features/home/composables/deriveHomeMap.ts:413`（`STAGE_STATIONS`）、`front/app/features/home/scene/useHomeScene.ts:66`（接收轮询、入库样本、阶段和日报信号）、`front/app/features/home/scene/pulse.ts:25`（`createPulse`）、`front/app/features/home/scene/stations.ts:13`（`HALT_STATIONS`）。
+- 场景建模与渲染（均在 `front/app/features/home/scene/`）：`instanceBatches.ts:70`（`batchStationMovers`，动件实例合批）、`geometry.ts:347`（`stationMat`）、`geometry.ts:577`（`boxOpenings`）、`geometry.ts:673`（`windowOpenings`）、`movers.ts:372`（`matOfStation`）、`terrain.ts:178`（`SurfaceIndex`）、`terrain.ts:200`（`surfaceY`）、`buildCity.ts:202`（`syncFarBand`）、`sky.ts:38`（天空与水面共用的 `SKY_COLOR`）。
+- 轮询样本护栏：`front/app/composables/usePollBundle.ts:174`（`reconcile`，分发前淘汰乱序答复）、`front/app/features/home/composables/useHomeMapData.ts:235`（入库采样与时间戳）、`front/app/api/normalizers/homeMap.ts:558`（`normalizeIngestStats` 用 `totalMissing` 标记缺少有效的 `total`）。
 - 返回导航：`front/app/composables/useBackNavigation.ts`（有来源回上一处，无来源回各自默认家）。
 - 只读端点：`backend-go/internal/reader/routes.go`、`backend-go/internal/reader/handler/feed_ingest_stats_handler.go`（入库计数）、`backend-go/internal/reader/handler/feed_board_stats_handler.go`（归板率缓存）。入库索引迁移见 [内容表](../database/tables/content.md)的 `articles` 一节。
 
@@ -108,3 +132,4 @@ flowchart LR
 | 2026-12-06 | `openspec/changes/archive/2026-12-06-fix-home-scene-render-clock-theme/` | 首版遗留四件修正：地面分层改坡带共用采样线 + polygonOffset、道具按面抬升；箭头折线与车流共用 `scene/routes.ts` 并修正朝向；渲染循环拆分主动 / 被动停并补 WebGL 上下文恢复；场景时刻改跟真实时间（live/demo/frozen，演示加速手动开启）；首页 DOM 层接产品主题而 3D 场景仍只随昼夜；相机 near 1→5 |
 | 2026-12-06 | `openspec/changes/archive/2026-12-06-rework-home-map-content-first/` | 首页由「管线运维驾驶舱」改为「地图保留、内容前置」：前景坞四阶段串行条（文章→打标→版块→日报，今日雷达并入③）+ 整条坞唯一的「下一步」主动作（就地型 / 跳转型）；顶栏三态互斥（全局问题 ＞ N 站需要关注 ＞ 全线正常），N = 告警站数、与坞内异常阶段同源（⑥ ⑨ 不在四阶段链上，故 N 可大于阶段数）；9 个轻量端点随既有 `/api/poll` 成功节拍重拉（不新开定时器，贵端点仍懒加载）；⑨ 采纳 / 忽略（忽略二次确认）、聚焦到 ⑨ 只移相机不开弹窗；③④ 首页内 420px 队列 drawer（`autoRefresh=false`）；入库 / 打标 / 向量车流吞吐映射；两级告警徽章（关注 / 停摆）与引线归属；近 / 中 / 远三尺度美术与昼夜分层；默认机位 `r=160 / phi=0.47 / yaw=0.35` 使中景主体带由 27% 提到 37%；新增 `localStorage` 键 `syntopica-home-dock`；无后端端点 / 数据迁移 / 配置变更 |
 | 2026-12-07 | `openspec/changes/archive/2026-12-07-rework-home-flow-status/` | 首页态势判定重写：卡住 = 通断、关注 = 快慢、瑕疵 = 脚注、日报走日程态机（未到点 / 等队列 / 兜底强制都不算异常，跑失败、过兜底 + 15 分钟无报、定时被关才卡住）；顶栏五态互斥（全局问题 ＞ N 处卡住 ＞ 读取失败 ＞ M 处留意 ＞ 全线正常）；前景坞四格改「判词 + 一个主视觉 + 推手 + 一个动作」，打标两条队列各一条进度条带模型名、没配换「去配 AI」；只有卡住拿「下一步」唯一主动作；poll 失败时顶栏与「下一步」同写「读取失败」、旧值照用 |
+| 2026-12-07 | `openspec/changes/archive/2026-12-07-rework-home-scene-flow-and-art/` | 首页场景「会停、会动、有厚度」：③④ 停机只认 `analysis_paused \|\| !ai_healthy`、⑨ 只认发现引擎不可达（机构冻住保相位 + 窗灯全灭 + 去饱和）；②③④ 机构脉搏按两次 poll 增量各自独立映射、六种降级保上次节奏、不引入 `throughput_per_min`；阶段通断只清下游路段、日报确认成稿才发一趟车；道路三层 / 锥冠树 / 窗洞进深 / 岸壁不共面 / 沙滩开口 / 海面 shader 渐变 / 远景 240–260 窄带雾 / 远山山脊单独缩放雾；预算按 Windows 4K 定 ≤600 draws / ≤120k 三角形 / dpr 2 且缓冲封顶 3840×2160（实测 445 / 61.7k）；Windows 4K 帧时间为人工项待用户实测。 |
