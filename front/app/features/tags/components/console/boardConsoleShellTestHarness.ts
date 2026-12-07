@@ -171,7 +171,7 @@ function mountShell(boardId = 1974) {
         DailyReportGenerateDialog: {
           name: 'DailyReportGenerateDialog',
           props: ['visible', 'boards', 'initialDate', 'initialBoardId'],
-          emits: ['cancel', 'completed'],
+          emits: ['cancel', 'completed', 'window-floor-change'],
           template: '<div data-testid="generate-stub" :data-visible="String(visible)" :data-date="initialDate ?? \'\'" :data-board="initialBoardId ?? \'\'" />',
         },
         AppDialog: { name: 'AppDialog', props: ['modelValue'], template: '<div><slot /></div>' },

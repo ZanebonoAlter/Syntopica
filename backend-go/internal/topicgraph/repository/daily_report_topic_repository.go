@@ -1891,8 +1891,9 @@ func (r *TopicGraphRepository) detachSection(row *assignmentRow) (*AssignmentCha
 		if err := r.appendAssignmentOverride(tx, row.ID, &previous, nil, ManualAssignmentActionDetach); err != nil {
 			return err
 		}
-		// The lane that lost the node must be recomputed on the next daily
-		// report — its rolling window no longer contains the node.
+		// The lane that lost the node must be recomputed — its rolling window
+		// no longer contains the node. The transaction only marks it pending;
+		// the recompute runs right after the commit (refreshCentroidsAfterCommit).
 		if err := r.markTopicCentroidPending(tx, previous); err != nil {
 			return err
 		}

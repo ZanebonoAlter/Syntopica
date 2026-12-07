@@ -139,6 +139,13 @@ const wiring = useConsoleReadingWiring({
 
 const { selection } = wiring
 const { laneGroups, allLanes, selectedLaneRow, selectedLaneKey, selectedDate, poolSeries } = selection
+const regenerateWindowFloor = ref<string>()
+const regenerateBlockedReason = computed(() => {
+  const floor = regenerateWindowFloor.value
+  return selectedDate.value && floor && selectedDate.value < floor
+    ? `所选日期早于窗口下界（${floor}），无法重建`
+    : ''
+})
 
 const rangeNoticeText = computed(() => rangeNotice.value ?? daysNotice.value)
 
@@ -538,6 +545,7 @@ watch(boardIdRef, () => {
       :active-view="activeView"
       :is-narrow="isNarrow"
       :selected-date="selectedDate"
+      :regenerate-blocked-reason="regenerateBlockedReason"
       :stage="stageBinding"
       :rail="railBinding"
       @set-view="handleSetView"
@@ -656,6 +664,7 @@ watch(boardIdRef, () => {
       :boards="boards"
       :initial-date="selectedDate ?? undefined"
       :initial-board-id="boardId"
+      @window-floor-change="regenerateWindowFloor = $event"
       @completed="refreshConsole"
       @cancel="generateOpen = false; refreshConsole()"
     />

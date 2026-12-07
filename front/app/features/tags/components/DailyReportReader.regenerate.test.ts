@@ -227,7 +227,10 @@ describe('DailyReportReader · 重新生成这天', () => {
     await flushPromises()
 
     expect(confirmMock).toHaveBeenCalledTimes(1)
-    expect(confirmMock.mock.calls[0]![0]).toMatchObject({ danger: true })
+    expect(confirmMock.mock.calls[0]![0]).toMatchObject({
+      danger: true,
+      message: expect.stringContaining('当天的人工改判（移除 / 加回）重建后不会回放'),
+    })
     assertNoGenerate()
     expect(regenerateButton(wrapper).attributes('disabled')).toBeUndefined()
   })
@@ -267,6 +270,7 @@ describe('DailyReportReader · 重新生成这天', () => {
 
     const listCalls = api.getBoardDailyReports.mock.calls.length
     const detailCalls = api.getDailyReportDetail.mock.calls.length
+    const annotationCalls = api.getReportAnnotations.mock.calls.length
 
     // 定时任务/其它入口的进度与终态：job_id 不匹配 → 一律忽略
     stream.emit('daily_report_progress', {
@@ -285,6 +289,8 @@ describe('DailyReportReader · 重新生成这天', () => {
 
     expect(api.getBoardDailyReports.mock.calls.length).toBeGreaterThan(listCalls)
     expect(api.getDailyReportDetail.mock.calls.length).toBeGreaterThan(detailCalls)
+    // 同日覆盖 report id 不变 → 页边注靠强制重拉跟上（否则批注与高亮停留在上一版）
+    expect(api.getReportAnnotations.mock.calls.length).toBeGreaterThan(annotationCalls)
     expect(regenerateButton(wrapper).attributes('disabled')).toBeUndefined()
   })
 

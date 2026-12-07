@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useSemanticBoardsApi, type SemanticBoard } from '~/api/semanticBoards'
 import { useDailyReportsApi } from '~/api/dailyReports'
@@ -25,6 +25,7 @@ const emit = defineEmits<{
   cancel: []
   /** 生成真实完成（进度 done 首次为 true）；壳层据此刷新元信息与 A 档。 */
   completed: []
+  'window-floor-change': [date: string | undefined]
 }>()
 
 const show = computed({
@@ -32,8 +33,9 @@ const show = computed({
   set: (val: boolean) => { if (!val) handleClose() }
 })
 
-const { generateDailyReport, getDailyReportGaps, getBoardDailyReports } = useDailyReportsApi()
-const { progress, done, totalSaved, totalBoards, reset } = useDailyReportProgress()
+const { generateDailyReport, getDailyReportGaps, getTodayReports } = useDailyReportsApi()
+const jobId = ref<string | null>(null)
+const { progress, done, totalSaved, totalBoards, reset } = useDailyReportProgress({ jobId })
 const { confirm } = useConfirm()
 const notify = useNotify()
 
@@ -47,7 +49,6 @@ watch(done, (value, previous) => {
 const selectedDate = ref(toPeriodDateKey(props.initialDate) || todayKey())
 const selectedBoardId = ref<number | null>(props.initialBoardId ?? null) // null = all
 const generating = ref(false)
-const jobId = ref<string | null>(null)
 
 const progressEntries = computed(() => Array.from(progress.value.values()))
 
@@ -59,48 +60,61 @@ const retentionDays = ref<number | null>(null)
 /** 日期输入下界：`today - retention_days`；未知时不设 min（交给后端守卫）。 */
 const dateMin = computed(() => (retentionDays.value == null ? undefined : rebuildWindowFloorKey(retentionDays.value)))
 
-async function loadRetentionWindow(): Promise<void> {
-  const response = await getDailyReportGaps()
-  const days = response?.success && response.data ? response.data.retention_days : null
-  retentionDays.value = typeof days === 'number' && days > 0 ? days : null
+function isBeforeWindow(date: string): boolean {
+  return !!dateMin.value && date < dateMin.value
 }
 
-/**
- * 目标日期是否已有该板块的日报（决定要不要弹整份覆盖确认）。
- *
- * 只查单个板块：选「全部板块」时逐板判定会变成 N 次请求，因此批量一律按破坏性动作
- * 直接确认（批量覆盖多板日报比单板更危险，反而更不能静默执行）。
- */
-async function targetReportExists(): Promise<boolean> {
-  const boardId = selectedBoardId.value
-  if (boardId == null) return true
-  const days = (retentionDays.value ?? 7) + 1
-  const response = await getBoardDailyReports(boardId, { days })
-  if (!response?.success || !response.data) return false
-  const date = toPeriodDateKey(selectedDate.value)
-  return (response.data.reports ?? []).some(report => toPeriodDateKey(report.period_date) === date)
+const dateBlockedReason = computed(() => selectedDate.value && isBeforeWindow(selectedDate.value)
+  ? `所选日期早于窗口下界（${dateMin.value}），无法重建`
+  : '')
+
+watch(dateMin, value => emit('window-floor-change', value))
+
+async function loadRetentionWindow(): Promise<void> {
+  try {
+    const response = await getDailyReportGaps()
+    const days = response?.success ? response.data?.retention_days : null
+    retentionDays.value = typeof days === 'number' && days > 0 ? days : null
+  } catch {
+    retentionDays.value = null
+  }
+}
+
+async function targetReportExists(date: string, boardId: number | null): Promise<boolean> {
+  // 批量重建或窗口未知时直接确认。单板按目标日精确查，避免列表天数上限漏掉旧日报。
+  if (boardId == null || retentionDays.value == null) return true
+  try {
+    const response = await getTodayReports(date)
+    const reports = response?.data?.reports
+    // 只有明确查到当天的列表，才能认定没有既有日报；查询失败不能静默覆盖。
+    if (!response?.success || response.data?.date !== date || !Array.isArray(reports)) return true
+    return reports.some(report => report.semantic_board_id === boardId)
+  } catch {
+    return true
+  }
 }
 
 async function handleGenerate() {
   const boardId = selectedBoardId.value
   const date = toPeriodDateKey(selectedDate.value)
-  if (!date) return
-  if (await targetReportExists()) {
+  if (!date || isBeforeWindow(date)) return
+  if (await targetReportExists(date, boardId)) {
     const bulk = boardId === null
     const ok = await confirm({
       title: bulk ? `重新生成 ${date} 全部板块的日报？` : `重新生成 ${date} 的日报？`,
       message: bulk
-        ? '将重建该日期全部板块的日报；已有日报会被整份覆盖，页边注与人工锚定可能错位，重跑也可能没有可见变化。'
-        : '既有章节与线索会被整份覆盖，页边注与人工锚定可能错位；重跑也可能没有可见变化（候选池已变）。',
+        ? '将重建该日期全部板块的日报；已有日报会被整份覆盖，页边注与人工锚定可能错位，重跑也可能没有可见变化。当天的人工改判（移除 / 加回）重建后不会回放。'
+        : '既有章节与线索会被整份覆盖，页边注与人工锚定可能错位；重跑也可能没有可见变化（候选池已变）。当天的人工改判（移除 / 加回）重建后不会回放。',
       confirmText: '重新生成',
       cancelText: '取消',
       danger: true,
     })
     if (!ok) return
   }
+  if (isBeforeWindow(date)) return
   generating.value = true
-  reset()
   jobId.value = null
+  reset()
   try {
     const params: { date: string; board_id?: number } = { date }
     if (boardId !== null) {
@@ -125,6 +139,11 @@ function handleClose() {
   emit('cancel')
 }
 
+// 控制台顶栏在弹层打开前就要知道窗口；其他入口仍等到打开才查。
+onMounted(() => {
+  if (!props.visible && props.initialBoardId != null) void loadRetentionWindow()
+})
+
 // 弹层只有一个实例（壳层常驻挂载）：每次打开都按**当时的**选中日/当前板块预填，
 // 并重读一次重建窗口（ai_settings 可在会话中被改）。
 watch(() => props.visible, (open) => {
@@ -146,9 +165,9 @@ watch(() => props.visible, (open) => {
           不编一个具体天数（配置可改，猜错就是错提示）。
         -->
         <span class="form-hint" data-testid="generate-window-hint">
-          {{ retentionDays == null
+          {{ dateBlockedReason || (retentionDays == null
             ? '早于保留窗口的日期由服务端拒绝（标签边已按窗口回收）'
-            : `可选范围：最近 ${retentionDays} 天（更早的标签边已按窗口回收）` }}
+            : `可选范围：最近 ${retentionDays} 天（更早的标签边已按窗口回收）`) }}
         </span>
       </label>
 
@@ -201,7 +220,7 @@ watch(() => props.visible, (open) => {
       <AppButton
         variant="primary"
         size="sm"
-        :disabled="generating || !selectedDate"
+        :disabled="generating || !selectedDate || !!dateBlockedReason"
         @click="handleGenerate"
       >
         {{ generating ? '触发中...' : '开始生成' }}

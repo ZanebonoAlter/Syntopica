@@ -640,6 +640,9 @@ async function finishRegenerate(refresh: boolean): Promise<void> {
   // 整份覆盖会换掉全部 section id：只重取列表会留下上一版正文与悬空批注锚点。
   await reader.loadReports()
   await reader.refreshSelectedReport()
+  // 同日覆盖的 report id 不变 → useMarginNotes 只在 reportId 变化时重拉，这里拿不到新批注。
+  // 强制重拉一次，让批注与正文高亮跟新一版正文对齐（红线 76：终态后就地刷新正文与页边注）。
+  await marginNotes.load(true)
 }
 
 watch(regenerateJob.progress, () => {
@@ -667,7 +670,7 @@ async function handleRegenerate(): Promise<void> {
   const date = toPeriodDateKey(detail.period_date)
   const ok = await confirm({
     title: `重新生成 ${date} 的日报？`,
-    message: '既有章节与线索会被整份覆盖，页边注与人工锚定可能错位；重跑也可能没有可见变化（候选池已变）。',
+    message: '既有章节与线索会被整份覆盖，页边注与人工锚定可能错位；重跑也可能没有可见变化（候选池已变）。当天的人工改判（移除 / 加回）重建后不会回放。',
     confirmText: '重新生成',
     cancelText: '取消',
     danger: true,

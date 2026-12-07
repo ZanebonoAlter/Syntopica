@@ -29,6 +29,7 @@ const props = withDefaults(defineProps<{
   isNarrow?: boolean
   /** 当前选中日期（矩阵/事件视图的列头或日格），空 = 未选中。 */
   selectedDate?: string | null
+  regenerateBlockedReason?: string
 }>(), {
   latestReportTitle: '',
   reportMetaUnavailable: false,
@@ -139,7 +140,9 @@ function pickManage(kind: 'settings' | 'composition' | 'topics', event: MouseEve
         type="button"
         class="console-report"
         data-testid="console-generate"
-        :title="`重生成 ${selectedDate} 的日报（整份覆盖，页边注可能错位）`"
+        :disabled="!!regenerateBlockedReason"
+        :title="regenerateBlockedReason || `重生成 ${selectedDate} 的日报（整份覆盖，页边注可能错位）`"
+        :aria-label="regenerateBlockedReason ? `重生成 ${shortDate(selectedDate)}：${regenerateBlockedReason}` : undefined"
         @click="emit('generate')"
       >
         <Icon icon="mdi:file-refresh-outline" width="14" />
