@@ -65,6 +65,6 @@
 
 ## 10. 归档 → G1 G2 G3
 
-- [ ] 10.1 归档前跑 `bash scripts/harness/intent-check.sh openspec/changes/fix-lane-anchor-stale-section-ids --phase archive` —— 期望：退出码 0
-- [ ] 10.2 按 §12 补 flow 变更溯源：`docs/reference/flow/topic-graph.md` 与 `docs/reference/flow/daily-report.md` 的「变更溯源」表各补一行指向本 change 归档目录 —— 验证：`grep -n "fix-lane-anchor-stale-section-ids" docs/reference/flow/topic-graph.md docs/reference/flow/daily-report.md` 各命中一行
-- [ ] 10.3 归档后核对主 spec：`openspec/specs/lane-ops/spec.md` 含「失效引用在人工修正中的可区分处理」与「人工修正留痕的历史完整性」两条 Requirement，`openspec/specs/lane-correction-surface/spec.md` 含「失效节点在工作面的可见与剔除」—— 验证：`grep -n "失效引用在人工修正中的可区分处理" openspec/specs/lane-ops/spec.md` 命中
+- [x] 10.1 归档前跑 `bash scripts/harness/intent-check.sh openspec/changes/fix-lane-anchor-stale-section-ids --phase archive` —— 期望：退出码 0
+- [x] 10.2 按 §12 补 flow 变更溯源：`docs/reference/flow/topic-graph.md` 与 `docs/reference/flow/daily-report.md` 的「变更溯源」表各补一行指向本 change 归档目录 —— 验证：`grep -n "fix-lane-anchor-stale-section-ids" docs/reference/flow/topic-graph.md docs/reference/flow/daily-report.md` 各命中一行
+- [x] 10.3 归档后核对主 spec：`openspec/specs/lane-ops/spec.md` 含「失效引用在人工修正中的可区分处理」与「人工修正留痕的历史完整性」两条 Requirement，`openspec/specs/lane-correction-surface/spec.md` 含「失效节点在工作面的可见与剔除」—— 验证：`grep -n "失效引用在人工修正中的可区分处理" openspec/specs/lane-ops/spec.md` 命中
