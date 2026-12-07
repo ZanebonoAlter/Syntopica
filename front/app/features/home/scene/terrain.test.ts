@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { Bucket, GeoKit } from './geometry'
-import { chevrons, crateStack, ground, height, lamp, plinth, tree } from './terrain'
+import { SurfaceIndex, chevrons, crateStack, ground, height, lamp, plinth, tree } from './terrain'
 
 type Point = [x: number, y: number, z: number]
 
 function recordGeometry() {
   const buckets = new Map<string, Bucket>()
   const bases: { role: string, point: Point }[] = []
-  const kit: Pick<GeoKit, 'groundBucket' | 'pushGroundTri' | 'box' | 'cyl' | 'cone' | 'glows' | 'rnd' | 'pick'> = {
+  const kit: Pick<GeoKit, 'groundBucket' | 'pushGroundTri' | 'box' | 'cyl' | 'cone' | 'glow' | 'rnd' | 'pick' | 'surfaces'> = {
+    surfaces: new SurfaceIndex(),
     groundBucket(role) {
       let bucket = buckets.get(role)
       if (!bucket) {
-        bucket = { pos: [], col: [], line: [] }
+        bucket = { role, station: null, pos: [], col: [], nrm: [], line: [] }
         buckets.set(role, bucket)
       }
       return bucket
@@ -20,7 +21,7 @@ function recordGeometry() {
     box(role, x, y, z) { bases.push({ role, point: [x, y, z] }) },
     cyl(role, x, y, z) { bases.push({ role, point: [x, y, z] }) },
     cone() {},
-    glows: [],
+    glow() {},
     rnd: () => 0.4,
     pick: (items) => items[0]!,
   }

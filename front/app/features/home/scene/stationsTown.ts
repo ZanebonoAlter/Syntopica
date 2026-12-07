@@ -9,8 +9,13 @@ import { TOWN_Y, crateStack, height, plinth } from './terrain'
 import { hash1 } from './mathx'
 import { CRATES } from './palette'
 
+export interface PrintParts {
+  sheet: Mesh
+  outletZ: number
+}
+
 /** 金属屋面 + 中央采光井 + 霓虹报头 + 排气管 */
-export function station08(k: GeoKit): void {
+export function station08(k: GeoKit): PrintParts {
   const x = 86
   const z = -45.5
   const y = TOWN_Y
@@ -30,11 +35,16 @@ export function station08(k: GeoKit): void {
     k.cyl('iron', x + dx, y + 7.9, z + dz, 0.44, 0.44, 0.25, 8, { ink: false })
   }
   k.facadeWindows(x, y + 1.6, z, 12.4, 9.4, { nx: 5, nz: 4, ww: 1.0 })
-  k.box('win', x, y + 0.45, z + 4.72, 1.8, 2.5, 0.12, { ink: false })
+  k.facadeDoor('iron', x, y + 0.45, z + 4.7, 1.8, 2.5)
   k.box('iron', x - 7.2, y + 0.45, z + 3.0, 0.4, 3.4, 0.4, { ink: false })
   k.box('iron', x - 7.2, y + 3.6, z + 1.2, 0.25, 0.25, 4.0)
   crateStack(k, x - 8.6, z - 3.0, 2, 3, 0.2)
+  const outletZ = z + 4.8
+  const sheet = k.dynBox('sign', 1.55, 0.08, 1.5, null, false)
+  sheet.position.set(x, y + 1.75, outletZ)
+  sheet.visible = false
   k.shadow(x, z, 14, 11, 6.2)
+  return { sheet, outletZ }
 }
 
 export const FLAP_ROLES = ['sign', 'crateA', 'crateB', 'crateC'] as const
@@ -70,12 +80,12 @@ export function station09(k: GeoKit): DiscoveryParts {
   plinth(k, x - 0.9, z, 12, 8)
   k.box('plaster', x, y + 0.45, z - 0.6, 7.4, 3.2, 5.4)
   k.box('cap', x, y + 3.65, z - 0.6, 8.0, 0.22, 6.0, { ink: false })
-  k.gable('roofRed', x, y + 3.87, z - 0.6, 8.4, 1.9, 6.4)
+  k.gable('roofRed', x, y + 3.87, z - 0.6, 8.4, 1.9, 6.4, { eave: 'cap' })
   k.box('sign', x, y + 2.6, z + 2.16, 2.6, 0.6, 0.12)
   k.facadeWindow('win', x - 1.6, y + 1, z + 2.16, 1.8, 1.4)
   k.facadeWindow('winLit', x + 1.6, y + 0.76, z + 2.16, 1.6, 1.99)
   for (let i = 0; i < 6; i++) k.box(i % 2 ? 'sign' : 'red', x - 3.2 + i * 1.28, y + 2.9, z + 2.75, 1.28, 0.18, 1.3, { ink: false }) // 条纹遮阳篷
-  for (let i = 0; i < 3; i++) k.cyl('iron', x - 3.4 + i * 3.4, y + 0.45, z + 3.1, 0.18, 0.19, 2.45, 6, { ink: false })
+  for (let i = 0; i < 3; i++) k.cyl('iron', x - 3.4 + i * 3.4, y + 0.45, z + 3.1, 0.18, 0.19, 2.45, 8, { ink: false })
   k.facadeWindows(x, y + 1.6, z - 0.6, 7.4, 5.4, { nx: 3, nz: 2, ww: 0.9, lit: 0.8 })
   k.box('street', x, y + 0.02, z + 4.4, 8.0, 0.08, 2.6, { ink: false })
   k.box('cap', x - 3.9, y, z + 4.4, 0.25, 0.6, 2.6, { ink: false })
@@ -85,12 +95,12 @@ export function station09(k: GeoKit): DiscoveryParts {
   const tz = z - 0.6 // 瞭望塔楼：西侧与主屋咬合，把剪影和 ⑩ 拉开
   k.box('stone', tx, y + 0.45, tz, 2.6, 7.5, 2.6)
   k.box('cap', tx, y + 7.95, tz, 3.0, 0.22, 3.0, { ink: false })
-  k.hip('roofGrey', tx, y + 8.17, tz, 3.2, 1.6, 3.2)
+  k.hip('roofGrey', tx, y + 8.17, tz, 3.2, 1.6, 3.2, { eave: 'cap' })
   for (const yy of [y + 2.6, y + 5.2]) {
     k.facadeWindow('winLit', tx, yy, tz + 1.3, 0.8, 1)
     k.facadeWindow('win', tx + 1.3, yy, tz, 0.8, 1, Math.PI / 2)
   }
-  k.cyl('iron', tx, y + 9.6, tz, 0.07, 0.07, 1.8, 6, { ink: false })
+  k.cyl('iron', tx, y + 9.6, tz, 0.07, 0.07, 1.8, 8, { ink: false })
   const vane = new T.Group()
   vane.position.set(tx, y + 11.0, tz)
   k.scene.add(vane)
@@ -99,7 +109,7 @@ export function station09(k: GeoKit): DiscoveryParts {
   k.dynBox('sign', 0.5, 0.3, 0.06, vane, false).position.x = -0.8
   const fx = x + 6.8
   const fz = z + 4.4 // 翻牌目录墙（朝南），立在主屋与 ⑩ 之间的空地上
-  for (const s of [-2.45, 2.45]) k.cyl('iron', fx + s, y, fz, 0.18, 0.18, 3.9, 6, { ink: false })
+  for (const s of [-2.45, 2.45]) k.cyl('iron', fx + s, y, fz, 0.18, 0.18, 3.9, 8, { ink: false })
   k.box('iron', fx, y + 1.0, fz - 0.1, 5.2, 2.9, 0.1)
   k.box('neon', fx, y + 3.9, fz, 5.4, 0.14, 0.14, { ink: false })
   const flaps: Flap[] = []
@@ -111,7 +121,7 @@ export function station09(k: GeoKit): DiscoveryParts {
     }
   }
   const rz = z + 3.8 // 筛选辊台：候选东侧进 → 待裁决 → 接受走西端回流口 / 退回原路
-  for (let i = 0; i < 9; i++) k.addGeom('pipe', new T.CylinderGeometry(0.14, 0.14, 1.0, 6), { x: 19.8 + i * 0.7, y: y + 1.3, z: rz, rx: Math.PI / 2, ink: false })
+  for (let i = 0; i < 9; i++) k.addGeom('pipe', new T.CylinderGeometry(0.14, 0.14, 1.0, 8), { x: 19.8 + i * 0.7, y: y + 1.3, z: rz, rx: Math.PI / 2, ink: false })
   for (const s of [-0.55, 0.55]) k.box('iron', 22.6, y + 1.16, rz + s, 6.2, 0.14, 0.1, { ink: false })
   for (const [lx, lz] of [[19.8, -0.5], [19.8, 0.5], [25.4, -0.5], [25.4, 0.5]] as const) k.box('iron', lx, y, rz + lz, 0.31, 1.16, 0.31, { ink: false })
   k.box('base', 17.4, y, rz, 1.2, 1.5, 1.3) // 回流口
@@ -189,7 +199,7 @@ export function station10(k: GeoKit): ReaderParts {
   for (const dx of [-4.4, 0, 4.4]) {
     k.box('iron', x + dx, y + 2.65, z + 3.3, 0.28, 0.4, 0.28, { ink: false })
     k.box('lampHead', x + dx, y + 2.4, z + 3.3, 0.34, 0.26, 0.34, { ink: false })
-    k.glows.push({ x: x + dx, y: y + 0.74, z: z + 4.0, r: 5 })
+    k.glow(x + dx, y + 0.74, z + 4.0, 5)
   }
   for (let i = 0; i < 3; i++) k.box(i % 2 ? 'base' : 'stone', x, y, z + 3.85 + i * 0.9, 12, 0.6 - i * 0.2, 0.9) // 三级阶梯坐席
   const papers: Paper[] = []
@@ -208,7 +218,7 @@ export function station10(k: GeoKit): ReaderParts {
   k.cyl('red', mx, y + 0.12, mz, 0.42, 0.48, 1.5, 8)
   k.cyl('red', mx, y + 1.62, mz, 0.54, 0.54, 0.18, 8, { ink: false })
   k.box('iron', mx, y + 1.2, mz + 0.44, 0.5, 0.08, 0.06, { ink: false })
-  k.cyl('iron', mx, y + 1.8, mz, 0.15, 0.15, 1.1, 5, { ink: false })
+  k.cyl('iron', mx, y + 1.8, mz, 0.15, 0.15, 1.1, 8, { ink: false })
   const flag = new T.Group()
   flag.position.set(mx, y + 2.6, mz)
   k.scene.add(flag)
@@ -226,7 +236,7 @@ export function station10(k: GeoKit): ReaderParts {
   k.cyl('plaster', px, y + 0.5, pz, 1.53, 1.53, 1.1, 8)
   k.cone('roofRed', px, y + 2.8, pz, 2.4, 1.3, 8)
   k.box('lampHead', px, y + 2.5, pz, 0.5, 0.3, 0.5, { ink: false })
-  k.glows.push({ x: px, y: height(px, pz) + 0.14, z: pz, r: 4 })
+  k.glow(px, height(px, pz) + 0.14, pz, 4)
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2 + 0.26
     k.box('sign', px + Math.cos(a) * 1.55, y + 1.0, pz + Math.sin(a) * 1.55, 0.9, 0.6, 0.32, { ry: -a + Math.PI / 2, ink: false })

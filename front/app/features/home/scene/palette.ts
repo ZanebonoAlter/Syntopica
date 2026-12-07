@@ -16,6 +16,8 @@ export type MatKind
     | 'lane'
     | 'ink'
     | 'cloud'
+    /** 远山：只吃四分之一环境色，黄昏提前进剪影，夜里压到比天空更暗（不吃方向光，见 flush.ts） */
+    | 'hill'
 
 export interface PaletteEntry {
   c: string
@@ -90,18 +92,63 @@ export const PAL: Readonly<Record<string, PaletteDef>> = {
   hullB: '#45605b',
   hullC: '#43536a',
   deck: '#d8cbb0',
-  hill: '#b0bba4',
-  hillFar: '#c2cabc',
+  hill: { c: '#b0bba4', kind: 'hill' },
+  hillFar: { c: '#c2cabc', kind: 'hill' },
   win: { c: '#4a5450', kind: 'win' },
   winLit: { c: '#4a5450', kind: 'winLit' },
   screen: { c: '#3f5f6b', kind: 'screen' },
   lampHead: { c: '#e9e2ce', kind: 'lamp' },
 }
 
+// B offsets the light loss from combining Lambert lighting with the paper facet tint.
+export const PAL_B: Readonly<Record<string, string>> = {
+  stone: '#eee6d5', plaster: '#fff7e7', brick: '#e0ceb2', brickDark: '#cbb99d',
+  roofGreen: '#7f9082', roofGrey: '#899084', roofMetal: '#aab3a5', roofRed: '#c4876e',
+  indWall: '#c8cec5', steel: '#647175', belt: '#9ba49e',
+  indRoofA: '#78858a', indRoofB: '#858b84', indRoofC: '#6c7a82',
+  iron: '#64716a', base: '#ad9d85', sign: '#fff6df', red: '#dc5546',
+  pipe: '#b8c5bf', hazard: '#f0bd4e', slate: '#8b989e',
+  flowA: '#fff2d6', flowB: '#9bb3a1', flowC: '#d19075',
+  leaf: '#8fa16e', leaf2: '#788a62', leaf3: '#a9b69d', trunk: '#96856a',
+  quay: '#ded5c0', quayDark: '#d2c9b4', quayWall: '#a2a89b', cap: '#e7dcc5',
+  slab1: '#e4dcc8', slab2: '#ddd5c0', slab3: '#e8e0cd', seam: '#cbc2ac',
+  road: '#a2a7a3', street: '#ece8dc', curb: '#d2d3c8', shoulder: '#c2b8a2', mark: '#fff5df',
+  grass1: '#bccb9e', grass2: '#b3c396', grass3: '#c7d1ac',
+  win: '#64716d', winLit: '#64716d', screen: '#587d89', lampHead: '#fff2d2',
+  ember: '#995039', neon: '#dc5546',
+  // 远山不吃方向光（flush.ts 里 hill / hillFar 恒用 Basic），B 只把底色提亮一档补回纸模的分面损失
+  hill: '#c8d0ba', hillFar: '#d8ddcf',
+}
+
+/**
+ * 远山夜里的目标屏幕色：压成比天空略暗的剪影，保住「城镇带 ＞ 海面 ＞ 天空 ＞ 远山」。
+ * 数值与第四轮原型一致（`disp(10,16,32)` / `disp(13,20,40)`）。
+ */
+export const HILL_NIGHT_HEX = '#0a1020'
+export const HILL_FAR_NIGHT_HEX = '#0d1428'
+
+export const KEY_LIGHT_HEX = '#fff2d8'
+export const AMBIENT_LIGHT_HEX = '#b9c8df'
+/**
+ * B 半光照的方向光 / 环境光强度。
+ * r183 的 Lambert BRDF 带 `1/π`（r149 原型没有），所以按 π 归一才能得到原型那套光比：
+ * 有效值 0.72 / 0.38 → 背光面不会死黑（环境光下限），朝天面也不过曝。
+ */
+export const KEY_INTENSITY = 0.72 * Math.PI
+export const AMBIENT_INTENSITY = 0.38 * Math.PI
+
 export const CRATES = ['crateA', 'crateB', 'crateC'] as const
 
 /** 墨线：EdgesGeometry 收集成一条 LineSegments，透明度随昼夜 0.72 → 0.5。 */
 export const INK_HEX = '#3f3a31'
+
+/**
+ * 停机站级开关（辅助信号；主信号是窗灯全灭 + 机构冻住）：
+ * 站体去饱和后保留的彩度、该站墨线转灰后保留的彩度与余下透明度。
+ */
+export const HALT_CHROMA = 0.25
+export const HALT_INK_CHROMA = 0.2
+export const HALT_INK_FADE = 0.45
 
 export const BEACON_HEX = '#c0392b'
 export const PING_HEX = '#9fe6ff'

@@ -55,7 +55,7 @@ export function station06(k: GeoKit): TowerParts {
     }
     y0 += h
   }
-  k.cyl('iron', x, y0, z, 0.22, 0.22, 5.4, 6, { ink: false })
+  k.cyl('iron', x, y0, z, 0.22, 0.22, 5.4, 8, { ink: false })
   for (const [dx, dy] of [[-1.7, 1.0], [1.7, 1.0], [-1.2, 2.5], [1.2, 2.5]] as const) {
     k.box('iron', x + dx, y0 + dy, z, 1.3, 0.1, 0.1, { ink: false })
     k.box('plaster', x + dx, y0 + dy - 0.1, z, 0.42, 1.0, 0.24, { ink: false })
@@ -77,7 +77,7 @@ export function station06(k: GeoKit): TowerParts {
   k.box('cap', hx, ty + 2.9, hz, 6.0, 0.2, 4.8, { ink: false })
   k.hip('roofRed', hx, ty + 3.1, hz, 6.2, 1.3, 5.0)
   k.facadeWindows(hx, ty + 1, hz, 5.4, 4.2, { nx: 2, nz: 2, ww: 0.95, lit: 0.9 })
-  k.facadeWindow('winLit', hx, ty + 0.32, hz + 2.1, 1.26, 1.78)
+  k.facadeDoor('iron', hx, ty, hz + 2.1, 1.26, 1.78)
   const dg = new T.Group()
   dg.position.set(hx + 3.6, ty + 1.83, hz - 2.8)
   dg.rotation.z = 1.2

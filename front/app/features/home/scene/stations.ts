@@ -9,6 +9,16 @@ import type { StationPoint } from './types'
 
 export type StationId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
 
+/** 有停机信号的站：③④ 认 `isPipelineHalted()`，⑨ 认 `capabilityState('feed_discovery')`；只有它们建站级开关。 */
+export const HALT_STATIONS = [3, 4, 9] as const
+export type HaltStationId = (typeof HALT_STATIONS)[number]
+/** 有脉搏的机构：② 门机 / ③ 压头 / ④ 烟。 */
+export type PulseStationId = 2 | 3 | 4
+
+export function isHaltStation(id: StationId): id is HaltStationId {
+  return (HALT_STATIONS as readonly StationId[]).includes(id)
+}
+
 export interface StationDef {
   id: StationId
   /** 编号字形（①–⑩）；徽章文本只含它和站名 */

@@ -7,7 +7,7 @@
 import type { Mesh, MeshBasicMaterial, Points, PointsMaterial } from 'three'
 import type { GeoKit } from './geometry'
 import type { SkyUniforms, SmokePuff, WaterUniforms } from './dayNight'
-import { CLOUD_HEX, MOON_HEX, STAR_HEX, SUN_HEX } from './palette'
+import { CLOUD_HEX, MOON_HEX, SMOKE_HEX, STAR_HEX, SUN_HEX } from './palette'
 import { lerp } from './mathx'
 
 export interface SkyParts {
@@ -34,18 +34,23 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`
 
-const SKY_FRAGMENT = /* glsl */ `
+// 与天空穹顶共用的着色（天空本身与海面雾终点用同一段 GLSL，改一处两边一起变）
+const SKY_COLOR = /* glsl */ `
 uniform vec3 uTop, uHor, uSun, uGlow;
-varying vec3 vDir;
-void main() {
-  vec3 d = normalize(vDir);
+vec3 skyColor(vec3 d) {
   float h = clamp(d.y * 1.6 + 0.025, 0.0, 1.0);
   float horizon = 1.0 - smoothstep(0.0, 0.18, abs(d.y));
   vec3 c = mix(uHor, uTop, pow(h, 0.6)) + uHor * (horizon * 0.075);
   float s = max(dot(d, uSun), 0.0);
   float s2 = s * s;
-  c += uGlow * (pow(s, 48.0) * 0.55 + s2 * s2 * s2 * 0.22);
-  gl_FragColor = vec4(c, 1.0);
+  return c + uGlow * (pow(s, 48.0) * 0.55 + s2 * s2 * s2 * 0.22);
+}`
+
+const SKY_FRAGMENT = /* glsl */ `
+${SKY_COLOR}
+varying vec3 vDir;
+void main() {
+  gl_FragColor = vec4(skyColor(normalize(vDir)), 1.0);
 #include <colorspace_fragment>
 }`
 
@@ -57,9 +62,12 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * w;
 }`
 
+// 海面雾终点必须是**片元所在观察方向**的天空色（含方向性辉光），否则黄昏转相机时远海会在天空下形成硬线。
+// 常色塞不平海天，也不回顶点重染。
 const WATER_FRAGMENT = /* glsl */ `
-uniform float uTime, uFogNear, uFogFar;
-uniform vec3 uDeep, uShallow, uSky, uSunDir, uSunCol, uFog;
+uniform float uTime, uFogNear, uFogFar, uFarBand;
+uniform vec3 uDeep, uShallow, uSky, uSunDir, uSunCol;
+${SKY_COLOR}
 varying vec3 vW;
 void main() {
   vec2 p = vW.xz;
@@ -67,16 +75,19 @@ void main() {
   float ripple = sin(p.x * 0.19 + p.y * 0.63 + swell * 1.9 + uTime * 0.75);
   float shore = max(abs(p.x - 40.0) - 220.0, max(p.y - 17.0 + swell * 2.0, -342.0 - p.y));
   float shelf = 1.0 - smoothstep(1.0, 33.0, shore);
-  vec3 col = mix(uDeep, uShallow, 0.19 + shelf * 0.67 + ripple * 0.024 + swell * 0.044);
-  vec3 nrm = normalize(vec3(ripple * 0.022, 1.0, swell * 0.044));
   vec3 delta = cameraPosition - vW;
   float dist = length(delta);
+  // Restrain the bright shelf around the island at far zoom, not the outer water that joins the haze.
+  float farCoast = uFarBand * smoothstep(0.08, 0.22, uDeep.g) * (1.0 - smoothstep(475.0, 640.0, dist));
+  vec3 col = mix(uDeep, uShallow, 0.19 + shelf * 0.67 * (1.0 - 0.9 * farCoast) + ripple * 0.024 + swell * 0.044);
+  vec3 nrm = normalize(vec3(ripple * 0.022, 1.0, swell * 0.044));
   vec3 v = delta / dist;
   float grazing = 1.0 - max(dot(v, nrm), 0.0);
   col = mix(col, uSky, grazing * grazing * grazing * 0.45);
   float spec = pow(max(dot(reflect(-v, nrm), uSunDir), 0.0), 90.0);
-  col += uSunCol * spec * 0.9;
-  col = mix(col, uFog * 1.025, smoothstep(uFogNear, uFogFar, dist));
+  col = (col + uSunCol * spec * 0.9) * (1.0 - 0.18 * farCoast);
+  // 雾终点 = 同一观察方向的天空色（天空 uniform 与天空穹顶共用同一批对象）
+  col = mix(col, skyColor(-v), smoothstep(uFogNear, uFogFar, dist));
   gl_FragColor = vec4(col, 1.0);
 #include <colorspace_fragment>
 }`
@@ -144,7 +155,7 @@ function buildCloudSheets(k: GeoKit, mat: MeshBasicMaterial): void {
   k.scene.add(mesh)
 }
 
-export function buildSky(k: GeoKit): SkyParts {
+export function buildSky(k: GeoKit, farBand: WaterUniforms['uFarBand']): SkyParts {
   const T = k.T
   const scene = k.scene
   const color = (hex: string) => new T.Color(hex)
@@ -189,9 +200,14 @@ export function buildSky(k: GeoKit): SkyParts {
     uSky: { value: new T.Color() },
     uSunDir: { value: new T.Vector3(0, 1, 0) },
     uSunCol: { value: new T.Color() },
-    uFog: { value: new T.Color() },
+    // 天空 uniform 与天空穹顶共用同一批对象：海面雾终点算的是同一套天空色
+    uTop: skyU.uTop,
+    uHor: skyU.uHor,
+    uSun: skyU.uSun,
+    uGlow: skyU.uGlow,
     uFogNear: { value: FOG_NEAR },
     uFogFar: { value: FOG_FAR },
+    uFarBand: farBand,
   }
   const water = new T.Mesh(
     k.ownGeometry(new T.PlaneGeometry(5000, 5000).rotateX(-Math.PI / 2)),
@@ -203,7 +219,8 @@ export function buildSky(k: GeoKit): SkyParts {
   const smoke: SmokePuff[] = [] // ④ 烟囱的烟
   const smokeGeo = k.ownGeometry(new T.IcosahedronGeometry(1, 0))
   for (let i = 0; i < 7; i++) {
-    const mat = k.own(new T.MeshBasicMaterial({ color: '#e9e4da', transparent: true, opacity: 0.5, depthWrite: false }))
+    const mat = k.own(new T.MeshBasicMaterial({ color: SMOKE_HEX, transparent: true, opacity: 0.5, depthWrite: false }))
+    k.bindStationBody(mat, 4)
     const m = new T.Mesh(smokeGeo, mat)
     scene.add(m)
     smoke.push({ m, mat, ph: i / 7 })

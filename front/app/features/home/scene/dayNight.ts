@@ -1,6 +1,9 @@
 /**
  * 昼夜系统：三张关键帧表（小时 → 值，线性插值）是氛围的唯一真源——改氛围只改这三张表。
  *
+ * 夜里海面要压过天空一档（夜景明度分层：城镇带 ＞ 海面 ＞ 天空 ＞ 远山）：天边压暗、海水提亮，
+ * 两头各让一半，远海仍融进天边。
+ *
  * 表里的数值按 sRGB 分量书写（与原型 r149 的「写什么显示什么」一致）。`sampleHour` 是纯函数，
  * 返回 sRGB 分量；`applyHour` 再把它们以 sRGB 身份交给 three 的 `Color`（r152+ 的
  * ColorManagement 默认把 `setRGB(…, SRGBColorSpace)` / `new Color(hex)` 转到线性工作空间，
@@ -17,8 +20,8 @@ export type KeyRow = readonly [hour: number, ...values: Array<number | string>]
 
 /** 天顶 / 地平线 */
 export const SKY: readonly KeyRow[] = [
-  [0.0, '#0a1226', '#1b2944'],
-  [4.6, '#0d1730', '#27344f'],
+  [0.0, '#0a1226', '#17223a'],
+  [4.6, '#0d1730', '#202b44'],
   [6.0, '#355b81', '#f8d2a3'],
   [7.0, '#6f9ac4', '#f3c89b'],
   [9.0, '#7fb0d8', '#dfe9ee'],
@@ -26,9 +29,9 @@ export const SKY: readonly KeyRow[] = [
   [15.6, '#7aa8cf', '#e9dfc6'],
   [18.0, '#514672', '#e99869'],
   [18.7, '#3c4c7c', '#e2724b'],
-  [19.7, '#1b2549', '#5b4b6c'],
-  [21.0, '#0c1530', '#1e2a48'],
-  [24.0, '#0a1226', '#1b2944'],
+  [19.7, '#1b2549', '#4c4160'],
+  [21.0, '#0c1530', '#182240'],
+  [24.0, '#0a1226', '#17223a'],
 ]
 /** 全局乘色（夜间整体压暗、黄昏偏暖） */
 export const TINT: readonly KeyRow[] = [
@@ -47,8 +50,8 @@ export const TINT: readonly KeyRow[] = [
 ]
 /** 深水 / 浅水 */
 export const WATER: readonly KeyRow[] = [
-  [0.0, '#081424', '#1a3048'],
-  [4.6, '#0f2036', '#1d3550'],
+  [0.0, '#0e2036', '#22405e'],
+  [4.6, '#12263e', '#264764'],
   [6.0, '#587f96', '#aab9b6'],
   [7.0, '#4d7486', '#93a9a6'],
   [9.0, '#5f8f98', '#a6c0bd'],
@@ -56,9 +59,9 @@ export const WATER: readonly KeyRow[] = [
   [15.6, '#618d94', '#b3bfb0'],
   [18.0, '#35435d', '#a66f5a'],
   [18.7, '#4a5b78', '#b8715a'],
-  [19.7, '#2a3558', '#5a5068'],
-  [21.0, '#0a1828', '#152c42'],
-  [24.0, '#081424', '#1a3048'],
+  [19.7, '#39466a', '#6c6180'],
+  [21.0, '#102540', '#244663'],
+  [24.0, '#0e2036', '#22405e'],
 ]
 
 export function hexToRgb(hex: string): Rgb {
@@ -120,6 +123,15 @@ export function sunDirection(hour: number): Vec3 {
   return { x: x / l, y: y / l, z: z / l }
 }
 
+/**
+ * 远山剪影曲线：黄昏提前到 16:36–17:36 进剪影（落日前约 1 小时），黎明对称（7:00–8:00）。
+ * 山必须从亮于天空过渡到暗于天空，交叉点无法消除——这里把它推到 17:30–18:30 之外。
+ */
+export function hillSilhouette(hour: number): number {
+  const h = wrapHour(hour)
+  return Math.max(smoothstep(16.6, 17.6, h), 1 - smoothstep(7.0, 8.0, h))
+}
+
 /** 0 = 白天，1 = 深夜；驱动窗灯 / 路灯晕 / 灯塔光束 / 星星 / 窑火 / 霓虹。 */
 export function nightFactor(sunY: number): number {
   return 1 - smoothstep(-0.10, 0.16, sunY)
@@ -172,6 +184,8 @@ export interface MatReg {
   m: Material & { color: Color }
   base: Color
   kind: MatKind
+  /** 调色板角色（`hill` / `hillFar` 这类同 kind 不同色的角色靠它区分） */
+  role?: string
 }
 
 export interface ShadowDef {
@@ -205,15 +219,24 @@ export interface WaterUniforms extends Record<string, IUniform> {
   uSky: IUniform<Color>
   uSunDir: IUniform<Vector3>
   uSunCol: IUniform<Color>
-  uFog: IUniform<Color>
+  /** 与天空穹顶共用的同一批 uniform：海面雾终点算的是片元所在观察方向的天空色 */
+  uTop: IUniform<Color>
+  uHor: IUniform<Color>
+  uSun: IUniform<Vector3>
+  uGlow: IUniform<Color>
   uFogNear: IUniform<number>
   uFogFar: IUniform<number>
+  uFarBand: IUniform<number>
 }
 
 interface Scratch {
   c1: Color
   c2: Color
   tint: Color
+  /** 远景雾带里给陆地 / 建筑提一档的乘色（`tint` 向白靠 10%）；中景 / 近景等于 `tint` 本身 */
+  baseTint: Color
+  /** 天空 shader 在地平线处的颜色（线性）；雾色与海面渐变终点都取它，远海才能真的融进天空 */
+  horizon: Color
   sunDir: Vector3
   moonDir: Vector3
 }
@@ -245,6 +268,8 @@ export interface DayNightCtx {
   night: number
   /** 最近一次采样的全局乘色（线性工作空间），与 `scratch.tint` 是同一实例，动效里给 ping 环 / 航空灯乘色用 */
   tint: Color
+  /** 远景雾带（`r>250`）的岛色提亮量：0 = 中景 / 近景，1 = 远景；只在跨带时改，不每帧写 */
+  hillLift: number
 }
 
 /** 把 `hour` 的天色 / 水色 / 全局乘色 / 日月星 / 材质 / 落地影全部套到场景上。 */
@@ -271,8 +296,14 @@ export function applyHour(ctx: DayNightCtx, hour: number): HourSample {
   waterU.uSunDir.value.copy(skyU.uSun.value)
   waterU.uSunCol.value.copy(day ? ctx.warm : ctx.cool).multiplyScalar(day ? 0.9 * (1 - night * 0.7) : 0.5 * night)
   waterU.uSky.value.setRGB(s.sky[1].r, s.sky[1].g, s.sky[1].b, S).lerp(sc.c2.setRGB(s.sky[0].r, s.sky[0].g, s.sky[0].b, S), 0.4)
-  waterU.uFog.value.setRGB(s.sky[1].r, s.sky[1].g, s.sky[1].b, S)
-  fog.color.setRGB(s.sky[1].r, s.sky[1].g, s.sky[1].b, S).lerp(sc.c2.setRGB(s.sky[0].r, s.sky[0].g, s.sky[0].b, S), 0.18)
+  // 天空 shader 在地平线（d.y = 0）处的颜色：h = 0.025 → pow(h, 0.6) = 0.1091，horizon = 1
+  // → mix(uHor, uTop, 0.1091) + uHor * 0.075。陆上远景的雾色取它；
+  // 海面雾终点不走这个常色，而是片元所在观察方向的天空色（含方向性辉光，见 sky.ts）。
+  sc.horizon
+    .setRGB(s.sky[1].r, s.sky[1].g, s.sky[1].b, S)
+    .multiplyScalar(0.9659)
+    .add(sc.c1.setRGB(s.sky[0].r, s.sky[0].g, s.sky[0].b, S).multiplyScalar(0.1091))
+  fog.color.copy(sc.horizon)
 
   ctx.sunMesh.position.copy(camera.position).addScaledVector(sc.sunDir, 1000)
   ctx.sunMesh.lookAt(camera.position)
@@ -285,11 +316,16 @@ export function applyHour(ctx: DayNightCtx, hour: number): HourSample {
   ctx.stars.position.copy(camera.position)
 
   const tint = sc.tint
+  // 远景雾带（D9）的「岛色略提」：只提陆地 / 建筑，海面与天空不动
+  const baseTint = ctx.hillLift > 0 ? sc.baseTint.copy(tint).lerp(sc.c1.setRGB(1, 1, 1, S), 0.1 * ctx.hillLift) : tint
+  const roadLift = 0.43 * ctx.hillLift * smoothstep(0.08, 0.22, waterU.uDeep.value.g)
   for (const e of ctx.reg) {
     switch (e.kind) {
-      case 'base':
-        e.m.color.copy(e.base).multiply(tint)
+      case 'base': {
+        const roleTint = e.role === 'road' && roadLift > 0 ? sc.c1.copy(baseTint).multiplyScalar(1 + roadLift) : baseTint
+        e.m.color.copy(e.base).multiply(roleTint)
         break
+      }
       case 'win':
         e.m.color.copy(e.base).multiply(tint).lerp(sc.c1.copy(ctx.warm).multiplyScalar(0.34), night * 0.75)
         break
@@ -322,6 +358,14 @@ export function applyHour(ctx: DayNightCtx, hour: number): HourSample {
       case 'cloud':
         e.m.color.copy(e.base).multiply(tint).lerp(sc.c1.set(HEX.CLOUD_NIGHT_HEX), night * 0.75)
         break
+      case 'hill': {
+        // 远山只吃四分之一环境色（白天 / 黄昏的明度分层不动），夜里再整体压成剪影；
+        // 远景雾带里再提一档，把岛陆从海面里拔出来。
+        const ambient = sc.c1.copy(tint).lerp(sc.c2.setRGB(1, 1, 1, S), 0.75 + 0.14 * ctx.hillLift)
+        const nightHex = e.role === 'hillFar' ? HEX.HILL_FAR_NIGHT_HEX : HEX.HILL_NIGHT_HEX
+        e.m.color.copy(e.base).multiply(ambient).lerp(sc.c1.set(nightHex), hillSilhouette(hour))
+        break
+      }
     }
   }
   for (const p of ctx.smoke) {

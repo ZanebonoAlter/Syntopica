@@ -1,21 +1,23 @@
 /**
  * 动态体工厂：船 / 货车 / 送报车 / 管道料环 / 索道吊厢 / 帆船 / 灯塔光束 / 回流 token / 走动小人 / 门机。
- * 逐帧驱动在 `animate.ts`；所有运动都是累计秒数 `anim` 的纯函数，便于复现。
+ * 逐帧驱动在 `animate.ts`。阶段覆盖只改路段可见性，不改基础密度或时钟。
  * 数量只是风格化示意，不按真实队列换算。
  */
-import type { CatmullRomCurve3, Color, Group, Mesh, MeshBasicMaterial, Vector3 } from 'three'
+import type { CatmullRomCurve3, Color, Group, Mesh, MeshBasicMaterial, Object3D, Vector3 } from 'three'
+import { STAGE_STATIONS, type HomeStageId } from '../composables/deriveHomeMap'
 import { positionOf } from './geometry'
 import type { GeoKit } from './geometry'
-import { height } from './terrain'
+import type { SurfaceIndex } from './terrain'
 import { FLOWS } from './city'
-import type { FlowDef } from './city'
+import type { FlowDef, PipeSegment } from './city'
 import { BEAM_HEX, CRATES } from './palette'
 import { TRUNK_POLYLINE } from './routes'
 import type { TagLineParts } from './stationsHarbor'
 import type { TowerParts } from './stationTower'
 import type { HallParts } from './stationHall'
-import type { DiscoveryParts, ReaderParts } from './stationsTown'
+import type { DiscoveryParts, PrintParts, ReaderParts } from './stationsTown'
 import type { SmokePuff } from './dayNight'
+import type { HaltStationId, PulseStationId, StationId } from './stations'
 
 export interface Curves {
   ship: CatmullRomCurve3
@@ -55,6 +57,29 @@ interface Truck {
 export type QueueSegment = 'trunk-tag' | 'trunk-embedding'
 export type ThroughputSegment = QueueSegment | 'harbor'
 
+// 跨阶段路段按接收站归属。回流和读者小径不在四阶段物料链上。
+const ROUTE_TARGET = {
+  harbor: 2,
+  'port-road': 3,
+  'trunk-tag': 4,
+  'trunk-embedding': 5,
+  'furnace-feed': 4,
+  'board-cable': 7,
+  'report-cable': 8,
+  paper: 10,
+} as const satisfies Record<string, StationId>
+
+type RouteSegment = keyof typeof ROUTE_TARGET
+const STAGE_OF = new Map<StationId, number>(Object.entries(STAGE_STATIONS)
+  .flatMap(([stage, stations]) => stations.map(id => [id, Number(stage)] as const)))
+
+interface RoutePool {
+  objects: Object3D[]
+  stage: number
+  base: number
+  visible: number
+}
+
 export interface ThroughputControls {
   setDensity(segment: ThroughputSegment, density: number): void
   setSpeed(segment: QueueSegment, speed: number): void
@@ -82,12 +107,25 @@ export function applyThroughput(movers: ThroughputControls, snapshot: Throughput
   if (total !== undefined && Number.isFinite(total)) movers.setDensity('harbor', 0.5 + 0.5 * clamp01(total / 500))
 }
 
+interface StationMotion {
+  elapsed: number
+  rate: number
+  halted: boolean
+}
+
 export interface Dynamics extends ThroughputControls {
+  setDensity(segment: RouteSegment, density: number): void
+  setStageCut(halted: HomeStageId | null): void
+  setPrinting(printing: boolean): void
+  dispatchPaper(): void
   curves: Curves
   ships: Group[]
   shipBodies: { body: Group, cargo: Mesh[] }[]
   trucks: Truck[]
   paperTruck: Truck
+  paperElapsed: number | null
+  printElapsed: number
+  report: PrintParts
   rings: Ring[]
   cabins: Cabin[]
   boats: Boat[]
@@ -107,6 +145,14 @@ export interface Dynamics extends ThroughputControls {
   clouds: Mesh[]
   /** 动态体换角色时取共享材质（昼夜重着色只改材质，不改网格） */
   matOf: (role: string) => MeshBasicMaterial
+  /** 本城的落脚高度索引（随城生灭；动件每帧查它对地） */
+  surfaces: SurfaceIndex
+  /** 本城的落脚高度：地形 + 该点被路面 / 小径盖住的最高一层 */
+  surfaceY: (x: number, z: number) => number
+  /** ③④⑨ 的动件换角色时取该站的站级开关材质（与 `GeoKit.dyn` 建件时用的一致） */
+  matOfStation: (station: HaltStationId, role: string) => MeshBasicMaterial
+  /** 机构累计秒数独立于全城时钟；停机保留已走相位，调速只影响往后的时间。 */
+  motion: Record<HaltStationId | PulseStationId, StationMotion>
   /** 累计秒数：暂停时不增长 */
   anim: number
   c1: Color
@@ -118,28 +164,29 @@ export interface DynamicsInputs {
   tagLine: TagLineParts
   tower: TowerParts
   hall: HallParts
+  report: PrintParts
   discovery: DiscoveryParts
   reader: ReaderParts
   smoke: SmokePuff[]
   clouds: Mesh[]
 }
 
-function path3(T: GeoKit['T'], pts: readonly (readonly [number, number])[], y?: number): CatmullRomCurve3 {
-  const v = pts.map(([x, z]) => new T.Vector3(x, y === undefined ? height(x, z) : y, z))
+function path3(T: GeoKit['T'], pts: readonly (readonly [number, number])[], y: ((x: number, z: number) => number) | undefined): CatmullRomCurve3 {
+  const v = pts.map(([x, z]) => new T.Vector3(x, y ? y(x, z) : 0, z))
   return new T.CatmullRomCurve3(v, false, 'catmullrom', 0.12)
 }
 
-export function makeCurves(T: GeoKit['T']): Curves {
+export function makeCurves(T: GeoKit['T'], surfaceAt: (x: number, z: number) => number): Curves {
   const V = (x: number, y: number, z: number) => new T.Vector3(x, y, z)
   return {
     ship: new T.CatmullRomCurve3([
       V(-38.6, 0, 17.6), V(-50, 0, 24), V(-46, 0, 40), V(-20, 0, 46), V(-2, 0, 30),
       V(-5, 0, 12.4), V(-9, 0, 11.8), V(-13.2, 0, 14.8), V(-20, 0, 21), V(-32, 0, 19.4),
     ], true, 'catmullrom', 0.5),
-    truck: path3(T, [[-2, 0.7], [10, 0.3], [20, 0.3], [25, 0.9], [20, 1.3], [10, 1.3], [-2, 1.3], [-7, 1.0], [-2, 0.7]]),
+    truck: path3(T, [[-2, 0.7], [10, 0.3], [20, 0.3], [25, 0.9], [20, 1.3], [10, 1.3], [-2, 1.3], [-7, 1.0], [-2, 0.7]], surfaceAt),
     // 起点 = ⑩ 意见箱：反馈不是凭空从 ⑩ 冒出来的
-    trunk: path3(T, TRUNK_POLYLINE),
-    paper: path3(T, [[86, -41], [86, -37.2], [80, -36.8], [50, -36.8], [42, -37], [42, -39.8], [42, -37], [50, -34.6], [80, -34.6], [86, -35.4], [86, -41]]),
+    trunk: path3(T, TRUNK_POLYLINE, surfaceAt),
+    paper: path3(T, [[86, -41], [86, -37.2], [80, -36.8], [50, -36.8], [42, -37], [42, -39.8], [42, -37], [50, -34.6], [80, -34.6], [86, -35.4], [86, -41]], surfaceAt),
   }
 }
 
@@ -199,21 +246,34 @@ const token = (k: GeoKit, role: string, s = 0.72): Mesh => k.dyn(role, new k.T.B
 /** 建动态体。必须在 sky 之后调用：共用同一个 rnd 序列，顺序变了城市就换了一张脸。 */
 export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   const T = k.T
-  const curves = makeCurves(T)
+  const curves = makeCurves(T, (x, z) => k.surfaceY(x, z))
   const ships = [makeShip(k, 'hullA'), makeShip(k, 'hullB'), makeShip(k, 'hullC')]
   const trucks = [makeTruck(k, 'crateB'), makeTruck(k, 'crateC'), makeTruck(k, 'crateA')]
   const paperTruck = makeTruck(k, 'plaster', 'sign') // 送报车：08 → ⑩
-  const ringsByFlow: Ring[][] = FLOWS.map(() => [])
+  const shipPool = ships.map(s => s.g)
+  const routes = new Map<RouteSegment, RoutePool>()
+  function route(segment: RouteSegment, objects: Object3D[]): void {
+    routes.set(segment, { objects, stage: STAGE_OF.get(ROUTE_TARGET[segment])!, base: objects.length, visible: objects.length })
+  }
+  route('harbor', shipPool)
+  route('port-road', trucks.map(t => t.g))
+  route('paper', [paperTruck.g])
+
+  const ringsBySegment = new Map<PipeSegment, Ring[]>()
   const cabins: Cabin[] = []
   FLOWS.forEach((f, fi) => {
     if (f.kind === 'pipe') {
+      const rings: Ring[] = []
       const ang = Math.atan2(-(f.b[1] - f.a[1]), f.b[0] - f.a[0])
       for (let i = 0; i < 2; i++) {
         const m = k.dyn(['flowA', 'flowB', 'flowC'][(fi + i) % 3]!, new T.CylinderGeometry(0.68, 0.68, 0.42, 10), null, false)
         m.rotation.set(0, ang, Math.PI / 2)
-        ringsByFlow[fi]!.push({ m, f, ph: i / 2 + fi * 0.2, cyclesPerSecond: 1 / 7 })
+        rings.push({ m, f, ph: i / 2 + fi * 0.2, cyclesPerSecond: 1 / 7 })
       }
+      ringsBySegment.set(f.segment, rings)
+      route(f.segment, rings.map(r => r.m))
     } else {
+      const groups: Group[] = []
       for (let i = 0; i < 2; i++) {
         const g = new T.Group()
         k.dynBox('iron', 0.09, 0.9, 0.09, g, false).position.y = -0.45
@@ -222,7 +282,9 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
         k.dynBox('winLit', 1.15, 0.45, 0.06, g, false).position.set(0, -1.35, -0.6)
         k.scene.add(g)
         cabins.push({ g, f, ph: i / 2 + fi * 0.31 })
+        groups.push(g)
       }
+      route(f.segment, groups)
     }
   })
   const boats: Boat[] = [] // 远处帆船（点景）
@@ -271,16 +333,23 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   const craneLoad = k.dynBox('crateA', 1.0, 0.9, 1.0, crane)
   craneLoad.position.y = -1.15
   const cable = k.dynBox('iron', 0.08, 1, 0.08, null, false)
-  const shipPool = ships.map(s => s.g)
-  const flowIndex: Record<QueueSegment, number> = { 'trunk-tag': 0, 'trunk-embedding': 1 }
-  const activeRingCounts = ringsByFlow.map(rings => rings.length)
+  let stageCut: HomeStageId | null = null
+  function syncVisibility(pool: RoutePool): void {
+    const count = stageCut !== null && pool.stage > stageCut ? 0 : pool.base
+    if (count === pool.visible) return
+    pool.visible = count
+    for (const [index, object] of pool.objects.entries()) object.visible = index < count
+  }
   const dynamics: Dynamics = {
     curves,
     ships: shipPool.slice(),
     shipBodies: ships.map(s => ({ body: s.body, cargo: s.cargo })),
     trucks,
     paperTruck,
-    rings: ringsByFlow.flat(),
+    paperElapsed: null,
+    printElapsed: 0,
+    report: inputs.report,
+    rings: [...ringsBySegment.values()].flat(),
     cabins,
     boats,
     beam,
@@ -298,33 +367,55 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
     smoke: inputs.smoke,
     clouds: inputs.clouds,
     matOf: role => k.matOf(role),
+    surfaces: k.surfaces,
+    surfaceY: (x, z) => k.surfaceY(x, z),
+    matOfStation: (station, role) => k.stationMat(station, role),
+    motion: {
+      2: { elapsed: 0, rate: 1, halted: false },
+      3: { elapsed: 0, rate: 1, halted: false },
+      4: { elapsed: 0, rate: 1, halted: false },
+      9: { elapsed: 0, rate: 1, halted: false },
+    },
     anim: 0,
     c1: new T.Color(),
     c2: new T.Color(),
     setDensity(segment, density) {
-      if (segment === 'harbor') {
-        const count = Math.round(shipPool.length * density)
-        if (count === dynamics.ships.length) return
-        for (const [i, ship] of shipPool.entries()) ship.visible = i < count
-        dynamics.ships = shipPool.slice(0, count)
-        return
+      const pool = routes.get(segment)!
+      const count = Math.round(pool.objects.length * clamp01(density))
+      if (count === pool.base) return
+      pool.base = count
+      syncVisibility(pool)
+      if (segment === 'harbor') dynamics.ships = shipPool.slice(0, count)
+      if (segment === 'trunk-tag' || segment === 'trunk-embedding' || segment === 'furnace-feed') {
+        dynamics.rings = [...ringsBySegment].flatMap(([key, rings]) => rings.slice(0, routes.get(key)!.base))
       }
-      const index = flowIndex[segment]
-      const pool = ringsByFlow[index]!
-      const count = Math.round(pool.length * density)
-      if (count === activeRingCounts[index]) return
-      activeRingCounts[index] = count
-      for (const [i, ring] of pool.entries()) ring.m.visible = i < count
-      dynamics.rings = ringsByFlow.flatMap((rings, i) => rings.slice(0, activeRingCounts[i]))
+    },
+    setStageCut(halted) {
+      if (stageCut === halted) return
+      stageCut = halted
+      for (const pool of routes.values()) syncVisibility(pool)
+    },
+    setPrinting(printing) {
+      const { sheet, outletZ } = dynamics.report
+      if (sheet.visible === printing) return
+      sheet.visible = printing
+      if (printing) {
+        dynamics.printElapsed = 0
+        sheet.position.z = outletZ
+      }
+    },
+    dispatchPaper() {
+      if (dynamics.paperElapsed === null) dynamics.paperElapsed = 0
     },
     setSpeed(segment, speed) {
       const rate = speed / 7
-      for (const ring of ringsByFlow[flowIndex[segment]]!) {
+      for (const ring of ringsBySegment.get(segment)!) {
         // 换速时保留已走过的相位，不让料环随 poll 跳位置。
         ring.ph += dynamics.anim * (ring.cyclesPerSecond - rate)
         ring.cyclesPerSecond = rate
       }
     },
   }
+  dynamics.setDensity('paper', 0)
   return dynamics
 }

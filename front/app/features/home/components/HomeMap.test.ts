@@ -7,12 +7,15 @@ import AppPageShell from '~/components/ui/AppPageShell.vue'
 import AppPopover from '~/components/ui/AppPopover.vue'
 import NotificationBell from '~/components/ui/NotificationBell.vue'
 import { __mediaQueryClient, NARROW_VIEWPORT_QUERY } from '~/composables/useMediaQuery'
+import { usePollBundle } from '~/composables/usePollBundle'
 import Index from '~/pages/index.vue'
 import HomeControlBar from './HomeControlBar.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
 import HomeMap from './HomeMap.vue'
 import { HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
+import { buildCity, type CityModel } from '../scene/buildCity'
 import { emptyStationPoints, STATION_DEFS } from '../scene/stations'
+import type { ThreeModule } from '../scene/types'
 
 const { importThree, load, navigateTo, notifySuccess, setAnalysisPaused } = vi.hoisted(() => ({
   importThree: vi.fn(),
@@ -61,6 +64,8 @@ const reportStatusReady = {
 } satisfies Pick<HomeMapSnapshot, 'overview' | 'todayReports' | 'now' | 'dailyReportScheduler'>
 const mediaClientDefault = __mediaQueryClient.value
 let pick: ((id: number | null) => void) | undefined
+let liveFlow = false
+let city: CityModel | undefined
 
 vi.mock('@iconify/vue', () => ({ Icon: { template: '<span />' } }))
 vi.mock('#imports', async (importOriginal) => ({
@@ -75,20 +80,30 @@ const focusStation = vi.fn(() => true)
 const reconcileNow = vi.fn()
 vi.mock('~/features/articles/public', () => ({ ArticleCardView: { template: '<article />' } }))
 vi.mock('~/api/search', () => ({ useSearchApi: () => ({ search: vi.fn() }) }))
-vi.mock('../composables/useHomeMapData', () => ({
-  useHomeMapData: () => ({
-    snapshot, load, loading: ref(false), errors: {}, snapshotReadFailed: ref(false),
-    recentArticles: ref(null), reportGaps: ref(null), recommendations: ref(null),
-    loadRecentArticles, loadReportGaps, loadPendingRecommendations,
-  }),
+vi.mock('~/stores/api', () => ({
+  useApiStore: () => ({ error: null, feeds: [
+    { id: '1', title: '正常源', refreshStatus: 'success' },
+    { id: '2', title: '抓取出错的源', refreshStatus: 'error' },
+  ] }),
 }))
+vi.mock('../composables/useHomeMapData', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../composables/useHomeMapData')>()
+  return {
+    ...real,
+    useHomeMapData: () => liveFlow ? real.useHomeMapData() : {
+      snapshot, pollSample: ref(null), ingestSample: ref(null), load, loading: ref(false), errors: {}, snapshotReadFailed: ref(false),
+      recentArticles: ref(null), reportGaps: ref(null), recommendations: ref(null),
+      loadRecentArticles, loadReportGaps, loadPendingRecommendations,
+    },
+  }
+})
 vi.mock('~/composables/useSchedulerStatus', () => ({
   useSchedulerStatus: () => ({ analysisPaused: ref(false), aiHealthy: ref(true), setAnalysisPaused }),
 }))
-vi.mock('~/composables/usePollBundle', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/composables/usePollBundle')>()),
-  usePollBundle: () => ({ reconcileNow }),
-}))
+vi.mock('~/composables/usePollBundle', async (importOriginal) => {
+  const real = await importOriginal<typeof import('~/composables/usePollBundle')>()
+  return { ...real, usePollBundle: () => liveFlow ? real.usePollBundle() : { reconcileNow } }
+})
 vi.mock('~/composables/useAnalysisPauseFavicon', () => ({ useAnalysisPauseFavicon: () => {} }))
 vi.mock('~/composables/useNotify', () => ({ useNotify: () => ({ success: notifySuccess, error: vi.fn() }) }))
 vi.mock('~/composables/useNotifications', () => ({
@@ -97,13 +112,16 @@ vi.mock('~/composables/useNotifications', () => ({
 vi.mock('~/components/dialog/AddFeedDialog.vue', () => ({ default: { template: '<div>添加订阅源对话框</div>' } }))
 vi.mock('../scene/sceneRuntime', () => ({
   getSceneCameraControls: () => ({ focusStation, resetCamera: vi.fn() }),
-  createSceneRuntime: (_three: unknown, host: HTMLElement) => {
+  createSceneRuntime: (T: ThreeModule, host: HTMLElement) => {
     const canvas = document.createElement('canvas')
     canvas.setAttribute('aria-hidden', 'true')
     host.append(canvas)
+    const model = liveFlow ? buildCity(T, new T.Scene(), 21.5) : undefined
+    city = model
     return {
       canvas,
-      dispose: () => canvas.remove(),
+      city: model,
+      dispose: () => { model?.dispose(); canvas.remove() },
       getStationScreenPoints: emptyStationPoints,
       start: () => {},
       setSpaceHotkey,
@@ -306,10 +324,120 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const unmount of cleanup.splice(0)) unmount()
+  city = undefined
+  liveFlow = false
   vi.doUnmock('three')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   __mediaQueryClient.value = mediaClientDefault
+})
+
+describe('首页 API 到画面', () => {
+  it('有效对账驱动画面：停站、随计数调速、只清下游、只为当天新报发一趟车', async () => {
+    liveFlow = true
+    importThree.mockReturnValue(await vi.importActual('three'))
+    const date = '2026-12-05'
+    const tag = { pending: 1, processing: 0, completed_today: 10, failed: 1 }
+    const embedding = { ...tag, completed_today: 20 }
+    const refresh = { name: 'auto_refresh', status: 'idle' }
+    const daily = {
+      name: 'daily_report', status: 'idle', is_executing: false,
+      schedule_time: '20:45', schedule_deadline: '23:30', next_run: Date.parse(`${date}T20:45:00+08:00`) / 1000,
+    }
+    const discovery = { capability: HOME_AI_CAPABILITY.feedDiscovery, reachable: true }
+    const wire = {
+      server_time: `${date}T20:00:00+08:00`, analysis_paused: false, ai_healthy: true,
+      ai_health_routes: [discovery, { capability: HOME_AI_CAPABILITY.topicTagging, reachable: true }, { capability: HOME_AI_CAPABILITY.embedding, reachable: true }],
+      data: { schedulers: [refresh, daily], tag_queue: tag, embedding_queue: embedding, notifications: { unread: 0 } },
+    }
+    const ingest = { hours: 24, total: 4, feeds: [] }
+    const today: { date: string; reports: Record<string, unknown>[] } = { date, reports: [] }
+    const fetchMock = vi.fn(async (url: string, _init: RequestInit) => {
+      const path = new URL(url).pathname
+      if (path === '/api/poll') return Response.json(wire)
+      const payload: Record<string, unknown> = {
+        '/api/articles/stats': { total: 4, unread: 2 },
+        '/api/semantic-boards': { items: [] },
+        '/api/semantic-boards/overview': { date, boards: [] },
+        '/api/daily-reports/today': today,
+        '/api/feeds/ingest-stats': ingest,
+      }
+      return Response.json({ data: payload[path] ?? { items: [], total: 0 } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(Date, 'now').mockImplementation(() => Date.parse(wire.server_time))
+    const poll = usePollBundle()
+    cleanup.push(poll.__resetPollBundleForTest)
+    poll.ensureStarted()
+    await flushPromises()
+    const wrapper = mountMap()
+    await settleScene()
+    const model = city!
+    const { motion, trucks, paperTruck, report } = model.dynamics
+    const halted = () => [motion[3].halted, motion[4].halted, motion[9].halted]
+    const trucksPassing = () => trucks.some(t => t.g.visible)
+    async function tick(time: string) {
+      wire.server_time = `${date}T${time}+08:00`
+      await poll.reconcileNow()
+      await flushPromises()
+    }
+
+    tag.pending = 250 // 关注，不是停机或清空路段；源报错和终态失败也不冻站。
+    tag.completed_today = 16
+    embedding.completed_today = 32
+    ingest.total = 10
+    await tick('20:00:30')
+    expect(halted()).toEqual([false, false, false])
+    expect(trucksPassing()).toBe(true)
+    expect([motion[2].rate, motion[3].rate, motion[4].rate]).toEqual([1.25, 1.25, 1.5])
+
+    refresh.status = 'disabled'
+    await tick('20:01:00')
+    expect(trucksPassing()).toBe(false)
+    expect(model.dynamics.ships.some(s => s.visible)).toBe(true)
+    expect(halted()).toEqual([false, false, false])
+
+    refresh.status = 'idle'
+    wire.analysis_paused = true
+    discovery.reachable = false
+    await tick('20:01:30')
+    expect(trucksPassing()).toBe(true)
+    expect(halted()).toEqual([true, true, true])
+
+    wire.analysis_paused = false
+    wire.ai_healthy = false
+    wire.ai_health_routes = wire.ai_health_routes.filter(r => r !== discovery)
+    await tick('20:02:00')
+    expect(halted()).toEqual([true, true, false])
+
+    wire.ai_healthy = true
+    daily.is_executing = true
+    await tick('23:46:00') // 过了兜底也分不清成稿：两个队列都还有活。
+    expect(halted()).toEqual([false, false, false])
+    expect(wrapper.get('[data-home-station="8"]').attributes('data-level')).not.toBe('halted')
+    expect(report.sheet.visible).toBe(false)
+    model.animate(0.1)
+    expect(paperTruck.g.visible).toBe(false)
+
+    tag.pending = embedding.pending = 0
+    await tick('23:46:30')
+    expect(report.sheet.visible).toBe(true)
+    model.animate(0.1)
+    expect(paperTruck.g.visible).toBe(false)
+
+    today.reports = [{ report_id: 9, semantic_board_id: 1, period_date: date, title: '今日头条', status: 'completed' }]
+    await tick('23:47:00')
+    expect(report.sheet.visible).toBe(false)
+    model.animate(0.1)
+    expect(paperTruck.g.visible).toBe(true)
+    model.animate(30)
+    model.animate(0.1)
+    await tick('23:47:30')
+    model.animate(0.1)
+    expect(paperTruck.g.visible).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(12 + 8 * 10) // 首拍 poll + 11 GET；后续每拍 poll + 9 GET。
+    expect(fetchMock.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true)
+  })
 })
 
 describe('首页脉络地图骨架', () => {

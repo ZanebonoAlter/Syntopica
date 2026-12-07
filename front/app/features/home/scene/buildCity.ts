@@ -6,11 +6,12 @@
  *
  * 相机：PerspectiveCamera 绕 `orbit` 自由旋转 / 缩放 / 平移，无固定变焦档、无面包屑。
  */
-import type { Box3, PerspectiveCamera, Scene, Vector3 } from 'three'
+import type { Box3, Group, PerspectiveCamera, Scene, Vector3 } from 'three'
+import type { SceneStyle } from './geometry'
 import { GeoKit } from './geometry'
 import type { ProjectedAnchor, ThreeModule } from './types'
 import { STATION_DEFS } from './stations'
-import type { StationDef, StationId, StationPoints } from './stations'
+import type { HaltStationId, StationDef, StationId, StationPoints } from './stations'
 import { emptyStationPoints } from './stations'
 import { height } from './terrain'
 import { buildCityTexture } from './city'
@@ -22,17 +23,19 @@ import type { TowerParts } from './stationTower'
 import { station07 } from './stationHall'
 import type { HallParts } from './stationHall'
 import { station08, station09, station10 } from './stationsTown'
-import type { DiscoveryParts, ReaderParts } from './stationsTown'
+import type { DiscoveryParts, PrintParts, ReaderParts } from './stationsTown'
 import { buildSky } from './sky'
 import type { SkyParts } from './sky'
 import { createDynamics } from './movers'
 import type { Dynamics } from './movers'
 import { animateDynamics } from './animate'
+import { batchStationMovers } from './instanceBatches'
 import { applyHour } from './dayNight'
 import type { DayNightCtx, HourSample } from './dayNight'
 import { INK_NIGHT_HEX, COOL_HEX, WARM_HEX } from './palette'
 import { createOrbit, fovForAspect, orbitPosition, stepOrbit } from './cameraRig'
 import type { OrbitState } from './cameraRig'
+import { lerp, smoothstep } from './mathx'
 
 /** 锚点被前排站体挡住时最多抬这么高（步长 3） */
 const ANCHOR_LIFT_MAX = 18
@@ -61,6 +64,9 @@ export interface CityModel {
   readonly stations: readonly StationNode[]
   readonly dayNight: DayNightCtx
   readonly dynamics: Dynamics
+  readonly stationGroups: ReadonlyMap<StationId, Group>
+  setStyle(style: SceneStyle): void
+  setStationHalt(station: HaltStationId, halted: boolean): void
   /** 竖屏用更宽视野；resize 时按舞台宽高比调用 */
   setAspect(aspect: number): void
   updateCamera(dt: number): void
@@ -81,7 +87,7 @@ interface StationBounds {
 /** 在建站前后切 BATCH，得到该站真实包围盒（拾取命中区）与主建筑顶高（锚点）。 */
 function captureStation(T: ThreeModule, k: GeoKit, def: StationDef, build: () => void): StationBounds {
   const marks = k.marks()
-  build()
+  k.buildStation(def.id, build)
   const v = k.verticesSince(marks)
   const bb = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity, topY: -Infinity }
   const r2 = def.pickRadius * def.pickRadius
@@ -114,6 +120,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
   let tagLine!: TagLineParts
   let tower!: TowerParts
   let hall!: HallParts
+  let report!: PrintParts
   let discovery!: DiscoveryParts
   let reader!: ReaderParts
   const builders: Record<StationId, () => void> = {
@@ -124,7 +131,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     5: () => station05(k),
     6: () => { tower = station06(k) },
     7: () => { hall = station07(k) },
-    8: () => station08(k),
+    8: () => { report = station08(k) },
     9: () => { discovery = station09(k) },
     10: () => { reader = station10(k) },
   }
@@ -140,14 +147,19 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     })
   }
   buildCityTexture(k, lighthouse)
-  const flushed = flushKit(k, height)
-  const skyParts: SkyParts = buildSky(k)
-  const dynamics = createDynamics(k, { lighthouse, tagLine, tower, hall, discovery, reader, smoke: skyParts.smoke, clouds: [] })
+  const farBand = { value: 0 }
+  const flushed = flushKit(k, height, farBand)
+  const skyParts: SkyParts = buildSky(k, farBand)
+  const dynamics = createDynamics(k, { lighthouse, tagLine, tower, hall, report, discovery, reader, smoke: skyParts.smoke, clouds: [] })
+
+  const syncStationMovers = batchStationMovers(k, hall, discovery, reader)
 
   const scratch: DayNightCtx['scratch'] = {
     c1: new T.Color(),
     c2: new T.Color(),
-    tint: new T.Color(),
+    tint: flushed.tint,
+    baseTint: new T.Color(),
+    horizon: new T.Color(),
     sunDir: new T.Vector3(),
     moonDir: new T.Vector3(),
   }
@@ -175,6 +187,29 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     scratch,
     night: 0,
     tint: scratch.tint,
+    hillLift: 0,
+  }
+
+  /**
+   * 远景雾带（D9）：`r>250` 时雾密度降一档 + 岛色略提，保住「岛陆亮度高出海面 ≥ 8 级」；
+   * 中景 `r≈165` 保持海天相融不变。
+   * 跨带改为 240–260 的**窄带连续过渡**（分 32 档、无滞回）：逐帧过带不跳色，
+   * 且只在档位真变了才写（静止时零写）。
+   */
+  const FAR_FOG = { near: 280, far: 900 } as const
+  const FAR_BAND = { from: 240, to: 260, steps: 32 } as const
+  let farStep = 0
+  function syncFarBand(r: number): void {
+    const step = Math.round(smoothstep(FAR_BAND.from, FAR_BAND.to, r) * FAR_BAND.steps)
+    if (step === farStep) return
+    farStep = step
+    const t = step / FAR_BAND.steps
+    fog.near = lerp(FOG_NEAR, FAR_FOG.near, t)
+    fog.far = lerp(FOG_FAR, FAR_FOG.far, t)
+    skyParts.waterU.uFogNear.value = fog.near
+    skyParts.waterU.uFogFar.value = fog.far
+    farBand.value = t
+    dayNight.hillLift = t
   }
 
   const ray = new T.Ray()
@@ -218,6 +253,9 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     }
   }
 
+  let style: SceneStyle = 'B'
+  let hour = initialHour
+  flushed.setStyle(style)
   const model: CityModel = {
     T,
     scene,
@@ -226,6 +264,14 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     stations,
     dayNight,
     dynamics,
+    stationGroups: flushed.stationGroups,
+
+    setStyle(next) {
+      if (next === style) return
+      style = next
+      flushed.setStyle(next)
+      applyHour(dayNight, hour)
+    },
 
     setAspect(aspect) {
       camera.aspect = aspect
@@ -235,6 +281,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
 
     updateCamera(dt) {
       stepOrbit(orbit, dt)
+      syncFarBand(orbit.r)
       const p = orbitPosition(orbit)
       camera.position.set(p.x, p.y, p.z)
       camera.lookAt(orbit.target.x, orbit.target.y, orbit.target.z)
@@ -243,12 +290,20 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
       skyParts.stars.position.copy(camera.position)
     },
 
+    setStationHalt(station, halted) {
+      if (!k.setStationHalt(station, halted)) return
+      dynamics.motion[station].halted = halted
+      for (const glow of flushed.stationGlows.get(station) ?? []) glow.visible = !halted
+    },
+
     animate(dt) {
       animateDynamics(dynamics, dt, dayNight.night, dayNight.tint)
+      syncStationMovers()
       skyParts.waterU.uTime.value = dynamics.anim
     },
 
-    applyHour(hour) {
+    applyHour(nextHour) {
+      hour = nextHour
       return applyHour(dayNight, hour)
     },
 
@@ -285,19 +340,14 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     },
 
     dispose() {
-      type Disposable = { geometry?: { dispose(): void }, material?: { map?: { dispose(): void } | null, dispose(): void } | { map?: { dispose(): void } | null, dispose(): void }[] }
       scene.traverse((obj) => {
-        const o = obj as Disposable
-        o.geometry?.dispose()
-        const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : []
-        for (const m of mats) {
-          m.map?.dispose()
-          m.dispose()
-        }
+        if (obj instanceof T.InstancedMesh) obj.dispose()
       })
+      k.dispose()
       scene.clear()
     },
   }
   model.applyHour(initialHour)
+  model.animate(0) // 减动或首拍即停时也有正确的初始位姿。
   return model
 }

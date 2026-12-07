@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   render: vi.fn(),
   animate: vi.fn(),
   applyHour: vi.fn(),
-  setSize: vi.fn(),
+  setDrawingBufferSize: vi.fn(),
   dispose: vi.fn(),
   setSpaceHotkey: vi.fn(),
   reduced: 'no-preference',
@@ -23,8 +23,7 @@ vi.mock('three', () => ({
   Scene: class {},
   WebGLRenderer: class {
     render = mocks.render
-    setSize = mocks.setSize
-    setPixelRatio() {}
+    setDrawingBufferSize = mocks.setDrawingBufferSize
     dispose = mocks.dispose
     forceContextLoss() {}
   },
@@ -193,10 +192,10 @@ describe('首页场景渲染恢复', () => {
     changeVisibility(false)
     vi.advanceTimersToNextFrame()
     expect(mocks.render).toHaveBeenCalledTimes(1)
-    const resizeCount = mocks.setSize.mock.calls.length
+    const resizeCount = mocks.setDrawingBufferSize.mock.calls.length
     const hourCount = mocks.applyHour.mock.calls.length
     canvas.dispatchEvent(new Event('webglcontextrestored'))
-    expect(mocks.setSize).toHaveBeenCalledTimes(resizeCount + 1)
+    expect(mocks.setDrawingBufferSize).toHaveBeenCalledTimes(resizeCount + 1)
     expect(mocks.applyHour).toHaveBeenCalledTimes(hourCount + 1)
     expect(mocks.applyHour).toHaveBeenLastCalledWith(15)
     vi.advanceTimersToNextFrame()

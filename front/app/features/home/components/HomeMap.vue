@@ -14,7 +14,7 @@ import { DAILY_REPORT_DESTINATION, deriveHomeMap, type GlobalStatusAction, type 
 import { useHomeMapData } from '../composables/useHomeMapData'
 import { getSceneCameraControls } from '../scene/sceneRuntime'
 import { STATION_DEFS, type StationId } from '../scene/stations'
-import { useHomeScene } from '../scene/useHomeScene'
+import { useHomeScene, type SceneDailyReport } from '../scene/useHomeScene'
 import HomeBadgesLayer from './HomeBadgesLayer.vue'
 import HomeControlBar from './HomeControlBar.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
@@ -74,10 +74,32 @@ const controlSnapshot = computed(() => {
   if (!mounted.value || (data.loading.value && !data.snapshot.value.overview && !data.snapshot.value.articles)) return undefined
   return data.snapshot.value
 })
+const stageCut = computed(() => {
+  const sample = data.pollSample.value
+  if (!sample?.hasSchedulers) return null
+  // 旧响应没给路由表不是「没有配置」。只有确认的卡住才能清空路段。
+  return derived.value.stageAlerts.find(({ stage, level }) => level === 'halted' && (
+    stage !== 2 || sample.hasHealthRoutes || (sample.hasAnalysisState && data.snapshot.value.analysisPaused)
+  ))?.stage ?? null
+})
+const sceneReport = computed<SceneDailyReport | null>(() => {
+  const { todayReports, now, stale } = data.snapshot.value
+  const sample = data.pollSample.value
+  // 最近一期可以是昨天；只有当天接口的新鲜答复能作送报凭证。
+  if (!sample || !todayReports?.date || stale.todayReports || todayReports.date !== now?.slice(0, 10)) return null
+  const today = derived.value.dailyReport
+  if (today === 'out') return { date: todayReports.date, state: 'out' }
+  // 兜底执行但队列未清时，派生仍是「等待」；不拿 isExecuting 或 nextRun 补猜成稿。
+  const printing = today === 'generating' && sample.hasSchedulers && sample.hasBothQueueLoads
+  return { date: todayReports.date, state: printing ? 'printing' : 'idle' }
+})
 const scene = useHomeScene(canvasHost, () => mounted.value && !narrow.value, {
   spaceHotkey: () => !mapBlocked.value,
-  throughput: {
-    poll: useState<number>('tag-queue-progress:last', () => 0),
+  flow: {
+    poll: data.pollSample,
+    ingest: data.ingestSample,
+    stageCut,
+    report: sceneReport,
     readSnapshot: () => data.snapshot.value,
   },
 })

@@ -5,10 +5,12 @@
  */
 import type { GeoKit } from './geometry'
 import { TRUNK_ARROW_SEGMENTS } from './routes'
-import { DECK_Y, LAND, LIFT, QUAY_Y, TOWN_Y, chevrons, coast, crateStack, dashes, dashesZ, ground, height, lamp, road, tree, uplands } from './terrain'
+import { BEACH, DECK_Y, LAND, LIFT, QUAY_Y, TOWN_Y, beach, chevrons, coast, crateStack, dashes, dashesZ, foam, ground, height, lamp, path, quayWall, road, tree, uplands } from './terrain'
 
-export interface FlowDef {
-  kind: 'pipe' | 'rope'
+export type PipeSegment = 'trunk-tag' | 'trunk-embedding' | 'furnace-feed'
+export type CableSegment = 'board-cable' | 'report-cable'
+
+export type FlowDef = {
   a: [number, number]
   b: [number, number]
   y: number
@@ -16,15 +18,15 @@ export interface FlowDef {
   hang?: boolean
   /** 两端是否建索道站房 */
   st?: [boolean, boolean]
-}
+} & ({ kind: 'pipe'; segment: PipeSegment } | { kind: 'rope'; segment: CableSegment })
 
 /** 管道料环 03 → 04 → 05（架空管廊）；索道吊厢 05 → 07 → 08（跨街跨主干道） */
 export const FLOWS: readonly FlowDef[] = [
-  { kind: 'pipe', a: [29, -8.6], b: [41.2, -8.6], y: DECK_Y + 3.4 }, // 03 → 04：终点在立管塔
-  { kind: 'pipe', a: [49.4, -6.6], b: [58.3, -6.6], y: DECK_Y + 3.4 }, // 04 → 05：绕开烟囱（z=-8.8），从窑门上方出料
-  { kind: 'pipe', a: [41.2, -8.6], b: [44.4, -5.4], y: DECK_Y + 9.5, hang: true }, // 04 顶置投料
-  { kind: 'rope', a: [70, -10.8], b: [84.9, -14.6], y: 9.2, st: [true, true] }, // 05 → 07：两端站房
-  { kind: 'rope', a: [104, -29.6], b: [94.5, -40.1], y: 11.4, st: [true, true] }, // 07 → 08：两端站房
+  { kind: 'pipe', segment: 'trunk-tag', a: [29, -8.6], b: [41.2, -8.6], y: DECK_Y + 3.4 }, // 03 → 04：终点在立管塔
+  { kind: 'pipe', segment: 'trunk-embedding', a: [49.4, -6.6], b: [58.3, -6.6], y: DECK_Y + 3.4 }, // 04 → 05：绕开烟囱（z=-8.8），从窑门上方出料
+  { kind: 'pipe', segment: 'furnace-feed', a: [41.2, -8.6], b: [44.4, -5.4], y: DECK_Y + 9.5, hang: true }, // 04 顶置投料
+  { kind: 'rope', segment: 'board-cable', a: [70, -10.8], b: [84.9, -14.6], y: 9.2, st: [true, true] }, // 05 → 07：两端站房
+  { kind: 'rope', segment: 'report-cable', a: [104, -29.6], b: [94.5, -40.1], y: 11.4, st: [true, true] }, // 07 → 08：两端站房
 ]
 
 function pipe(k: GeoKit, f: FlowDef): void {
@@ -135,12 +137,12 @@ function ropeway(k: GeoKit, f: FlowDef): void {
 
 function harborDetails(k: GeoKit, lighthouse: { x: number; z: number }): void {
   for (const x of [-55, -43, -23, 8, 20, 42, 54, 66]) {
-    k.cyl('iron', x, QUAY_Y + 0.16, 14.17, 0.25, 0.31, 0.51, 6, { ink: false })
-    k.cyl('iron', x, QUAY_Y + 0.67, 14.17, 0.38, 0.26, 0.16, 6, { ink: false })
+    k.cyl('iron', x, QUAY_Y + 0.2, 14.5, 0.25, 0.31, 0.51, 8, { ink: false })
+    k.cyl('iron', x, QUAY_Y + 0.71, 14.5, 0.38, 0.26, 0.16, 8, { ink: false })
   }
   for (const x of [-55, -23, 8, 42, 54, 66]) {
-    ground(k, 'mark', x - 0.12, x + 0.12, 12.36, 13.53, { lift: LIFT.mark })
-    ground(k, 'mark', x - 1.15, x + 1.15, 12.26, 12.49, { lift: LIFT.mark })
+    ground(k, 'mark', x - 0.12, x + 0.12, 12.2, 13.3, { lift: 0.05 })
+    ground(k, 'mark', x - 1.15, x + 1.15, 12.1, 12.33, { lift: 0.05 })
   }
   k.cyl('quayWall', lighthouse.x, QUAY_Y - 0.08, lighthouse.z, 2.42, 2.66, 0.22, 10, { ink: false })
   k.cyl('cap', lighthouse.x, QUAY_Y + 0.14, lighthouse.z, 2.16, 2.39, 0.2, 10, { ink: false })
@@ -149,25 +151,6 @@ function harborDetails(k: GeoKit, lighthouse: { x: number; z: number }): void {
     k.cyl('iron', x, -0.23, z, 0.78, 0.65, 0.52, 8, { ink: false })
     k.cyl(role, x, 0.29, z, 0.48, 0.65, 0.72, 8, { ink: false })
     k.cyl('cap', x, 1.01, z, 0.38, 0.47, 0.15, 8, { ink: false })
-  }
-
-  const foam = k.groundBucket('mark')
-  for (const [x, z, length, width] of [
-    [-111, 25.0, 15, 0.31], [-92, 21.1, 14, 0.32], [-72, 16.6, 12, 0.34],
-    [-57, 16.6, 18, 0.28], [-40, 16.3, 11, 0.24], [-27, 17.3, 12, 0.26],
-    [8, 16.2, 8, 0.24], [22, 17.1, 13, 0.24], [39, 16.2, 14, 0.3],
-    [60, 17.3, 20, 0.28], [83, 16.6, 15, 0.32], [103, 21.5, 16, 0.30],
-    [126, 25.8, 17, 0.31], [-47, 19.5, 8, 0.16], [47, 20.0, 10, 0.19],
-  ] as const) {
-    const point = (i: number, edge: number): [number, number, number] => {
-      const t = i / 5
-      const taper = 4 * t * (1 - t)
-      return [x + (t - 0.5) * length, 0.025, z + taper * 0.58 + (t - 0.5) * 0.6 + edge * width * taper]
-    }
-    for (let i = 0; i < 5; i++) {
-      k.pushGroundTri(foam, ...point(i, 0), ...point(i, 1), ...point(i + 1, 1))
-      k.pushGroundTri(foam, ...point(i, 0), ...point(i + 1, 1), ...point(i + 1, 0))
-    }
   }
 }
 
@@ -184,10 +167,15 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
   // 田野是平的，省出的三角形留给海岸轮廓；坡带仍由 ground 保持原采样。
   ground(k, 'grass1', L, R, LAND.back, -32, { step: 12 })
   coast(k)
-  for (const [a, b] of [[dockLeft, -14], [4, dockRight]] as const) {
-    k.box('quayWall', (a + b) / 2, -3, 14.4, b - a, QUAY_Y + 3, 0.8, { ink: false })
-    k.box('cap', (a + b) / 2, QUAY_Y, 14.2, b - a, 0.16, 0.9, { ink: false })
-  }
+  beach(k)
+  // 岸壁：整条海岸（港池缺口与沙滩段除外）。码头段陆侧是混凝土岸肩，郊外段是草坡。
+  // 末两位标两端是否真端头：接缝处（dockLeft / dockRight）不出挑、不补收口，避免同高重面。
+  const WALLS: [number, number, string, boolean, boolean][] = [
+    [L, dockLeft, 'grass2', true, false], [dockLeft, -14.5, 'quay', false, true], [4.5, dockRight, 'quay', true, false],
+    [dockRight, BEACH.x0, 'grass2', false, true], [BEACH.x1, R, 'grass2', true, true],
+  ]
+  for (const [a, b, bank, openA, openB] of WALLS) quayWall(k, a, b, bank, [openA, openB])
+  foam(k, WALLS.map(([a, b]) => [a, b] as const))
   k.box('quayWall', -5, -3, 9.2, 18.8, QUAY_Y + 3, 0.6, { ink: false })
   k.box('quayWall', -14.2, -3, 11.6, 0.6, QUAY_Y + 3, 5.2, { ink: false })
   k.box('quayWall', 4.2, -3, 11.6, 0.6, QUAY_Y + 3, 5.2, { ink: false })
@@ -205,23 +193,22 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
   road(k, 'street', 14, 108, -14, -10) // R2 版块街
   road(k, 'road', L, R, -39, -32) // R5 城区主干道
   road(k, 'road', 30, 112, -57, -53) // R8 北后场道
-  road(k, 'road', -18, -14, -32, 11.4, LIFT.road, 1) // V1 纵街：港 → 城
+  road(k, 'road', -18, -14, -32, 11.4, 1) // V1 纵街：港 → 城
   road(k, 'street', 36, 39, -32, -14) // V2
-  road(k, 'road', 80.5, 83.5, -53, 2, LIFT.road, 1) // V3 东脊纵街
+  road(k, 'road', 80.5, 83.5, -53, 2, 1) // V3 东脊纵街
   road(k, 'street', -24, 34, 9.4, 11.4) // R1 港前路
   dashes(k, -16, 84, 0)
   dashes(k, L + 10, R - 10, -35.5, 0.3, 5, 2.6)
   dashesZ(k, -32, 11, -16)
   dashesZ(k, -53, 2, 82)
   dashes(k, 30, 112, -55)
-  for (const [x0, x1, z] of [[-16, 84, 2.1], [-16, 84, -2.1], [L, R, -39.1], [L, R, -31.9]] as const) ground(k, 'curb', x0, x1, z - 0.1, z + 0.1, { lift: LIFT.curb })
 
   // 回流道 ⑩ → ⑨ → ①：读者的意见与订阅建议沿城界绕回信源港
-  road(k, 'road', -62, 30, -57, -53, 0.07)
-  road(k, 'road', 20, 24, -55, -50, 0.07, 1)
-  road(k, 'road', -64, -60, -55, 6, 0.07, 2)
-  road(k, 'road', -62, -44, 6.4, 8.4, 0.07)
-  road(k, 'shoulder', 26.5, 34.5, -47, -45.4, 0.07) // 读者步行小径：阅览室 → 咨询处
+  road(k, 'road', -62, 30, -57, -53)
+  road(k, 'road', 20, 24, -55, -50, 1)
+  road(k, 'road', -64, -60, -55, 6, 2)
+  road(k, 'road', -62, -44, 6.4, 8.4)
+  path(k, 'shoulder', 26.5, 34.5, -47, -45.4) // 读者步行小径：阅览室 → 咨询处
   for (const segment of TRUNK_ARROW_SEGMENTS) chevrons(k, segment)
   crateStack(k, 58, -49, 4, 2, 0.25, LIFT.plaza) // 08 西侧空地：货场 + 树
   for (let i = 0; i < 6; i++) tree(k, 60 + i * 3.1 + k.rnd(), -43.4 + k.rnd() * 1.2, 0.8 + k.rnd() * 0.25, undefined, LIFT.plaza)
@@ -235,12 +222,22 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
     ground(k, fields[(i + 2) % 3]!, x1, x1 + 11, -96, -64, { lift: LIFT.plaza, step: 6 })
     ground(k, fields[i % 3]!, x1, x1 + 11, -64, -42, { lift: LIFT.plaza, step: 6 })
   }
-  for (const [fx, fz] of [[-150, -72], [-96, -78], [-40, -72], [150, -74], [206, -68], [-180, -112], [250, -106], [20, -100]] as const) {
+  const FARMS: readonly (readonly [number, number])[] = [[-150, -72], [-96, -78], [-40, -72], [150, -74], [206, -68], [-180, -112], [250, -106], [20, -100]]
+  for (let i = 0; i < FARMS.length; i++) {
+    const [fx, fz] = FARMS[i]!
+    // 农舍变体：开间 / 进深 / 檐高 / 屋面 / 墙色 / 烟囱都不同，不再是八栋一模一样的盒子
     const y = height(fx, fz)
-    k.box('plaster', fx, y, fz, 6, 2.8, 4.6)
-    k.gable('roofRed', fx, y + 2.8, fz, 6.6, 1.8, 5.2)
-    k.box('win', fx + 1.4, y + 1.0, fz + 2.32, 1.0, 1.0, 0.12, { ink: false })
-    k.box('winLit', fx - 1.4, y + 0.2, fz + 2.32, 0.9, 1.8, 0.12, { ink: false })
+    const w = 5.4 + (i % 3) * 0.8
+    const d = 4.2 + (i % 2) * 0.9
+    const h = 2.6 + (i % 4) * 0.25
+    k.box(i % 2 ? 'plaster' : 'brick', fx, y, fz, w, h, d)
+    k.gable(['roofRed', 'roofGrey', 'roofGreen', 'roofMetal'][i % 4]!, fx, y + h, fz, w + 0.6, 1.5 + (i % 3) * 0.25, d + 0.6)
+    k.facadeDoor('trunk', fx - w * 0.22, y, fz + d / 2, 1.0, 1.9)
+    k.facadeWindow(i % 2 ? 'winLit' : 'win', fx + w * 0.22, y + 1.0, fz + d / 2, 1.0, 1.0)
+    if (i % 2 === 0) {
+      k.box('brickDark', fx + w * 0.28, y + h + 0.3, fz - d * 0.16, 0.6, 1.7, 0.6)
+      k.box('cap', fx + w * 0.28, y + h + 2.0, fz - d * 0.16, 0.8, 0.14, 0.8, { ink: false })
+    }
   }
   for (let i = 0; i < 16; i++) {
     const x = -140 + i * 6 + k.rnd() * 2
@@ -311,14 +308,14 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
     gangway(k, 93.3, y8, -40.1, 92.95, y8, -42.9)
   }
   // 只读支线 05 → 06：窄路 + 斑马线，跨主干道上山
-  road(k, 'shoulder', 55.4, 57.4, -32, -10.2, 0.07)
-  road(k, 'shoulder', 55.4, 61, -10.4, -9.4, 0.07)
-  road(k, 'shoulder', 55.4, 57.4, -64, -39, 0.07)
-  road(k, 'shoulder', 25.5, 57.4, -64, -62, 0.07)
+  path(k, 'shoulder', 55.4, 57.4, -32, -10.2)
+  path(k, 'shoulder', 55.4, 61, -10.4, -9.4)
+  path(k, 'shoulder', 55.4, 57.4, -64, -39)
+  path(k, 'shoulder', 25.5, 57.4, -64, -62)
   for (let z = -38.6; z < -32.4; z += 0.9) ground(k, 'mark', 55.5, 57.3, z, z + 0.45, { lift: LIFT.mark })
-  dashes(k, 56.0, 56.8, -21, 0.16, 1.4, 0.7, 0.1)
-  dashes(k, 56.0, 56.8, -51, 0.16, 1.4, 0.7, 0.1)
-  dashes(k, 30, 55, -63.2, 0.16, 1.6, 0.8, 0.1)
+  dashes(k, 56.0, 56.8, -21, 0.16, 1.4, 0.7, LIFT.path + 0.02)
+  dashes(k, 56.0, 56.8, -51, 0.16, 1.4, 0.7, LIFT.path + 0.02)
+  dashes(k, 30, 55, -63.2, 0.16, 1.6, 0.8, LIFT.path + 0.02)
   crateStack(k, 47, -23, 5, 3, 0.25, LIFT.plaza) // 版块带前场：分拣货场（06 搬走后腾出的地块）
   crateStack(k, 58.5, -24.5, 4, 2, 0.3, LIFT.plaza)
   k.box('shoulder', 64, DECK_Y + 0.02, -17.5, 9, 0.08, 5.5, { ink: false })
@@ -331,6 +328,6 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
   k.box('cap', 22, 1.1, 25, 22.4, 0.2, 2.9, { ink: false })
   k.cyl('stone', 32, 1.1, 25, 0.8, 1.05, 2.3, 8)
   k.box('lampHead', 32, 3.4, 25, 0.75, 0.55, 0.75, { ink: false })
-  k.glows.push({ x: 32, y: 1.36, z: 25, r: 5 })
+  k.glow(32, 1.36, 25, 5)
   harborDetails(k, lighthouse)
 }

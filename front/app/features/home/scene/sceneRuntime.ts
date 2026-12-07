@@ -136,16 +136,24 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     const sizeChanged = w !== cssW || h !== cssH
     cssW = w
     cssH = h
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-    renderer.setSize(w, h, false)
+    const dpr = Math.min(window.devicePixelRatio || 1, 2, 3840 / w, 2160 / h)
+    renderer.setDrawingBufferSize(w, h, dpr)
     // The canvas host already excludes the dock. Fit in that viewport, not the whole window.
     city.setAspect(w / h)
     if (sizeChanged) updateFocusLens()
   }
 
-  const ro = new ResizeObserver(() => resize())
+  const ro = new ResizeObserver(resize)
   ro.observe(container)
-  resize()
+  // Moving a window between monitors can change DPR without changing the host's CSS size.
+  let dprQuery: MediaQueryList | undefined
+  function watchDpr(): void {
+    dprQuery?.removeEventListener('change', watchDpr)
+    dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    dprQuery.addEventListener('change', watchDpr)
+    resize()
+  }
+  watchDpr()
 
   function frame(now: number): void {
     if (disposed || !running) return
@@ -388,6 +396,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
       cameraControls.delete(container)
       stop()
       ro.disconnect()
+      dprQuery?.removeEventListener('change', watchDpr)
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('pointermove', onPointerMove)
       canvas.removeEventListener('pointerup', onPointerUp)

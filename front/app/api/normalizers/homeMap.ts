@@ -279,6 +279,8 @@ export interface FeedIngestCount {
 export interface FeedIngestStats {
   hours: number
   total: number
+  /** 原始答复没给有效总量；归一的默认值不能当作业务数据。 */
+  totalMissing?: true
   feeds: FeedIngestCount[]
 }
 
@@ -554,9 +556,11 @@ export function normalizeContentCompletion(raw: ContentCompletionOverviewRaw): H
 }
 
 export function normalizeIngestStats(raw: FeedIngestStatsRaw): FeedIngestStats {
+  const total = optionalNum(raw?.total)
   return {
     hours: num(raw?.hours),
-    total: num(raw?.total),
+    total: total ?? 0,
+    ...(total === null ? { totalMissing: true } : {}),
     feeds: Array.isArray(raw?.feeds)
       ? raw.feeds.map(f => ({ feedId: id(f?.feed_id), count: num(f?.count) }))
       : [],

@@ -26,7 +26,7 @@ describe('sampleHour 关键帧端点', () => {
     const s = sampleHour(0)
     expect(s.tint).toEqual({ r: 0.25, g: 0.32, b: 0.54 })
     expect(s.sky[0]).toEqual(hexToRgb('#0a1226'))
-    expect(s.water[1]).toEqual(hexToRgb('#1a3048'))
+    expect(s.water[1]).toEqual(hexToRgb('#22405e'))
     expect(s.night).toBe(1)
     expect(s.day).toBe(false)
   })

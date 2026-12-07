@@ -20,7 +20,7 @@
  */
 import { computed, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { usePollBundle } from '~/composables/usePollBundle'
+import { usePollBundle, type PollSample } from '~/composables/usePollBundle'
 import { useApiStore } from '~/stores/api'
 import {
   normalizeAiHealthRoute,
@@ -93,6 +93,12 @@ export interface HomeRecentArticles {
   items: HomeRecentArticle[]
 }
 
+export interface HomeIngestSample {
+  cycle: number
+  observedAt: number
+  total: number
+}
+
 /**
  * ① 源统计的独立快照：`FeedLayoutShell.fetchFeeds({category})` 会按分类重取并**替换** store 的
  * feeds——① 不能读那份会被阅读层收窄的列表。
@@ -137,6 +143,7 @@ export function useHomeMapData() {
   const tagQueueLastReconciledAt = useState<number>('tag-queue-progress:last', () => 0)
   const pollServerTime = useState<string | null>('poll:server-time', () => null)
   const pollFailed = useState<boolean>('poll:failed', () => false)
+  const pollSample = useState<PollSample | null>('poll:sample', () => null)
   const embeddingQueueStatus = useState<NonNullable<HomeMapSnapshot['embeddingQueue']>>('embedding-queue-progress:status', () => ({ ...EMPTY_QUEUE_COUNTS }))
   const embeddingQueueReady = useState<boolean>('embedding-queue-progress:ready', () => false)
   const unreadCount = useState<number>('notifications:unread-count', () => 0)
@@ -150,6 +157,7 @@ export function useHomeMapData() {
   const contentCompletion = ref<HomeContentCompletion | null>(null)
   const catalogStatus = ref<CatalogStatus | null>(null)
   const ingestStats = ref<FeedIngestStats | null>(null)
+  const ingestSample = ref<HomeIngestSample | null>(null)
   const annotationCount = ref<number | null>(null)
   const boardHitStats = ref<HomeBoardHitStats | null>(null)
   const activeAuxiliaryLabelCount = ref<number | null>(null)
@@ -222,6 +230,18 @@ export function useHomeMapData() {
     return { reconciledAt: tagQueueLastReconciledAt.value, serverTime: pollServerTime.value }
   }
 
+  async function refreshIngest(cycle: PollCycle): Promise<boolean> {
+    const response = api.getIngestStats(INGEST_STATS_HOURS).then(res =>
+      res.data?.totalMissing ? { success: false, error: '入库统计缺少有效总数' } : res,
+    )
+    const ok = await run(ingestStats, 'ingestStats', response)
+    // 入库端点没有服务端时间戳；记响应成功时刻，不能借这轮 poll 的时间。
+    ingestSample.value = ok && ingestStats.value && cycle.reconciledAt > 0
+      ? { cycle: cycle.reconciledAt, observedAt: Date.now(), total: ingestStats.value.total }
+      : null
+    return ok
+  }
+
   async function refreshSnapshot(cycle: PollCycle, firstLoad: boolean): Promise<void> {
     lastStartedCycle = cycle.reconciledAt
     const [light, oneOff = []] = await Promise.all([
@@ -233,7 +253,7 @@ export function useHomeMapData() {
         run(todayReports, 'todayReports', api.getTodayReports()),
         run(contentCompletion, 'contentCompletion', api.getContentCompletionOverview()),
         run(catalogStatus, 'catalogStatus', api.getCatalogStatus()),
-        run(ingestStats, 'ingestStats', api.getIngestStats(INGEST_STATS_HOURS)),
+        refreshIngest(cycle),
         run(annotationCount, 'annotations', api.getAnnotationCount()),
         run(boardHitStats, 'boardHitStats', api.getBoardHitStats(BOARD_HIT_STATS_WINDOW_DAYS)),
       ]),
@@ -354,6 +374,8 @@ export function useHomeMapData() {
 
   return {
     snapshot,
+    pollSample,
+    ingestSample,
     loading,
     /** 各段最近一次失败原因（成功后清除）；纯读。 */
     errors,

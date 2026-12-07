@@ -1,8 +1,8 @@
 /**
- * 逐帧驱动全部动线。所有位置都是累计秒数 `anim` 的纯函数；`night` / `tint` 来自当天的昼夜采样。
+ * 逐帧驱动动线。站内机构用可独立暂停的累计秒数，站间运转仍用全城的 `anim`。
  */
 import type { Color } from 'three'
-import { DECK_Y, QUAY_Y, TOWN_Y, height } from './terrain'
+import { DECK_Y, QUAY_Y } from './terrain'
 import { NEON_GLOW_HEX, PING_DAY_HEX, PING_HEX } from './palette'
 import { hash1, lerp, smooth, smoothstep } from './mathx'
 import { TOWER_H, TOWER_SEGS } from './stationTower'
@@ -11,7 +11,7 @@ import { FLAP_ROLES } from './stationsTown'
 import type { Dynamics } from './movers'
 
 export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Color): void {
-  const { curves, matOf } = d
+  const { curves, motion } = d
   d.anim += dt
   const anim = d.anim
   d.ships.forEach((s, i) => { // 01 装货 → 出海 → 02 靠泊卸货 → 返航
@@ -25,7 +25,8 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
     for (const c of sb.cargo) c.visible = loaded
     sb.body.position.y = loaded ? -0.09 : 0
   })
-  const cyc = (anim % 8) / 8 // 门机抓斗：8s 五拍，靠泊时吊卸
+  motion[2].elapsed += dt * motion[2].rate
+  const cyc = (motion[2].elapsed % 8) / 8 // 门机抓斗：8s 五拍，靠泊时吊卸
   const g = cyc < 0.25 ? smooth(cyc / 0.25) : cyc < 0.5 ? 1 : cyc < 0.75 ? 1 - smooth((cyc - 0.5) / 0.25) : 0
   const BEAM_Y = QUAY_Y + 8.0
   d.crane.position.set(-5 + Math.sin(anim * 0.35) * 2.4, QUAY_Y + 2.2 + g * 3.4, 10.6 + Math.cos(anim * 0.35) * 0.6)
@@ -36,18 +37,11 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
     const u = (anim / 26 + i / 3) % 1
     const p = curves.truck.getPointAt(u)
     const tg = curves.truck.getTangentAt(u)
-    t.g.position.set(p.x, height(p.x, p.z) + 0.02, p.z)
+    t.g.position.set(p.x, d.surfaceY(p.x, p.z), p.z)
     t.g.rotation.y = Math.atan2(tg.x, tg.z)
     t.load.visible = u < 0.5
   })
-  { // 送报车：08 日报社 → ⑩ 阅览室（日报被消费）
-    const u = (anim / 30) % 1
-    const p = curves.paper.getPointAt(u)
-    const tg = curves.paper.getTangentAt(u)
-    d.paperTruck.g.position.set(p.x, height(p.x, p.z) + 0.02, p.z)
-    d.paperTruck.g.rotation.y = Math.atan2(tg.x, tg.z)
-    d.paperTruck.load.visible = u < 0.55
-  }
+  animateReports(d, dt)
   for (const r of d.rings) { // 管道料环：03 → 04 → 05
     const u = (anim * r.cyclesPerSecond + r.ph) % 1
     r.m.position.set(lerp(r.f.a[0], r.f.b[0], u), r.f.y, lerp(r.f.a[1], r.f.b[1], u))
@@ -66,41 +60,20 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
     const u = (anim / 48 + bt.ph) % 1
     const p = curves.trunk.getPointAt(u)
     const pop = u < 0.03 ? 1 - u / 0.03 : 0 // 从意见箱顶弹出
-    bt.m.position.set(p.x, height(p.x, p.z) + 0.8 + pop * 1.2, p.z)
+    bt.m.position.set(p.x, d.surfaceY(p.x, p.z) + 0.8 + pop * 1.2, p.z)
     bt.m.scale.setScalar(u < 0.015 ? lerp(0.3, 1, u / 0.015) : 1)
     bt.m.rotation.y = anim * 0.9 + bt.ph * 6
   }
   animateTower(d, anim, night, tint)
-  d.discovery.vane.rotation.y = anim * 0.6 // ⑨ 风向标
-  for (const f of d.discovery.flaps) { // ⑨ 翻牌目录墙：每 5s 翻一次，翻到侧面（看不见）时换色
-    const t = anim / 5 + f.ph
-    const u = t % 1
-    const kk = u < 0.1 ? smooth(u / 0.1) : 1
-    f.m.rotation.x = (Math.floor(t) + kk) * Math.PI
-    const mat = matOf(FLAP_ROLES[(f.i + Math.floor(t + 0.05)) % FLAP_ROLES.length]!)
-    if (f.m.material !== mat) f.m.material = mat
-  }
-  for (const c of d.discovery.cands) { // ⑨ 筛选辊台：候选进 → 待裁决 → 接受走回流口 / 退回原路（8s 一拍）
-    const t = anim / 8 + c.ph
-    const u = t % 1
-    const acc = hash1(Math.floor(t) * 3.1, c.id * 7.7) < 0.66
-    let px = 26.6
-    let sc = 1
-    if (u < 0.35) px = lerp(26.6, 22.6, smooth(u / 0.35))
-    else if (u < 0.55) px = 22.6
-    else if (u < 0.8) {
-      const kk = smooth((u - 0.55) / 0.25)
-      px = acc ? lerp(22.6, 17.9, kk) : lerp(22.6, 26.6, kk)
-      sc = 1 - smoothstep(0.7, 1, kk)
-    } else sc = 0
-    c.m.visible = sc > 0.02
-    c.m.scale.setScalar(Math.max(0.001, sc))
-    c.m.position.set(px, c.y + 1.44 + 0.3 * sc, c.z)
-    const mat = matOf(acc && u >= 0.55 ? 'sign' : c.role)
-    if (c.m.material !== mat) c.m.material = mat
+  if (!motion[9].halted) {
+    motion[9].elapsed += dt
+    animateDiscovery(d, motion[9].elapsed)
   }
   animateLanes(d, anim)
-  animateTagLine(d, anim)
+  if (!motion[3].halted) {
+    motion[3].elapsed += dt * motion[3].rate
+    animateTagLine(d, motion[3].elapsed)
+  }
   for (const p of d.reader.papers) { // ⑩ 翻页：每 6s 绕书脊翻一次
     const t = anim / 6 + p.ph
     const u = t % 1
@@ -122,18 +95,78 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
   d.walkers.forEach((w, i) => { // ⑩ → ⑨ 读者小径
     const t = (anim / 18 + i / 2) % 2
     const kk = t < 1 ? smooth(t) : smooth(2 - t)
-    w.position.set(lerp(34.2, 26.9, kk), TOWN_Y + Math.abs(Math.sin(anim * 5.5 + i * 2)) * 0.07, -46.2)
+    w.position.set(lerp(34.2, 26.9, kk), d.surfaceY(30, -46.2) + Math.abs(Math.sin(anim * 5.5 + i * 2)) * 0.07, -46.2)
     w.rotation.y = t < 1 ? Math.PI : 0
   })
-  for (const s of d.smoke) { // ④ 烟囱
-    const u = (anim / 7 + s.ph) % 1
-    s.m.position.set(51 + u * 5.5 + Math.sin(u * 5 + s.ph * 9) * 0.5, DECK_Y + 17.4 + u * 9, -8.8 - u * 2.2)
-    s.m.scale.setScalar(0.5 + u * 2.2)
-    s.mat.opacity = 0.55 * (1 - u) * smoothstep(0, 0.12, u)
+  if (!motion[4].halted) { // ④ 烟囱的炉火只吃昼夜色，没有独立周期
+    motion[4].elapsed += dt * motion[4].rate
+    for (const s of d.smoke) {
+      const u = (motion[4].elapsed / 7 + s.ph) % 1
+      s.m.position.set(51 + u * 5.5 + Math.sin(u * 5 + s.ph * 9) * 0.5, DECK_Y + 17.4 + u * 9, -8.8 - u * 2.2)
+      s.m.scale.setScalar(0.5 + u * 2.2)
+      s.mat.opacity = 0.55 * (1 - u) * smoothstep(0, 0.12, u)
+    }
   }
   for (const c of d.clouds) {
     c.position.x += dt * 1.6
     if (c.position.x > 420) c.position.x = -420
+  }
+}
+
+function animateReports(d: Dynamics, dt: number): void {
+  const { sheet, outletZ } = d.report
+  if (sheet.visible) {
+    d.printElapsed += dt
+    sheet.position.z = outletZ + smooth((d.printElapsed % 3) / 3) * 1.1
+  }
+
+  const elapsed = d.paperElapsed
+  if (elapsed === null) return
+  if (elapsed >= 30) {
+    d.setDensity('paper', 0)
+    d.paperElapsed = null
+    return
+  }
+  // 新一期确认已出后，从 ⑧ 发车走一趟；不用全城时钟套一个无限循环。
+  const u = elapsed / 30
+  const p = d.curves.paper.getPointAt(u)
+  const tg = d.curves.paper.getTangentAt(u)
+  d.paperTruck.g.position.set(p.x, d.surfaceY(p.x, p.z), p.z)
+  d.paperTruck.g.rotation.y = Math.atan2(tg.x, tg.z)
+  d.paperTruck.load.visible = u < 0.55
+  if (elapsed === 0) d.setDensity('paper', 1)
+  d.paperElapsed = elapsed + dt
+}
+
+function animateDiscovery(d: Dynamics, anim: number): void {
+  const { discovery, matOfStation } = d
+  discovery.vane.rotation.y = anim * 0.6
+  for (const f of discovery.flaps) { // 每 5s 翻一次，翻到侧面时换色
+    const t = anim / 5 + f.ph
+    const u = t % 1
+    const kk = u < 0.1 ? smooth(u / 0.1) : 1
+    f.m.rotation.x = (Math.floor(t) + kk) * Math.PI
+    const mat = matOfStation(9, FLAP_ROLES[(f.i + Math.floor(t + 0.05)) % FLAP_ROLES.length]!)
+    if (f.m.material !== mat) f.m.material = mat
+  }
+  for (const c of discovery.cands) { // 候选进 → 待裁决 → 接受走回流口 / 退回原路（8s 一拍）
+    const t = anim / 8 + c.ph
+    const u = t % 1
+    const acc = hash1(Math.floor(t) * 3.1, c.id * 7.7) < 0.66
+    let px = 26.6
+    let sc = 1
+    if (u < 0.35) px = lerp(26.6, 22.6, smooth(u / 0.35))
+    else if (u < 0.55) px = 22.6
+    else if (u < 0.8) {
+      const kk = smooth((u - 0.55) / 0.25)
+      px = acc ? lerp(22.6, 17.9, kk) : lerp(22.6, 26.6, kk)
+      sc = 1 - smoothstep(0.7, 1, kk)
+    } else sc = 0
+    c.m.visible = sc > 0.02
+    c.m.scale.setScalar(Math.max(0.001, sc))
+    c.m.position.set(px, c.y + 1.44 + 0.3 * sc, c.z)
+    const mat = matOfStation(9, acc && u >= 0.55 ? 'sign' : c.role)
+    if (c.m.material !== mat) c.m.material = mat
   }
 }
 
@@ -233,7 +266,7 @@ function animateTagLine(d: Dynamics, anim: number): void {
     c.m.visible = sc > 0.02
     c.m.scale.setScalar(Math.max(0.001, sc))
     c.m.position.set(px, c.y, c.z)
-    const mat = d.matOf(role)
+    const mat = d.matOfStation(3, role)
     if (c.m.material !== mat) c.m.material = mat
   }
   press.head.position.y = press.y - 0.75 * dn

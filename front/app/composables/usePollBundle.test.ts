@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PollSample } from './usePollBundle'
 
 /**
  * usePollBundle 单测（client-poll-budget 契约）：
@@ -129,6 +130,78 @@ describe('usePollBundle — 单一合并入口', () => {
       failed: 0,
     })
     expect(useState<number>('notifications:unread-count').value).toBe(9)
+  })
+})
+
+describe('usePollBundle — 重叠对账', () => {
+  // rework-home-scene-flow-and-art R-1：手动对账撞上在途请求，最终只认较新的状态与计数。
+  it.each([
+    { oldPaused: true, reverse: false },
+    { oldPaused: true, reverse: true },
+    { oldPaused: false, reverse: false },
+    { oldPaused: false, reverse: true },
+  ])('旧暂停=$oldPaused、反序返回=$reverse，最终保留新样本', async ({ oldPaused, reverse }) => {
+    const older = Promise.withResolvers<unknown>()
+    const newer = Promise.withResolvers<unknown>()
+    getPollBundleMock.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    const poll = usePollBundle()
+    const oldRequest = poll.reconcileNow()
+    const newRequest = poll.reconcileNow()
+    const sample = useState<PollSample | null>('poll:sample')
+    const paused = useState<boolean>('scheduler:analysis-paused')
+    const tag = useState<{ completedToday: number }>('tag-queue-progress:status')
+
+    const replyOld = async () => {
+      older.resolve({ ...bundleResponse(), analysis_paused: oldPaused, server_time: '2026-12-07T20:00:04+08:00' })
+      await oldRequest
+    }
+    const replyNew = async () => {
+      const reply = bundleResponse({ unread: 10 })
+      reply.data.tag_queue = { pending: 0, processing: 0, completed_today: 11 }
+      newer.resolve({ ...reply, analysis_paused: !oldPaused, server_time: '2026-12-07T20:00:10+08:00' })
+      await newRequest
+    }
+
+    if (reverse) {
+      await replyNew()
+      const fresh = sample.value
+      await vi.advanceTimersByTimeAsync(6_000)
+      await replyOld()
+      expect(sample.value).toBe(fresh)
+    } else {
+      await replyOld()
+      expect(paused.value).toBe(oldPaused)
+      expect(tag.value.completedToday).toBe(5)
+      await vi.advanceTimersByTimeAsync(6_000)
+      await replyNew()
+    }
+
+    expect(paused.value).toBe(!oldPaused)
+    expect(tag.value.completedToday).toBe(11)
+    expect(useState<string>('poll:server-time').value).toBe('2026-12-07T20:00:10+08:00')
+    expect(useState<number>('tag-queue-progress:last').value).toBe(sample.value?.receivedAt)
+    expect(useState<number>('notifications:unread-count').value).toBe(10)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([false, true])('旧请求失败（reject=%s）不清除新成功样本或触发退避', async (rejects) => {
+    const older = Promise.withResolvers<unknown>()
+    getPollBundleMock.mockReturnValueOnce(older.promise)
+    const poll = usePollBundle()
+    poll.ensureStarted()
+    await poll.reconcileNow()
+    const sample = useState<PollSample | null>('poll:sample')
+    const fresh = sample.value
+    expect(fresh).not.toBeNull()
+
+    if (rejects) older.reject(new Error('旧请求失败'))
+    else older.resolve({ success: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sample.value).toBe(fresh)
+    expect(poll.failed.value).toBe(false)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(3)
   })
 })
 

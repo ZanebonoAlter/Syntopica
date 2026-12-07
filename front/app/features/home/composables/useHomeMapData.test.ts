@@ -3,6 +3,7 @@ import { effectScope, nextTick, reactive, ref } from 'vue'
 import type { EffectScope, Ref } from 'vue'
 import type { RssFeed } from '~/types'
 import type { SchedulerAIHealthRoute, SchedulerStatus } from '~/types/scheduler'
+import { createPulse } from '../scene/pulse'
 import { dailyReportTodayState, latestReportDate } from './deriveHomeMap'
 
 /**
@@ -44,7 +45,10 @@ vi.mock('~/api/client', () => ({
     },
   },
 }))
-vi.mock('~/composables/usePollBundle', () => ({ usePollBundle: () => ({ ensureStarted: ensureStartedMock }) }))
+vi.mock('~/composables/usePollBundle', async importOriginal => ({
+  ...await importOriginal<typeof import('~/composables/usePollBundle')>(),
+  usePollBundle: () => ({ ensureStarted: ensureStartedMock }),
+}))
 vi.mock('~/stores/api', () => ({ useApiStore: () => storeHolder.current }))
 
 const { useHomeMapData: createHomeMapData } = await import('./useHomeMapData')
@@ -533,6 +537,40 @@ describe('轻量快照随 poll 对账刷新', () => {
     expect(overviewCalls).toBe(2)
     expect(requestedUrls().sort()).toEqual([...POLL_REFRESH_URLS, ...POLL_REFRESH_URLS].sort())
     expect(data.snapshot.value.dataAsOf).toBe('2026-12-05T18:02:00+08:00')
+  })
+
+  it('入库 total 缺失不造 0 基线；真实 0 仍可作为基线（rework-home-scene-flow-and-art R-6）', async () => {
+    const ingestUrl = '/feeds/ingest-stats?hours=24'
+    const responses = firstScreenResponses()
+    let wire: { hours: number; total?: number; feeds: [] } = { hours: 24, total: 4, feeds: [] }
+    getMock.mockImplementation(async (url: string) => url === ingestUrl
+      ? { success: true, data: wire } : responses.get(url))
+    const data = useHomeMapData()
+    const pulse = createPulse()
+
+    async function observe(total?: number) {
+      wire = { hours: 24, feeds: [], ...(total === undefined ? {} : { total }) }
+      vi.setSystemTime(Date.now() + 5_000)
+      await publishPoll(Date.now())
+      await data.load()
+      return pulse.sample(data.ingestSample.value)
+    }
+
+    expect(await observe(4)).toBeNull()
+    expect(data.ingestSample.value?.total).toBe(4)
+    expect(await observe()).toBeNull()
+    expect(data.ingestSample.value).toBeNull()
+    expect(data.snapshot.value.ingestStats?.total).toBe(4)
+    expect(data.snapshot.value.stale.ingestStats).toBe(true)
+    expect(await observe(4)).toBeNull()
+    expect(data.ingestSample.value?.total).toBe(4)
+    expect(data.snapshot.value.stale.ingestStats).toBe(false)
+    expect(pulse.rate).toBe(1)
+
+    expect(await observe(0)).toBeNull() // 24h 滚动窗真实回落：本拍不调速，下拍可用 0 做基线。
+    expect(data.ingestSample.value?.total).toBe(0)
+    expect(await observe(4)).toBe(1.5)
+    expect(requestedUrls().filter(url => url === ingestUrl)).toHaveLength(5)
   })
 
   it('overview 重拉失败保留旧值和上次服务端时刻；恢复后清 stale', async () => {

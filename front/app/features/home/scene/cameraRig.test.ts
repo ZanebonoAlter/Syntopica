@@ -227,10 +227,9 @@ it('①、③、⑦ 聚焦和改变坞高时收进站体，手势不重新拟合
   const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, kind, options) {
     return kind === 'webgl2' ? {} as WebGL2RenderingContext : getContext.call(this, kind, options)
   })
-  const motion = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+  const motion = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList)
   const renderer = class {
-    setSize() {}
-    setPixelRatio() {}
+    setDrawingBufferSize() {}
     dispose() {}
   } as unknown as typeof THREE.WebGLRenderer
   const runtime = createSceneRuntime({ ...THREE, WebGLRenderer: renderer }, host, { clock: createClock(true) })

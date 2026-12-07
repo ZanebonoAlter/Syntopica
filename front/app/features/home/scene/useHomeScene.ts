@@ -7,15 +7,18 @@
 import { getCurrentScope, onScopeDispose, ref, toValue, watch } from 'vue'
 import type { MaybeRefOrGetter, Ref, WatchStopHandle } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
+import type { PollSample } from '~/composables/usePollBundle'
+import { capabilityState, HOME_AI_CAPABILITY, isPipelineHalted, type HomeMapSnapshot, type HomeStageId } from '../composables/deriveHomeMap'
+import type { HomeIngestSample } from '../composables/useHomeMapData'
 import { createClock, toggleClock } from './clock'
 import type { ClockMode } from './clock'
-import { emptyStationPoints } from './stations'
-import type { StationId } from './stations'
+import { emptyStationPoints, HALT_STATIONS } from './stations'
+import type { HaltStationId, PulseStationId, StationId } from './stations'
 import type { StationPoint } from './types'
 import type { FrameCallback, SceneRuntime, StationPickCallback } from './sceneRuntime'
 import { createSceneRuntime } from './sceneRuntime'
 import { applyThroughput } from './movers'
-import type { ThroughputSnapshot } from './movers'
+import { createPulse, type PulseSample } from './pulse'
 
 export interface HomeSceneHandle {
   /** three 已加载且 renderer 已建 */
@@ -43,10 +46,21 @@ export interface HomeSceneHandle {
   destroy(): void
 }
 
+export interface SceneDailyReport {
+  date: string
+  state: 'idle' | 'printing' | 'out'
+}
+
 export interface HomeSceneOptions {
   /** 空格切换播放的总开关；阅读层 / 弹窗打开时传 false（可编辑控件与 dialog 内的空格本来就不响应） */
   spaceHotkey?: MaybeRefOrGetter<boolean>
-  throughput?: { poll: Readonly<Ref<number>>, readSnapshot: () => ThroughputSnapshot }
+  flow?: {
+    poll: Readonly<Ref<PollSample | null>>
+    ingest: Readonly<Ref<HomeIngestSample | null>>
+    stageCut?: Readonly<Ref<HomeStageId | null>>
+    report?: Readonly<Ref<SceneDailyReport | null>>
+    readSnapshot: () => HomeMapSnapshot
+  }
 }
 
 export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeRefOrGetter<boolean>, options: HomeSceneOptions = {}): HomeSceneHandle {
@@ -90,11 +104,73 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
   })
   watch(reduced, mirror)
 
-  const throughput = options.throughput
-  if (throughput) {
-    watch(throughput.poll, (stamp) => {
-      if (stamp > 0 && runtime) applyThroughput(runtime.city.dynamics, throughput.readSnapshot())
-    })
+  const flow = options.flow
+  let lastPollSnapshot: HomeMapSnapshot | undefined
+  const halted: Record<HaltStationId, boolean> = { 3: false, 4: false, 9: false }
+  const pulse = { 2: createPulse(), 3: createPulse(), 4: createPulse() }
+
+  function setHalt(station: HaltStationId, value: boolean): void {
+    if (halted[station] === value) return
+    halted[station] = value
+    runtime?.city.setStationHalt(station, value)
+  }
+
+  function updatePulse(station: PulseStationId, sample: PulseSample | null): void {
+    const rate = pulse[station].sample(sample)
+    if (rate === null) return
+    const motion = runtime?.city.dynamics.motion[station]
+    if (motion && rate !== motion.rate) motion.rate = rate
+  }
+
+  if (flow) {
+    watch(flow.poll, (sample) => {
+      const snapshot = sample ? flow.readSnapshot() : null
+      if (!sample || !snapshot || snapshot.pollFailed) {
+        for (const station of [2, 3, 4] as const) updatePulse(station, null)
+        return
+      }
+      // 这拍已对账，不依赖打标进度戳；缺队列时也能独立使用新鲜的停机信号。
+      const reconciled = { ...snapshot, pollReconciled: true }
+      lastPollSnapshot = reconciled
+      if (sample.hasAnalysisState) {
+        const stop = isPipelineHalted(reconciled)
+        setHalt(3, stop)
+        setHalt(4, stop)
+      }
+      if (sample.hasHealthRoutes) setHalt(9, capabilityState(reconciled, HOME_AI_CAPABILITY.feedDiscovery) === 'unreachable')
+
+      const { receivedAt } = sample
+      const at = { cycle: receivedAt, observedAt: receivedAt, day: snapshot.now?.slice(0, 10) }
+      const tag = sample.hasTagCompletedToday && !halted[3] ? snapshot.tagQueue : null
+      const embedding = sample.hasEmbeddingCompletedToday && !halted[4] ? snapshot.embeddingQueue : null
+      updatePulse(3, tag ? { ...at, total: tag.completedToday } : null)
+      updatePulse(4, embedding ? { ...at, total: embedding.completedToday } : null)
+      if (runtime) applyThroughput(runtime.city.dynamics, snapshot)
+    }, { immediate: true })
+
+    watch(flow.ingest, (sample) => {
+      // 只在入库请求真正完成时消费，跨 poll 合并不挪用上一拍的值。
+      updatePulse(2, flow.poll.value ? sample : null)
+    }, { immediate: true })
+
+    if (flow.stageCut) watch(flow.stageCut, stage => runtime?.city.dynamics.setStageCut(stage))
+    if (flow.report) {
+      let date: string | undefined
+      let seenOut = false
+      watch(flow.report, (report) => {
+        if (report && date && report.date < date) return
+        runtime?.city.dynamics.setPrinting(report?.state === 'printing')
+        if (!report) return
+        if (report.date !== date) {
+          // 首次看见当天已出是基线，不为旧日报补发一趟。
+          date = report.date
+          seenOut = report.state === 'out'
+        } else if (report.state === 'out' && !seenOut) {
+          seenOut = true
+          runtime?.city.dynamics.dispatchPaper()
+        }
+      }, { immediate: true })
+    }
   }
 
   function attachCallbacks(rt: SceneRuntime): void {
@@ -137,7 +213,13 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
         rt.setSpaceHotkey(toValue(hot))
         lateWatchers.push(watch(() => toValue(hot), v => rt.setSpaceHotkey(v)))
       }
-      if (throughput && throughput.poll.value > 0) applyThroughput(rt.city.dynamics, throughput.readSnapshot())
+      for (const station of HALT_STATIONS) if (halted[station]) rt.city.setStationHalt(station, true)
+      for (const station of [2, 3, 4] as const) {
+        if (pulse[station].rate !== 1) rt.city.dynamics.motion[station].rate = pulse[station].rate
+      }
+      if (lastPollSnapshot) applyThroughput(rt.city.dynamics, lastPollSnapshot)
+      if (flow?.stageCut?.value != null) rt.city.dynamics.setStageCut(flow.stageCut.value)
+      if (flow?.report?.value?.state === 'printing') rt.city.dynamics.setPrinting(true)
       attachCallbacks(rt)
       runtime = rt
       ready.value = true
