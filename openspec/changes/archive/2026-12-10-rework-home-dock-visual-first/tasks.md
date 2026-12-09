@@ -45,14 +45,14 @@
 - [x] 7.2 部署：`bash scripts/dev/deploy-frontend.sh`（铺静态产物 + 重启后端 + 健康检查）
 - [x] 7.3 UI 实机验收（主线程派 `impl-light` 出截图，证据进 `openspec/changes/rework-home-dock-visual-first/ui-verification/report.md`，格式 `### A-<N> <场景>【pass|fail|未覆盖】` + 依据行）：A1 静息态四格零数字；A2 第一个卡住阶段的动作墨色实底小片、其余文字链，四枚动作都在格头右端，正常态格头无状态词；A3 hover 瓦片 / 段 / 节点浮层零按钮；A4 失败徽章触发 `POST .../retry`；A5 折叠 ↔ 展开（52px 零数字、高度无过渡）；A6 读取失败 → 控制列重试；A7 无「下一步」区；1440×900 与 1920×1080 两档 × editorial / dark 截图，与批准原型逐格对照写差异
 - [x] 7.4 派 `ui-review` 子线程：四态 / 交互 / 双视口 / 设计质量 / 与 `ui-design.md` 契约对照（截图证据路径由 7.3 提供）
-- [ ] 7.5 归档前自检：`bash scripts/harness/doc-impact.sh verify openspec/changes/rework-home-dock-visual-first`、`bash scripts/harness/check-standards.sh --change rework-home-dock-visual-first`、`bash scripts/harness/ui-verification-trace.sh openspec/changes/rework-home-dock-visual-first`、`bash scripts/harness/test-patrol.sh --report` 零失败
+- [x] 7.5 归档前自检：`bash scripts/harness/doc-impact.sh verify openspec/changes/rework-home-dock-visual-first`、`bash scripts/harness/check-standards.sh --change rework-home-dock-visual-first`、`bash scripts/harness/ui-verification-trace.sh openspec/changes/rework-home-dock-visual-first`、`bash scripts/harness/test-patrol.sh --report` 零失败
 - [x] 7.6 白盒用例用完即弃，永久业务测试只留 API 主线与真实 bug 回归（`standard/shared/test-design.md`）；保留清单与理由记入 `review.md`
 
 ### 目标对账
 
-- G1：已验（A1 / A7 / A8 / A9 / A11 / A12 第九～十一轮 pass；四格主视觉现代化、静息态零说明句零大字数字、数字长在图上）
-- G2：已验（A3 浮层零按钮含版块卡 / 待修托盘、A5 折叠 52 零数字高度无过渡；Q4 / Q5 绿）
-- G3：已验（A2 主动作字色第十轮修复后四档 14–17:1、A7 无「下一步」区；A4 重试点击按规矩不点真接口，接线由 `HomeMap.test.ts` 覆盖）
+- G1：到了（A1 / A7 / A8 / A9 / A11 / A12 第九～十一轮 pass；四格主视觉现代化、静息态零说明句零大字数字、数字长在图上）
+- G2：到了（A3 浮层零按钮含版块卡 / 待修托盘、A5 折叠 52 零数字高度无过渡；Q4 / Q5 绿）
+- G3：到了（A2 主动作字色第十轮修复后四档 14–17:1、A7 无「下一步」区；A4 重试点击按规矩不点真接口，接线由 `HomeMap.test.ts` 覆盖）
 
 ## 9. 现代化落地（FB-7 / FB-8 / FB-9 / FB-10）→ G1 G2 G3
 
@@ -72,6 +72,6 @@
 
 ## 8. 归档 → G1 G2 G3
 
-- [ ] 8.1 `openspec archive`（spec 同步到 `openspec/specs/home-pipeline-map/spec.md`：MODIFIED ×2 / REMOVED ×1 / ADDED ×1）
-- [ ] 8.2 §12.2 变更溯源：`docs/reference/flow/home-pipeline.md` 变更溯源表补一行指向 `openspec/changes/archive/<日期>-rework-home-dock-visual-first/`；`bash scripts/harness/check-standards.sh` E 段零失败
+- [x] 8.1 `openspec archive`（spec 同步到 `openspec/specs/home-pipeline-map/spec.md`：MODIFIED ×2 / REMOVED ×1 / ADDED ×1）
+- [x] 8.2 §12.2 变更溯源：`docs/reference/flow/home-pipeline.md` 变更溯源表补一行指向 `openspec/changes/archive/<日期>-rework-home-dock-visual-first/`；`bash scripts/harness/check-standards.sh` E 段零失败
 - [ ] 8.3 完工汇报含「部署后影响 + 需要的操作」节：用户可见变化（坞少一格、现代化视觉语言：无衬线 + 等宽数字 / 托盘筏 + 待修托盘 / hero 引擎卡 + 加工线 / 排行条 + 版块卡 / 寄信轨道、坞高 184→200、hover 有浮层、折叠有过渡、摘要条变样）、无需手动操作、`localStorage` 折叠偏好沿用、两次重启事故与 zram/swap 建议
