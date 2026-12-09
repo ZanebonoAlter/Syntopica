@@ -1,3 +1,4 @@
+<!-- 2026-12-09 终止归档：用户拍板否决本 change 的服务端设计（client_mode 三态 + 注册期过滤），不进入实现，作为历史方案归档至 openspec/changes/archive/2026-12-09-add-server-capability-negotiation/。零代码实现（tasks 0/32 未动），specs/server-capability-negotiation 的 ADDED delta 未生效、未同步主规格（openspec/specs/ 下无对应主 spec），仅作历史记录，勿据此开发。能力自述能力的后续归属见下方 2026-11-28 失效标注与 add-desktop-sidecar-bootstrap。 -->
 <!-- complexity: complex -->
 <!-- ui-impact: none -->
 <!-- constraint-domains: scheduler -->

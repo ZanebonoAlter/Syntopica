@@ -68,4 +68,4 @@
 | 首次探测未完成时保守报告不可用 | `backend-go/internal/app/capabilities_handler_test.go` |
 | 携带 embedding 空间标识 | `backend-go/internal/app/capabilities_handler_test.go` |
 
-- [ ] 6.12 Review：派 `change-review` 子线程只读审查全量制品与 diff，意见按 High/Medium/Low 处置后在 `review.md` 建账（格式见 `openspec/specs/review-trace-gate`），验证：`bash scripts/harness/review-trace.sh openspec/changes/add-server-capability-negotiation` 退出码 0
+- [ ] 6.12 Review：派 `code-review` 子线程只读审查全量制品与 diff，意见按 High/Medium/Low 处置后在 `review.md` 建账（格式见 `openspec/specs/review-trace-gate`），验证：`bash scripts/harness/review-trace.sh openspec/changes/add-server-capability-negotiation` 退出码 0
