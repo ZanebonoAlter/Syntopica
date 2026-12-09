@@ -50,6 +50,19 @@
 #   · 截图 MUST 平铺 `ui-verification/` 根目录；`shot_exists` 不递归子目录是有意设计
 #     （R-24 / R-3 结论），改递归会纵容子目录、背离根层实物对账契约
 #
+# report.md 轮次账格式契约（tighten-ui-acceptance-round-budget D3–D4）：
+#   标题式：### R-<N>（N 匹配 R-[1-9][0-9]*，从 1 起按行序自增，不重复）
+#           必填 - mode: full|delta / - items: A-<x>,A-<y>（非空）/
+#                 - budget: ok|hit / - shots: <逗号分隔裸文件名>（至少一张、trim 后非空、不含 /，
+#                 逐个复用 shot_exists）
+#           delta 另填 - parent: R-<M>（规范编号，只许指向当前块之前已登记的轮次）
+#                 + - derived-from: <触达文件 → A 项>
+#           full  另填 - reason: + - convergence:（每个 full 轮都必填）
+#   · 只读正文 R 标题到下一个任意级别 Markdown 标题之间的直接字段；跳过 ``` 与 ~~~ 代码围栏
+#   · 零 R 块 → 轮次账整体 fail-open，既有条目/截图/未覆盖/当前 fail 锚判定照旧
+#   · 出现任一 R 块 → major 与 minor 人工通道的全部 R 块按上述格式校验；不判断受影响项推导或全量理由
+#   · R 块的截图只由 shots 对账；其他字段的图片路径不混入既有整篇图片扫描
+#
 # 测试缝：UI_VERIFICATION_TRACE_REPO_ROOT 覆盖 minor 档测试文件存在性的仓库根
 # （仅 smoke fixture 注入用；缺省为消费方仓库根）。
 #
@@ -317,10 +330,32 @@ latest_fail_anchors() {
 
 # ---------- 截图实物对账 ----------
 
+# 既有图片扫描只排除 R 块整段，避免 derived-from/reason 误入截图清单；R 块外仍保留原围栏扫描口径。
+report_outside_rounds() { # $1=report.md
+	awk '
+		/^[[:space:]]{0,3}(`{3,}|~{3,})/ {
+			marker = $0
+			sub(/^[[:space:]]{0,3}/, "", marker)
+			fence = substr(marker, 1, 1)
+			len = 0
+			while (substr(marker, len + 1, 1) == fence) len++
+			if (!in_fence) in_fence = 1
+			else if ($0 ~ "^[[:space:]]{0,3}" fence "{" len "}[[:space:]]*$") in_fence = 0
+			if (!in_round) print
+			next
+		}
+		in_fence { if (!in_round) print; next }
+		/^###[[:space:]]+R-/ { in_round = 1; next }
+		in_round && /^#{1,6}[[:space:]]/ { in_round = 0 }
+		!in_round { print }
+	' "$1" 2>/dev/null
+}
+
 # 提取 report.md 点名的截图文件名段（token 按 / 拆段，取带图片扩展名的段，去重）。
 # 跨两层以上目录的路径提及（如 ui-prototype/evidence/x.png，review M1）不算点名证据，整段跳过
 shot_tokens() { # $1=report.md
-	grep -oE '[A-Za-z0-9][A-Za-z0-9._/-]*\.(png|jpg|jpeg|webp|gif)' "$1" 2>/dev/null |
+	report_outside_rounds "$1" |
+		grep -oE '[A-Za-z0-9][A-Za-z0-9._/-]*\.(png|jpg|jpeg|webp|gif)' |
 		awk -F/ '{ if (NF > 2) next; for (i = 1; i <= NF; i++) if ($i ~ /\.(png|jpg|jpeg|webp|gif)$/) print $i }' |
 		sort -u
 }
@@ -364,6 +399,154 @@ check_shots() { # $1=report.md $2=目录
 	else
 		SHOTS_LINE="点名截图 ${total} 张全部在盘（含速记形态兜底匹配）"
 	fi
+}
+
+# ---------- 轮次账解析（### R-<N>，只判格式与存在性） ----------
+
+R_COUNT=0
+R_ERRORS=0
+R_ERROR_TEXT=""
+RR_NUM=(); RR_MODE=(); RR_ITEMS=(); RR_BUDGET=(); RR_SHOTS=()
+RR_PARENT=(); RR_DERIVED=(); RR_REASON=(); RR_CONVERGENCE=()
+
+round_error() { # $1=轮次标签 $2=中文原因
+	R_ERRORS=$((R_ERRORS + 1))
+	R_ERROR_TEXT+="  ✗ R-$1：$2"$'\n'
+}
+
+# 校验 parent 必须指向当前块之前已登记的规范编号；只比较文本，不做可溢出的算术归一化。
+round_parent_exists() { # $1=parent 原文 $2=当前块索引
+	local parent="$1" idx="$2" i
+	[[ "$parent" =~ ^R-[1-9][0-9]*$ ]] || return 1
+	for ((i = 0; i < idx; i++)); do
+		[ -n "${RR_NUM[$i]}" ] && [ "${RR_NUM[$i]}" = "$parent" ] && return 0
+	done
+	return 1
+}
+
+# 扫描轮次账并登记全部字段；零 R 块不设错误，由调用方保持 fail-open。
+scan_rounds() { # $1=report.md $2=ui-verification 目录
+	local file="$1" dir="$2" line trimmed key value marker close_re
+	local open_re='^[[:space:]]{0,3}(`{3,}|~{3,})'
+	local in_round=0 idx=-1 num="" expected=1 fence="" fence_len=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		trimmed="$(trim "$line")"
+		if [ -n "$fence" ]; then
+			close_re="^[[:space:]]{0,3}${fence}{${fence_len},}[[:space:]]*$"
+			if [[ "$line" =~ $close_re ]]; then
+				fence=""
+			fi
+			continue
+		fi
+		if [[ "$line" =~ $open_re ]]; then
+			marker="${BASH_REMATCH[1]}"
+			fence="${marker:0:1}"
+			fence_len="${#marker}"
+			continue
+		fi
+		if [[ "$line" =~ ^###[[:space:]]+R- ]]; then
+			in_round=1
+			idx=$((idx + 1))
+			num="${line#*R-}"
+			num="$(trim "$num")"
+			RR_NUM+=("")
+			RR_MODE+=(""); RR_ITEMS+=(""); RR_BUDGET+=(""); RR_SHOTS+=("")
+			RR_PARENT+=(""); RR_DERIVED+=(""); RR_REASON+=(""); RR_CONVERGENCE+=("")
+			R_COUNT=$((R_COUNT + 1))
+			if [[ "$num" =~ ^[1-9][0-9]*$ ]] && [ "${#num}" -le 9 ]; then
+				RR_NUM[$idx]="R-$num"
+			fi
+			if ! [[ "$num" =~ ^[1-9][0-9]*$ ]] || [ "${#num}" -gt 9 ]; then
+				round_error "$num" "轮次编号必须是 R-[1-9][0-9]* 且不得超过 9 位（不得有前导零或超长数字；当前：$num）"
+			elif [ "$num" != "$expected" ]; then
+				round_error "$num" "轮次编号须从 R-1 起按行序自增（此处应为 R-$expected）"
+			else
+				expected=$((expected + 1))
+			fi
+			continue
+		fi
+		[ "$in_round" -eq 1 ] || continue
+		if [[ "$line" =~ ^#{1,6}[[:space:]] ]]; then
+			in_round=0
+			continue
+		fi
+		if [[ "$trimmed" =~ ^-[[:space:]]+([a-z-]+):[[:space:]]*(.*)$ ]]; then
+			key="${BASH_REMATCH[1]}"
+			value="$(trim "${BASH_REMATCH[2]}")"
+			case "$key" in
+				mode) RR_MODE[$idx]="$value" ;;
+				items) RR_ITEMS[$idx]="$value" ;;
+				budget) RR_BUDGET[$idx]="$value" ;;
+				shots) RR_SHOTS[$idx]="$value" ;;
+				parent) RR_PARENT[$idx]="$value" ;;
+				derived-from) RR_DERIVED[$idx]="$value" ;;
+				reason) RR_REASON[$idx]="$value" ;;
+				convergence) RR_CONVERGENCE[$idx]="$value" ;;
+			esac
+		fi
+	done < "$file"
+
+	local i tok missing n_shots
+	local oldifs shots
+	for ((i = 0; i < R_COUNT; i++)); do
+		num="${RR_NUM[$i]}"
+		# 非法编号没有可用于后续 parent 校验的数字身份。
+		[ -n "$num" ] || continue
+		case "${RR_MODE[$i]}" in
+			full|delta) ;;
+			'') round_error "$num" "缺 - mode: full|delta 一行" ;;
+			*) round_error "$num" "- mode 只能是 full 或 delta（当前：${RR_MODE[$i]}）" ;;
+		esac
+		[ -n "${RR_ITEMS[$i]}" ] || round_error "$num" "缺 - items: A-<x>,A-<y> 一行（items 不得为空）"
+		case "${RR_BUDGET[$i]}" in
+			ok|hit) ;;
+			'') round_error "$num" "缺 - budget: ok|hit 一行" ;;
+			*) round_error "$num" "- budget 只能是 ok 或 hit（当前：${RR_BUDGET[$i]}）" ;;
+		esac
+		if [ -z "${RR_SHOTS[$i]}" ]; then
+			round_error "$num" "缺 - shots: <逗号分隔文件名> 一行（shots 不得为空）"
+		else
+			missing=""
+			oldifs="$IFS"
+			n_shots=0
+			IFS=',' read -ra shots <<< "${RR_SHOTS[$i]}"
+			IFS="$oldifs"
+			for tok in "${shots[@]}"; do
+				tok="$(trim "$tok")"
+				[ -n "$tok" ] || continue
+				n_shots=$((n_shots + 1))
+				if [[ "$tok" == */* ]]; then
+					missing+="$tok、"
+				elif ! shot_exists "$tok" "$dir"; then
+					missing+="$tok、"
+				fi
+			done
+			if [ "$n_shots" -eq 0 ]; then
+				round_error "$num" "- shots 至少须列一个非空裸文件名（不得只有逗号或空白）"
+			elif [ -n "$missing" ]; then
+				round_error "$num" "shots 点名文件缺失：${missing%，}（须落 ui-verification/ 根目录，裸文件名不得含 /）"
+			fi
+		fi
+		if [ "${RR_MODE[$i]}" = delta ]; then
+			if [ -z "${RR_PARENT[$i]}" ]; then
+				round_error "$num" "delta 轮缺 - parent: R-<M> 一行"
+			elif ! round_parent_exists "${RR_PARENT[$i]}" "$i"; then
+				round_error "$num" "delta 轮 parent 必须指向真实更早轮（当前块之前已登记的规范轮次，M < N，仅按行序与文本核对；当前：${RR_PARENT[$i]}）"
+			fi
+			[ -n "${RR_DERIVED[$i]}" ] || round_error "$num" "delta 轮缺 - derived-from: <触达文件 → A 项> 一行"
+		elif [ "${RR_MODE[$i]}" = full ]; then
+			[ -n "${RR_REASON[$i]}" ] || round_error "$num" "full 轮缺 - reason: 一行"
+			[ -n "${RR_CONVERGENCE[$i]}" ] || round_error "$num" "full 轮缺 - convergence: 一行"
+		fi
+	done
+}
+
+fix_rounds() {
+	cat <<'FIXEOF'
+  轮次账格式示例（### R-<N> 从 R-1 起按行序自增；字段一行一项）：
+    delta：### R-2; - mode: delta; - parent: R-1（任一更早轮）; - items: A-3,A-5; - derived-from: front/DockTile.vue → A-3,A-5; - budget: ok; - shots: r2-a3-1440.png,r2-a5-1440.png,r2-full-1440.png
+    full：### R-3; - mode: full; - items: A-1,A-2; - reason: 页面版式档位调整; - convergence: 上一轮 R-2 delta 无新增 fail; - budget: ok; - shots: r3-full-1440.png
+FIXEOF
 }
 
 # ---------- 修复指引 ----------
@@ -498,6 +681,14 @@ minor)
 		fi
 		printf '✓ 人工验证建账：%s 条合法判定条目（pass %s / fail %s / 未覆盖 %s）\n' "$N_LEGAL" "$N_PASS" "$N_FAIL" "$N_UNCOV"
 	fi
+	if [ "$manual_hit" -eq 1 ]; then
+		scan_rounds "$REPORT" "$REPORT_ROOT"
+		if [ "$R_ERRORS" -gt 0 ]; then
+			printf '%s' "$R_ERROR_TEXT"
+			fix_rounds
+			exit 1
+		fi
+	fi
 	if [ "$minor_fail" -eq 1 ]; then exit 1; fi
 	if [ "$comp_hit" -eq 1 ] && [ -z "$TESTPATH_RE" ]; then
 		printf '✓ 通过：minor 档其余验收检查通过（组件测试文件未核对）\n'
@@ -517,6 +708,12 @@ fi
 
 scan_report "$REPORT"
 printf '%s' "$DROPPED_NOTES"
+scan_rounds "$REPORT" "$REPORT_ROOT"
+if [ "$R_ERRORS" -gt 0 ]; then
+	printf '%s' "$R_ERROR_TEXT"
+	fix_rounds
+	exit 1
+fi
 if [ "$N_LEGAL" -eq 0 ]; then
 	echo "✗ 未通过：ui-verification/report.md 存在但零合法判定条目（空壳文件——有文件不等于验过）"
 	fix_shell_report
@@ -539,5 +736,9 @@ if [ "$N_FAIL_ANCHORS" -gt 0 ]; then
 	exit 1
 fi
 
-printf '✓ 通过：report.md 建账 %s 条（pass %s / fail %s / 未覆盖 %s），%s\n' "$N_LEGAL" "$N_PASS" "$N_FAIL" "$N_UNCOV" "$SHOTS_LINE"
+printf '✓ 通过：report.md 建账 %s 条（pass %s / fail %s / 未覆盖 %s），%s' "$N_LEGAL" "$N_PASS" "$N_FAIL" "$N_UNCOV" "$SHOTS_LINE"
+if [ "$R_COUNT" -gt 0 ]; then
+	printf '，轮次账 %s 轮' "$R_COUNT"
+fi
+printf '\n'
 exit 0

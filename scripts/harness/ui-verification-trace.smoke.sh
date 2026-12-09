@@ -22,6 +22,28 @@
 #   ㉒ minor agent-browser/人工档含 fail → 当前 fail 锚阻断
 #   ㉓ 同锚历史 fail 后追加终版 pass → 不误杀，建账 2 条仍绿
 #   ㉔ 同锚 fail → pass → 再 fail（表格/标题混排）→ 最新 fail 阻断
+#   ㉕ 合法 full + delta 轮次账与既有 pass 条目 → 绿
+#   ㉖ delta 缺 parent → 红
+#   ㉗ delta parent 指向不存在轮次 → 红
+#   ㉘ full 缺 reason → 红
+#   ㉙ full 缺 convergence → 红
+#   ㉚ R 块 shots 点名文件缺失 → 红
+#   ㉛ 零 R 块存量 report + 合法 pass 条目 → fail-open 绿
+#   ㉜ R 块编号重复/不按行序自增 → 红
+#   ㉝ R 块编号非数字 → 红
+#   ㉞ R shots 仅逗号/空白 → 红
+#   ㉟ R shots 含子目录路径 → 红
+#   ㊱ 围栏中的 R 块示例 → fail-open 绿
+#   ㊲ #### 子标题字段不能借给 R 块 → 红
+#   ㊳ parent 前导零 → 红
+#   ㊴ parent 超长数字 → 红
+#   ㊵ parent 指向文件中更晚登记的轮次 → 红
+#   ㊶ R 标题前导零 → 红
+#   ㊷ R 标题超长数字 → 红
+#   ㊸ derived-from 图片路径不误判截图 → 绿
+#   ㊹ minor 报告含非法 R 块 → 红
+#   ㊺ minor 零 R 块 → 绿
+#   ㊻ delta parent 可指向任一更早轮 → 绿
 #   v1 harden D01–D24 默认 skip（2026-11-10 已放弃的结果级合同）；RUN_HARDEN_V1=1 恢复运行
 #
 # 用法：bash scripts/harness/ui-verification-trace.smoke.sh   退出码：0 全过；1 有失败
@@ -362,6 +384,358 @@ cat > "$C24/ui-verification/report.md" <<'EOF'
 EOF
 run_trace "$C24"
 check 1 "㉔ 同锚最新仍 fail（表格/标题混排）→ 阻断" "当前判定为 fail" "A-1"
+
+# ---------- ㉕–㉝ 轮次账对账 ----------
+mkroundchg() { # $1=目录名； stdout=change 目录
+	local d shot
+	d="$(mkchg "$1" major)"
+	mkdir -p "$d/ui-verification"
+	for shot in r1-full-1440.png r2-a2-1440.png r2-full-1440.png; do
+		printf 'x' > "$d/ui-verification/$shot"
+	done
+	cat > "$d/ui-verification/report.md" <<'EOF'
+### A-1 主链路【pass】
+
+状态断言通过（证据 `r1-full-1440.png`）
+EOF
+	printf '%s' "$d"
+}
+
+append_r1_full() { # $1=change 目录
+	cat >> "$1/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+EOF
+}
+
+append_r2_delta() { # $1=change 目录 $2=parent
+	cat >> "$1/ui-verification/report.md" <<EOF
+### R-2
+- mode: delta
+- parent: $2
+- items: A-1
+- derived-from: front/app/components/home/DockTile.vue → A-1
+- budget: ok
+- shots: r2-a2-1440.png,r2-full-1440.png
+EOF
+}
+
+mkminorroundchg() { # $1=目录名； stdout=change 目录
+	local d
+	d="$(mkchg "$1" minor)"
+	mkdir -p "$d/ui-verification"
+	printf 'x' > "$d/ui-verification/r1-full-1440.png"
+	cat > "$d/ui-design.md" <<'EOF'
+## Acceptance
+agent-browser 人工验证
+EOF
+	printf '### A-1 主链路【pass】\n\n状态断言通过。\n' > "$d/ui-verification/report.md"
+	printf '%s' "$d"
+}
+
+# ---------- ㉕ 合法 full + delta 轮次账与既有 pass 条目 → 绿 ----------
+C25="$(mkroundchg major-round-ok)"
+cat >> "$C25/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+
+### R-2
+- mode: delta
+- parent: R-1
+- items: A-1
+- derived-from: front/app/components/home/DockTile.vue → A-1
+- budget: ok
+- shots: r2-a2-1440.png,r2-full-1440.png
+EOF
+run_trace "$C25"
+check 0 "㉕ 合法 full + delta 轮次账与既有 pass → 绿" "建账 1 条" "轮次账 2 轮" "全部在盘"
+
+# ---------- ㉖ delta 缺 parent → 红 ----------
+C26="$(mkroundchg major-round-no-parent)"
+cat >> "$C26/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+
+### R-2
+- mode: delta
+- items: A-1
+- derived-from: front/app/components/home/DockTile.vue → A-1
+- budget: ok
+- shots: r2-a2-1440.png,r2-full-1440.png
+EOF
+run_trace "$C26"
+check 1 "㉖ delta 缺 parent → 红" "R-2" "缺 - parent" "格式示例"
+
+# ---------- ㉗ delta parent 指向不存在轮次 → 红 ----------
+C27="$(mkroundchg major-round-bad-parent)"
+cat >> "$C27/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+
+### R-2
+- mode: delta
+- parent: R-9
+- items: A-1
+- derived-from: front/app/components/home/DockTile.vue → A-1
+- budget: ok
+- shots: r2-a2-1440.png,r2-full-1440.png
+EOF
+run_trace "$C27"
+check 1 "㉗ delta parent 不存在 → 红" "R-2" "真实更早轮" "R-9"
+
+# ---------- ㉘ full 缺 reason → 红 ----------
+C28="$(mkroundchg major-round-no-reason)"
+cat >> "$C28/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+EOF
+run_trace "$C28"
+check 1 "㉘ full 缺 reason → 红" "R-1" "缺 - reason" "格式示例"
+
+# ---------- ㉙ full 缺 convergence → 红 ----------
+C29="$(mkroundchg major-round-no-convergence)"
+cat >> "$C29/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- budget: ok
+- shots: r1-full-1440.png
+EOF
+run_trace "$C29"
+check 1 "㉙ full 缺 convergence → 红" "R-1" "缺 - convergence" "格式示例"
+
+# ---------- ㉚ R 块 shots 点名文件缺失 → 红 ----------
+C30="$(mkroundchg major-round-missing-shot)"
+rm "$C30/ui-verification/r2-full-1440.png"
+cat >> "$C30/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+
+### R-2
+- mode: delta
+- parent: R-1
+- items: A-1
+- derived-from: front/app/components/home/DockTile.vue → A-1
+- budget: ok
+- shots: r2-a2-1440.png,r2-full-1440.png
+EOF
+run_trace "$C30"
+check 1 "㉚ R 块 shots 文件缺失 → 红" "R-2" "shots 点名文件缺失" "r2-full-1440.png"
+
+# ---------- ㉛ 零 R 块存量 report + 合法 pass 条目 → fail-open 绿 ----------
+C31="$(mkchg major-round-legacy major)"
+mkdir -p "$C31/ui-verification"
+printf '### A-1 主链路【pass】\n\n状态断言通过。\n' > "$C31/ui-verification/report.md"
+run_trace "$C31"
+check 0 "㉛ 零 R 块存量 report → fail-open 绿" "建账 1 条" "pass 1"
+
+# ---------- ㉜ R 块编号重复/不按行序自增 → 红 ----------
+C32="$(mkroundchg major-round-duplicate)"
+cat >> "$C32/ui-verification/report.md" <<'EOF'
+### R-1
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+
+### R-1
+- mode: full
+- items: A-1
+- reason: 重复轮次
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+EOF
+run_trace "$C32"
+check 1 "㉜ R 块编号重复 → 红" "R-1" "按行序自增" "格式示例"
+
+# ---------- ㉝ R 块编号非数字 → 红 ----------
+C33="$(mkroundchg major-round-nonnumeric)"
+cat >> "$C33/ui-verification/report.md" <<'EOF'
+### R-x
+- mode: full
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+EOF
+run_trace "$C33"
+check 1 "㉝ R 块编号非数字 → 红" "R-x" "编号必须是" "格式示例"
+
+# ---------- ㉞ R shots 仅逗号/空白 → 红 ----------
+C34="$(mkroundchg major-round-empty-shots)"
+append_r1_full "$C34"
+sed -i '/^- shots: r1-full-1440.png$/c\- shots: , ,  ' "$C34/ui-verification/report.md"
+run_trace "$C34"
+check 1 "㉞ R shots 仅逗号/空白 → 红" "至少须列一个非空裸文件名" "格式示例"
+
+# ---------- ㉟ R shots 含子目录路径 → 红 ----------
+C35="$(mkroundchg major-round-nested-shot)"
+mkdir -p "$C35/ui-verification/nested/deeper"
+printf 'x' > "$C35/ui-verification/nested/deeper/nested.png"
+append_r1_full "$C35"
+sed -i 's/^- shots: r1-full-1440.png$/- shots: nested\/deeper\/nested.png/' "$C35/ui-verification/report.md"
+run_trace "$C35"
+check 1 "㉟ R shots 含子目录路径 → 红" "nested/deeper/nested.png" "须落 ui-verification/ 根目录"
+
+# ---------- ㊱ 围栏中的 R 块示例 → fail-open 绿 ----------
+C36="$(mkroundchg major-round-fenced-example)"
+cat >> "$C36/ui-verification/report.md" <<'EOF'
+```markdown
+### R-1
+- mode: full
+```
+~~~markdown
+### R-2
+- mode: delta
+- parent: R-1
+~~~
+EOF
+run_trace "$C36"
+check 0 "㊱ 围栏中的 R 块示例 → fail-open 绿" "建账 1 条" "pass 1"
+
+# ---------- ㊲ #### 子标题字段不能借给 R 块 → 红 ----------
+C37="$(mkroundchg major-round-borrow-field)"
+cat >> "$C37/ui-verification/report.md" <<'EOF'
+### R-1
+- items: A-1
+- reason: 首次建立全量基线
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r1-full-1440.png
+#### 示例子标题
+- mode: full
+EOF
+run_trace "$C37"
+check 1 "㊲ #### 子标题字段不能替代正文字段 → 红" "R-1" "缺 - mode" "格式示例"
+
+# ---------- ㊳ parent 前导零 → 红 ----------
+C38="$(mkroundchg major-round-parent-leading-zero)"
+append_r1_full "$C38"
+append_r2_delta "$C38" R-01
+run_trace "$C38"
+check 1 "㊳ parent 前导零 → 红" "R-2" "真实更早轮" "R-01"
+
+# ---------- ㊴ parent 超长数字 → 红 ----------
+C39="$(mkroundchg major-round-parent-huge)"
+append_r1_full "$C39"
+append_r2_delta "$C39" R-18446744073709551617
+run_trace "$C39"
+check 1 "㊴ parent 超长数字 → 红" "R-2" "真实更早轮" "R-18446744073709551617"
+
+# ---------- ㊵ parent 指向文件中更晚登记的轮次 → 红 ----------
+C40="$(mkroundchg major-round-parent-later)"
+cat >> "$C40/ui-verification/report.md" <<'EOF'
+### R-3
+- mode: delta
+- parent: R-2
+- items: A-1
+- derived-from: front/app/components/home/DockTile.vue → A-1
+- budget: ok
+- shots: r2-a2-1440.png,r2-full-1440.png
+
+### R-2
+- mode: full
+- items: A-1
+- reason: 后登记轮次
+- convergence: 首轮基线，无上一轮 delta
+- budget: ok
+- shots: r2-full-1440.png
+EOF
+run_trace "$C40"
+check 1 "㊵ parent 指向文件中更晚登记的轮次 → 红" "R-3" "真实更早轮" "R-2"
+
+# ---------- ㊶ R 标题前导零 → 红 ----------
+C41="$(mkroundchg major-round-leading-zero)"
+append_r1_full "$C41"
+sed -i 's/^### R-1$/### R-01/' "$C41/ui-verification/report.md"
+run_trace "$C41"
+check 1 "㊶ R 标题前导零 → 红" "编号必须是 R-[1-9][0-9]*" "不得有前导零"
+
+# ---------- ㊷ R 标题超长数字 → 红 ----------
+C42="$(mkroundchg major-round-huge)"
+append_r1_full "$C42"
+sed -i 's/^### R-1$/### R-18446744073709551617/' "$C42/ui-verification/report.md"
+run_trace "$C42"
+check 1 "㊷ R 标题超长数字 → 红" "编号必须是 R-[1-9][0-9]*" "18446744073709551617"
+
+# ---------- ㊸ derived-from 图片路径不误判截图 → 绿 ----------
+C43="$(mkroundchg major-round-derived-image)"
+append_r1_full "$C43"
+append_r2_delta "$C43" R-1
+sed -i 's#^- derived-from:.*#- derived-from: assets/theme.png → A-1#' "$C43/ui-verification/report.md"
+run_trace "$C43"
+check 0 "㊸ derived-from 图片路径不误判截图 → 绿" "轮次账 2 轮" "全部在盘"
+
+# ---------- ㊹ minor 报告含非法 R 块 → 红 ----------
+C44="$(mkminorroundchg minor-round-invalid)"
+append_r1_full "$C44"
+sed -i 's/^- mode: full$/- mode: wat/' "$C44/ui-verification/report.md"
+run_trace "$C44"
+check 1 "㊹ minor 报告含非法 R 块 → 红" "R-1" "mode 只能是 full 或 delta" "格式示例"
+
+# ---------- ㊺ minor 零 R 块 → 绿 ----------
+C45="$(mkminorroundchg minor-round-legacy)"
+run_trace "$C45"
+check 0 "㊺ minor 零 R 块 → 绿" "人工验证建账" "pass 1"
+
+# ---------- ㊻ delta parent 可指向任一更早轮 → 绿 ----------
+C46="$(mkroundchg major-round-earlier-parent)"
+printf 'x' > "$C46/ui-verification/r3-a1-1440.png"
+printf 'x' > "$C46/ui-verification/r3-full-1440.png"
+append_r1_full "$C46"
+cat >> "$C46/ui-verification/report.md" <<'EOF'
+### R-2
+- mode: full
+- items: A-1
+- reason: 非终版全量复查
+- convergence: 本轮全量结果作为后续收口依据
+- budget: ok
+- shots: r2-full-1440.png
+
+### R-3
+- mode: delta
+- parent: R-1
+- items: A-1
+- derived-from: front/app/components/home/DockTile.vue → A-1
+- budget: hit
+- shots: r3-a1-1440.png,r3-full-1440.png
+EOF
+run_trace "$C46"
+check 0 "㊻ delta parent 可指向任一更早轮 → 绿" "轮次账 3 轮" "全部在盘"
 
 # ---------- 用法与目录校验 ----------
 run_trace
