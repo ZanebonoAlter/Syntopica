@@ -156,6 +156,8 @@ export const HOME_AI_CAPABILITY = {
   topicTagging: 'topic_tagging',
   embedding: 'embedding',
   feedDiscovery: 'feed_discovery',
+  dataEnrichmentAnalysis: 'data_enrichment_analysis',
+  dataEnrichmentNews: 'data_enrichment_news',
 } as const
 
 export type HomeAiCapability = typeof HOME_AI_CAPABILITY[keyof typeof HOME_AI_CAPABILITY]
@@ -212,6 +214,8 @@ export interface HomeFeedItem {
   id: string
   title: string
   categoryId: string
+  icon?: RssFeed['icon']
+  iconSource?: RssFeed['icon_source']
   refreshStatus: RssFeed['refreshStatus']
   refreshError?: string
   lastRefreshAt?: string

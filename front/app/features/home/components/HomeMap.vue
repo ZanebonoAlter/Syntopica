@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { createQueueApi } from '~/api/createQueueApi'
 import AddFeedDialog from '~/components/dialog/AddFeedDialog.vue'
 import AppDrawer from '~/components/ui/AppDrawer.vue'
 import { Z_INDEX } from '~/components/ui/layout-contract'
@@ -10,7 +11,7 @@ import { usePollBundle } from '~/composables/usePollBundle'
 import { useSchedulerStatus } from '~/composables/useSchedulerStatus'
 import EmbeddingQueuePanel from '~/features/ai/components/EmbeddingQueuePanel.vue'
 import TagQueuePanel from '~/features/settings/components/TagQueuePanel.vue'
-import { DAILY_REPORT_DESTINATION, deriveHomeMap, type GlobalStatusAction, type NextStep } from '../composables/deriveHomeMap'
+import { deriveHomeMap, type GlobalStatusAction } from '../composables/deriveHomeMap'
 import { useHomeMapData } from '../composables/useHomeMapData'
 import { getSceneCameraControls } from '../scene/sceneRuntime'
 import { STATION_DEFS, type StationId } from '../scene/stations'
@@ -52,6 +53,8 @@ const showAddFeed = ref(false)
 const functionStation = ref<6 | 9 | null>(null)
 const tourOpen = ref(false)
 const dockCollapsed = ref(false)
+const queueRetrying = ref({ tag: false, embedding: false })
+const queueApis = { tag: createQueueApi('tag-queue'), embedding: createQueueApi('embedding/queue') }
 const queueKind = ref<'tag' | 'embedding' | null>(null)
 const queueOpen = computed(() => queueKind.value !== null)
 const queueTitle = computed(() => queueKind.value === 'embedding' ? '④ 向量炉 · 向量队列' : '③ 打标车间 · 打标队列')
@@ -208,11 +211,21 @@ async function retrySnapshot() {
   await data.load()
 }
 
-function runDockAction(step: NextStep) {
-  if (step.kind === 'retry') void retrySnapshot()
-  else if (step.kind === 'in-place') focusAndOpenStation(step.station)
-  else if (step.destination === DAILY_REPORT_DESTINATION) openLatestDailyReport()
-  else navigateToDestination(step.destination)
+async function retryQueue(kind: keyof typeof queueApis) {
+  if (queueRetrying.value[kind]) return
+  queueRetrying.value[kind] = true
+  try {
+    const response = await queueApis[kind].retryFailed()
+    if (!response.success) {
+      notify.error(response.error || '重试失败')
+      return
+    }
+    await retrySnapshot()
+  } catch (error) {
+    notify.error(error instanceof Error ? error.message : '重试失败')
+  } finally {
+    queueRetrying.value[kind] = false
+  }
 }
 
 function navigateToDestination(path: string) {
@@ -329,7 +342,7 @@ function runStatusAction(action: GlobalStatusAction) {
 
 <template>
   <div
-    class="home-map-shell" :style="{ '--home-dock-height': narrow ? '0px' : dockCollapsed ? '52px' : '208px' }"
+    class="home-map-shell" :style="{ '--home-dock-height': narrow ? '0px' : dockCollapsed ? '52px' : '200px' }"
     @keydown="onMapKey"
   >
     <section
@@ -402,9 +415,9 @@ function runStatusAction(action: GlobalStatusAction) {
     </section>
     <HomeForegroundDock
       v-if="!narrow" v-model:collapsed="dockCollapsed" :snapshot="data.snapshot.value" :derived="derived" :errors="data.errors"
-      :loading="!mounted || data.loading.value" :snapshot-failed="data.snapshotReadFailed.value"
-      @action="runDockAction" @retry="retrySnapshot" @open-reading="emit('open-reading', {})"
-      @manage-feeds="navigateToDestination('/settings?section=feeds')" @open-queue="openQueue" @navigate="navigateToDestination"
+      :loading="!mounted || data.loading.value" :snapshot-failed="data.snapshotReadFailed.value" :retrying="queueRetrying"
+      @retry="retrySnapshot" @retry-queue="retryQueue" @open-reading="emit('open-reading', {})"
+      @manage-feeds="focusAndOpenStation(1)" @open-queue="openQueue" @navigate="navigateToDestination"
       @open-boards="openBoards" @open-report="openLatestDailyReport"
     />
   </div>

@@ -7,9 +7,10 @@ import { Z_INDEX } from './layout-contract'
 /**
  * 「数个数」守卫（standardize-ui-primitives-and-motion D13 / 伪代码「主流程 E：守卫」）。
  *
- * 守的是**存量**而不是 lint 能写的东西：裸原生控件、手写关键帧、`transition-all`、试点页的
+ * 守的是**存量**而不是 lint 能写的东西：裸原生控件、`transition-all`、试点页的
  * 字面量层级。规则是「只降不升」——基线常量写在文件顶部，每迁一批控件就把对应数字下调一次；
- * diff 里基线下调与新增裸标签同时出现即为掩盖，review 对账。
+ * diff 里基线下调与新增裸标签同时出现即为掩盖，review 对账。关键帧不计数，但坞内关键帧必须只动
+ * `transform / opacity / box-shadow`，且入场基态不得同时写 `opacity: 0` 与 `animation`。
  *
  * 为什么用计数而不是「必须为零」：全仓存量 588 处裸 `<button>`，一步到零不现实；
  * 基线把方向钉住（新代码不得再手写原生控件），迁移负责把数字压下去。
@@ -34,22 +35,33 @@ const BASELINE = {
   rawButton: 429, // 裸 `<button`（588 → 453 → 437 → 429；2026-12-04 下调：泳道修正左栏删除，LaneAnchorScope / LaneMemberList 随之删除）
   rawSelect: 21, // 裸 `<select`（35 → 27 → 21）
   nativeDate: 1, // 原生 `type="date"`（2026-12-03 下调：3 → 1；剩日报生成对话框一处，另开 change）
-  keyframes: 54, // `@keyframes`（2026-12-03 下调：59 → 54；试点页自写 spin / shimmer 已并入 Tailwind 内置与 --animate-skeleton）
   transitionAll: 0, // `transition-all`（2026-12-03 下调：6 → 0）
+  fullHeightSkeleton: 0, // 满高实心骨架（2026-12-07 fix-skeleton-loading-visual 新增）
 } as const
+
+/** 满高实心骨架匹配件：属性可换序 / 单双引号 / 绑定字面量（`:height="'100%'"`、`v-bind:`）/ kebab-case 标签名 */
+const SKEL_ATTRS = String.raw`(?:[^<>"']|"[^"]*"|'[^']*')*`
+const skelValue = (literal: string) => String.raw`(?:"${literal}"|'${literal}'|"'${literal}'"|'"${literal}"')`
+const SKEL_FULL_HEIGHT_TAG = String.raw`<[Aa]pp-?[Ss]keleton(?=\s)(?=${SKEL_ATTRS}\s(?::|v-bind:)?variant\s*=\s*${skelValue('rect')})`
+  + String.raw`(?=${SKEL_ATTRS}\s(?::|v-bind:)?(?:height\s*=\s*${skelValue('100%')}|style\s*=\s*(?:"[^"]*height\s*:\s*100%[^"]*"|'[^']*height\s*:\s*100%[^']*')))${SKEL_ATTRS}>`
 
 /** 计数规则（宽松匹配：宁可多报一处，也别漏） */
 const COUNTERS: Record<keyof typeof BASELINE, { re: RegExp; label: string; fix: string }> = {
   rawButton: { re: /<button\b/g, label: '裸 <button', fix: '控件换成 AppButton（图标按钮带 aria-label）' },
   rawSelect: { re: /<select\b/g, label: '裸 <select', fix: '下拉换成 AppSelect' },
   nativeDate: { re: /type="date"/g, label: '原生 type="date"', fix: '日期入口换成 AppDatePicker' },
-  keyframes: {
-    re: /@keyframes\b/g,
-    label: '@keyframes',
-    fix: '共享动效走 Tailwind 内置 / tw-animate-css，确需自写先登记例外',
-  },
   transitionAll: { re: /transition-all/g, label: 'transition-all', fix: '收敛到具体属性 + duration token' },
+  fullHeightSkeleton: {
+    re: new RegExp(SKEL_FULL_HEIGHT_TAG, 'g'),
+    label: '满高实心骨架',
+    fix: '按最终内容版式拼装 AppSkeleton，不用满高 rect',
+  },
 }
+
+const HOME_DOCK_FILES = [
+  'HomeForegroundDock', 'HomeDockArticles', 'HomeDockTagging', 'HomeEngineCard',
+  'HomeDockBoards', 'HomeBoardRanking', 'HomeBoardHoverCard', 'HomeDockReport', 'HomeStepBar', 'HomeDockMetricSkeleton',
+].map(name => `features/home/components/${name}.vue`)
 
 /**
  * 试点页文件清单（相对 front/app）：三栏阅读页与全局设置页，路径见 change tasks.md 1.8。
@@ -58,6 +70,8 @@ const COUNTERS: Record<keyof typeof BASELINE, { re: RegExp; label: string; fix: 
 const PILOT_FILES = [
   'pages/index.vue',
   'features/home/components/HomeMap.vue',
+  // HomeStepBar 的游标仍有局部字面量层级，只纳入下方零额度守卫；未收口前不进层级试点。
+  ...HOME_DOCK_FILES.filter(file => !file.endsWith('/HomeStepBar.vue')),
   'features/home/components/HomeReadingLayer.vue',
   'features/home/components/HomeDailyReportLayer.vue',
   'features/home/components/HomeControlBar.vue',
@@ -252,6 +266,44 @@ function cssBlock(source: string, regex: RegExp): string | null {
   return null
 }
 
+function cssBlocks(source: string, regex: RegExp): string[] {
+  const blocks: string[] = []
+  regex.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(source))) {
+    const open = match.index + match[0].length - 1
+    if (source[open] !== '{') continue
+    let depth = 0
+    for (let index = open; index < source.length; index++) {
+      if (source[index] === '{') depth++
+      if (source[index] === '}') {
+        depth--
+        if (depth === 0) {
+          blocks.push(source.slice(open + 1, index))
+          regex.lastIndex = index + 1
+          break
+        }
+      }
+    }
+  }
+  return blocks
+}
+
+const KEYFRAME_ALLOWED_PROPERTIES = new Set(['transform', 'opacity', 'box-shadow'])
+
+function keyframePropertyViolations(body: string): string[] {
+  return [...body.matchAll(/(?:^|[;{])\s*([a-zA-Z-]+)\s*:/g)]
+    .flatMap(match => (match[1] ? [match[1]] : []))
+    .filter(property => !KEYFRAME_ALLOWED_PROPERTIES.has(property))
+}
+
+function hiddenEntryViolations(source: string): string[] {
+  return [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, , body = '']) => /\banimation(?:-name)?\s*:/.test(body)
+      && /\bopacity\s*:\s*0(?:\s*!important)?\s*(?:;|$)/.test(body))
+    .map(match => match[1]?.trim() ?? '')
+}
+
 function overBaselineHint(
   label: string,
   fix: string,
@@ -265,6 +317,19 @@ function overBaselineHint(
 }
 
 describe('裸控件与手写动效计数（只降不升）', () => {
+  it('首页前景坞不消耗全局遗留额度', { timeout: 20_000 }, () => {
+    // 首个触发全量扫描的用例在树莓派高负载下（别的 change 在跑浏览器 / build）可能超过默认 5s
+    const sources = scannedSources()
+    for (const file of HOME_DOCK_FILES) {
+      const source = sources.get(file)
+      expect(source, file).toBeDefined()
+      for (const key of ['rawButton', 'transitionAll'] as const) {
+        const { re, label } = COUNTERS[key]
+        expect(source?.match(re) ?? [], `${file}：${label}`).toHaveLength(0)
+      }
+    }
+  })
+
   for (const key of Object.keys(COUNTERS) as Array<keyof typeof BASELINE>) {
     const { re, label, fix } = COUNTERS[key]
     const baseline = BASELINE[key]
@@ -285,6 +350,61 @@ describe('裸控件与手写动效计数（只降不升）', () => {
     expect(sources.size).toBeGreaterThan(300)
     expect(sources.has('assets/css/main.css')).toBe(true)
     expect(sources.has('components/ui/AppButton.vue')).toBe(true)
+  })
+})
+
+describe('首页前景坞关键帧与入场可见性', () => {
+  it('关键帧只动 transform / opacity / box-shadow', () => {
+    const violations: string[] = []
+    for (const file of HOME_DOCK_FILES) {
+      const source = readAppSource(file)
+      for (const body of cssBlocks(source, /@keyframes\s+[\w-]+\s*\{/g)) {
+        const properties = keyframePropertyViolations(body)
+        if (properties.length) violations.push(`${file}: ${properties.join(', ')}`)
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('入场规则不能同时把基态写成 opacity: 0 并挂 animation', () => {
+    const violations = HOME_DOCK_FILES.flatMap(file => {
+      const dirty = hiddenEntryViolations(readAppSource(file))
+      return dirty.map(selector => `${file}: ${selector}`)
+    })
+    expect(violations).toEqual([])
+  })
+
+  it('守卫自身能识别布局关键帧与隐藏入场', () => {
+    expect(keyframePropertyViolations('from { width: 10px; transform: scaleX(0); }')).toEqual(['width'])
+    expect(keyframePropertyViolations('from { opacity: 0; transform: translateY(4px); }')).toEqual([])
+    expect(hiddenEntryViolations('.tile { opacity: 0; animation: tile-in 240ms ease; }')).toHaveLength(1)
+    expect(hiddenEntryViolations('.tile { opacity: 1; animation: tile-in 240ms ease backwards; }')).toHaveLength(0)
+  })
+})
+
+describe('守卫自身：满高实心骨架正则认得各种写法（2026-12-08 code-review R-4）', () => {
+  const count = (source: string) => source.match(new RegExp(COUNTERS.fullHeightSkeleton.re.source, 'g'))?.length ?? 0
+
+  it('属性换序 / 单引号 / 绑定字面量 / v-bind / kebab-case / style 写法都命中', () => {
+    const hits = [
+      '<AppSkeleton variant="rect" height="100%" />',
+      `<AppSkeleton height='100%' variant='rect' aria-hidden="true" />`,
+      '<AppSkeleton\n  :variant="\'rect\'"\n  :height="\'100%\'"\n/>',
+      `<app-skeleton v-bind:height="'100%'" variant="rect" />`,
+      '<AppSkeleton variant="rect" style="width: 8px; height: 100%" />',
+      `<AppSkeleton :height="'100%'" :variant="'rect'" />`,
+    ]
+    for (const source of hits) expect(count(source), source).toBe(1)
+  })
+
+  it('显式像素高、text 变体、父容器的 style 不误报', () => {
+    const misses = [
+      '<AppSkeleton variant="rect" :height="96" />',
+      '<AppSkeleton height="100%" />',
+      '<div style="height: 100%"><AppSkeleton variant="rect" :height="12" /></div>',
+      '<AppSkeleton variant="rect" width="100%" :height="8" />',
+    ]
+    for (const source of misses) expect(count(source), source).toBe(0)
   })
 })
 
@@ -342,11 +462,30 @@ describe('试点页文件清单（层级字面量只降不升）', () => {
 })
 
 describe('基建断言（动效 token / 主题映射 / 层级档位 / 图标离线）', () => {
-  it('main.css 定义三个动效时长 token', () => {
+  it('main.css 定义四个动效时长 token（含骨架扫描周期）', () => {
     const css = readAppSource('assets/css/main.css')
-    for (const token of ['--duration-fast:', '--duration-base:', '--duration-slow:']) {
+    for (const token of ['--duration-fast:', '--duration-base:', '--duration-slow:', '--duration-skeleton:']) {
       expect(css, `main.css 缺 ${token}（动效时长单一来源）`).toContain(token)
     }
+    expect(css).toContain('--animate-skeleton: skeleton var(--duration-skeleton)')
+  })
+
+  it('skeleton keyframes 只动 transform；AppSkeleton 底色行静止且负责裁剪（样式层回归，结构断言守不到）', () => {
+    const css = readAppSource('assets/css/main.css')
+    const keyframes = cssBlock(css, /@keyframes\s+skeleton\s*\{/)
+    expect(keyframes).toContain('transform:')
+    expect(keyframes).not.toMatch(/\b(?:background|left|top|width|height|margin|opacity)\s*:/)
+
+    const src = readAppSource('components/ui/AppSkeleton.vue')
+    const line = cssBlock(src, /\.app-skeleton__line\s*\{/)
+    expect(line, '缺 .app-skeleton__line 规则块').not.toBeNull()
+    expect(line).toContain('overflow: hidden')
+    expect(line).toContain('var(--color-skeleton-base)')
+    expect(line).not.toMatch(/\banimation\b|translate/)
+    expect(line).not.toContain('--color-bg-sunken')
+    const sheen = cssBlock(src, /\.app-skeleton__sheen\s*\{/)
+    expect(sheen).toContain('translateX')
+    expect(sheen).toContain('var(--color-skeleton-highlight)')
   })
 
   it('main.css 有 prefers-reduced-motion 全局减动兜底块', () => {

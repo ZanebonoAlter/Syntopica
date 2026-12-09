@@ -18,13 +18,13 @@ const UTooltipStub = defineComponent({
     return () => h(Tooltip.Provider, { delayDuration: props.delayDuration }, {
       default: () => h(Tooltip.Root, {
         delayDuration: props.delayDuration,
-        disabled: props.disabled || !props.text,
+        disabled: props.disabled || (!props.text && !slots.content),
       }, {
         default: () => [
           h(Tooltip.Trigger, { asChild: true, ...attrs }, { default: slots.default }),
           h(Tooltip.Portal, {}, {
             default: () => h(Tooltip.Content, { ...props.content, 'data-testid': 'tooltip-content' }, {
-              default: () => props.text,
+              default: () => (slots.content ? slots.content() : props.text),
             }),
           }),
         ],
@@ -61,6 +61,13 @@ afterEach(() => {
 })
 
 describe('AppTooltip', () => {
+  it('multiline 走 content 插槽而不是 text prop（绕开 Nuxt UI 内层 truncate）', async () => {
+    mountTooltip({ content: '打标引擎\n排队 13 · 失败 13', multiline: true })
+    await openTooltip()
+    const content = document.body.querySelector('[data-testid="tooltip-content"]')
+    expect(content?.textContent).toContain('打标引擎')
+    expect(content?.querySelector('.whitespace-pre-line')).not.toBeNull()
+  })
   it('聚焦打开提示，保留 content / placement / delay API', async () => {
     mountTooltip({ placement: 'bottom' })
     expect(wrapper!.findComponent(UTooltipStub).props()).toMatchObject({

@@ -112,6 +112,8 @@ export function summarizeFeeds(list: RssFeed[], storeError: string | null): Home
     id: f.id,
     title: f.title,
     categoryId: f.category,
+    icon: f.icon,
+    iconSource: f.icon_source,
     refreshStatus: f.refreshStatus,
     refreshError: f.refreshError,
     lastRefreshAt: f.lastRefreshAt,

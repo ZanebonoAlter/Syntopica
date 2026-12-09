@@ -1,15 +1,19 @@
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h, nextTick, ref } from 'vue'
-import type { HomeMapSnapshot } from '~/api'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import type { HomeMapSnapshot, RadarBoard } from '~/api'
 import {
-  dailyReportTodayLabel, deriveHomeMap, HOME_AI_CAPABILITY, SETTINGS_PATH_AI_PROVIDERS,
-  SETTINGS_PATH_CAPABILITY_ROUTES, SETTINGS_PATH_RUNTIME_SCHEDULERS,
+  deriveHomeMap, HOME_AI_CAPABILITY, SETTINGS_PATH_CAPABILITY_ROUTES, SETTINGS_PATH_FEEDS,
 } from '../composables/deriveHomeMap'
+import AppButton from '~/components/ui/AppButton.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
 import dockSource from './HomeForegroundDock.vue?raw'
+import articlesSource from './HomeDockArticles.vue?raw'
+import engineSource from './HomeEngineCard.vue?raw'
+import boardSource from './HomeBoardRanking.vue?raw'
+import reportSource from './HomeStepBar.vue?raw'
 
-vi.mock('@iconify/vue', () => ({ Icon: { template: '<span />' } }))
+vi.mock('@iconify/vue', () => ({ Icon: { props: ['icon'], template: '<span />' } }))
 
 const missing: HomeMapSnapshot = {
   now: null,
@@ -39,34 +43,58 @@ const missing: HomeMapSnapshot = {
   stale: {},
 }
 
-const feeds = { total: 31, errors: 6, autoSummaryEnabled: 4, items: [] }
+function makeFeeds(total: number, errors = 0): NonNullable<HomeMapSnapshot['feeds']> {
+  return {
+    total, errors, autoSummaryEnabled: 4,
+    items: Array.from({ length: total }, (_, i) => ({
+      id: String(i + 1), title: `信源 ${i + 1}`, categoryId: '1',
+      icon: `https://example.test/${i + 1}.png`, refreshStatus: i < errors ? 'error' : 'success',
+      lastRefreshAt: '2026-12-06T20:24:00+08:00', refreshError: i < errors ? '刷新超时' : undefined,
+      articleSummaryEnabled: true, completionOnRefresh: false,
+    })),
+  }
+}
+
+function makeBoard(overrides: Partial<RadarBoard> = {}): RadarBoard {
+  return {
+    boardId: '1', label: '生成式 AI 与大模型厂商', tagCount: 42,
+    reportDate: '2026-12-05', reportTitle: '生成式 AI 日报 · 新模型集中发布',
+    reportArticleCount: null, reportEventCount: null, todayClues: 14,
+    last3Clues: 12, prev3Clues: 8, attention: 15.5, heatRuleVersion: '',
+    clueDays: Array.from({ length: 14 }, (_, index) => index + 1),
+    dataDelayed: false, dataUnavailable: false,
+    lanes: [
+      { topicId: 't4', label: '厂商商业与定价', clueCounts: null, threadCount14d: 40 },
+      { topicId: 't2', label: '开源权重与本地部署', clueCounts: null, threadCount14d: 60 },
+      { topicId: 't1', label: '大模型发布与评测', clueCounts: null, threadCount14d: 90 },
+      { topicId: 't3', label: '模型安全与治理', clueCounts: null, threadCount14d: 20 },
+    ],
+    ...overrides,
+  }
+}
+
+const feeds = makeFeeds(3)
 const healthy: HomeMapSnapshot = {
   ...missing,
   now: '2026-12-06T20:25:00+08:00',
   pollReconciled: true,
   aiHealthRoutes: [
-    { routeName: 'tag', capability: HOME_AI_CAPABILITY.topicTagging, primaryModel: 'model\\Qwen3.5-4B.gguf', vendor: 'qwen', reachable: true },
-    { routeName: 'embedding', capability: HOME_AI_CAPABILITY.embedding, primaryModel: 'qwen3-embedding', vendor: 'qwen', reachable: true },
+    { routeName: 'tag', capability: HOME_AI_CAPABILITY.topicTagging, primaryModel: 'model\\Qwen.gguf', vendor: 'qwen', reachable: true },
+    { routeName: 'embedding', capability: HOME_AI_CAPABILITY.embedding, primaryModel: 'qwen-embedding', vendor: 'qwen', reachable: true },
     { routeName: 'discovery', capability: HOME_AI_CAPABILITY.feedDiscovery, primaryModel: 'qwen3', vendor: 'qwen', reachable: true },
+    { routeName: 'report', capability: HOME_AI_CAPABILITY.dataEnrichmentNews, primaryModel: 'qwen3', vendor: 'qwen', reachable: true },
   ],
   feeds,
   articles: { unarchived: 2389, unread: 1831, favorite: 194 },
-  ingestStats: { hours: 24, total: 302, feeds: [] },
-  tagQueue: { pending: 0, processing: 0, completedToday: 375, failed: 4 },
-  embeddingQueue: { pending: 0, processing: 0, completedToday: 793, failed: 1 },
+  ingestStats: { hours: 24, total: 775, feeds: [{ feedId: '1', count: 24 }] },
+  tagQueue: { pending: 176, processing: 0, completedToday: 29, failed: 13 },
+  embeddingQueue: { pending: 0, processing: 0, completedToday: 34, failed: 0 },
   dailyReportScheduler: {
-    isExecuting: false, status: 'idle', scheduleTime: '20:50', scheduleDeadline: '23:30',
-    nextRun: Date.parse('2026-12-06T20:50:00+08:00'), lastRun: null, lastError: '', lastExecutionTime: null,
+    isExecuting: false, status: 'idle', scheduleTime: '21:00', scheduleDeadline: '23:30',
+    nextRun: Date.parse('2026-12-06T21:00:00+08:00'), lastRun: null, lastError: '', lastExecutionTime: null,
   },
   autoRefreshScheduler: { status: 'idle', lastRunStartedAt: '2026-12-06T20:24:14+08:00' },
-  overview: {
-    date: '2026-12-06', topLanes: null,
-    boards: [{
-      boardId: '1', label: '生成式 AI 与大模型厂商', tagCount: 5, reportDate: '2026-12-05', reportTitle: '头条',
-      reportArticleCount: null, reportEventCount: null, todayClues: null, last3Clues: null, prev3Clues: null,
-      attention: 14, heatRuleVersion: '', clueDays: null, dataDelayed: false, dataUnavailable: false, lanes: [],
-    }],
-  },
+  overview: { date: '2026-12-06', topLanes: null, boards: [makeBoard()] },
   todayReports: { date: '2026-12-06', reports: [] },
   boardHitStats: {
     windowDays: 7,
@@ -76,10 +104,53 @@ const healthy: HomeMapSnapshot = {
     }],
   },
 }
+const date = '2026-12-06'
+function activeBoard(id: string, label: string, displayOrder: number) {
+  return { id, label, slug: id, tagCount: 5, refCount: 48, description: '', displayOrder,
+    status: 'active' as const, isProtected: false, enrichmentEnabled: true }
+}
+const published: HomeMapSnapshot = {
+  ...healthy, boards: [activeBoard('1', '生成式 AI 与大模型厂商', 0)], todayReports: { date, reports: [
+    { reportId: '1', boardId: '1', periodDate: date, title: '头条', status: 'published' },
+  ] },
+}
+
 const prefsKey = 'syntopica-home-dock'
+const names = ['01文章', '02打标', '03版块', '04日报']
+const actions = ['读文章', '看队列', '进叙事工坊', '读日报']
+const primary = '[data-home-dock-primary]'
+const summary = '[data-testid="dock-summary"]'
+const reportTrack = '[data-testid="dock-report-track"]'
+
+const resize = vi.hoisted(() => ({ width: 288 }))
+vi.mock('@vueuse/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@vueuse/core')>()),
+  useResizeObserver: (_target: unknown, cb: (entries: { contentRect: { width: number } }[]) => void) => {
+    cb([{ contentRect: { width: resize.width } }])
+  },
+}))
+
+// 文本浮层 → dock-tooltip + content 文本；自绘卡片（#content 插槽，如版块卡）→ board-tooltip + 插槽内容
+const tooltipStub = defineComponent({
+  name: 'AppTooltip',
+  props: { content: String, delay: Number, multiline: Boolean, tone: String },
+  setup(props, { slots }) {
+    const open = ref(false)
+    const rich = Boolean(slots.content)
+    return () => h('span', { 'data-testid': rich ? 'board-tooltip' : 'dock-tooltip', onMouseenter: () => { open.value = true } }, [
+      slots.default?.(),
+      open.value ? h('span', { role: 'tooltip' }, rich ? slots.content?.() : props.content) : null,
+    ])
+  },
+})
+
+const nuxtLinkStub = defineComponent({
+  props: { to: String },
+  template: '<a :href="to"><slot /></a>',
+})
 
 type DockProps = InstanceType<typeof HomeForegroundDock>['$props']
-function mountDock(snapshot = healthy, extra: Partial<Pick<DockProps, 'loading' | 'snapshotFailed' | 'errors'>> = {}) {
+function mountDock(snapshot = published, extra: Partial<Pick<DockProps, 'loading' | 'snapshotFailed' | 'retrying'>> = {}) {
   const derived = deriveHomeMap(snapshot)
   const collapsed = ref(false)
   const host = mount({
@@ -88,257 +159,335 @@ function mountDock(snapshot = healthy, extra: Partial<Pick<DockProps, 'loading' 
       'onUpdate:collapsed': (value: boolean) => { collapsed.value = value },
       ...extra,
     }),
-  }, { attachTo: document.body, global: { stubs: { AppTooltip: { props: ['content'], template: '<slot />' } } } })
+  }, {
+    attachTo: document.body,
+    global: {
+      components: { NuxtLink: nuxtLinkStub },
+      stubs: { AppTooltip: tooltipStub },
+    },
+  })
   const dock = host.getComponent(HomeForegroundDock)
   const stage = (id: number) => dock.get(`[data-stage="${id}"]`)
-  return { dock, derived, stage }
+  const head = (id: number) => stage(id).get('header')
+  const action = (id: number) => head(id).get('button')
+  return { dock, stage, head, action }
 }
 
-function expectNextStep({ dock, derived }: ReturnType<typeof mountDock>) {
-  expect(dock.get('.dock-reason').text()).toBe(derived.nextStep.reason)
-  expect(dock.get('[data-home-dock-primary]').text()).toBe(derived.nextStep.label)
-  expect(dock.findAll('[data-home-dock-primary]')).toHaveLength(1)
+function withRanking(scores: (number | null)[]): HomeMapSnapshot {
+  const boards = scores.map((attention, i) => makeBoard({
+    boardId: String(i + 1),
+    label: i === 1 ? '放不下的超长版块名称' : `版${String.fromCharCode(65 + i)}`,
+    attention,
+    clueDays: attention === null ? null : Array.from({ length: 14 }, (_, index) => index + 1),
+    lanes: attention === null ? [] : makeBoard().lanes,
+  }))
+  return { ...published, overview: { date, topLanes: null, boards },
+    boards: boards.map((board, i) => activeBoard(board.boardId, board.label, i)) }
+}
+
+function numericText(wrapper: { element: Element }, { outsideGraphics = false } = {}) {
+  const walker = document.createTreeWalker(wrapper.element, NodeFilter.SHOW_TEXT)
+  const matches: string[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent?.trim() ?? ''
+    if (outsideGraphics && node.parentElement?.closest('[role="img"]')) continue
+    if (outsideGraphics && node.parentElement?.closest('.dock-stage-index')) continue
+    if (/\d/.test(text)) matches.push(text)
+  }
+  return matches
 }
 
 enableAutoUnmount(afterEach)
-beforeEach(() => localStorage.removeItem(prefsKey))
+beforeEach(() => {
+  localStorage.removeItem(prefsKey)
+  resize.width = 288
+})
 
-describe('首页前景坞', () => {
-  it('几个源报错和日报未到点仍在流，四格各有主视觉', async () => {
-    const mounted = mountDock()
-    const { dock, stage } = mounted
-    expect(dock.findAll('.dock-stage-title').map(el => el.text())).toEqual(['① 文章', '② 打标', '③ 版块', '④ 日报'])
-    expect(dock.findAll('.dock-connector')).toHaveLength(3)
-    expect(dock.findAll('.dock-stage[data-alert]')).toHaveLength(0)
-    expect(stage(1).text()).toContain('近 24 小时入库')
-    expect(stage(1).get('[role="img"]').attributes('aria-label')).toBe('25 个源正常，6 个源报错')
-    expect(stage(2).findAll('[role="progressbar"]')).toHaveLength(2)
-    expect(stage(2).get('[aria-label="向量引擎"]').text()).toContain('qwen3-embedding')
-    expect(stage(3).get('[aria-label="今日版块热度前四"]').text()).toContain('14.0')
-    expect(stage(3).get('.home-board-ranking__legend').text()).toBe('关注 1 · 常温 0')
-    expect(stage(3).text()).toContain('归板率 53%（近 7 天）')
-    expect(stage(4).get('.dock-verdict').text()).toBe(dailyReportTodayLabel(healthy))
-    expect(stage(4).get('.dock-big-number').text()).toBe('20:50')
-    expect(stage(4).get('.home-step-bar').attributes('data-state')).toBe('before')
-    expectNextStep(mounted)
-    await dock.get('[data-home-dock-primary]').trigger('click')
-    expect(dock.emitted('action')).toEqual([[mounted.derived.nextStep]])
+describe('首页前景坞现代化', () => {
+  it('静息态四格只有格头动作与图上数字，没有说明句和大数字', () => {
+    const { dock, stage, action } = mountDock()
+    expect(dock.findAll('[data-stage]').map(cell => cell.get('h2').text())).toEqual(names)
+    expect(actions.map((_, i) => action(i + 1).text())).toEqual(actions)
+    for (let id = 1; id <= 4; id++) {
+      expect(numericText(stage(id).get('.dock-stage-action'))).toEqual([])
+      expect(numericText(stage(id), { outsideGraphics: true })).toEqual([])
+      expect(stage(id).findAll('[role="img"]').length).toBeGreaterThan(0)
+    }
+    expect(dock.findAll('[data-stage] p, [data-stage] .report-remaining')).toHaveLength(0)
+    expect(dock.text()).not.toMatch(/在流|下一步|自动刷新器|日报调度|正文补全失败|覆盖|归板率|1,831|775/)
+    // 空闲（排队 0）不出进度线（满条会成为卡里最亮的元素，ui-review L-1）：在跑的打标 1 条、空闲的向量 0 条
+    expect(stage(2).findAll('[role="progressbar"]')).toHaveLength(1)
+    expect(dock.findAll('[role="tooltip"]')).toHaveLength(0)
+    expect(dockSource).toMatch(/--dock-visual-height:\s*128px/)
+    expect(dockSource).toMatch(/height:\s*var\(--home-dock-height,\s*200px\)/)
   })
 
-  it('关注只铺底；有引擎卡住时它才取得高亮和唯一主动作', async () => {
-    const attention = { ...healthy, feeds: { ...feeds, errors: 17 } }
-    const observed = mountDock(attention)
-    expect(observed.stage(1).attributes('data-alert')).toBe('attention')
-    expect(observed.stage(1).attributes('data-highlight')).toBeUndefined()
-    expectNextStep(observed)
+  it('报错源抽离到待修托盘，正常源保持两行且溢出数长在图上', async () => {
+    const { dock, stage } = mountDock({ ...published, feeds: makeFeeds(31, 6) })
+    const visual = stage(1).get('[role="img"]')
+    expect(visual.attributes('aria-label')).toBe('31 个源，6 个报错')
+    expect(visual.findAll('.dock-source-grid .dock-source-tile')).toHaveLength(14)
+    expect(visual.findAll('.dock-source-grid [data-status="error"]')).toHaveLength(0)
+    expect(visual.findAll('.dock-pending-tray .dock-source-tile')).toHaveLength(6)
+    expect(visual.get('.dock-pending-tray__label').text()).toBe('待修 6')
+    expect(visual.get('.dock-source-overflow').text()).toBe('+11')
+    expect(visual.findAll('button, a, [tabindex="0"]')).toHaveLength(0)
+    expect(articlesSource).not.toMatch(/inset 0 0 0 1px|--tile-ring/)
+    expect(articlesSource).toMatch(/filter:\s*saturate\(/)
+    const errorLink = stage(1).findAll('button').find(button => button.text() === '6 个源报错')!
+    await errorLink.trigger('click')
+    expect(dock.emitted('navigate')).toEqual([[SETTINGS_PATH_FEEDS]])
 
-    const mounted = mountDock({
-      ...attention,
-      aiHealthRoutes: healthy.aiHealthRoutes.map(route => route.capability === HOME_AI_CAPABILITY.embedding ? { ...route, reachable: false } : route),
-      embeddingQueue: { pending: 42, processing: 0, completedToday: 793, failed: 1 },
-    })
-    expect(mounted.stage(1).attributes('data-alert')).toBe('attention')
-    expect(mounted.stage(2).attributes('data-alert')).toBe('halted')
-    expect(mounted.stage(2).attributes('data-highlight')).toBe('halted')
-    expect(mounted.stage(2).get('.dock-verdict').text()).toBe(mounted.derived.alerts.find(alert => alert.station === 4)?.message)
-    expectNextStep(mounted)
-    await mounted.stage(2).get('.dock-secondary').trigger('click')
-    expect(mounted.dock.emitted('navigate')).toEqual([[SETTINGS_PATH_AI_PROVIDERS]])
+    const clean = mountDock()
+    expect(clean.stage(1).find('.dock-source-grid').classes()).not.toContain('is-compact')
+    expect(clean.stage(1).find('.dock-pending-tray').exists()).toBe(false)
+    expect(clean.stage(1).text()).not.toMatch(/个源报错|\+\d+/)
   })
 
-  it('只有向量积压时，打标格的看队列打开向量队列', async () => {
-    const { dock, stage } = mountDock({
-      ...healthy,
-      embeddingQueue: { pending: 201, processing: 0, completedToday: 793, failed: 1 },
-    })
-    expect(stage(2).attributes('data-alert')).toBe('attention')
-    const action = stage(2).get('.dock-secondary')
-    expect(action.text()).toBe('看队列')
-    await action.trigger('click')
-    expect(dock.emitted('open-queue')).toEqual([['embedding']])
+  it('有 favicon 的源先展示，无 icon 的兜底靠后并降透明度', () => {
+    const sourceFeeds = makeFeeds(4)
+    const items = sourceFeeds.items.map((feed, index) => index % 2 === 0 ? { ...feed, icon: '' } : feed)
+    const { stage } = mountDock({ ...published, feeds: { ...sourceFeeds, items } })
+    const visual = stage(1).get('[role="img"]')
+    expect(visual.findAll('.dock-source-tile').map(tile => tile.attributes('aria-label'))).toEqual(['信源 2', '信源 4', '信源 1', '信源 3'])
+    expect(visual.findAll('.tile--fallback').map(tile => tile.attributes('aria-label'))).toEqual(['信源 1', '信源 3'])
+    expect(articlesSource).toMatch(/\.tile--fallback[^}]*opacity:\s*\.4/)
   })
 
-  it('引擎没配时用配置空槽，下一步原样透传', async () => {
-    const mounted = mountDock({
-      ...healthy,
+  it('加工线四态：在跑流动、空闲静止、不可达只停自己并保留失败徽章', async () => {
+    const { dock, stage } = mountDock()
+    const tagging = stage(2).get('[aria-label="打标引擎"]')
+    const vector = stage(2).get('[aria-label="向量引擎"]')
+    expect(tagging.attributes('data-state')).toBe('running')
+    expect(tagging.get('.engine-flow').classes()).toContain('is-flowing')
+    expect(tagging.get('.engine-queued').text()).toBe('排队 176')
+    expect(tagging.get('.engine-completed').text()).toBe('今日 29')
+    expect(tagging.get('.engine-model').text()).toBe('Qwen')
+    expect(vector.attributes('data-state')).toBe('idle')
+    expect(vector.find('.engine-flow').exists()).toBe(false)
+    expect(vector.get('.engine-hint').text()).toBe('空闲')
+    expect(vector.get('.engine-queued').text()).toBe('排队 0')
+    expect(vector.get('.engine-completed').text()).toBe('今日 34')
+    expect(vector.findAll('.is-flowing')).toHaveLength(0)
+    expect(tagging.findAll('[role="progressbar"]')).toHaveLength(1)
+    expect(vector.findAll('[role="progressbar"]')).toHaveLength(0)
+
+    const retry = tagging.get('[aria-label="重试打标引擎的 13 个失败任务"]')
+    expect(retry.get('[role="img"]').text()).toBe('失败 13')
+    await retry.trigger('click')
+    expect(dock.emitted('retry-queue')).toEqual([['tag']])
+
+    const offline = mountDock({
+      ...published,
+      aiHealthRoutes: published.aiHealthRoutes.map(route => route.capability === HOME_AI_CAPABILITY.topicTagging
+        ? { ...route, reachable: false }
+        : route),
+    }).stage(2)
+    expect(offline.get('[aria-label="打标引擎"]').attributes('data-state')).toBe('unreachable')
+    expect(offline.get('[aria-label="打标引擎"] .engine-flow').classes()).not.toContain('is-flowing')
+    expect(offline.get('[aria-label="打标引擎"] .engine-hint').text()).toBe('连不上')
+    expect(offline.get('[aria-label="向量引擎"]').attributes('data-state')).toBe('idle')
+    expect(offline.get('[aria-label="向量引擎"] .engine-hint').text()).toBe('空闲')
+  })
+
+  it('没配与段缺失都是空槽，不把缺失画成 0 或已清空', async () => {
+    const unconfigured = mountDock({
+      ...published,
       aiHealthRoutes: healthy.aiHealthRoutes.filter(route => route.capability !== HOME_AI_CAPABILITY.embedding),
     })
-    const { dock, stage } = mounted
-    const engine = stage(2).get('[aria-label="向量引擎"]')
-    expect(engine.attributes('data-state')).toBe('unconfigured')
-    expect(engine.text()).toContain('还没配')
-    expect(engine.find('[role="progressbar"]').exists()).toBe(false)
-    expect(stage(2).get('[aria-label="打标引擎"]').find('[role="progressbar"]').exists()).toBe(true)
-    await engine.get('button').trigger('click')
-    await stage(2).get('.dock-secondary').trigger('click')
-    expect(dock.emitted('navigate')).toEqual([[SETTINGS_PATH_CAPABILITY_ROUTES], [SETTINGS_PATH_CAPABILITY_ROUTES]])
-    expectNextStep(mounted)
-    await dock.get('[data-home-dock-primary]').trigger('click')
-    expect(dock.emitted('action')).toEqual([[mounted.derived.nextStep]])
-  })
+    const noEngine = unconfigured.stage(2).get('[aria-label="向量引擎"]')
+    expect(noEngine.attributes('data-state')).toBe('unconfigured')
+    expect(noEngine.text()).toContain('还没配')
+    expect(noEngine.find('[role="progressbar"]').exists()).toBe(false)
+    await noEngine.get('button').trigger('click')
+    expect(unconfigured.dock.emitted('navigate')).toEqual([[SETTINGS_PATH_CAPABILITY_ROUTES]])
 
-  it('向量段缺失只显示读取失败；只给仍有数据的打标引擎画条', async () => {
-    const mounted = mountDock({ ...healthy, embeddingQueue: null })
-    const { dock, stage } = mounted
-    const engine = stage(2).get('[aria-label="向量引擎"]')
-    expect(stage(2).get('.home-stage-pill').text()).toBe('读取失败')
-    expect(stage(2).get('.home-stage-pill').attributes('data-tone')).toBe('neutral')
-    expect(stage(2).attributes('data-alert')).toBeUndefined()
+    const unavailable = mountDock({ ...published, embeddingQueue: null })
+    const engine = unavailable.stage(2).get('[aria-label="向量引擎"]')
+    expect(engine.attributes('data-state')).toBe('missing')
     expect(engine.text()).toContain('没拿到')
     expect(engine.text()).not.toMatch(/0|已清空/)
     expect(engine.find('[role="progressbar"]').exists()).toBe(false)
-    expect(stage(2).findAll('[role="progressbar"]')).toHaveLength(1)
     await engine.get('button').trigger('click')
-    const action = stage(2).get('.dock-secondary')
-    expect(action.text()).toBe('看队列')
-    await action.trigger('click')
-    expect(dock.emitted('retry')).toEqual([[]])
-    expect(dock.emitted('open-queue')).toEqual([['tag']])
-    expectNextStep(mounted)
+    expect(unavailable.dock.emitted('retry')).toEqual([[]])
   })
 
-  it('等队列是日程，定时没开则显示⑧的原因和去向', async () => {
-    const waiting = {
-      ...healthy,
-      now: '2026-12-06T20:56:00+08:00',
-      tagQueue: { pending: 40, processing: 0, completedToday: 375, failed: 4 },
-      dailyReportScheduler: healthy.dailyReportScheduler && { ...healthy.dailyReportScheduler, isExecuting: true },
-    }
-    const queued = mountDock(waiting)
-    expect(queued.stage(4).get('.dock-verdict').text()).toBe(dailyReportTodayLabel(waiting))
-    expect(queued.stage(4).get('.home-step-bar').attributes('data-state')).toBe('waiting')
-    expect(queued.stage(4).attributes('data-alert')).toBeUndefined()
-    expectNextStep(queued)
-
-    const stopped = mountDock({
-      ...healthy,
-      dailyReportScheduler: healthy.dailyReportScheduler && { ...healthy.dailyReportScheduler, status: 'stopped' },
-    })
-    expect(stopped.stage(4).get('.home-step-bar').attributes('data-state')).toBe('before')
-    expect(stopped.stage(4).get('.dock-verdict').text()).toBe('日报定时没开，今晚不会出报')
-    expect(stopped.stage(4).attributes('data-alert')).toBe('halted')
-    await stopped.stage(4).get('.dock-secondary').trigger('click')
-    expect(stopped.dock.emitted('navigate')).toEqual([[SETTINGS_PATH_RUNTIME_SCHEDULERS]])
-    expectNextStep(stopped)
+  it('排行条取前 5、按关注度降序、null 不排名，其他可展开且行是版块链接', async () => {
+    const { stage } = mountDock(withRanking([15.5, 11.5, 10.5, 8, 7, 6, null]))
+    const group = stage(3).get('[role="group"]')
+    expect(group.attributes('aria-label')).toBe('活跃版块 7，热点 1 / 关注 5')
+    const links = group.findAll('a.rank-row')
+    expect(links.map(link => link.attributes('href'))).toEqual(['/tags/1', '/tags/2', '/tags/3', '/tags/4', '/tags/5'])
+    expect(links.map(link => link.get('.rank-row__name').text())).toEqual(['版A', '放不下的超长版块名称', '版C', '版D', '版E'])
+    expect(links[0]!.get<HTMLElement>('.rank-row__fill').element.style.width).toBe('100%')
+    expect(Number.parseFloat(links[1]!.get<HTMLElement>('.rank-row__fill').element.style.width)).toBeCloseTo(74.19, 1)
+    expect(group.get('.rank-row--unknown').text()).toBe('1 个版块热度未知—')
+    expect(group.findAll('a[href="/tags/7"]')).toHaveLength(0)
+    expect(group.get('.rank-row--summary').text()).toBe('其他 1 板')
+    await group.get('.rank-row--summary').trigger('click')
+    expect(group.findAll('a.rank-row')).toHaveLength(6)
+    expect(group.get('a[href="/tags/6"]').isVisible()).toBe(true)
   })
 
-  it('有版块但没有最近一期时报时照常，并可进入叙事工坊', async () => {
+  it('版块 hover 卡只读真实 overview 字段，矩阵 14 格、泳道按 14 天合计取 top3', async () => {
+    const { stage } = mountDock(withRanking([15.5, 11.5, 10.5, 8, 7, 6]))
+    const trigger = stage(3).findAll('[data-testid="board-tooltip"]')[0]!
+    await trigger.trigger('mouseenter')
+    const card = trigger.get('[role="tooltip"]')
+    expect(card.text()).toContain('版A')
+    expect(card.text()).toContain('热点')
+    expect(card.text()).toContain('15.5')
+    expect(card.text()).toContain('+50%')
+    expect(card.text()).toContain('挂 42 个标签')
+    expect(card.findAll('.board-card__cell')).toHaveLength(14)
+    expect(card.findAll('.board-card__lane-name').map(row => row.text())).toEqual(['大模型发布与评测', '开源权重与本地部署', '厂商商业与定价'])
+    expect(card.text()).toContain('生成式 AI 日报 · 新模型集中发布')
+    expect(card.text()).toContain('点击进版块')
+    expect(card.findAll('button, [role="button"], a, [tabindex="0"]')).toHaveLength(0)
+  })
+
+  it('信位置按 8 + 44 × now/due，到点后沿轨道前进且不越过 100%', () => {
+    const before = mountDock({ ...healthy, now: '2026-12-06T14:00:00+08:00' }).stage(4).get(reportTrack)
+    const letter = before.get('.report-letter')
+    expect(Number.parseFloat(letter.attributes('style')!.match(/[\d.]+%/)?.[0] ?? '')).toBeCloseTo(37.33, 1)
+    expect(letter.classes()).toContain('is-heartbeat')
+    expect(before.find('.return-stamp').exists()).toBe(false)
+    expect(before.get('.report-node--due .report-node__time').text()).toBe('21:00')
+    expect(before.get('.report-node--fallback .report-node__time').text()).toBe('23:30')
+    expect(before.get('.paper-stack').text()).toBe('上期 · 1 板')
+    expect(before.get('.date-stamp').text()).toBe('2026-12-05')
+
+    const after = mountDock({ ...healthy, now: '2026-12-06T22:00:00+08:00' }).stage(4).get(reportTrack)
+    const position = Number.parseFloat(after.get('.report-letter').attributes('style')!.match(/[\d.]+%/)?.[0] ?? '')
+    expect(position).toBeCloseTo(64.8, 1)
+    expect(position).toBeLessThanOrEqual(100)
+  })
+
+  it('只有跑失败或该出没出才盖退回戳，AI 未配整条降透明度', () => {
+    const overdue = mountDock({ ...healthy, now: '2026-12-06T23:50:00+08:00' }).stage(4).get(reportTrack)
+    expect(overdue.attributes('data-state')).toBe('overdue')
+    expect(overdue.get('.return-stamp').text()).toBe('退回')
+    expect(overdue.get('.track-current').text()).toBe('今天 没出报')
+    expect(overdue.get('.report-node--fallback').attributes('data-kind')).toBe('error')
+
+    const failed = mountDock({
+      ...healthy,
+      now: '2026-12-06T22:00:00+08:00',
+      dailyReportScheduler: { ...healthy.dailyReportScheduler!, lastExecutionTime: '2026-12-06T21:00:00+08:00', lastError: 'boom' },
+    }).stage(4).get(reportTrack)
+    expect(failed.attributes('data-state')).toBe('failed')
+    expect(failed.find('.return-stamp').exists()).toBe(true)
+
+    const aiMissing = mountDock({
+      ...healthy,
+      aiHealthRoutes: healthy.aiHealthRoutes.filter(route => route.capability !== HOME_AI_CAPABILITY.dataEnrichmentNews),
+    }).stage(4).get(reportTrack)
+    expect(aiMissing.attributes('data-ai-missing')).toBeDefined()
+  })
+
+  it('第一个卡住阶段独占实底，其他格只留文字动作；关注不抢主动作', async () => {
     const snapshot = {
-      ...healthy,
-      overview: healthy.overview && {
-        ...healthy.overview,
-        boards: healthy.overview.boards.map(board => ({ ...board, reportDate: '' })),
-      },
+      ...healthy, feeds: makeFeeds(31, 17),
+      aiHealthRoutes: healthy.aiHealthRoutes.map(route => route.capability === HOME_AI_CAPABILITY.embedding
+        ? { ...route, reachable: false } : route),
+      dailyReportScheduler: { ...healthy.dailyReportScheduler!, status: 'stopped' },
     }
-    const { dock, stage } = mountDock(snapshot)
-    expect(stage(4).get('.dock-verdict').text()).toBe(dailyReportTodayLabel(snapshot))
-    expect(stage(4).find('.home-dot-matrix').exists()).toBe(false)
-    expect(stage(4).find('.home-step-bar').exists()).toBe(true)
-    const action = stage(4).get('.dock-secondary')
-    expect(action.text()).toBe('进叙事工坊')
-    await action.trigger('click')
-    expect(dock.emitted('open-boards')).toEqual([[]])
-    expect(mountDock().stage(4).get('.dock-secondary').text()).toBe('读最近一期')
+    const { dock, head, stage, action } = mountDock(snapshot)
+    expect(stage(1).attributes('data-alert')).toBe('attention')
+    expect(stage(2).attributes('data-alert')).toBe('halted')
+    expect(stage(4).attributes('data-alert')).toBe('halted')
+    expect(head(1).text()).toMatch(/关注 ·\s*读文章/)
+    expect(head(2).text()).toMatch(/卡住 ·\s*看队列/)
+    expect(dock.findAll(primary)).toHaveLength(1)
+    expect(head(2).get(primary).element).toBe(action(2).element)
+    expect([1, 2, 3, 4].map(id => head(id).getComponent(AppButton).props('variant')))
+      .toEqual(['ghost', 'primary', 'ghost', 'ghost'])
+    await action(2).trigger('click')
+    expect(dock.emitted('open-queue')).toEqual([['embedding']])
   })
 
-  it('首屏显示骨架；读取失败后保留常规动作，不给格底加重试', () => {
+  it('全部源报错时动作是看订阅源；无卡住时读日报为主动作', async () => {
+    const allError = mountDock({ ...published, feeds: makeFeeds(31, 31) })
+    expect(allError.head(1).text()).toMatch(/卡住 ·\s*看订阅源/)
+    await allError.action(1).trigger('click')
+    expect(allError.dock.emitted('navigate')).toEqual([[SETTINGS_PATH_FEEDS]])
+
+    const normal = mountDock({ ...published, feeds: makeFeeds(31, 17) })
+    expect(normal.dock.findAll(primary)).toHaveLength(1)
+    expect(normal.head(4).get(primary).text()).toBe('读日报')
+    await normal.action(4).trigger('click')
+    expect(normal.dock.emitted('open-report')).toEqual([[]])
+  })
+
+  it('读取中显示四格同形骨架，读取失败只在控制列提供全局重试', async () => {
     const loading = mountDock(missing, { loading: true })
-    expect(loading.dock.findAll('.dock-visual .app-skeleton')).toHaveLength(5)
-    expect(loading.dock.find('[data-home-dock-primary]').exists()).toBe(false)
+    for (const name of ['articles', 'tagging', 'boards', 'report']) {
+      expect(loading.dock.get(`[data-testid="dock-skeleton-${name}"]`).attributes('aria-hidden')).toBe('true')
+    }
+    expect(loading.dock.find(primary).exists()).toBe(false)
 
     const failed = mountDock(missing, { snapshotFailed: true })
-    expect(failed.dock.findAll('.home-stage-pill').map(pill => pill.text())).toEqual(Array(4).fill('读取失败'))
-    expect(failed.dock.findAll('.dock-stage[data-alert]')).toHaveLength(0)
-    expect(failed.dock.findAll('.dock-visual [role="progressbar"], .dock-visual [role="img"]')).toHaveLength(0)
-    expect(failed.dock.findAll('.dock-stage-action button').map(action => action.text()))
-      .toEqual(['读文章', '看队列', '选叙事工坊'])
-    expect(failed.dock.findAll('button').filter(action => action.text() === '重试')).toHaveLength(3)
-    expect(failed.dock.get('[data-home-dock-primary]').text()).toBe('重试')
-    expectNextStep(failed)
+    for (const [i, name] of actions.entries()) {
+      expect(failed.head(i + 1).text()).toMatch(new RegExp(`读取失败 ·\\s*${name}`))
+      expect(failed.action(i + 1).attributes('disabled')).toBeDefined()
+    }
+    expect(failed.dock.findAll(`[role="progressbar"], [role="img"], ${primary}`)).toHaveLength(0)
+    const controls = failed.dock.get('[data-testid="dock-controls"]')
+    expect(controls.find('[aria-label="折叠前景坞"]').exists()).toBe(true)
+    await controls.get('[aria-label="读取失败，重试"]').trigger('click')
+    expect(failed.dock.emitted('retry')).toEqual([[]])
   })
 
-  it('poll 失败时仍展示已有数据与最近一期入口', () => {
-    const { stage } = mountDock({
-      ...healthy, pollReconciled: false, pollFailed: true, tagQueue: null, embeddingQueue: null, todayReports: null,
-    })
-    expect(stage(1).get('.dock-stage-action').text()).toContain('未读 1,831')
-    expect(stage(4).get('.home-stage-pill').text()).toBe('读取失败')
-    expect(stage(4).get('.dock-stage-action').text()).toBe('读最近一期')
+  it('窄屏保留四个动作与失败徽章，数字仍包在图形语义里', async () => {
+    resize.width = 180
+    const { dock, stage, action } = mountDock({ ...published, tagQueue: { ...healthy.tagQueue!, failed: 13 } })
+    expect(actions.map((_, i) => action(i + 1).isVisible())).toEqual(Array(4).fill(true))
+    const retry = stage(2).get('[aria-label="打标引擎"]').get('[aria-label="重试打标引擎的 13 个失败任务"]')
+    expect(retry.isVisible()).toBe(true)
+    expect(retry.get('[role="img"]').text()).toBe('失败 13')
+    expect(numericText(stage(2), { outsideGraphics: true })).toEqual([])
+    expect(stage(2).get('[aria-label="向量引擎"]').find('button').exists()).toBe(false)
+    await retry.trigger('click')
+    expect(dock.emitted('retry-queue')).toEqual([['tag']])
   })
 
-  it('空库等首批，引擎保留配置但不画排队进度', async () => {
-    const mounted = mountDock({
-      ...healthy,
-      feeds: { ...feeds, total: 0, errors: 0 },
-      overview: { date: '2026-12-06', boards: [], topLanes: null },
-      boards: [],
-    })
-    const { dock, stage } = mounted
-    expect(dock.findAll('.home-stage-pill').map(pill => pill.text())).toEqual(['等首批', '等文章进来', '还没有版块', '还没出过报'])
-    expect(stage(2).text()).toContain('qwen3-embedding')
-    expect(dock.findAll('.dock-visual [role="progressbar"], .dock-visual [role="img"]')).toHaveLength(0)
-    await stage(1).get('.dock-secondary').trigger('click')
-    expect(dock.emitted('manage-feeds')).toEqual([[]])
-    expectNextStep(mounted)
-  })
+  it('折叠只过渡透明度与位移，不动画高度；摘要条零数字并持久化', async () => {
+    const css = dockSource.split('<style scoped>')[1]!
+    const name = dockSource.match(/<Transition name="([^"]+)"/)?.[1]
+    expect(name).toBeTruthy()
+    for (const phase of ['enter', 'leave']) {
+      const active = css.match(new RegExp(`\\.${name}-${phase}-active\\s*\\{([^}]+)\\}`))?.[1]
+      expect(active).toMatch(/transition:\s*opacity var\(--duration-base\)[^,]*,\s*transform var\(--duration-base\)/)
+    }
+    expect(css).toMatch(/opacity:\s*0/)
+    expect(css).toMatch(/transform:\s*translateY\(-?\d+px\)/)
+    expect(css).toMatch(/height:\s*var\(--home-dock-height,\s*52px\)/)
+    expect(css).not.toMatch(/transition(?:-property)?\s*:[^;{}]*\b(?:height|all)\b|transition-all/)
 
-  it('自动刷新显示最近一跑投到服务器偏移后的时刻；没跑过则省略', () => {
-    const { stage } = mountDock({
-      ...healthy,
-      autoRefreshScheduler: { status: 'idle', lastRunStartedAt: '2026-12-06T12:04:14Z' },
-    })
-    expect(stage(1).get('.dock-meta').text()).toContain('自动刷新 20:04')
-    const missingRun = mountDock({
-      ...healthy,
-      autoRefreshScheduler: { status: 'idle', lastRunStartedAt: '' },
-    })
-    expect(missingRun.stage(1).get('.dock-meta').text()).not.toContain('自动刷新')
-  })
-
-  it('两条队列脚注入口都完整保留，不带截断类', () => {
-    const { stage } = mountDock()
-    const meta = stage(2).get('.dock-meta')
-    expect(meta.findAll('.meta-link').map(link => link.attributes('aria-label'))).toEqual([
-      '4 篇打标终态失败 · 重试', '1 个标签向量终态失败 · 重试',
-    ])
-    expect(meta.findAll('.dock-meta-group, .meta-link').flatMap(item => item.classes()).join(' '))
-      .not.toMatch(/truncate|ellipsis|line-clamp|overflow-hidden/)
-  })
-
-  it('窄屏只隐藏纯说明字；脚注可分别打开各自队列', async () => {
-    const { dock, stage } = mountDock()
-    expect(stage(1).get('.meta-link').text()).toBe('6 个源报错 →')
-    const links = stage(2).findAll('.meta-link')
-    expect(links.map(link => link.text())).toEqual(['重试', '重试'])
-    const narrowStyles = dockSource.split('@media (width < 1240px)')[1]?.split('\n}\n')[0]
-    const terminalStyles = dockSource.split('@container (width < 285px)')[1]?.split('\n}\n')[0]
-    const labelStyles = dockSource.split('@container (width < 245px)')[1]?.split('\n}\n')[0]
-    expect(terminalStyles).toContain(':deep(.meta-qualifier-terminal) { display: none; }')
-    expect(labelStyles).toContain(':deep(.meta-qualifier-label) { display: none; }')
-    expect(narrowStyles).toContain(':deep(.meta-qualifier-terminal)')
-    expect(narrowStyles).toContain(':deep(.meta-qualifier-label) { display: none; }')
-    expect(narrowStyles).not.toMatch(/meta-link|meta-queue-object|dock-stage-action/)
-    const objects = stage(2).findAll('.meta-queue-object')
-    expect(objects.map(item => item.get('.meta-qualifier-terminal').text())).toEqual(['终态', '终态'])
-    expect(objects[1]?.get('.meta-qualifier-label').text()).toBe('标签')
-    expect(objects.map(item => item.text())).toEqual(['4 篇打标终态失败', '1 个标签向量终态失败'])
-    expect(objects.map(item => item.get('.meta-qualifier-terminal').element.nextSibling?.textContent)).toEqual(['失败', '失败'])
-    expect(dockSource).toContain('repeat(4, minmax(240px, 1fr))')
-    for (const link of links) await link.trigger('click')
-    expect(dock.emitted('open-queue')).toEqual([['tag'], ['embedding']])
-  })
-
-  it('折叠摘要沿用下一步判词，偏好跨挂载保存', async () => {
     const initial = mountDock()
-    expect(initial.dock.get('.dock-track').isVisible()).toBe(true)
     await initial.dock.get('[aria-label="折叠前景坞"]').trigger('click')
-    expect(localStorage.getItem(prefsKey)).toBe('collapsed')
+    const row = initial.dock.get(summary)
+    expect(row.findAll('li').map(el => el.text())).toEqual(['文章', '打标', '版块', '日报'])
+    expect(numericText(row)).toEqual([])
+    expect(row.findAll('button')).toHaveLength(1)
+    expect(row.get(primary).text()).toBe('读日报')
+    expect(initial.dock.find('[data-stage]').exists()).toBe(false)
+
     const restored = mountDock()
     await nextTick()
-    expect(restored.dock.get('.dock-track').isVisible()).toBe(false)
-    expect(restored.dock.get('.dock-summary').text()).toContain(restored.derived.nextStep.reason)
+    expect(restored.dock.get(summary).isVisible()).toBe(true)
     await restored.dock.get('[aria-label="展开前景坞"]').trigger('click')
-    expect(restored.dock.get('.dock-track').isVisible()).toBe(true)
-    expect(localStorage.getItem(prefsKey)).toBe('expanded')
+    await flushPromises()
+    expect(restored.dock.find(summary).exists()).toBe(false)
+    expect(restored.dock.findAll('[data-stage]')).toHaveLength(4)
+  })
+
+  it('坞内样式不写死颜色、不用 transition-all，入场基态可见', () => {
+    for (const source of [dockSource, articlesSource, engineSource, boardSource, reportSource]) {
+      expect(source).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i)
+      expect(source).not.toMatch(/transition-all/)
+    }
+    expect(boardSource).toMatch(/\.rank-row__fill\s*\{[^}]*opacity:\s*1[^}]*animation:[^}]*backwards/s)
+    expect(articlesSource).toMatch(/\.dock-source-tile\s*\{[^}]*transition:[^}]*transform/s)
   })
 })

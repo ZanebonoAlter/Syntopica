@@ -1,193 +1,307 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-
+import { Icon } from '@iconify/vue'
+import type { HomeQueueCounts } from '~/api'
 import AppTooltip from '~/components/common/AppTooltip.vue'
+import AppButton from '~/components/ui/AppButton.vue'
 import AppProgress from '~/components/ui/AppProgress.vue'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   kind: 'tag' | 'embedding'
-  state?: 'ready' | 'unreachable' | 'paused' | 'unconfigured' | 'missing' | 'waiting'
-  model?: string | null
-  pending?: number | null
-  completedToday?: number | null
-  tone?: 'neutral' | 'warning' | 'error'
-}>(), { state: 'ready' })
-
-defineSlots<{
-  action?: () => unknown
+  state: 'ready' | 'unreachable' | 'paused' | 'unconfigured' | 'missing' | 'waiting'
+  model?: string
+  route?: string
+  queue: HomeQueueCounts | null
+  retrying: boolean
 }>()
-
+const emit = defineEmits<{ 'retry-queue': []; retry: []; configure: [] }>()
 const title = computed(() => props.kind === 'tag' ? '打标引擎' : '向量引擎')
-const progressLabel = computed(() => props.kind === 'tag' ? '打标进度' : '向量进度')
 const modelName = computed(() => props.model?.split(/[/\\]/).at(-1)?.replace(/\.gguf$/i, ''))
-const tone = computed(() => props.tone ?? (
-  props.state === 'unreachable' ? 'error' : props.state === 'paused' ? 'warning' : 'neutral'
-))
-const progress = computed(() => {
-  const { completedToday, pending, kind } = props
-  if (completedToday == null || pending == null) return null
-  const unit = kind === 'tag' ? '篇' : '个标签'
-  return {
-    value: completedToday,
-    secondary: pending,
-    max: completedToday + pending,
-    valueText: `今日完成 ${completedToday} ${unit}，排队 ${pending} ${unit}`,
-  }
+const queued = computed(() => props.queue?.pending)
+const completed = computed(() => props.queue?.completedToday)
+const visualState = computed(() => {
+  if (props.state !== 'ready') return props.state
+  return queued.value != null && queued.value > 0 ? 'running' : 'idle'
 })
+const stateLabel = {
+  running: '在跑', idle: '空闲', unreachable: '连不上', paused: '已暂停',
+  unconfigured: '没配', missing: '没拿到', waiting: '等文章进来',
+} as const
+const showBody = computed(() => props.state !== 'unconfigured' && props.state !== 'missing')
+const hasFlow = computed(() => ['running', 'paused', 'unreachable'].includes(visualState.value) && (queued.value ?? 0) > 0)
+// 空闲（排队 0）不出进度线：completed ÷ (completed + 0) 恒为满条，会成为卡里最亮的元素（ui-review L-1；原型同位无此线）
+const showProgress = computed(() => showBody.value && Boolean(props.queue)
+  && visualState.value !== 'unreachable' && visualState.value !== 'waiting' && visualState.value !== 'idle')
+const progressTotal = computed(() => (completed.value ?? 0) + (queued.value ?? 0))
+const canFill = computed(() => showProgress.value && completed.value != null && queued.value != null && progressTotal.value > 0)
+const pieces = Array.from({ length: 16 }, (_, index) => index)
 
-const format = new Intl.NumberFormat('zh-CN')
+const detail = computed(() => {
+  const detailUnit = props.kind === 'tag' ? '篇' : '个标签'
+  const failed = props.queue?.failed
+  return [title.value, stateLabel[visualState.value], props.model, props.route,
+    queued.value != null && `排队 ${queued.value} ${detailUnit}`,
+    completed.value != null && `今日完成 ${completed.value} ${detailUnit}`,
+    failed != null && `失败 ${failed} ${detailUnit}`].filter(Boolean).join('\n')
+})
 </script>
 
 <template>
-  <section class="home-engine-card" :data-state="state" :data-tone="tone" :aria-label="title">
-    <div class="home-engine-card__head">
-      <span>{{ title }}</span>
-      <span v-if="state === 'unreachable'" class="home-engine-card__badge">连不上</span>
-      <span v-else-if="state === 'paused'" class="home-engine-card__badge">已暂停</span>
-    </div>
+  <div class="home-engine-card" :data-state="visualState" role="group" :aria-label="title">
+    <header class="engine-head">
+      <div class="engine-avatar" aria-hidden="true">
+        <Icon :icon="kind === 'tag' ? 'mdi:tag-outline' : 'mdi:vector-square'" class="engine-avatar-icon" />
+      </div>
+      <div class="engine-identity">
+        <h3 class="engine-name">{{ title }}</h3>
+        <div class="engine-model font-mono">{{ modelName ?? (state === 'unreachable' ? '不可达' : state === 'unconfigured' ? '未配置' : '模型未取到') }}</div>
+      </div>
+    </header>
+    <!-- 失败重试片骑在加工线右端（不在表头流里，不挤卡名；aria 给全称，窄卡只留数字） -->
+    <AppButton
+      v-if="showBody && queue && queue.failed > 0" size="sm" variant="ghost" class="engine-retry"
+      :loading="retrying" :disabled="retrying" :aria-label="`重试${title}的 ${queue.failed} 个失败任务`"
+      @click="emit('retry-queue')"
+    >
+      <span role="img" aria-hidden="true" class="engine-failed"><span class="engine-retry__word">失败</span> {{ queue.failed }}</span>
+      <Icon v-if="!retrying" icon="mdi:refresh" class="size-3" aria-hidden="true" />
+    </AppButton>
 
-    <AppTooltip v-if="state !== 'unconfigured' && modelName && model" :content="model">
-      <span class="home-engine-card__model" tabindex="0" role="group" :aria-label="model">
-        <span aria-hidden="true">{{ modelName }}</span>
-      </span>
+    <AppTooltip v-if="showBody" :content="detail" :delay="400" multiline>
+      <div class="engine-body" role="img" :aria-label="detail">
+        <div class="engine-counts">
+          <span v-if="queued != null" class="engine-queued">排队 <strong>{{ queued }}</strong></span>
+          <span v-if="completed != null" class="engine-completed">今日 <strong>{{ completed }}</strong></span>
+        </div>
+        <div class="engine-line" :data-state="visualState">
+          <div v-if="hasFlow" class="engine-flow" :class="{ 'is-flowing': visualState === 'running' }" aria-hidden="true">
+            <span v-for="group in 2" :key="group" class="engine-flow__group">
+              <template v-for="piece in pieces" :key="piece">
+                <span v-if="kind === 'tag'" class="engine-mat engine-mat--tag" />
+                <span v-else-if="piece % 4 === 3" class="engine-mat engine-mat--cluster">
+                  <i /><i /><i />
+                </span>
+                <span v-else class="engine-mat engine-mat--vector" />
+              </template>
+            </span>
+          </div>
+          <span v-if="visualState === 'idle'" class="engine-hint"><i class="engine-hint__dot" />空闲</span>
+          <span v-else-if="visualState === 'waiting'" class="engine-hint">等文章进来</span>
+          <span v-else-if="visualState === 'paused'" class="engine-hint engine-hint--pill is-warning"><i class="engine-hint__dot" />已暂停</span>
+          <span v-else-if="visualState === 'unreachable'" class="engine-hint engine-hint--pill is-error"><i class="engine-hint__dot" />连不上</span>
+        </div>
+        <AppProgress
+          v-if="showProgress" :value="canFill ? completed ?? 0 : 0" :max="canFill ? progressTotal : 1"
+          :secondary="0" status="neutral" :label="`${title}进度`" size="xs"
+        />
+      </div>
     </AppTooltip>
 
-    <div v-if="state === 'unconfigured'" class="home-engine-card__empty">
-      <slot name="action" />
-      <span>还没配</span>
-    </div>
-    <div v-else-if="state === 'missing'" class="home-engine-card__empty">
-      <span>没拿到</span>
-      <slot name="action" />
-    </div>
-    <div v-else-if="state === 'waiting'" class="home-engine-card__waiting">等文章进来</div>
-    <template v-else>
-      <div v-if="pending != null" class="home-engine-card__queue">
-        <span class="home-engine-card__number">{{ format.format(pending) }}</span>
-        <span class="home-engine-card__caption">排队</span>
+    <div v-else class="engine-empty">
+      <div class="engine-line engine-line--empty" :data-state="visualState">
+        <span v-if="visualState === 'unconfigured'">还没配</span>
+        <span v-else>没拿到</span>
       </div>
-      <div v-if="completedToday != null" class="home-engine-card__caption">
-        {{ format.format(completedToday) }} 完成 · 今日
-      </div>
-      <AppProgress
-        v-if="progress"
-        v-bind="progress"
-        class="home-engine-card__progress"
-        :label="progressLabel"
-        :status="tone"
-        size="xs"
-      />
-    </template>
-  </section>
+      <AppButton v-if="visualState === 'unconfigured'" size="sm" variant="ghost" class="engine-empty-action" @click="emit('configure')">去配 AI</AppButton>
+      <AppButton v-else size="sm" variant="ghost" class="engine-empty-action" @click="emit('retry')">重试</AppButton>
+    </div>
+  </div>
 </template>
 
 <style scoped>
 .home-engine-card {
-  --engine-queue: var(--color-text-primary);
   position: relative;
   display: flex;
   flex-direction: column;
-  min-inline-size: 0;
-  block-size: 96px;
-  padding: 7px 7px 9px;
-  border: 1px solid var(--color-border-medium);
-  border-radius: 8px;
+  gap: 3px;
+  min-width: 0;
+  height: var(--dock-visual-height, 128px);
+  padding: 16px;
+  overflow: hidden;
+  border-radius: 12px;
   background: var(--color-bg-elevated);
-  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-subtle);
+  container: engine / inline-size;
+  transition: transform var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+
+.home-engine-card:hover { box-shadow: var(--shadow-medium); transform: translateY(-1px); }
+
+.engine-head { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; height: 40px; }
+.engine-avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--color-bg-sunken);
+  color: var(--color-text-primary);
+}
+.engine-avatar-icon { width: 22px; height: 22px; }
+.engine-avatar::after {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--color-bg-elevated);
+  border-radius: 50%;
+  background: var(--color-text-primary);
+  content: '';
+}
+.home-engine-card[data-state='running'] .engine-avatar::after { animation: engine-breathe calc(var(--duration-skeleton) + var(--duration-slow)) ease-in-out infinite; }
+.home-engine-card[data-state='paused'] .engine-avatar::after { background: var(--color-warning); }
+.home-engine-card[data-state='unreachable'] .engine-avatar::after { background: var(--color-error); }
+.home-engine-card[data-state='unconfigured'] .engine-avatar::after,
+.home-engine-card[data-state='missing'] .engine-avatar::after { background: var(--color-text-muted); }
+
+.engine-identity { min-width: 0; }
+.engine-name {
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 20px;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.engine-model {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.home-engine-card[data-state='unreachable'] { border-color: var(--color-error-text); }
-.home-engine-card[data-state='paused'] { border-color: var(--color-warning-text); }
-.home-engine-card[data-state='unconfigured'] {
-  border-style: dashed;
-  background: transparent;
-}
-
-.home-engine-card[data-tone='error'] { --engine-queue: var(--color-error-text); }
-.home-engine-card[data-tone='warning'] { --engine-queue: var(--color-warning-text); }
-
-.home-engine-card__head {
-  display: flex;
-  flex: 0 0 12px;
-  align-items: center;
-  justify-content: space-between;
+/* 重试片：骑在加工线（卡内 80–104px）右端，28px 高满足点击目标；底 / 阴影 / 描边走 token */
+.engine-retry {
+  position: absolute;
+  top: 78px;
+  right: 10px;
   gap: 3px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--color-bg-elevated);
+  box-shadow: var(--shadow-subtle), 0 0 0 1px var(--color-border-subtle);
   color: var(--color-text-secondary);
-  font-size: 11px;
-  line-height: 12px;
-}
-
-.home-engine-card__badge {
-  flex: none;
-  padding-inline: 3px;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  font-size: 8px;
-  line-height: 10px;
-}
-
-[data-state='unreachable'] .home-engine-card__badge { color: var(--color-error-text); }
-[data-state='paused'] .home-engine-card__badge { color: var(--color-warning-text); }
-
-.home-engine-card__model {
-  display: block;
-  min-inline-size: 0;
-  margin-block-start: 3px;
-  overflow: hidden;
-  color: var(--color-text-primary);
   font-size: 12px;
-  font-weight: 600;
-  line-height: 14px;
-  text-overflow: ellipsis;
 }
+.engine-retry:hover { background: var(--color-bg-elevated); color: var(--color-text-primary); }
+/* 窄卡（内容宽 <150px：1440 两卡 120px）只留「N ⟳」——线上还要给靠左的状态词留位；1920（180px）与更宽显示「失败 N ⟳」 */
+@container engine (max-width: 149px) {
+  .engine-retry { padding: 0 6px; }
+  .engine-retry__word { display: none; }
+}
+/* 有重试片时状态词靠左停，不与右端的片重叠 */
+.home-engine-card:has(.engine-retry) .engine-hint { left: 6px; transform: translateY(-50%); }
+.engine-failed { color: var(--color-error-text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-.home-engine-card__queue {
+.engine-body { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.engine-counts {
   display: flex;
   align-items: baseline;
-  gap: 4px;
-  margin-block-start: 3px;
-}
-
-.home-engine-card__number {
-  color: var(--engine-queue);
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 30px;
-  letter-spacing: -.03em;
-}
-
-.home-engine-card__caption {
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 18px;
   color: var(--color-text-secondary);
-  font-size: 11px;
-  line-height: 12px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
 }
-
-.home-engine-card__progress {
-  position: absolute;
-  inset: auto 0 0;
-  border-radius: 0 0 7px 7px;
-  overflow: hidden;
-}
-
-.home-engine-card__empty,
-.home-engine-card__waiting {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text-secondary);
-}
-
-.home-engine-card__empty {
-  flex-direction: column;
-  gap: 5px;
-  font-size: 10px;
-  line-height: 12px;
-}
-
-.home-engine-card__waiting {
-  font-size: 13px;
+.engine-counts strong {
+  color: var(--color-text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.engine-queued strong { font-size: 14px; }
+.engine-completed strong { color: var(--color-text-secondary); font-size: 12px; }
+
+.engine-line {
+  position: relative;
+  height: 24px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-bg-sunken);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--color-bg-overlay) 12%, transparent);
+  mask-image: linear-gradient(to right, var(--color-text-primary) 70%, transparent);
+}
+
+.engine-flow { display: flex; width: max-content; height: 100%; }
+.engine-flow.is-flowing {
+  animation: engine-flow calc(var(--duration-skeleton) + var(--duration-slow) / 2) linear infinite;
+}
+.engine-flow__group { display: flex; flex: none; align-items: center; gap: 8px; height: 100%; padding-inline-end: 8px; }
+.engine-mat { flex: none; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--color-bg-base)); }
+.engine-mat--tag { width: 12px; height: 8px; border-radius: 3px; }
+.engine-mat--vector { width: 5px; height: 5px; border-radius: 50%; }
+.engine-mat--cluster { display: inline-flex; align-items: center; gap: 2px; }
+.engine-mat--cluster i { width: 5px; height: 5px; border-radius: 50%; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--color-bg-base)); }
+.engine-line[data-state='unreachable'] .engine-flow { opacity: .35; }
+
+.engine-hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+}
+.engine-hint__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-muted); }
+.engine-hint--pill { padding: 2px 8px; border-radius: 999px; background: var(--color-bg-elevated); box-shadow: var(--shadow-subtle); }
+.engine-hint--pill.is-error { color: var(--color-error-text); }
+.engine-hint--pill.is-error .engine-hint__dot { background: var(--color-error); }
+.engine-hint--pill.is-warning { color: var(--color-warning-text); }
+.engine-hint--pill.is-warning .engine-hint__dot { background: var(--color-warning); }
+
+.engine-body :deep(.app-progress__track) {
+  --progress-accent: var(--color-text-primary);
+  height: 3px;
+  background: var(--color-bg-sunken);
+}
+.engine-body :deep(.app-progress__completed) { border-radius: inherit; }
+
+.engine-empty { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 6px; }
+.engine-line--empty {
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--color-border-medium);
+  background: transparent;
+  box-shadow: none;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  mask-image: none;
+}
+.engine-empty-action { align-self: flex-end; min-height: 20px; padding: 0 4px; font-size: 12px; }
+
+@keyframes engine-breathe {
+  0%, 100% { opacity: .58; transform: scale(.86); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
+@keyframes engine-flow {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-engine-card,
+  .engine-flow.is-flowing,
+  .home-engine-card[data-state='running'] .engine-avatar::after { animation: none; transition: none; }
 }
 </style>

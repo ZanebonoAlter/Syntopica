@@ -89,6 +89,8 @@ const ENGINE_LABEL: Record<HomeAiCapability, string> = {
   [HOME_AI_CAPABILITY.topicTagging]: '打标引擎',
   [HOME_AI_CAPABILITY.embedding]: '向量引擎',
   [HOME_AI_CAPABILITY.feedDiscovery]: '发现引擎',
+  [HOME_AI_CAPABILITY.dataEnrichmentAnalysis]: '分析日报引擎',
+  [HOME_AI_CAPABILITY.dataEnrichmentNews]: '新闻日报引擎',
 }
 
 /** 该 capability 在 poll 分发的引擎路由表（`aiHealthRoutes`）里的全部路由。 */
@@ -411,7 +413,6 @@ const STAGE_ORDER = [1, 2, 3, 4] as const
 export type HomeStageId = typeof STAGE_ORDER[number]
 
 export const STAGE_STATIONS = { 1: [1, 2], 2: [3, 4], 3: [5, 7], 4: [8, 10] } as const
-export const STAGE_FIRST_STATION = { 1: 1, 2: 3, 3: 7, 4: 8 } as const
 const STAGE_NAMES = { 1: '文章', 2: '打标', 3: '版块', 4: '日报' } as const
 /** 不在四阶段链上的站：卡住只计入顶栏 N，不点亮任何阶段。 */
 const OFF_CHAIN_STATIONS: readonly HomeStationId[] = [6, 9]
@@ -464,67 +465,6 @@ export function stuckCount(snapshot: HomeMapSnapshot): number {
 /** 顶栏「M 处留意」= 关注阶段数。 */
 export function attentionStageCount(snapshot: HomeMapSnapshot): number {
   return stageAlerts(snapshot).filter(s => s.level === 'attention').length
-}
-
-export type NextStep = { reason: string, label: string } & (
-  | { stage: 1 | 2, kind: 'in-place', station: HomeStationId }
-  | {
-    stage: 2 | 4
-    kind: 'jump'
-    destination: typeof TAGS_PATH | typeof DAILY_REPORT_DESTINATION | typeof SETTINGS_PATH_CAPABILITY_ROUTES | typeof SETTINGS_PATH_AI_PROVIDERS | typeof SETTINGS_PATH_RUNTIME_SCHEDULERS
-  }
-  | { stage: null, kind: 'retry' }
-)
-
-function retryStep(): NextStep {
-  return { stage: null, kind: 'retry', reason: '读取失败', label: '重试' }
-}
-
-/**
- * 只有卡住拿主动作；关注不拿。没有卡住时先排除未知，再给 ④ 日报。
- * 打标阶段按该阶段第一条停摆告警分流：引擎没配 = 去另一个工作面（跳转型「去配 AI」）；
- * 连不上 / 已暂停 = 就地型去出问题的引擎所在站（③ 或 ④）。
- */
-function selectNextStep(snapshot: HomeMapSnapshot, stages: StageAlert[], alerts: StationAlert[]): NextStep {
-  if (snapshot.pollFailed === true) return retryStep()
-  if (snapshot.feeds?.total === 0) {
-    return { stage: 1, kind: 'in-place', station: STAGE_FIRST_STATION[1], reason: '还没有订阅源', label: '去添加订阅源' }
-  }
-  const stuck = stages.find(s => s.level === 'halted')
-  if (stuck?.stage === 2) {
-    const stations: readonly HomeStationId[] = STAGE_STATIONS[2]
-    const first = alerts.find(a => a.level === 'halted' && stations.includes(a.station))
-    if (first?.kind.endsWith('_unconfigured') && first.capability) {
-      return { stage: 2, kind: 'jump', destination: aiConfigDestination(snapshot, first.capability), reason: '卡在打标', label: '去配 AI' }
-    }
-    return { stage: 2, kind: 'in-place', station: first?.station ?? STAGE_FIRST_STATION[2], reason: '卡在打标', label: '处理打标' }
-  }
-  if (stuck?.stage === 4) {
-    return dailyReportTodayState(snapshot) === 'stopped'
-      ? { stage: 4, kind: 'jump', destination: SETTINGS_PATH_RUNTIME_SCHEDULERS, reason: '日报定时没开', label: '看调度器' }
-      : {
-          stage: 4,
-          kind: 'jump',
-          destination: TAGS_PATH,
-          reason: dailyReportTodayState(snapshot) === 'failed' ? '日报跑失败' : '该出没出',
-          label: '处理日报',
-        }
-  }
-  if (stuck?.stage === 1) {
-    return { stage: 1, kind: 'in-place', station: STAGE_FIRST_STATION[1], reason: '卡在文章', label: '处理订阅源' }
-  }
-  const readReport = (reason: string): NextStep => ({ stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason, label: '读日报' })
-  if (stages.some(s => s.level === 'unknown') || !hasReportStatusInputs(snapshot)) return retryStep()
-  // 只有链外 ⑥⑨ 卡住：四阶段都通，但不能写「全线就绪」——那会与顶栏「N 处卡住」同屏矛盾
-  if (countStuck(stages, stuckStations(snapshot)) > 0) return readReport('四阶段都通，边上有站卡着')
-  if (stages.some(s => s.level === 'attention')) return readReport('没有卡住的阶段')
-  return readReport('全线就绪')
-}
-
-export function nextStep(snapshot: HomeMapSnapshot | null | undefined): NextStep {
-  if (!snapshot) return retryStep()
-  const alerts = stationAlerts(snapshot)
-  return selectNextStep(snapshot, aggregateStageAlerts(snapshot, alerts), alerts)
 }
 
 // ── 顶栏层 ───────────────────────────────────────────────────────────────────
@@ -810,6 +750,49 @@ export function top3Headlines(snapshot: HomeMapSnapshot): HomeHeadline[] {
     })
 }
 
+// ── 前景坞（不参与站点与顶栏计数）──────────────────────────────────────────
+
+export function dockReportCoverage(snapshot: HomeMapSnapshot): string | null {
+  if (!snapshot.boards || !snapshot.todayReports) return null
+  const boards = snapshot.boards.filter(board => board.status === 'active')
+  const reported = new Set(snapshot.todayReports.reports.map(report => report.boardId))
+  return `今日 ${boards.filter(board => reported.has(board.id)).length} / ${boards.length} 板有报`
+}
+
+export interface DockStage extends Omit<StageAlert, 'level'> {
+  level: StageLevel | 'schedule'
+  pill: string | null
+}
+
+function deriveDock(snapshot: HomeMapSnapshot, stages: StageAlert[], today: DailyTodayState) {
+  const reportCapabilities = [HOME_AI_CAPABILITY.dataEnrichmentAnalysis, HOME_AI_CAPABILITY.dataEnrichmentNews]
+  const reportAiMissing = snapshot.pollReconciled
+    && reportCapabilities.every(capability => capabilityState(snapshot, capability) !== 'reachable')
+  const configured = reportCapabilities.find(capability => capabilityRoutes(snapshot, capability).length > 0)
+  const reportAiPath = reportAiMissing
+    ? aiConfigDestination(snapshot, configured ?? HOME_AI_CAPABILITY.dataEnrichmentAnalysis) : null
+
+  const dockStages = stages.map<DockStage>(({ stage, name, level }) => {
+    if (!snapshot.pollReconciled) return { stage, name, level: 'unknown', pill: null }
+    if (level === 'halted') return { stage, name, level, pill: '卡住' }
+    if (stage === 4) {
+      if (reportAiMissing) return { stage, name, level: 'attention', pill: '未配 AI' }
+      if (today === 'unknown') return { stage, name, level: 'unknown', pill: null }
+      if (today === 'out') return { stage, name, level: 'normal', pill: null }
+      const pill = today === 'waiting-queue' ? '等队列'
+        : today === 'generating' ? '成稿中' : today === 'empty-run' ? '0 板成稿' : null
+      return { stage, name, level: 'schedule', pill }
+    }
+    if (stage === 1 && snapshot.feeds && level === 'unknown') level = 'normal'
+    return { stage, name, level, pill: level === 'attention' ? '关注' : null }
+  })
+  const report = dockStages.find(stage => stage.stage === 4)
+  const primaryStage = snapshot.pollReconciled && snapshot.feeds?.total === 0 ? 1
+    : dockStages.find(stage => stage.level === 'halted')?.stage
+      ?? (report?.level === 'schedule' || report?.level === 'normal' ? 4 : null)
+  return { dockStages, primaryStage, reportAiPath }
+}
+
 // ── 一次性派生 ───────────────────────────────────────────────────────────────
 
 export interface HomeMapDerivation {
@@ -826,9 +809,11 @@ export interface HomeMapDerivation {
   /** 顶栏「M 处留意」。 */
   attentionStageCount: number
   stageAlerts: StageAlert[]
+  dockStages: DockStage[]
+  primaryStage: HomeStageId | null
+  reportAiPath: AiConfigDestination | null
   /** 第一个卡住的阶段；没有卡住为 null。 */
   highlightedStage: HomeStageId | null
-  nextStep: NextStep
   /** ④ 今天的出报态。 */
   dailyReport: DailyTodayState
   /** ③④ 节点停机态（与 alerts / global 无关）。 */
@@ -842,7 +827,9 @@ export function deriveHomeMap(snapshot: HomeMapSnapshot): HomeMapDerivation {
   const alerts = stationAlerts(snapshot)
   const stages = aggregateStageAlerts(snapshot, alerts)
   const stuck = uniqueAlertedStations(alerts.filter(a => a.level === 'halted'))
+  const dailyReport = dailyReportTodayState(snapshot)
   return {
+    ...deriveDock(snapshot, stages, dailyReport),
     global: globalStatus(snapshot),
     alerts,
     notes: stageNotes(snapshot),
@@ -851,8 +838,7 @@ export function deriveHomeMap(snapshot: HomeMapSnapshot): HomeMapDerivation {
     attentionStageCount: stages.filter(s => s.level === 'attention').length,
     stageAlerts: stages,
     highlightedStage: stages.find(s => s.level === 'halted')?.stage ?? null,
-    nextStep: selectNextStep(snapshot, stages, alerts),
-    dailyReport: dailyReportTodayState(snapshot),
+    dailyReport,
     halted: isPipelineHalted(snapshot),
     headlines: top3Headlines(snapshot),
     latestReportDate: latestReportDate(snapshot),

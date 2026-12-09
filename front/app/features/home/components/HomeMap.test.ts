@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
+import type { Mesh, MeshLambertMaterial, WebGLRenderer } from 'three'
 import type { HomeMapSnapshot } from '~/api'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppPageShell from '~/components/ui/AppPageShell.vue'
@@ -14,16 +15,25 @@ import HomeForegroundDock from './HomeForegroundDock.vue'
 import HomeMap from './HomeMap.vue'
 import { HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
 import { buildCity, type CityModel } from '../scene/buildCity'
+import * as movers from '../scene/movers'
 import { emptyStationPoints, STATION_DEFS } from '../scene/stations'
 import type { ThreeModule } from '../scene/types'
 
-const { importThree, load, navigateTo, notifySuccess, setAnalysisPaused } = vi.hoisted(() => ({
+const { importThree, load, navigateTo, notifyError, notifySuccess, retryFailed, setAnalysisPaused } = vi.hoisted(() => ({
   importThree: vi.fn(),
   load: vi.fn(),
   navigateTo: vi.fn(),
+  notifyError: vi.fn(),
   notifySuccess: vi.fn(),
+  retryFailed: vi.fn(),
   setAnalysisPaused: vi.fn(),
 }))
+vi.mock('~/api/createQueueApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('~/api/createQueueApi')>()
+  return { createQueueApi: (endpoint: Parameters<typeof actual.createQueueApi>[0]) => ({
+    ...actual.createQueueApi(endpoint), retryFailed: () => retryFailed(endpoint),
+  }) }
+})
 const snapshot = ref<HomeMapSnapshot>({
   now: null,
   autoRefreshScheduler: null,
@@ -105,7 +115,7 @@ vi.mock('~/composables/usePollBundle', async (importOriginal) => {
   return { ...real, usePollBundle: () => liveFlow ? real.usePollBundle() : { reconcileNow } }
 })
 vi.mock('~/composables/useAnalysisPauseFavicon', () => ({ useAnalysisPauseFavicon: () => {} }))
-vi.mock('~/composables/useNotify', () => ({ useNotify: () => ({ success: notifySuccess, error: vi.fn() }) }))
+vi.mock('~/composables/useNotify', () => ({ useNotify: () => ({ success: notifySuccess, error: notifyError }) }))
 vi.mock('~/composables/useNotifications', () => ({
   useNotifications: () => ({ unreadCount: ref(37), openPanel: vi.fn(), closePanel: vi.fn() }),
 }))
@@ -120,7 +130,7 @@ vi.mock('../scene/sceneRuntime', () => ({
     city = model
     return {
       canvas,
-      city: model,
+      city: model ?? { dynamics: { applyFlow: vi.fn(), syncVehicleCargo: vi.fn() } },
       dispose: () => { model?.dispose(); canvas.remove() },
       getStationScreenPoints: emptyStationPoints,
       start: () => {},
@@ -137,6 +147,7 @@ vi.mock('../scene/sceneRuntime', () => ({
 
 const components = {
   AppButton, AppPageShell, AppPopover, AppTooltip: { template: '<span><slot /></span>' },
+  UTooltip: { template: '<span><slot /></span>' },
   NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
 }
 const cleanup: (() => void)[] = []
@@ -148,7 +159,7 @@ function mountMap() {
 
 describe('前景坞接线', () => {
   it('就地动作聚焦首站、开完整卡，不请求昂贵详情', async () => {
-    snapshot.value = { ...initial, feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] } }
+    snapshot.value = { ...initial, pollReconciled: true, feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] } }
     const wrapper = mountMap()
     await settleScene()
     await wrapper.get('[data-home-dock-primary]').trigger('click')
@@ -182,7 +193,7 @@ describe('前景坞接线', () => {
   it.each([
     [false, '去配 AI', '/settings?section=capability-routes'],
     [true, '看调度器', '/settings?section=runtime-status&tab=schedulers'],
-  ] as const)('下一步把跨页动作直接交给设置（日报定时关闭：%s）', async (reportStopped, label, path) => {
+  ] as const)('格头动作直接交给设置（日报定时关闭：%s）', async (reportStopped, label, path) => {
     snapshot.value = {
       ...initial, ...reportStatusReady, pollReconciled: true,
       dailyReportScheduler: reportStopped ? null : reportStatusReady.dailyReportScheduler,
@@ -192,7 +203,9 @@ describe('前景坞接线', () => {
     }
     const wrapper = mountMap()
     await settleScene()
-    const primary = wrapper.get('[data-home-dock-primary]')
+    const dock = wrapper.getComponent(HomeForegroundDock)
+    const primary = dock.get(`[data-stage="${reportStopped ? 4 : 2}"][data-alert="halted"] header [data-home-dock-primary]`)
+    expect(dock.findAll('[data-home-dock-primary]')).toHaveLength(1)
     expect(primary.text()).toBe(label)
     await primary.trigger('click')
     expect(navigateTo).toHaveBeenCalledExactlyOnceWith(path)
@@ -234,6 +247,7 @@ describe('前景坞接线', () => {
     await settleScene()
     const button = wrapper.getComponent(HomeControlBar).get('button.home-status--error')
     expect(button.text()).toBe('1 处卡住')
+    expect(wrapper.get('[data-stage="4"] header [data-home-dock-primary]').text()).toBe('读日报')
     await button.trigger('click')
     expect(focusStation).toHaveBeenCalledExactlyOnceWith(9)
     expect(wrapper.text()).toContain('回全景')
@@ -273,7 +287,51 @@ describe('前景坞接线', () => {
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toContain('打标队列')
   })
 
-  it('poll 对账失败时顶栏显示读取失败，重试入口留在下一步', async () => {
+  it.each([
+    { kind: 'tag', endpoint: 'tag-queue', title: '打标引擎', success: true },
+    { kind: 'embedding', endpoint: 'embedding/queue', title: '向量引擎', success: false },
+  ] as const)('$title 失败徽章调用对应队列，在途禁用，完成后按结果更新', async ({ kind, endpoint, title, success }) => {
+    const queue = { pending: 0, processing: 0, completedToday: 10, failed: 0 }
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true,
+      articles: { unarchived: 4, unread: 2, favorite: 0 },
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+        capability, reachable: true, routeName: 'default', primaryModel: 'x', vendor: 'x',
+      })),
+      tagQueue: { ...queue, failed: kind === 'tag' ? 13 : 0 },
+      embeddingQueue: { ...queue, failed: kind === 'embedding' ? 13 : 0 },
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    const badge = `[aria-label="重试${title}的 13 个失败任务"]`
+    const error = '队列暂时无法重试'
+    let finish!: (result: { success: boolean, error?: string }) => void
+    retryFailed.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    if (success) load.mockImplementationOnce(() => { snapshot.value = { ...snapshot.value, tagQueue: queue } })
+    await wrapper.get(badge).trigger('click')
+    expect(retryFailed).toHaveBeenCalledExactlyOnceWith(endpoint)
+    expect(wrapper.get(badge).attributes('disabled')).toBeDefined()
+    await wrapper.get(badge).trigger('click')
+    expect(retryFailed).toHaveBeenCalledTimes(1)
+    expect(reconcileNow).not.toHaveBeenCalled()
+
+    finish({ success, error: success ? undefined : error })
+    await flushPromises()
+    if (success) {
+      expect(reconcileNow).toHaveBeenCalledTimes(1)
+      expect(load).toHaveBeenCalledTimes(2)
+      expect(wrapper.find(badge).exists()).toBe(false)
+      expect(notifyError).not.toHaveBeenCalled()
+    } else {
+      expect(notifyError).toHaveBeenCalledExactlyOnceWith(error)
+      expect(wrapper.get(badge).text()).toBe('失败 13')
+      expect(wrapper.get(badge).attributes('disabled')).toBeUndefined()
+      expect(reconcileNow).not.toHaveBeenCalled()
+      expect(load).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('poll 对账失败时顶栏显示读取失败，重试入口留在坞的控制列', async () => {
     snapshot.value = { ...initial, ...reportStatusReady, pollReconciled: false, pollFailed: true }
     const wrapper = mountMap()
     await settleScene()
@@ -282,13 +340,14 @@ describe('前景坞接线', () => {
     expect(bar.text()).toContain('读取失败')
     expect(bar.text()).not.toMatch(/全线正常|重试/)
     expect(bar.find('[aria-label="正在读取今日态势"]').exists()).toBe(false)
-    expect(wrapper.get('[data-home-dock-primary]').text()).toBe('重试')
+    expect(wrapper.find('[aria-label="读取失败，重试"]').exists()).toBe(true)
   })
 
   it('重试走已有 poll 对账与首页快照入口', async () => {
+    snapshot.value = { ...initial, pollFailed: true }
     const wrapper = mountMap()
     await nextTick()
-    await wrapper.get('[data-home-dock-primary]').trigger('click')
+    await wrapper.get('[aria-label="读取失败，重试"]').trigger('click')
     await flushPromises()
     expect(reconcileNow).toHaveBeenCalledTimes(1)
     expect(load).toHaveBeenCalledTimes(2)
@@ -333,7 +392,7 @@ afterEach(() => {
 })
 
 describe('首页 API 到画面', () => {
-  it('有效对账驱动画面：停站、随计数调速、只清下游、只为当天新报发一趟车', async () => {
+  it('有效对账驱动停站、调速、阶段停料与当天送报；打标引擎告警不冒充停站', async () => {
     liveFlow = true
     importThree.mockReturnValue(await vi.importActual('three'))
     const date = '2026-12-05'
@@ -345,9 +404,10 @@ describe('首页 API 到画面', () => {
       schedule_time: '20:45', schedule_deadline: '23:30', next_run: Date.parse(`${date}T20:45:00+08:00`) / 1000,
     }
     const discovery = { capability: HOME_AI_CAPABILITY.feedDiscovery, reachable: true }
+    const tagging = { capability: HOME_AI_CAPABILITY.topicTagging, reachable: true }
     const wire = {
       server_time: `${date}T20:00:00+08:00`, analysis_paused: false, ai_healthy: true,
-      ai_health_routes: [discovery, { capability: HOME_AI_CAPABILITY.topicTagging, reachable: true }, { capability: HOME_AI_CAPABILITY.embedding, reachable: true }],
+      ai_health_routes: [discovery, tagging, { capability: HOME_AI_CAPABILITY.embedding, reachable: true }],
       data: { schedulers: [refresh, daily], tag_queue: tag, embedding_queue: embedding, notifications: { unread: 0 } },
     }
     const ingest = { hours: 24, total: 4, feeds: [] }
@@ -394,14 +454,14 @@ describe('首页 API 到画面', () => {
     refresh.status = 'disabled'
     await tick('20:01:00')
     expect(trucksPassing()).toBe(false)
-    expect(model.dynamics.ships.some(s => s.visible)).toBe(true)
+    expect(model.dynamics.shipBodies.every(s => !s.g.visible)).toBe(true)
     expect(halted()).toEqual([false, false, false])
 
     refresh.status = 'idle'
     wire.analysis_paused = true
     discovery.reachable = false
     await tick('20:01:30')
-    expect(trucksPassing()).toBe(true)
+    expect(trucksPassing()).toBe(false)
     expect(halted()).toEqual([true, true, true])
 
     wire.analysis_paused = false
@@ -430,12 +490,69 @@ describe('首页 API 到画面', () => {
     expect(report.sheet.visible).toBe(false)
     model.animate(0.1)
     expect(paperTruck.g.visible).toBe(true)
+
+    // 先抓住在流的对象，避免用被过滤后的 rings 列表做空断言。
+    const { rings, cabins, tagLine } = model.dynamics
+    const downstream = [...rings.map(r => r.m), ...cabins.map(c => c.g), paperTruck.g]
+    expect(new Set(rings.map(r => r.f.segment))).toEqual(new Set(['trunk-tag', 'furnace-feed', 'trunk-embedding']))
+    expect(downstream).toHaveLength(8) // 每条管道仍有一个、两条索道各两个、送报车一个。
+    expect(downstream.every(object => object.visible)).toBe(true)
+    const pipe = model.scene.getObjectByName('pipeGlass|env') as Mesh
+    const road = model.scene.getObjectByName('road|env') as Mesh
+    const pipeColor = pipe.geometry.getAttribute('color')
+    const pipePositions = pipe.geometry.getAttribute('position')
+    const { a, b } = rings.find(r => r.f.segment === 'trunk-tag')!.f
+    // 取 ③ 侧半截管壁，避开与 ④ 的立管相接处。
+    const tagVertices = Array.from({ length: pipePositions.count }, (_, i) => i)
+      .filter(i => pipePositions.getX(i) < (a[0] + b[0]) / 2)
+    expect(tagVertices.length).toBeGreaterThan(0)
+    const tagColors = () => tagVertices.flatMap(i => [pipeColor.getX(i), pipeColor.getY(i), pipeColor.getZ(i)])
+    const beforeTag = tagColors()
+    const beforePipe = pipeColor.array.slice()
+    const roadPositions = road.geometry.getAttribute('position')
+    // road|env 也合了已停料路段旁的路面，只取仍在送料的 ②→③ 港后路。
+    const portVertices = Array.from({ length: roadPositions.count }, (_, i) => i).filter((i) => {
+      const x = roadPositions.getX(i), z = roadPositions.getZ(i)
+      return x >= -8 && x <= 26 && z >= -2 && z <= 2
+    })
+    expect(portVertices.length).toBeGreaterThan(0)
+    const roadColor = road.geometry.getAttribute('color').array
+    const roadBytes = new Uint8Array(roadColor.buffer, roadColor.byteOffset, roadColor.byteLength)
+    const stride = roadColor.BYTES_PER_ELEMENT * 3
+    const portRoadBytes = () => portVertices.flatMap(i => Array.from(roadBytes.subarray(i * stride, (i + 1) * stride)))
+    const beforeRoad = portRoadBytes()
+    const applyFlow = vi.spyOn(movers, 'applyThroughput')
+    tagging.reachable = false // analysis_paused=false、ai_healthy=true，只有 topic_tagging 不可达。
+    await tick('23:47:10')
+    const lastFlow = applyFlow.mock.lastCall!
+    expect(lastFlow[5]).toBe(2)
+    expect(lastFlow[4]?.[3]).toBe(false)
+    expect(downstream.every(object => !object.visible)).toBe(true)
+    expect(trucksPassing()).toBe(true)
+    expect(model.dynamics.ships.some(s => s.visible)).toBe(true)
+    expect(tagColors()).not.toEqual(beforeTag)
+    expect(portRoadBytes()).toEqual(beforeRoad)
+    expect(halted()).toEqual([false, false, false])
+
+    const win = model.stationGroups.get(3)!.getObjectByName('winLit|3') as Mesh<never, MeshLambertMaterial>
+    const shader = { vertexShader: '', fragmentShader: '#include <common>\n#include <color_fragment>', uniforms: {} } as Parameters<MeshLambertMaterial['onBeforeCompile']>[0]
+    win.material.onBeforeCompile(shader, {} as WebGLRenderer)
+    expect(shader.uniforms.uStationHalt?.value).toBe(0)
+    expect(win.visible).toBe(true)
+    const elapsed = motion[3].elapsed
+    const pressY = tagLine.press.head.position.y
+    model.animate(0.5)
+    expect(motion[3].elapsed).toBeGreaterThan(elapsed)
+    expect(tagLine.press.head.position.y).not.toBe(pressY)
+
     model.animate(30)
     model.animate(0.1)
+    tagging.reachable = true
     await tick('23:47:30')
     model.animate(0.1)
+    expect(pipeColor.array).toEqual(beforePipe)
     expect(paperTruck.g.visible).toBe(false)
-    expect(fetchMock).toHaveBeenCalledTimes(12 + 8 * 10) // 首拍 poll + 11 GET；后续每拍 poll + 9 GET。
+    expect(fetchMock).toHaveBeenCalledTimes(12 + 9 * 10) // 首拍 poll + 11 GET；后续每拍 poll + 9 GET。
     expect(fetchMock.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true)
   })
 })
@@ -452,7 +569,8 @@ describe('首页脉络地图骨架', () => {
     expect(wrapper.find('[data-testid="home-global-status"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="notification-badge"]').text()).toBe('')
     expect(wrapper.text().match(/[0-9]+:[0-9]+/g)).toEqual(['15:30'])
-    expect(wrapper.text().replace('15:30', '')).not.toMatch(/[0-9]/)
+    const outsideDock = wrapper.text().replace(wrapper.getComponent(HomeForegroundDock).text(), '')
+    expect(outsideDock.replace('15:30', '')).not.toMatch(/[0-9]/)
     await settleScene()
     expect(importThree).toHaveBeenCalledTimes(1)
     expect(load).toHaveBeenCalledTimes(1)
@@ -726,6 +844,7 @@ describe('首页脉络地图骨架', () => {
   it('日报入口复用快照里的最近一期日期', async () => {
     snapshot.value = {
       ...initial, ...reportStatusReady, pollReconciled: true,
+      aiHealthRoutes: [{ capability: HOME_AI_CAPABILITY.dataEnrichmentNews, reachable: true, routeName: 'report', primaryModel: 'x', vendor: 'x' }],
       overview: {
         date: '2026-12-05',
         topLanes: null,
@@ -740,8 +859,8 @@ describe('首页脉络地图骨架', () => {
     await settleScene()
     await wrapper.get('button[data-home-station="10"]').trigger('click')
     // 顶栏的「今天还没日报」全局句已移除（该事实由 ⑧ 徽章与坞 ④ 阶段承载），
-    // 第二个日报入口改走坞 ④ 阶段的「读最近一期」——与 ⑩ 站体同一条 openLatestDailyReport()。
-    await wrapper.get('[data-stage="4"] .dock-secondary').trigger('click')
+    // 坞 ④ 格头的「读日报」与 ⑩ 站体共用最近一期入口。
+    await wrapper.get('[data-stage="4"] .dock-action').trigger('click')
 
     expect(wrapper.emitted('open-daily-report')).toEqual([
       [{ date: '2026-12-04' }],

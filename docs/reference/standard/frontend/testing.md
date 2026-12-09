@@ -107,6 +107,8 @@ cmd.exe /C "cd /d D:\project\Syntopica\front && pnpm test:unit topicAnchor 2>&1"
 
 ## E2E 测试（Playwright）
 
+**树莓派 8G 上 `nuxi typecheck` 子进程 OOM**（2026-12-09 实测，`rework-home-dock-visual-first`）：默认 Node 堆在 vue-tsc 阶段报 `FATAL ERROR: Ineffective mark-compacts near heap limit`，而外层 `pnpm exec` 可能仍返回 0——**以日志里有没有 `error TS` / `FATAL` 为准，不以退出码为准**。跑法：`NODE_OPTIONS="--max-old-space-size=3584" pnpm exec nuxi typecheck`，且不与 `pnpm build` / vitest 并行。
+
 > UI 验收分流：组件单测验证逻辑，major UI change 的双层验收（agent-browser 交互断言 + 1440×900/1920×1080 双视口视觉检查）不沉淀为 Playwright 回归——见 [`layout.md`](layout.md)「major UI change 双视口验收」与《开发执行规范》§5.3。
 
 - 配置文件：`front/playwright.config.ts`

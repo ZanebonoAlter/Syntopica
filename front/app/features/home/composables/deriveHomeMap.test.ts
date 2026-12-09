@@ -24,7 +24,6 @@ import {
   globalStatus,
   isPipelineHalted,
   latestReportDate,
-  nextStep,
   reportsOnLatest,
   settingsPathRuntimeQueue,
   stageAlerts,
@@ -168,7 +167,7 @@ function stageLevels(s: HomeMapSnapshot) {
 }
 
 describe('用户故事主线', () => {
-  it('S1 真实基线（6/31 源报错、终态失败、日报未到点）→ 全线正常，下一步读日报；瑕疵只在脚注', () => {
+  it('S1 真实基线（6/31 源报错、终态失败、日报未到点）→ 全线正常；瑕疵只在脚注', () => {
     const s = snapshot()
     const derived = deriveHomeMap(s)
     expect(derived.global).toBeNull()
@@ -176,7 +175,6 @@ describe('用户故事主线', () => {
     expect(derived.stuckCount).toBe(0)
     expect(derived.attentionStageCount).toBe(0)
     expect(stageLevels(s)).toEqual({ 文章: 'normal', 打标: 'normal', 版块: 'normal', 日报: 'normal' })
-    expect(derived.nextStep).toEqual({ stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason: '全线就绪', label: '读日报' })
     expect(noteTexts(s, 1)).toEqual(['6 个源报错', '正文补全 11 篇失败'])
     expect(noteTexts(s, 2)).toEqual(['4 篇打标终态失败', '1 个标签向量终态失败'])
     expect(noteTexts(s, 4)).toEqual([`今晚 ${WALL} 出报 · 还有 20 分`])
@@ -199,18 +197,15 @@ describe('用户故事主线', () => {
     }])
     expect(stageLevels(s)).toEqual({ 文章: 'normal', 打标: 'halted', 版块: 'normal', 日报: 'normal' })
     expect(derived.stuckCount).toBe(1)
-    // 向量炉出的事 → 就地去 ④，不再固定 ③
-    expect(derived.nextStep).toEqual({ stage: 2, kind: 'in-place', station: 4, reason: '卡在打标', label: '处理打标' })
   })
 
-  it('S2 只有关注（17/31 源报错）→ 琥珀留意、不拿主动作，下一步仍是读日报', () => {
+  it('S2 只有关注（17/31 源报错）→ 琥珀留意、不拿主动作', () => {
     const s = snapshot({ feeds: { total: 31, errors: 17, autoSummaryEnabled: 4, items: [] } })
     const derived = deriveHomeMap(s)
     expect(derived.alerts).toMatchObject([{ station: 1, kind: 'feed_errors_majority', level: 'attention', message: '17 个源报错，超过一半', action: 'view_feeds' }])
     expect(stageLevels(s)).toEqual({ 文章: 'attention', 打标: 'normal', 版块: 'normal', 日报: 'normal' })
     expect(derived.stuckCount).toBe(0)
     expect(derived.attentionStageCount).toBe(1)
-    expect(derived.nextStep).toEqual({ stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason: '没有卡住的阶段', label: '读日报' })
   })
 
   it('S8 空库 → 全局问题 + 去添加订阅源', () => {
@@ -218,17 +213,26 @@ describe('用户故事主线', () => {
     const derived = deriveHomeMap(s)
     expect(derived.global).toEqual({ kind: 'empty_library', message: '空库：整条线在等第一个订阅源', action: 'add_feed' })
     expect(derived.alerts).toEqual([])
-    expect(derived.nextStep).toEqual({ stage: 1, kind: 'in-place', station: 1, reason: '还没有订阅源', label: '去添加订阅源' })
   })
 
-  it('poll 未对账 → 不判、全阶段未知、下一步重试；MUST NOT 打不可达标', () => {
+  it('空库 + 其它阶段卡住 → 主动作仍是 ① 去添加订阅源（spec：空库优先于其它卡住阶段）', () => {
+    const s = snapshot({
+      feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] },
+      articles: { unarchived: 0, unread: 0, favorite: 0 },
+      analysisPaused: true,
+    })
+    const derived = deriveHomeMap(s)
+    expect(derived.dockStages.find(stage => stage.stage === 2)?.level).toBe('halted')
+    expect(derived.primaryStage).toBe(1)
+  })
+
+  it('poll 未对账 → 不判、全阶段未知；MUST NOT 打不可达标', () => {
     const s = snapshot({ pollReconciled: false, aiHealthRoutes: [], tagQueue: null, embeddingQueue: null, autoRefreshScheduler: null })
     const derived = deriveHomeMap(s)
     expect(derived.alerts).toEqual([])
     expect(derived.notes).toEqual([])
     expect(derived.stuckCount).toBe(0)
     expect(stageAlerts(s).map(a => a.level)).toEqual(['unknown', 'unknown', 'unknown', 'unknown'])
-    expect(derived.nextStep).toEqual({ stage: null, kind: 'retry', reason: '读取失败', label: '重试' })
   })
 })
 
@@ -236,7 +240,6 @@ describe('Bug 回归', () => {
   it('① 几个源报错不再被判「卡在文章」：① 无告警、文章阶段在流、顶栏不聚合', () => {
     const s = snapshot()
     expect(stationAlerts(s).filter(a => a.station === 1)).toEqual([])
-    expect(nextStep(s).reason).toBe('全线就绪')
   })
 
   it('② 出报时刻前未出报不是异常：⑧ 无告警，今日句只由 dailyReportTodayLabel 给出且读调度器字段', () => {
@@ -247,6 +250,33 @@ describe('Bug 回归', () => {
     // 改掉出报时刻 → 文案跟着字段走
     const moved = snapshot({ dailyReportScheduler: scheduler({ scheduleTime: '20:30', nextRun: at(atWall('20:30')) }) })
     expect(dailyReportTodayLabel(moved)).toBe('今晚 20:30 出报 · 还有 5 分')
+  })
+})
+
+describe('日报 AI 路由只影响前景坞的关注态', () => {
+  it.each([CAP.dataEnrichmentAnalysis, CAP.dataEnrichmentNews])('补上可达的 %s 路由即恢复日程，既有卡住数不跳变', (capability) => {
+    const base = snapshot({ now: atWall('19:00'), autoRefreshScheduler: { status: 'stopped', lastRunStartedAt: '' } })
+    const missing = deriveHomeMap(base)
+    expect(missing.dockStages.find(stage => stage.stage === 4)).toMatchObject({ level: 'attention', pill: '未配 AI' })
+    expect(missing.stuckCount).toBe(1)
+    expect(missing.alerts).toEqual(stationAlerts(base))
+
+    const unreachable = deriveHomeMap({ ...base, aiHealthRoutes: [...base.aiHealthRoutes, route(capability, false)] })
+    expect(unreachable.dockStages.find(stage => stage.stage === 4)).toMatchObject({ level: 'attention', pill: '未配 AI' })
+    expect(unreachable.alerts).toEqual(missing.alerts)
+    expect(unreachable.stuckCount).toBe(missing.stuckCount)
+
+    const configured = deriveHomeMap({ ...base, aiHealthRoutes: [...base.aiHealthRoutes, route(capability, true)] })
+    expect(configured.dockStages.find(stage => stage.stage === 4)).toMatchObject({ level: 'schedule', pill: null })
+    expect(configured.alerts).toEqual(missing.alerts)
+    expect(configured.stuckCount).toBe(missing.stuckCount)
+    expect(configured.attentionStageCount).toBe(missing.attentionStageCount)
+  })
+
+  it('poll 未对账时不把无路由判成未配 AI', () => {
+    const result = deriveHomeMap(snapshot({ now: atWall('19:00'), aiHealthRoutes: [], pollReconciled: false }))
+    expect(result.dockStages.find(stage => stage.stage === 4)).toMatchObject({ level: 'unknown', pill: null })
+    expect(result.reportAiPath).toBeNull()
   })
 })
 
@@ -310,7 +340,7 @@ describe('日报日程态机：按后端流程取首个命中', () => {
     expect(dailyReportTodayView(snapshot({ dailyReportScheduler: null, pollReconciled: false }))).toEqual({ state: 'unknown', headline: '读取失败', detail: null, sentence: '读取失败' })
   })
 
-  it('日报定时没开算卡住：⑧ 停摆级去看调度器、④ 卡住计入 N、下一步跳调度器页；今天已出报不亮灯；未对账不判', () => {
+  it('日报定时没开算卡住：⑧ 停摆级去看调度器、④ 卡住计入 N；今天已出报不亮灯；未对账不判', () => {
     const stopped = snapshot({ now: atWall('14:00'), dailyReportScheduler: scheduler({ status: 'stopped' }) })
     const derived = deriveHomeMap(stopped)
     expect(derived.alerts).toEqual([{
@@ -323,7 +353,6 @@ describe('日报日程态机：按后端流程取首个命中', () => {
     }])
     expect(stageLevels(stopped)).toEqual({ 文章: 'normal', 打标: 'normal', 版块: 'normal', 日报: 'halted' })
     expect(derived.stuckCount).toBe(1)
-    expect(derived.nextStep).toEqual({ stage: 4, kind: 'jump', destination: SETTINGS_PATH_RUNTIME_SCHEDULERS, reason: '日报定时没开', label: '看调度器' })
     // 清单里没有 daily_report 行同样处理
     expect(stationAlerts({ ...stopped, dailyReportScheduler: null })).toMatchObject([{ kind: 'daily_report_stopped' }])
     // 今天已有日报：今天的事已经办完，不亮灯
@@ -341,7 +370,7 @@ describe('日报日程态机：按后端流程取首个命中', () => {
     expect(noteTexts(s, 4)).toEqual(['今天跑了 · 0 板成稿'])
   })
 
-  it('兜底后仍无报才是卡住：⑧ 停摆级 + 去叙事工坊，下一步「该出没出 · 处理日报」', () => {
+  it('兜底后仍无报才是卡住：⑧ 停摆级 + 去叙事工坊', () => {
     const s = snapshot({ now: atWall('23:50'), dailyReportScheduler: scheduler({ nextRun: at(atWall(WALL, '07')) }) })
     const derived = deriveHomeMap(s)
     expect(derived.alerts).toEqual([{
@@ -354,16 +383,14 @@ describe('日报日程态机：按后端流程取首个命中', () => {
     }])
     expect(stageLevels(s)).toEqual({ 文章: 'normal', 打标: 'normal', 版块: 'normal', 日报: 'halted' })
     expect(derived.stuckCount).toBe(1)
-    expect(derived.nextStep).toEqual({ stage: 4, kind: 'jump', destination: TAGS_PATH, reason: '该出没出', label: '处理日报' })
   })
 
-  it('③ 出报后跑失败：没到兜底也立刻亮灯——⑧ 停摆级、④ 卡住、下一步「日报跑失败 · 处理日报」', () => {
+  it('③ 出报后跑失败：没到兜底也立刻亮灯——⑧ 停摆级、④ 卡住', () => {
     const s = snapshot({ now: atWall('21:15'), dailyReportScheduler: ranFailed() })
     const derived = deriveHomeMap(s)
     expect(derived.alerts).toMatchObject([{ station: 8, kind: 'daily_report_failed', level: 'halted', message: '今天的日报跑失败了', action: 'go_workbench', actionPath: TAGS_PATH }])
     expect(stageLevels(s)).toEqual({ 文章: 'normal', 打标: 'normal', 版块: 'normal', 日报: 'halted' })
     expect(derived.stuckCount).toBe(1)
-    expect(derived.nextStep).toEqual({ stage: 4, kind: 'jump', destination: TAGS_PATH, reason: '日报跑失败', label: '处理日报' })
     // 到了兜底之后原因句仍是「跑失败」，不改口成「该出没出」
     expect(stationAlerts({ ...s, now: atWall('23:50') })).toMatchObject([{ kind: 'daily_report_failed', message: '今天的日报跑失败了' }])
   })
@@ -424,7 +451,6 @@ describe('站点层：卡住 / 关注两级，照表序', () => {
     const s = snapshot({ feeds: { total: 31, errors: 31, autoSummaryEnabled: 0, items: [] }, ingestStats: { hours: 24, total: 0, feeds: [] } })
     expect(stationAlerts(s)).toEqual([{ station: 1, kind: 'all_feeds_error', level: 'halted', message: '31 个源全部报错', action: 'view_feeds', actionPath: SETTINGS_PATH_FEEDS }])
     expect(stageLevels(s)).toEqual({ 文章: 'halted', 打标: 'normal', 版块: 'normal', 日报: 'normal' })
-    expect(nextStep(s)).toEqual({ stage: 1, kind: 'in-place', station: 1, reason: '卡在文章', label: '处理订阅源' })
   })
 
   it('过半的边界：比值 ≥ 1/2 才算关注', () => {
@@ -496,65 +522,37 @@ describe('阶段聚合与下一步', () => {
     expect(stageAlerts(plusDiscovery).map(a => a.level)).toEqual(['normal', 'halted', 'normal', 'normal'])
   })
 
-  it('从左到右第一个卡住的阶段拿主动作；关注不拿', () => {
+  it('从左到右第一个卡住的阶段高亮；关注不高亮', () => {
     const s = snapshot({
       aiHealthRoutes: [route(CAP.topicTagging, true), route(CAP.embedding, false), route(CAP.feedDiscovery, true)],
       feeds: { total: 31, errors: 17, autoSummaryEnabled: 0, items: [] },
       embeddingQueue: { pending: 42, processing: 0, completedToday: 0, failed: 0 },
     })
-    expect(nextStep(s)).toEqual({ stage: 2, kind: 'in-place', station: 4, reason: '卡在打标', label: '处理打标' })
     expect(deriveHomeMap(s).highlightedStage).toBe(2)
   })
 
-  it('没配引擎时下一步是去配 AI（跳转型）；连不上 / 已暂停是就地型去出问题的引擎所在站', () => {
+  it('引擎没配是 unconfigured 停摆告警（坞里「去配 AI」动作见 HomeForegroundDock 用例）', () => {
     const discovery = route(CAP.feedDiscovery, true)
     const embeddingMissing = snapshot({ aiHealthRoutes: [route(CAP.topicTagging, true), discovery] })
     expect(stationAlerts(embeddingMissing).map(a => a.kind)).toEqual(['embedding_unconfigured'])
-    expect(nextStep(embeddingMissing)).toEqual({ stage: 2, kind: 'jump', destination: SETTINGS_PATH_CAPABILITY_ROUTES, reason: '卡在打标', label: '去配 AI' })
-    // 打标引擎没配（排在 ③）：同样跳转，去能力路由
-    expect(nextStep(snapshot({ aiHealthRoutes: [route(CAP.embedding, true), discovery] }))).toEqual({ stage: 2, kind: 'jump', destination: SETTINGS_PATH_CAPABILITY_ROUTES, reason: '卡在打标', label: '去配 AI' })
-    // 两台都没配 → 去排在前面的那台（③ 打标），去向仍是能力路由
-    expect(nextStep(snapshot({ aiHealthRoutes: [discovery] }))).toMatchObject({ kind: 'jump', destination: SETTINGS_PATH_CAPABILITY_ROUTES, label: '去配 AI' })
-    // 有 route 但连不上 → 就地型，去那台引擎所在的站
-    expect(nextStep(snapshot({ aiHealthRoutes: [route(CAP.topicTagging, false), route(CAP.embedding, true), discovery] }))).toEqual({ stage: 2, kind: 'in-place', station: 3, reason: '卡在打标', label: '处理打标' })
-    expect(nextStep(snapshot({ aiHealthRoutes: [route(CAP.topicTagging, true), route(CAP.embedding, false), discovery] }))).toEqual({ stage: 2, kind: 'in-place', station: 4, reason: '卡在打标', label: '处理打标' })
-    // ③ 连不上排在 ④ 没配前面 → 取第一条停摆告警：就地型去 ③，不跳转
-    expect(nextStep(snapshot({ aiHealthRoutes: [route(CAP.topicTagging, false), discovery] }))).toEqual({ stage: 2, kind: 'in-place', station: 3, reason: '卡在打标', label: '处理打标' })
-    // 分析已暂停 → 就地型（首站 ③）
-    expect(nextStep(snapshot({ analysisPaused: true }))).toMatchObject({ kind: 'in-place', station: 3, label: '处理打标' })
   })
 
-  it('空库优先聚焦①，即使打标阶段卡住', () => {
-    const s = snapshot({ aiHealthRoutes: [route(CAP.topicTagging, false), route(CAP.embedding, false), route(CAP.feedDiscovery, true)], feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] } })
-    expect(nextStep(s)).toEqual({ stage: 1, kind: 'in-place', station: 1, reason: '还没有订阅源', label: '去添加订阅源' })
-  })
-
-  it('③ 只有链外 ⑨ 卡住：顶栏「1 处卡住」时下一步 MUST NOT 写「全线就绪」，仍是读日报', () => {
+  it('③ 只有链外 ⑨ 卡住：顶栏「1 处卡住」，四阶段仍判 normal', () => {
     const onlyDiscovery = snapshot({ aiHealthRoutes: [route(CAP.topicTagging, true), route(CAP.embedding, true), route(CAP.feedDiscovery, false)] })
     const derived = deriveHomeMap(onlyDiscovery)
     expect(derived.stuckCount).toBe(1)
     expect(stageLevels(onlyDiscovery)).toEqual({ 文章: 'normal', 打标: 'normal', 版块: 'normal', 日报: 'normal' })
-    expect(derived.nextStep).toEqual({ stage: 4, kind: 'jump', destination: DAILY_REPORT_DESTINATION, reason: '四阶段都通，边上有站卡着', label: '读日报' })
-    // 叠加关注仍不变；但有阶段判据缺失时「读取失败」优先（说不清四阶段通不通）
-    expect(nextStep({ ...onlyDiscovery, feeds: { total: 31, errors: 17, autoSummaryEnabled: 0, items: [] } }).reason).toBe('四阶段都通，边上有站卡着')
-    expect(nextStep({ ...onlyDiscovery, embeddingQueue: null })).toEqual({ stage: null, kind: 'retry', reason: '读取失败', label: '重试' })
-    // 没有链外卡住时不写这句
-    expect(nextStep(snapshot()).reason).toBe('全线就绪')
   })
 
-  it('poll 失败但有旧值时下一步提示重试，阶段仍沿用旧值', () => {
+  it('poll 失败但有旧值时阶段仍沿用旧值', () => {
     const s = snapshot({ pollFailed: true })
     const derived = deriveHomeMap(s)
-    const retry = { stage: null, kind: 'retry', reason: '读取失败', label: '重试' }
-    expect(nextStep(s)).toEqual(retry)
-    expect(derived.nextStep).toEqual(retry)
     expect(derived.stageAlerts.map(a => a.level)).toEqual(['normal', 'normal', 'normal', 'normal'])
   })
 
-  it('判据缺失是未知不是正常：向量段缺失 → 打标阶段读取失败、下一步重试', () => {
+  it('判据缺失是未知不是正常：向量段缺失 → 打标阶段读取失败', () => {
     const s = snapshot({ embeddingQueue: null })
     expect(stageLevels(s)).toEqual({ 文章: 'normal', 打标: 'unknown', 版块: 'normal', 日报: 'normal' })
-    expect(nextStep(s)).toEqual({ stage: null, kind: 'retry', reason: '读取失败', label: '重试' })
     // 卡住是确定事实，不被同阶段的缺失输入盖掉
     expect(stageLevels({ ...s, aiHealthRoutes: [route(CAP.topicTagging, false), route(CAP.embedding, false), route(CAP.feedDiscovery, true)] })).toEqual({ 文章: 'normal', 打标: 'halted', 版块: 'normal', 日报: 'normal' })
   })
@@ -564,12 +562,6 @@ describe('阶段聚合与下一步', () => {
     expect(stageLevels(snapshot({ ingestStats: null }))).toEqual({ 文章: 'unknown', 打标: 'normal', 版块: 'normal', 日报: 'normal' })
     expect(stageLevels(snapshot({ overview: null }))).toMatchObject({ 版块: 'unknown', 日报: 'unknown' })
     expect(stageLevels(snapshot({ now: null }))).toEqual({ 文章: 'normal', 打标: 'normal', 版块: 'normal', 日报: 'unknown' })
-  })
-
-  it('快照不可用时重试，不报就绪；overview / today 任一没拿到也不报就绪', () => {
-    expect(nextStep(null)).toEqual({ stage: null, kind: 'retry', reason: '读取失败', label: '重试' })
-    expect(nextStep(snapshot({ todayReports: null })).reason).toBe('读取失败')
-    expect(nextStep(snapshot({ overview: null })).reason).toBe('读取失败')
   })
 
   it('阶段输出四行、名字与顺序固定', () => {

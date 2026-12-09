@@ -1,136 +1,218 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { Icon } from '@iconify/vue'
+import type { RadarBoard } from '~/api'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
+import { attentionText, tierLabel, trendOf } from '~/features/tags/components/console/boardRadarHelpers'
+import HomeBoardHoverCard from './HomeBoardHoverCard.vue'
 
-const props = defineProps<{
-  rows?: ReadonlyArray<{
-    id: string | number
-    label: string
-    attention?: number | null
-    tier?: 'hot' | 'attention' | 'normal'
-  }>
-  attentionCount?: number | null
-  normalCount?: number | null
-}>()
+const props = defineProps<{ boards: RadarBoard[] }>()
+const expanded = ref(false)
 
-const rows = computed(() => props.rows?.slice(0, 4) ?? [])
-const maxAttention = computed(() => Math.max(0, ...rows.value.map(row => row.attention ?? 0)))
-const hasTierCounts = computed(() => props.attentionCount != null || props.normalCount != null)
-const tierTotal = computed(() => props.attentionCount != null && props.normalCount != null
-  ? props.attentionCount + props.normalCount
-  : 0)
+const known = computed(() => props.boards
+  .filter(board => board.attention !== null)
+  .toSorted((a, b) => (b.attention ?? 0) - (a.attention ?? 0)))
+const unknown = computed(() => props.boards.filter(board => board.attention === null))
+const top = computed(() => known.value.slice(0, 5))
+const tail = computed(() => known.value.slice(5))
+const visible = computed(() => expanded.value ? [...top.value, ...tail.value] : top.value)
+const maxAttention = computed(() => known.value.reduce((max, board) => Math.max(max, board.attention ?? 0), 0))
+const hotCount = computed(() => props.boards.filter(board => tierLabel(board.attention) === '热点').length)
+const attentionCount = computed(() => props.boards.filter(board => tierLabel(board.attention) === '关注').length)
+const summaryLabel = computed(() => `活跃版块 ${props.boards.length}，热点 ${hotCount.value} / 关注 ${attentionCount.value}`)
 
-function barWidth(attention: number): string {
-  return `${maxAttention.value > 0 ? attention / maxAttention.value * 100 : 0}%`
+function tierKey(board: RadarBoard) {
+  const tier = tierLabel(board.attention)
+  return tier === '热点' ? 'hot' : tier === '关注' ? 'attention' : tier === '常温' ? 'normal' : 'unknown'
+}
+
+function trendIcon(dir: 'up' | 'down' | 'flat') {
+  return dir === 'up' ? 'mdi:arrow-up' : dir === 'down' ? 'mdi:arrow-down' : 'mdi:minus'
+}
+
+function fillWidth(board: RadarBoard) {
+  if (board.attention === null || maxAttention.value <= 0) return '0%'
+  return `${board.attention / maxAttention.value * 100}%`
 }
 </script>
 
 <template>
-  <div class="home-board-ranking">
-    <ol v-if="rows.length" class="home-board-ranking__list" aria-label="今日版块热度前四">
-      <li
-        v-for="(row, index) in rows"
-        :key="row.id"
-        class="home-board-ranking__row"
-        :data-tier="row.tier"
-        :style="row.attention != null ? { '--rank-width': barWidth(row.attention) } : undefined"
+  <div class="board-ranking" role="group" :aria-label="summaryLabel">
+    <div class="rank-list" :class="{ 'is-expanded': expanded }">
+      <template v-for="(board, index) in visible" :key="board.boardId">
+        <AppTooltip :delay="400" tone="surface" class="rank-row__tip">
+          <NuxtLink
+            class="rank-row" :to="`/tags/${board.boardId}`" :data-board="board.boardId"
+            :data-tier="tierKey(board)" :style="{ '--rank-index': index }"
+            :aria-label="`${board.label}，关注度 ${attentionText(board.attention)}，环比 ${trendOf(board).text}`"
+          >
+            <span class="rank-row__name">{{ board.label }}</span>
+            <span class="rank-row__graphic" role="img" :aria-label="`${board.label} ${attentionText(board.attention)} ${trendOf(board).text}`">
+              <span class="rank-row__track"><span class="rank-row__fill" :style="{ width: fillWidth(board) }" /></span>
+              <span class="rank-row__meta">
+                <span class="rank-row__value">{{ attentionText(board.attention) }}</span>
+                <Icon :icon="trendIcon(trendOf(board).dir)" class="rank-trend" :class="`is-${trendOf(board).dir}`" aria-hidden="true" />
+              </span>
+            </span>
+          </NuxtLink>
+          <template #content>
+            <HomeBoardHoverCard :board="board" />
+          </template>
+        </AppTooltip>
+      </template>
+
+      <AppButton
+        v-if="tail.length"
+        variant="ghost" size="sm" class="rank-row rank-row--summary"
+        :aria-expanded="expanded" @click="expanded = !expanded"
       >
-        <span class="home-board-ranking__rank">{{ index + 1 }}</span>
-        <span class="home-board-ranking__name">{{ row.label }}</span>
-        <span v-if="row.attention != null" class="home-board-ranking__score">{{ row.attention.toFixed(1) }}</span>
-      </li>
-    </ol>
-    <div v-if="hasTierCounts">
-      <div class="home-board-ranking__legend">
-        <span v-if="attentionCount != null">关注 {{ attentionCount }}</span>
-        <span v-if="attentionCount != null && normalCount != null" aria-hidden="true"> · </span>
-        <span v-if="normalCount != null">常温 {{ normalCount }}</span>
-      </div>
-      <div v-if="tierTotal > 0" class="home-board-ranking__band" aria-hidden="true">
-        <span v-if="attentionCount" :style="{ flex: attentionCount }" data-tier="attention" />
-        <span v-if="normalCount" :style="{ flex: normalCount }" data-tier="normal" />
+        <span class="rank-row__name" role="img" :aria-label="`其他 ${tail.length} 板`">其他 {{ tail.length }} 板</span>
+        <span class="rank-row__track" aria-hidden="true" />
+        <span class="rank-row__meta" aria-hidden="true">
+          <Icon icon="mdi:chevron-down" class="rank-summary-chev" :class="{ 'is-open': expanded }" />
+        </span>
+      </AppButton>
+
+      <div v-if="unknown.length" class="rank-row rank-row--unknown" data-tier="unknown">
+        <span class="rank-row__name" role="img" :aria-label="`${unknown.length} 个版块热度未知`">{{ unknown.length }} 个版块热度未知</span>
+        <span class="rank-row__track" aria-hidden="true" />
+        <span class="rank-row__meta"><span class="rank-row__value">—</span></span>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.home-board-ranking {
+.board-ranking {
+  container: board-ranking / inline-size;
+  height: var(--dock-visual-height, 128px);
+  min-width: 0;
+}
+
+.rank-list {
   display: flex;
   flex-direction: column;
-  inline-size: 100%;
-  min-inline-size: 0;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  justify-content: space-between;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
-.home-board-ranking__list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
+.rank-list.is-expanded { justify-content: flex-start; gap: 6px; }
 
-.home-board-ranking [data-tier='hot'] { --rank-color: var(--color-accent); }
-.home-board-ranking [data-tier='attention'] {
-  --rank-fill: color-mix(in srgb, var(--color-accent) 35%, transparent);
-}
-.home-board-ranking [data-tier='normal'] { --rank-color: var(--color-text-muted); }
-
-.home-board-ranking__row {
+.rank-row {
   position: relative;
   display: grid;
-  grid-template-columns: 22px fit-content(100%) auto;
+  flex: none;
+  grid-template-columns: 104px minmax(0, 1fr);
   align-items: center;
-  gap: 4px;
-  block-size: 19px;
-  padding-inline: 4px;
-  font-size: 12px;
-  line-height: 19px;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 20px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: start;
+  text-decoration: none;
+  transition: background-color var(--duration-fast) ease;
 }
 
-.home-board-ranking__row::before {
-  position: absolute;
-  inset-block: 1px;
-  inset-inline-start: 0;
-  inline-size: var(--rank-width, 0%);
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--rank-fill, var(--rank-color, var(--color-text-secondary))) 18%, transparent);
-  content: '';
-}
+.rank-row:hover,
+.rank-row:focus-visible { background: color-mix(in srgb, var(--color-text-primary) 6%, transparent); }
 
-.home-board-ranking__row > span { position: relative; }
-
-.home-board-ranking__rank {
-  color: var(--rank-color, var(--color-text-muted));
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.home-board-ranking__name {
-  min-inline-size: 0;
+.rank-row__name {
+  min-width: 0;
   overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.home-board-ranking__score {
-  font-size: 16px;
-  font-weight: 700;
+.rank-row__graphic {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
-.home-board-ranking__legend {
-  color: var(--color-text-secondary);
-  font-size: 9px;
-  line-height: 12px;
-}
-
-.home-board-ranking__band {
-  display: flex;
-  gap: 2px;
-  block-size: 8px;
+.rank-row__track {
+  position: relative;
+  display: block;
+  height: 6px;
   overflow: hidden;
   border-radius: 999px;
+  background: var(--color-bg-sunken);
 }
 
-.home-board-ranking__band > span {
-  background: color-mix(in srgb, var(--rank-color, var(--color-accent)) 25%, var(--color-bg-sunken));
+.rank-row__fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-bg-base));
+  opacity: 1;
+  transform: scaleX(1);
+  transform-origin: left center;
+  animation: rank-grow var(--duration-slow) ease-out backwards;
+  animation-delay: calc(var(--rank-index) * var(--duration-fast) / 3);
+}
+
+.rank-row[data-tier='hot'] .rank-row__fill {
+  background: color-mix(in srgb, var(--color-text-primary) 30%, var(--color-bg-base));
+  box-shadow: inset 0 2px var(--color-accent);
+}
+.rank-row[data-tier='attention'] .rank-row__fill { background: color-mix(in srgb, var(--color-text-primary) 20%, var(--color-bg-base)); }
+
+.rank-row__meta {
+  /* 值列定宽（3.5em 等宽 + 12px 箭头），各行条轨右端对齐（第九轮：auto 宽差 5px） */
+  display: inline-grid;
+  grid-template-columns: 3.5em 12px;
+  align-items: center;
+  justify-content: end;
+  gap: 4px;
+  color: var(--color-text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rank-row__value { color: var(--color-text-primary); font-size: 13px; font-weight: 600; text-align: end; }
+.rank-trend { width: 12px; height: 12px; color: var(--color-text-muted); }
+.rank-trend.is-up { color: var(--color-accent); }
+.rank-trend.is-down,
+.rank-trend.is-flat { color: var(--color-text-muted); }
+
+.rank-row--summary,
+.rank-row--unknown { grid-template-columns: 104px minmax(0, 1fr) auto; color: var(--color-text-secondary); }
+.rank-row--summary .rank-row__name,
+.rank-row--unknown .rank-row__name { color: var(--color-text-secondary); }
+.rank-row--summary:hover { background: color-mix(in srgb, var(--color-text-primary) 6%, transparent); }
+.rank-row--unknown:hover { background: transparent; }
+.rank-summary-chev { width: 14px; height: 14px; color: var(--color-text-muted); transition: transform var(--duration-fast) ease; }
+.rank-summary-chev.is-open { transform: rotate(180deg); }
+
+@keyframes rank-grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@container board-ranking (min-width: 380px) {
+  .rank-row { grid-template-columns: 128px minmax(0, 1fr); }
+  .rank-row--summary,
+  .rank-row--unknown { grid-template-columns: 128px minmax(0, 1fr) auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rank-row__fill { animation: none; }
+  .rank-summary-chev { transition: none; }
 }
 </style>
