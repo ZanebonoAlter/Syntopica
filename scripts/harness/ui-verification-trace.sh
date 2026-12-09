@@ -47,6 +47,8 @@
 #   · 截图以文件名出现在条目/清单中即入实物对账；速记形态 `X.png / -Y.png`（Y 为 X 尾段替换）
 #     按「目录内存在以该段结尾且前邻字符非字母数字的文件」兜底匹配；跨两层目录的路径提及
 #     （如 ui-prototype/evidence/x.png，review M1）不算点名证据，不入对账
+#   · 截图 MUST 平铺 `ui-verification/` 根目录；`shot_exists` 不递归子目录是有意设计
+#     （R-24 / R-3 结论），改递归会纵容子目录、背离根层实物对账契约
 #
 # 测试缝：UI_VERIFICATION_TRACE_REPO_ROOT 覆盖 minor 档测试文件存在性的仓库根
 # （仅 smoke fixture 注入用；缺省为消费方仓库根）。
@@ -180,6 +182,7 @@ extract_section() {
 # ---------- 条目解析（双形态） ----------
 
 N_LEGAL=0; N_PASS=0; N_FAIL=0; N_UNCOV=0
+N_FAIL_ANCHORS=0; FAIL_ANCHORS=""
 DROPPED_NOTES=""
 
 # 未覆盖带原因：标注（…）+ 依据合并去空白后 ≥6 字
@@ -189,14 +192,21 @@ reason_ok() { # $1=annot $2=basis
 	[ "$(utf8_charlen "$joined")" -ge 6 ]
 }
 
-# 计一条合法/丢弃（$1=verdict $2=annot $3=basis $4=形态描述）
+# 计一条合法/丢弃（$1=verdict $2=annot $3=basis $4=形态描述 $5=规范化锚）
 count_entry() {
 	case "$1" in
-		pass) N_PASS=$((N_PASS + 1)); N_LEGAL=$((N_LEGAL + 1)) ;;
-		fail) N_FAIL=$((N_FAIL + 1)); N_LEGAL=$((N_LEGAL + 1)) ;;
+		pass)
+			N_PASS=$((N_PASS + 1)); N_LEGAL=$((N_LEGAL + 1))
+			EA_KEY+=("$5"); EA_VERDICT+=("$1")
+			;;
+		fail)
+			N_FAIL=$((N_FAIL + 1)); N_LEGAL=$((N_LEGAL + 1))
+			EA_KEY+=("$5"); EA_VERDICT+=("$1")
+			;;
 		未覆盖)
 			if reason_ok "$2" "$3"; then
 				N_UNCOV=$((N_UNCOV + 1)); N_LEGAL=$((N_LEGAL + 1))
+				EA_KEY+=("$5"); EA_VERDICT+=("$1")
 			else
 				DROPPED_NOTES+="  ⚠ 未计入合法条目（${4}）：未覆盖条目未写明原因——依据须说明原因（如数据条件不满足/环境缺建议数据），不留悬空"$'\n'
 			fi
@@ -232,7 +242,7 @@ is_table_row() { # $1=line
 # 扫描 report.md：标题式（### A-N【…】+ 依据行，空行穿插容忍）+ 表格式（即时判定）。
 # 词表外判定行不匹配任何形态 → 自然不计入（全文件零合法 → 空壳红）
 scan_report() { # $1=report.md
-	local file="$1" line trimmed pending="" pending_annot="" basis
+	local file="$1" line trimmed pending="" pending_key="" pending_annot=""
 	while IFS= read -r line || [ -n "$line" ]; do
 		trimmed="$(trim "$line")"
 		if [ -z "$trimmed" ]; then
@@ -241,7 +251,9 @@ scan_report() { # $1=report.md
 		if [[ "$line" =~ $HEADING_RE ]]; then
 			if [ -n "$pending" ]; then
 				DROPPED_NOTES+="  ⚠ 未计入合法条目（标题式）：条目缺紧随依据行"$'\n'
+				pending=""; pending_key=""; pending_annot=""
 			fi
+			pending_key="$(canon_anchor "${BASH_REMATCH[1]}")"
 			pending="${BASH_REMATCH[2]}"
 			pending_annot="${BASH_REMATCH[3]:-}"
 			continue
@@ -249,9 +261,9 @@ scan_report() { # $1=report.md
 		if is_table_row "$line"; then
 			if [ -n "$pending" ]; then
 				DROPPED_NOTES+="  ⚠ 未计入合法条目（标题式）：条目缺紧随依据行"$'\n'
-				pending=""
+				pending=""; pending_key=""; pending_annot=""
 			fi
-			count_entry "$TRV" "$TRA" "$TRB" "表格式 ${trimmed%%|*}"
+			count_entry "$TRV" "$TRA" "$TRB" "表格式 ${trimmed%%|*}" "$TR_KEY"
 			continue
 		fi
 		if [ -n "$pending" ]; then
@@ -259,13 +271,14 @@ scan_report() { # $1=report.md
 				'#'*|'|'*)
 					# 标题行/表格行不作依据行（review M3：防吞标题洗白缺依据条目），按缺依据丢弃后正常处理本行
 					DROPPED_NOTES+="  ⚠ 未计入合法条目（标题式）：条目缺紧随依据行"$'\n'
-					pending=""; pending_annot=""
+					pending=""; pending_key=""; pending_annot=""
 					;;
 			esac
 		fi
 		if [ -n "$pending" ]; then
-			count_entry "$pending" "$pending_annot" "$trimmed" "标题式"
+			count_entry "$pending" "$pending_annot" "$trimmed" "标题式" "$pending_key"
 			pending=""
+			pending_key=""
 			pending_annot=""
 			continue
 		fi
@@ -277,6 +290,29 @@ scan_report() { # $1=report.md
 	if [ -n "$pending" ]; then
 		DROPPED_NOTES+="  ⚠ 未计入合法条目（标题式）：条目缺紧随依据行"$'\n'
 	fi
+}
+
+# 当前最新判定仍为 fail 的去重锚：EA_KEY / EA_VERDICT 已按文件行序追加，前向扫描取同锚最后一条。
+latest_fail_anchors() {
+	local i j key latest seen=" " keys=""
+	N_FAIL_ANCHORS=0
+	FAIL_ANCHORS=""
+	for ((i = 0; i < ${#EA_KEY[@]}; i++)); do
+		key="${EA_KEY[$i]}"
+		latest="${EA_VERDICT[$i]}"
+		for ((j = i + 1; j < ${#EA_KEY[@]}; j++)); do
+			[ "${EA_KEY[$j]}" = "$key" ] || continue
+			latest="${EA_VERDICT[$j]}"
+		done
+		[ "$latest" = fail ] || continue
+		case "$seen" in
+			*" $key "*) continue ;;
+		esac
+		seen+="$key "
+		keys+="${keys:+、}$key"
+		N_FAIL_ANCHORS=$((N_FAIL_ANCHORS + 1))
+	done
+	FAIL_ANCHORS="$keys"
 }
 
 # ---------- 截图实物对账 ----------
@@ -453,6 +489,13 @@ minor)
 			fix_shell_report
 			exit 1
 		fi
+		latest_fail_anchors
+		if [ "$N_FAIL_ANCHORS" -gt 0 ]; then
+			echo "✗ 未通过：验收结果仍有 $N_FAIL_ANCHORS 个 A-ID 当前判定为 fail（证据齐备不等于交付合格）——"
+			echo "  当前 fail 锚：$FAIL_ANCHORS"
+			echo "  修复：先修问题重拍取证；若已修好，在同一 A-ID 追加终版 pass 复验记录（保留历史 fail 标题）后重跑"
+			exit 1
+		fi
 		printf '✓ 人工验证建账：%s 条合法判定条目（pass %s / fail %s / 未覆盖 %s）\n' "$N_LEGAL" "$N_PASS" "$N_FAIL" "$N_UNCOV"
 	fi
 	if [ "$minor_fail" -eq 1 ]; then exit 1; fi
@@ -485,6 +528,14 @@ if [ "$N_MISS" -gt 0 ]; then
 	echo "✗ 未通过：判定条目/清单点名截图 ${N_MISS} 张缺失（勾了勾了、图不存在 = 空转）"
 	echo "  $SHOTS_LINE"
 	echo "  修复：补齐截图落 $REPORT_ROOT/，或删除条目中对不存在文件的点名引用"
+	exit 1
+fi
+
+latest_fail_anchors
+if [ "$N_FAIL_ANCHORS" -gt 0 ]; then
+	echo "✗ 未通过：验收结果仍有 $N_FAIL_ANCHORS 个 A-ID 当前判定为 fail（证据齐备不等于交付合格）——"
+	echo "  当前 fail 锚：$FAIL_ANCHORS"
+	echo "  修复：先修问题重拍取证；若已修好，在同一 A-ID 追加终版 pass 复验记录（保留历史 fail 标题）后重跑"
 	exit 1
 fi
 

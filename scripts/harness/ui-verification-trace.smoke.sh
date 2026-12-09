@@ -18,6 +18,11 @@
 #   ⑫ 头部注释区边界（proposal 正文段落 marker 不识别 → fail-open 绿）
 #   ⑬ 依据行空行穿插（标题与依据行间空行 → 合法条目）
 #   ⑭ 词表外判定（【搞定】不计入 → 零合法 → 空壳红）
+#   ㉑ major 表格式合法 fail + 截图在盘 → 当前 fail 锚阻断
+#   ㉒ minor agent-browser/人工档含 fail → 当前 fail 锚阻断
+#   ㉓ 同锚历史 fail 后追加终版 pass → 不误杀，建账 2 条仍绿
+#   ㉔ 同锚 fail → pass → 再 fail（表格/标题混排）→ 最新 fail 阻断
+#   v1 harden D01–D24 默认 skip（2026-11-10 已放弃的结果级合同）；RUN_HARDEN_V1=1 恢复运行
 #
 # 用法：bash scripts/harness/ui-verification-trace.smoke.sh   退出码：0 全过；1 有失败
 set -u
@@ -302,6 +307,62 @@ printf '### A-1 主链路【pass】\n\n断言通过（证据 `shot.png`）\n' > 
 run_trace "$C20"
 check 1 "⑳ 点名 shot.png 而盘上仅 screenshot.png → 仍红（不放松到任意子串）" "1 张缺失" "shot.png"
 
+# ---------- ㉑ major 表格式合法 fail + 截图在盘 → 当前 fail 锚阻断 ----------
+C21="$(mkchg major-current-fail major)"
+mkdir -p "$C21/ui-verification"
+printf 'x' > "$C21/ui-verification/ke-fail-1440.png"
+printf '| A1 主链路 | **fail** | 点击后状态错误，证据 `ke-fail-1440.png` |\n' > "$C21/ui-verification/report.md"
+run_trace "$C21"
+check 1 "㉑ major 合法 fail + 截图在盘 → 当前 fail 锚阻断" "当前判定为 fail" "A-1"
+
+# ---------- ㉒ minor 人工档含 fail → 当前 fail 锚阻断 ----------
+C22="$(mkchg minor-current-fail minor)"
+mkdir -p "$C22/ui-verification"
+cat > "$C22/ui-design.md" <<'EOF'
+<!-- ui-impact: minor -->
+<!-- ui-approval: not-required -->
+<!-- ui-prototype: none -->
+
+## Acceptance
+
+agent-browser 走一遍主链路 + 人工双主题目检。
+EOF
+printf '| A1 主链路 | **fail** | 点击后状态错误，人工复核仍可复现 |\n' > "$C22/ui-verification/report.md"
+run_trace "$C22"
+check 1 "㉒ minor 人工档含 fail → 当前 fail 锚阻断" "当前判定为 fail" "A-1"
+
+# ---------- ㉓ 同锚历史 fail 后追加终版 pass → 不误杀 ----------
+C23="$(mkchg major-retest-pass major)"
+mkdir -p "$C23/ui-verification"
+printf 'x' > "$C23/ui-verification/ke-retest-1440.png"
+cat > "$C23/ui-verification/report.md" <<'EOF'
+### A-1 主链路【fail】
+
+首轮失败，证据 `ke-retest-1440.png`。
+
+### A-1 主链路【pass】
+
+终版复验通过，证据 `ke-retest-1440.png`。
+EOF
+run_trace "$C23"
+check 0 "㉓ 同锚历史 fail 后追加终版 pass → 不误杀" "建账 2 条" "fail 1"
+
+# ---------- ㉔ 同锚 fail → pass → 再 fail（表格/标题混排）→ 最新 fail 阻断 ----------
+C24="$(mkchg major-latest-fail major)"
+mkdir -p "$C24/ui-verification"
+printf 'x' > "$C24/ui-verification/ke-latest-1440.png"
+cat > "$C24/ui-verification/report.md" <<'EOF'
+| A1 主链路 | **fail** | 首轮失败，证据 `ke-latest-1440.png` |
+
+### A-1 主链路【pass】
+
+复验通过，证据 `ke-latest-1440.png`。
+
+| A-1 主链路 | **fail** | 终版回归仍失败，证据 `ke-latest-1440.png` |
+EOF
+run_trace "$C24"
+check 1 "㉔ 同锚最新仍 fail（表格/标题混排）→ 阻断" "当前判定为 fail" "A-1"
+
 # ---------- 用法与目录校验 ----------
 run_trace
 check 1 "⑮ 缺参 → 用法" "用法:"
@@ -309,6 +370,9 @@ run_trace "$TMP/no-such-dir"
 check 1 "⑯ 目录不存在" "目录不存在"
 
 # ---------- harden-ui-delivery-acceptance D01–D24：真实 PNG + v1 合同 ----------
+# 2026-11-10 用户评审「结果级验收流程太重」，放弃实现并直接归档；tasks 0/25，测试随 d9d44fab 入库。
+# 本 change 只隔离不删除、不洗绿；归档规格：openspec/changes/archive/2026-11-10-harden-ui-delivery-acceptance/。
+if [ "${RUN_HARDEN_V1:-0}" = "1" ]; then
 # 完整的单色 PNG（含 IDAT/IEND 和 CRC），不是仅伪造尺寸的文件名/头。
 png_fixture() {
 	case "$2" in
@@ -422,7 +486,6 @@ EOF
 done
 v1_reset; printf '| A55 故事 | fail | 面板遮挡 a.png |\n' > "$V/ui-verification/report.md"
 vcheck 1 'D15 老日期显式v1仍查fail' 'A-55' 'fail'
-for c in "$C6" "$C8" "$C9" "$C10"; do run_trace "$c"; check 0 "D17 兼容非major/旧schema：$c"; done
 v1_reset
 printf '| A55 故事 | pass | 状态通过 a.png |\n| A57 另一页 | pass | 状态通过 b.png |\n清单 b.png\n' > "$V/ui-verification/report.md"
 vcheck 1 'D19 其他A/全局图不能借用' 'A-55' '2560x1440'
@@ -454,6 +517,11 @@ for path in '子目录/不存在.png' '../outside.png' "$TMP/outside.png" 'escap
 done
 v1_reset; printf '| A55 故事 | fail | 复验后仍遮挡 a.png |\n' >> "$V/ui-verification/report.md"
 vcheck 1 'D24 最后再次fail仍红' 'A-55' 'fail'
+else
+	echo "  - skip harden v1 D01–D24（2026-11-10 已放弃的结果级合同，见 openspec/changes/archive/2026-11-10-harden-ui-delivery-acceptance/；RUN_HARDEN_V1=1 可恢复运行，预期仍红）"
+fi
+
+for c in "$C6" "$C8" "$C9" "$C10"; do run_trace "$c"; check 0 "D17 兼容非major/旧schema：$c"; done
 
 echo ""
 if [ "$failn" -eq 0 ]; then
