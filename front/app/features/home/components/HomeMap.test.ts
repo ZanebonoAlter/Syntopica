@@ -305,7 +305,7 @@ describe('前景坞接线', () => {
     await settleScene()
     const badge = `[aria-label="重试${title}的 13 个失败任务"]`
     const error = '队列暂时无法重试'
-    let finish!: (result: { success: boolean, error?: string }) => void
+    let finish!: (result: { success: boolean, message?: string, error?: string }) => void
     retryFailed.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     if (success) load.mockImplementationOnce(() => { snapshot.value = { ...snapshot.value, tagQueue: queue } })
     await wrapper.get(badge).trigger('click')
@@ -315,12 +315,14 @@ describe('前景坞接线', () => {
     expect(retryFailed).toHaveBeenCalledTimes(1)
     expect(reconcileNow).not.toHaveBeenCalled()
 
-    finish({ success, error: success ? undefined : error })
+    const message = `已重试 13 个失败任务`
+    finish({ success, message: success ? message : undefined, error: success ? undefined : error })
     await flushPromises()
     if (success) {
       expect(reconcileNow).toHaveBeenCalledTimes(1)
       expect(load).toHaveBeenCalledTimes(2)
       expect(wrapper.find(badge).exists()).toBe(false)
+      expect(notifySuccess).toHaveBeenCalledExactlyOnceWith(message)
       expect(notifyError).not.toHaveBeenCalled()
     } else {
       expect(notifyError).toHaveBeenCalledExactlyOnceWith(error)
@@ -329,6 +331,45 @@ describe('前景坞接线', () => {
       expect(reconcileNow).not.toHaveBeenCalled()
       expect(load).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it.each([5, 0])('重试成功后展示顶层 message（真实回包重试 %i 个，不带 data）', async (count) => {
+    const queue = { pending: 0, processing: 0, completedToday: 10, failed: 5 }
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true,
+      articles: { unarchived: 4, unread: 2, favorite: 0 },
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+        capability, reachable: true, routeName: 'default', primaryModel: 'x', vendor: 'x',
+      })),
+      tagQueue: queue, embeddingQueue: queue,
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    const message = `已重试 ${count} 个失败任务`
+    retryFailed.mockResolvedValueOnce({ success: true, message })
+    await wrapper.get('[aria-label="重试打标引擎的 5 个失败任务"]').trigger('click')
+    await flushPromises()
+    expect(notifySuccess).toHaveBeenCalledExactlyOnceWith(message)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(reconcileNow).toHaveBeenCalledTimes(1)
+  })
+
+  it('成功回包缺 message 时只说明请求完成，不声称重排了任务', async () => {
+    const queue = { pending: 0, processing: 0, completedToday: 10, failed: 5 }
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true,
+      articles: { unarchived: 4, unread: 2, favorite: 0 },
+      aiHealthRoutes: Object.values(HOME_AI_CAPABILITY).map(capability => ({
+        capability, reachable: true, routeName: 'default', primaryModel: 'x', vendor: 'x',
+      })),
+      tagQueue: queue, embeddingQueue: queue,
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    retryFailed.mockResolvedValueOnce({ success: true })
+    await wrapper.get('[aria-label="重试打标引擎的 5 个失败任务"]').trigger('click')
+    await flushPromises()
+    expect(notifySuccess).toHaveBeenCalledExactlyOnceWith('重试请求已完成，请查看队列结果')
   })
 
   it('poll 对账失败时顶栏显示读取失败，重试入口留在坞的控制列', async () => {

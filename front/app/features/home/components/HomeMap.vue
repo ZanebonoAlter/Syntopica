@@ -220,6 +220,8 @@ async function retryQueue(kind: keyof typeof queueApis) {
       notify.error(response.error || '重试失败')
       return
     }
+    // 失败数因内容级原因再次不变时，用户要能区分「没点动」与「点了又失败」
+    notify.success(response.message || '重试请求已完成，请查看队列结果')
     await retrySnapshot()
   } catch (error) {
     notify.error(error instanceof Error ? error.message : '重试失败')

@@ -46,7 +46,7 @@ export function useEmbeddingQueueApi() {
       return queue.getTasks(params) as Promise<ApiResponse<EmbeddingQueueTasksResponse>>
     },
 
-    retryFailed(): Promise<ApiResponse<{ message: string }>> {
+    retryFailed(): Promise<ApiResponse<void>> {
       return queue.retryFailed()
     },
   }

@@ -274,6 +274,9 @@ describe('首页前景坞现代化', () => {
 
     const retry = tagging.get('[aria-label="重试打标引擎的 13 个失败任务"]')
     expect(retry.get('[role="img"]').text()).toBe('失败 13')
+    // 结构守卫（fix-home-dock-retry-pill）：药丸是格头流内成员，不是卡片的绝对定位子元素——
+    // jsdom 不做命中测试，只能靠这条断言把「位置」变成可回归的结果。
+    expect(retry.element.parentElement?.classList.contains('engine-head')).toBe(true)
     await retry.trigger('click')
     expect(dock.emitted('retry-queue')).toEqual([['tag']])
 
@@ -288,6 +291,84 @@ describe('首页前景坞现代化', () => {
     expect(offline.get('[aria-label="打标引擎"] .engine-hint').text()).toBe('连不上')
     expect(offline.get('[aria-label="向量引擎"]').attributes('data-state')).toBe('idle')
     expect(offline.get('[aria-label="向量引擎"] .engine-hint').text()).toBe('空闲')
+  })
+
+  it('三位数失败数收紧药丸但保留完整卡名与全称 aria-label', () => {
+    const { stage } = mountDock({ ...published, tagQueue: { ...published.tagQueue!, failed: 100 } })
+    const retry = stage(2).get('[aria-label="重试打标引擎的 100 个失败任务"]')
+    expect(retry.classes()).toContain('is-compact')
+    expect(retry.get('[role="img"]').text()).toBe('失败 100')
+    expect(stage(2).get('.engine-name').text()).toBe('打标引擎')
+  })
+
+  it('引擎卡结构守卫：格头列模板、药丸流内定位、装饰层与横向预算', () => {
+    const style = engineSource.split('<style scoped>')[1]!
+    const containerPattern = /@container engine \(max-width:\s*172px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/
+    const container = style.match(containerPattern)?.[1]
+    expect(container, '@container engine').toBeTruthy()
+    const baseStyle = style.replace(containerPattern, '')!
+    // 精确匹配选择器并收集全部规则体，后置覆盖或更具体的定位规则也会进入断言。
+    const rules = (selector: string, source = baseStyle) => {
+      const css = source.replace(/\/\*[\s\S]*?\*\//g, '')
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return [...css.matchAll(new RegExp(`(?:^|[{}])\\s*${escaped}\\s*\\{([^{}]*)\\}`, 'g'))]
+        .map(match => match[1]!.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\s+/g, ' ').trim())
+    }
+    const rule = (selector: string, source = baseStyle) => {
+      const found = rules(selector, source)
+      expect(found, selector).toHaveLength(1)
+      return found[0]!
+    }
+    const columns = (selector: string, source = baseStyle) => rule(selector, source)
+      .match(/(?:^|;)\s*grid-template-columns:\s*([^;]+)/)?.[1]?.trim()
+    expect(rule('.engine-head')).toMatch(/display:\s*grid/)
+    expect(columns('.engine-head')).toBe('auto minmax(0, 1fr)')
+    expect(columns('.engine-head:has(.engine-retry)')).toBe('auto minmax(0, 1fr) auto')
+
+    const retryRules = rules('.engine-retry')
+    expect(retryRules).toHaveLength(1)
+    const css = baseStyle.replace(/\/\*[\s\S]*?\*\//g, '')
+    const retrySelectors = [...css.matchAll(/(?:^|[{}])\s*([^{}]+)\{([^{}]*)\}/g)]
+      .filter(match => /^\.engine-retry(?:$|[\s.:])/.test(match[1]!.trim()))
+    for (const match of retrySelectors) {
+      const body = match[2]!.replace(/\s+/g, ' ').trim()
+      expect(body, `${match[1]!.trim()} 必须保持流内布局`).not.toMatch(/(?:^|;)\s*(?:position|top|right):/)
+    }
+    const retry = retryRules[0]!
+    expect(retry).toMatch(/(?:^|;)\s*height:\s*24px(?:;|$)/)
+    expect(retry).toMatch(/(?:^|;)\s*min-height:\s*24px(?:;|$)/)
+    for (const selector of ['.engine-line', '.engine-flow', '.engine-counts', '.engine-hint']) {
+      expect(rule(selector), selector).toMatch(/(?:^|;)\s*pointer-events:\s*none(?:;|$)/)
+    }
+    expect(rule('.engine-retry.is-compact .engine-retry__word', style)).toMatch(/display:\s*none/)
+
+    expect(columns('.engine-head:has(.engine-retry)', container)).toBe('minmax(0, 1fr) auto')
+    expect(rule('.engine-head:has(> .engine-retry) .engine-avatar', container)).toMatch(/display:\s*none/)
+    expect(rule('.engine-retry__word', container)).toMatch(/display:\s*none/)
+    expect(container).not.toMatch(/(?:^|[{}])\s*\.engine-avatar\s*\{/)
+
+    // 数值守卫：先保卡名，再紧药丸。单数字全称内容宽 53.4px，紧凑「N ⟳」22.2px；
+    // 三位数比紧凑单数字多两个等宽数字（14.4px），走 is-compact 后仍要给卡名留足空间。
+    const gap = Number.parseFloat(rule('.engine-head').match(/(?:^|;)\s*gap:\s*([\d.]+)px/)?.[1] ?? '')
+    const padX = Number.parseFloat(retry.match(/(?:^|;)\s*padding:\s*[\d.]+(?:px)?\s+([\d.]+)px/)?.[1] ?? '')
+    expect(Number.isFinite(gap)).toBe(true)
+    expect(Number.isFinite(padX)).toBe(true)
+    expect(padX, '药丸左右 padding 下限：再窄文字就贴边了').toBeGreaterThanOrEqual(4)
+    expect(gap, 'gap 下限：头像 / 药丸与身份列至少要留 4px').toBeGreaterThanOrEqual(4)
+    const nameWidth = 59.41
+    const fullPill = 2 * padX + 53.4
+    const compactPill = 2 * padX + 22.2
+    const threeDigitPill = 2 * padX + 22.2 + 14.4
+    expect(180 - 40 - 2 * gap - fullPill, '1920（180px）单数字身份列可用宽').toBeGreaterThanOrEqual(nameWidth + 4)
+    expect(180 - 40 - 2 * gap - compactPill, '1440（120px）窄卡身份列可用宽').toBeGreaterThanOrEqual(nameWidth + 4)
+    expect(180 - 40 - 2 * gap - threeDigitPill, '1920 三位数紧凑药丸身份列可用宽').toBeGreaterThanOrEqual(nameWidth + 4)
+    const breakpoint = Number.parseFloat(style.match(/@container engine \(max-width:\s*([\d.]+)px\)/)?.[1] ?? '')
+    expect(breakpoint).toBe(172)
+    // 149–172px 全部走两列紧凑形态，173px 起才允许三列全称。
+    for (const width of [149, 149.5, 150, 172]) {
+      expect(width <= breakpoint, `${width}px 应命中窄卡规则`).toBe(true)
+    }
+    expect(173 <= breakpoint, '173px 不应命中窄卡规则').toBe(false)
   })
 
   it('没配与段缺失都是空槽，不把缺失画成 0 或已清空', async () => {
