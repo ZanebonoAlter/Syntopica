@@ -34,7 +34,7 @@ const nowPosition = computed(() => {
   if (now > fallback) return 90
   return duePosition + (fallbackPosition - duePosition) * (now - due) / Math.max(fallback - due, 1)
 })
-const fill = computed(() => props.state === 'out' ? duePosition - 8 : Math.max(0, nowPosition.value - 8))
+const fill = computed(() => props.state === 'out' ? duePosition : Math.min(100, Math.max(0, nowPosition.value)))
 const label = computed(() => {
   const latest = props.latest ? `上期 ${props.latest.date} · ${props.latest.boards} 板` : ''
   return [latest, props.current ?? props.description].filter(Boolean).join('；')
@@ -100,7 +100,7 @@ const label = computed(() => {
 .report-route__fill {
   position: absolute;
   top: 0;
-  left: 8%;
+  left: 0;
   display: block;
   height: 3px;
   border-radius: 999px;

@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import type { HomeMapSnapshot, RadarBoard } from '~/api'
@@ -144,6 +144,28 @@ const tooltipStub = defineComponent({
   },
 })
 
+// AppTooltip 的 stub 根节点就是浮层宿主：mouseenter 不冒泡，只能 hover 宿主本身，不能 hover 它包住的图标。
+// `get` / `findAll` 的返回类型去掉了 `exists`，helper 按同一形状声明。
+type ElementWrapper = Omit<DOMWrapper<Element>, 'exists'>
+
+function tooltipHost(element: Element): ElementWrapper {
+  const host = element.parentElement
+  if (!host) throw new Error('找不到 tooltip 宿主元素')
+  return new DOMWrapper(host)
+}
+
+async function tooltipText(host: ElementWrapper) {
+  await host.trigger('mouseenter')
+  const nodes = host.findAll('[role="tooltip"]')
+  // 宿主内含嵌套浮层时，宿主自己的浮层排在最后。
+  return nodes[nodes.length - 1]!.text()
+}
+
+// 内联 style 里只有一个百分比：实墨段是 width，信件是 inset-inline-start。
+function stylePercent(element: ElementWrapper) {
+  return Number.parseFloat(element.attributes('style')?.match(/([\d.]+)%/)?.[1] ?? '')
+}
+
 const nuxtLinkStub = defineComponent({
   props: { to: String },
   template: '<a :href="to"><slot /></a>',
@@ -230,6 +252,29 @@ describe('首页前景坞现代化', () => {
     expect(visual.findAll('.dock-source-grid [data-status="error"]')).toHaveLength(0)
     expect(visual.findAll('.dock-pending-tray .dock-source-tile')).toHaveLength(6)
     expect(visual.get('.dock-pending-tray__label').text()).toBe('待修 6')
+
+    // 浮层粒度降到单源（fix-home-dock-pending-and-track）：悬停哪个图标就只出哪个源
+    const tiles = visual.findAll('[data-testid="pending-tile-tooltip"]')
+    expect(tiles.map(tile => tile.attributes('aria-label')))
+      .toEqual(['信源 1', '信源 2', '信源 3', '信源 4', '信源 5', '信源 6'])
+    // 汇总浮层只挂托盘右端文本（fix-home-dock-pending-and-track 复修）：
+    // 外层浮层再包住整个托盘就会成为图标浮层的祖先，悬停图标时两个框同时弹出。
+    const tray = visual.get('.dock-pending-tray').element
+    expect(tray.closest('[data-testid="dock-tooltip"], [data-testid="board-tooltip"]')).toBeNull()
+    const labelHost = tooltipHost(visual.get('.dock-pending-tray__label').element)
+    expect(labelHost.attributes('data-testid')).toBe('dock-tooltip')
+    const summaryText = await tooltipText(labelHost)
+    expect(summaryText).toBe('6 个源待修 · 悬停图标看单个报错')
+    expect(summaryText).not.toContain('刷新超时')
+    for (const tile of tiles) {
+      const own = tile.attributes('aria-label')!
+      const text = await tooltipText(tooltipHost(tile.element))
+      expect(text).toContain(own)
+      expect(text).toContain('最近一跑报错：刷新超时')
+      for (const other of tiles.map(item => item.attributes('aria-label')!)) {
+        if (other !== own) expect(text, `${own} 的浮层混进了 ${other}`).not.toContain(other)
+      }
+    }
     expect(visual.get('.dock-source-overflow').text()).toBe('+11')
     expect(visual.findAll('button, a, [tabindex="0"]')).toHaveLength(0)
     expect(articlesSource).not.toMatch(/inset 0 0 0 1px|--tile-ring/)
@@ -438,10 +483,20 @@ describe('首页前景坞现代化', () => {
     expect(before.get('.paper-stack').text()).toBe('上期 · 1 板')
     expect(before.get('.date-stamp').text()).toBe('2026-12-05')
 
+    // 实墨段与信件同源（fix-home-dock-pending-and-track）：起点归零后宽度 = 信件位置
+    const fill = before.get('.report-route__fill')
+    expect(fill.attributes('style')).toMatch(/^width:/)
+    expect(stylePercent(fill)).toBeCloseTo(37.33, 1)
+    expect(stylePercent(fill)).toBeCloseTo(stylePercent(letter), 6)
+    const fillRule = reportSource.match(/\.report-route__fill\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(fillRule).toMatch(/(?:^|;)\s*left:\s*0(?:;|$)/)
+    expect(reportSource).not.toMatch(/left:\s*8%/)
+
     const after = mountDock({ ...healthy, now: '2026-12-06T22:00:00+08:00' }).stage(4).get(reportTrack)
     const position = Number.parseFloat(after.get('.report-letter').attributes('style')!.match(/[\d.]+%/)?.[0] ?? '')
     expect(position).toBeCloseTo(64.8, 1)
     expect(position).toBeLessThanOrEqual(100)
+    expect(stylePercent(after.get('.report-route__fill'))).toBeCloseTo(position, 6)
   })
 
   it('只有跑失败或该出没出才盖退回戳，AI 未配整条降透明度', () => {
@@ -464,6 +519,11 @@ describe('首页前景坞现代化', () => {
       aiHealthRoutes: healthy.aiHealthRoutes.filter(route => route.capability !== HOME_AI_CAPABILITY.dataEnrichmentNews),
     }).stage(4).get(reportTrack)
     expect(aiMissing.attributes('data-ai-missing')).toBeDefined()
+
+    // 已出报：实墨段从轨道左端起、止于投递口（duePosition 52）
+    const out = mountDock().stage(4).get(reportTrack)
+    expect(out.attributes('data-state')).toBe('out')
+    expect(stylePercent(out.get('.report-route__fill'))).toBeCloseTo(52, 6)
   })
 
   it('第一个卡住阶段独占实底，其他格只留文字动作；关注不抢主动作', async () => {

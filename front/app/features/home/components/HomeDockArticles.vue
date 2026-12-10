@@ -44,8 +44,6 @@ function detail(feed: HomeFeedItem) {
     count != null && `近 24 小时入库 ${count} 篇`]
     .filter(Boolean).join('\n')
 }
-
-const pendingDetail = computed(() => errorFeeds.value.map(feed => `${feed.title}${feed.refreshError ? ` · ${feed.refreshError}` : ''}`).join('\n'))
 </script>
 
 <template>
@@ -65,17 +63,22 @@ const pendingDetail = computed(() => errorFeeds.value.map(feed => `${feed.title}
         </AppTooltip>
         <span v-if="overflow" class="dock-source-overflow">+{{ overflow }}</span>
       </div>
-      <AppTooltip v-if="errorFeeds.length" :content="pendingDetail" :delay="400" multiline>
-        <div class="dock-pending-tray" :aria-label="`待修 ${errorFeeds.length} 个源`">
+      <div v-if="errorFeeds.length" class="dock-pending-tray" :aria-label="`待修 ${errorFeeds.length} 个源`">
+        <AppTooltip
+          v-for="feed in errorFeeds" :key="feed.id"
+          :content="detail(feed)" :delay="400" multiline
+        >
           <span
-            v-for="feed in errorFeeds" :key="feed.id"
-            class="dock-source-tile dock-source-tile--pending" data-status="error" :aria-label="feed.title"
+            class="dock-source-tile dock-source-tile--pending" data-status="error"
+            :aria-label="feed.title" data-testid="pending-tile-tooltip"
           >
             <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="28" />
           </span>
+        </AppTooltip>
+        <AppTooltip :content="`${errorFeeds.length} 个源待修 · 悬停图标看单个报错`" :delay="400" multiline>
           <span class="dock-pending-tray__label">待修 {{ errorFeeds.length }}</span>
-        </div>
-      </AppTooltip>
+        </AppTooltip>
+      </div>
     </div>
     <AppButton
       v-if="snapshot.feeds.errors" size="sm" variant="ghost" class="dock-source-errors" :data-tone="errorTone"
