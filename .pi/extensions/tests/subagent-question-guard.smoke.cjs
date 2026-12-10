@@ -72,13 +72,22 @@ const MAIN = {
 		const ctxChild = { ...CHILD, cwd: t1 };
 		const ctxMain = { ...MAIN, cwd: t1 };
 
-		// ① 子线程：turn 前摘掉 ask_user_question
+		// ① 子线程：turn 前摘掉 ask_user_question + 变体 ask_user（两包同时在装）
 		{
-			const { pi, handlers, state } = makePi(['read', 'ask_user_question', 'bash']);
+			const { pi, handlers, state } = makePi(['read', 'ask_user_question', 'ask_user', 'bash']);
 			ext(pi);
 			for (const fn of handlers.before_agent_start || []) await fn({}, ctxChild);
 			check('子线程 before_agent_start 摘掉 ask_user_question', !state.active.includes('ask_user_question'));
+			check('子线程 before_agent_start 摘掉变体 ask_user', !state.active.includes('ask_user'));
 			check('子线程其余工具保留', state.active.includes('read') && state.active.includes('bash'));
+			check('名单内工具都摘时 strip 事件记录全名单', (() => {
+				const db = new DatabaseSync(dbOf(t1));
+				const rows = db.prepare("SELECT payload FROM events WHERE kind='subagent_question_guard.strip' ORDER BY id DESC LIMIT 1").all();
+				db.close();
+				if (!rows.length) return false;
+				const tools = JSON.parse(rows[0].payload).tool;
+				return Array.isArray(tools) && tools.includes('ask_user_question') && tools.includes('ask_user');
+			})());
 		}
 
 		// ② 主会话：不动 active 列表
@@ -95,10 +104,18 @@ const MAIN = {
 			const { pi, handlers, state } = makePi(['read', 'bash']);
 			ext(pi);
 			for (const fn of handlers.before_agent_start || []) await fn({}, ctxChild);
-			check('子线程无 ask_user_question 时不写 active', state.setCalls === 0);
+			check('子线程无问卷类工具时不写 active', state.setCalls === 0);
 		}
 
-		// ④ 子线程调用：block，reason 指向「写进最终报告」
+		// ③b 只有变体 ask_user 在列表：也摘（名单逐个匹配，不是只认旧名）
+		{
+			const { pi, handlers, state } = makePi(['read', 'ask_user']);
+			ext(pi);
+			for (const fn of handlers.before_agent_start || []) await fn({}, ctxChild);
+			check('子线程只有变体 ask_user 时也摘掉', !state.active.includes('ask_user'));
+		}
+
+		// ④ 子线程调用：block，reason 指向「写进最终报告」（旧名与变体名都拦）
 		{
 			const { pi, handlers } = makePi(['read', 'ask_user_question']);
 			ext(pi);
@@ -106,13 +123,26 @@ const MAIN = {
 			check('子线程调用 ask_user_question 被 block', r && r.block === true);
 			check('block reason 含替代动作（最终报告）', typeof r?.reason === 'string' && r.reason.includes('最终报告'));
 		}
+		{
+			const { pi, handlers } = makePi(['read', 'ask_user']);
+			ext(pi);
+			const r = await handlers.tool_call[0]({ toolName: 'ask_user', toolCallId: 'c1b', input: {} }, ctxChild);
+			check('子线程调用变体 ask_user 被 block', r && r.block === true);
+			check('变体 block reason 同样含替代动作', typeof r?.reason === 'string' && r.reason.includes('最终报告'));
+		}
 
-		// ⑤ 主会话调用：不拦
+		// ⑤ 主会话调用：不拦（旧名与变体名都不拦）
 		{
 			const { pi, handlers } = makePi(['read', 'ask_user_question']);
 			ext(pi);
 			const r = await handlers.tool_call[0]({ toolName: 'ask_user_question', toolCallId: 'c2', input: {} }, ctxMain);
 			check('主会话调用 ask_user_question 不拦', r === undefined);
+		}
+		{
+			const { pi, handlers } = makePi(['read', 'ask_user']);
+			ext(pi);
+			const r = await handlers.tool_call[0]({ toolName: 'ask_user', toolCallId: 'c2b', input: {} }, ctxMain);
+			check('主会话调用变体 ask_user 不拦', r === undefined);
 		}
 
 		// ⑥ 子线程调用别的工具：不拦
@@ -123,13 +153,14 @@ const MAIN = {
 			check('子线程调用其它工具不拦', r === undefined);
 		}
 
-		// ⑦ 拦截记账：一行 policy.decision，action=block
+		// ⑦ 拦截记账：每个子线程问卷调用一行 policy.decision，action=block
 		{
 			const rows = decisions(t1);
 			const hit = rows.filter((r) => r.policy === 'subagent-question-guard');
-			check('拦截记 policy.decision block', hit.length === 1 && hit[0].action === 'block');
-			check('reasonCode 为 subagent-ask-user-blocked', hit[0]?.reasonCode === 'subagent-ask-user-blocked');
-			check('主会话与其它工具零记账', rows.length === 1);
+			check('拦截记 policy.decision block（两次子线程问卷调用各一行）', hit.length === 2 && hit.every((r) => r.action === 'block'));
+			check('reasonCode 为 subagent-ask-user-blocked', hit.every((r) => r.reasonCode === 'subagent-ask-user-blocked'));
+			check('记账 target 区分工具名', hit.some((r) => r.target === 'ask_user_question') && hit.some((r) => r.target === 'ask_user'));
+			check('主会话与其它工具零记账', rows.length === 2);
 		}
 	} finally {
 		process.chdir(origCwd);
