@@ -1259,6 +1259,7 @@ Response `data`（节选关键字段）：
 - **`sections[].clue_count`**（unify-lane-workbench D2）：该 section 的**非综合稿（非 composite）线索数**，与 `listLaneSectionThreads().Clues` 同源——`scope=composite` 的综合稿不计入，**不是**文章数也不是 section 数。无 thread 的 section 为**已知 0**，因此该字段**不加 omitempty、0 也必定返回**（`"clue_count": 0`）。前端只把「字段缺失 / `null` / 非有限数 / 负数」判为**未知**（显示未知而不是 0），0 是合法值原样保留；旧后端无该字段时前端降级为未知，不补 0。查询失败使整个请求失败，不以 0 冒充。
 - **`early_members[]`**：仅 `all_members_topic_id` 给出时出现，为该话题报告期早于窗口首日的成员（升序，同样只算向量可用者），带 `embedding` 供修正工作面的质心把窗口外成员算进去；**字段整体缺失**（= 前端未请求全量口径，与「空数组」不同）时前端计数回退只显示窗口数。
 - **`window`**：服务端实际生效的窗口回显（`from`/`to` 可为 `null` = 无锚点 / 全历史档），前端不自行推算末日。
+- **`sections[].has_embedding`**（topic-lane-subject-evidence）：本端点只返回有可用向量的 section，因此恒为 `true`；`omit_embeddings=1` 轻量档 `embedding` 省略但该字段仍在——首义挑选池改用它判可用性，不再靠「看 `embedding` 长度」。
 
 **轻量取数（`omit_embeddings=1`）**：曲线/可选池只需要 `period_date + persistent_topic_id + clue_count`，而每条 section 的向量实占 10,244 B，为画一条曲线拉全年向量不划算。该档位下 `sections[].embedding` 缺省（前端归一为「无向量」，不参与质心）。
 
