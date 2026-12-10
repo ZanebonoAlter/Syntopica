@@ -31,6 +31,10 @@ const articlesPublic = vi.hoisted(() => ({
   },
 }))
 
+/** 「全部已读」被拦下时的提示落点：断言「键盘触发只提示、不发全站标记」用（R-15） */
+const notifyStub = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warn: vi.fn() }))
+vi.mock('~/composables/useNotify', () => ({ useNotify: () => notifyStub }))
+
 vi.mock('~/features/articles/public', async () => {
   const { defineComponent, h, reactive } = await import('vue')
   const state = reactive({
@@ -70,8 +74,18 @@ vi.mock('~/features/shell/components/AppHeaderShell.vue', async () => {
       name: 'AppHeaderShellStub',
       emits: ['openDrawer', 'toggleSidebar', 'refresh', 'markAllRead', 'settings', 'closeRefreshMessage'],
       setup(_props, { emit }) {
-        return () =>
-          h('button', { 'data-testid': 'header-open-drawer', onClick: () => emit('openDrawer') }, 'menu')
+        return () => [
+          h(
+            'button',
+            { 'data-testid': 'header-open-drawer', onClick: () => emit('openDrawer') },
+            'menu'
+          ),
+          h(
+            'button',
+            { 'data-testid': 'header-mark-all-read', onClick: () => emit('markAllRead') },
+            'mark-all'
+          ),
+        ]
       },
     }),
   }
@@ -92,18 +106,50 @@ vi.mock('~/features/shell/components/AppSidebarView.vue', async () => {
         'deleteCategory',
         'watchedTagsClick',
         'watchedTagClick',
+        'boardClick',
+        'update:favoritesOnly',
       ],
       setup(_props, { emit }) {
         return () => [
           h(
             'button',
-            { 'data-testid': 'drawer-feed-item', onClick: () => emit('feedClick', 'feed-1') },
+            { 'data-testid': 'drawer-feed-item', onClick: () => emit('feedClick', '1') },
             '订阅源一'
           ),
           h(
             'button',
             { 'data-testid': 'drawer-category-item', onClick: () => emit('categoryClick', 'cat-1') },
             '分类一'
+          ),
+          h(
+            'button',
+            { 'data-testid': 'sidebar-category-7', onClick: () => emit('categoryClick', '7') },
+            '分类七'
+          ),
+          h(
+            'button',
+            { 'data-testid': 'sidebar-board-item', onClick: () => emit('boardClick', '42') },
+            '版块一'
+          ),
+          h(
+            'button',
+            { 'data-testid': 'sidebar-favorites-on', onClick: () => emit('update:favoritesOnly', true) },
+            '只看收藏'
+          ),
+          h(
+            'button',
+            { 'data-testid': 'sidebar-favorites-off', onClick: () => emit('update:favoritesOnly', false) },
+            '全部'
+          ),
+          h(
+            'button',
+            { 'data-testid': 'sidebar-watched-tags', onClick: () => emit('watchedTagsClick') },
+            '关注标签'
+          ),
+          h(
+            'button',
+            { 'data-testid': 'sidebar-all-articles', onClick: () => emit('allArticlesClick') },
+            '全部文章'
           ),
         ]
       },
@@ -139,6 +185,16 @@ vi.mock('~/features/shell/components/ArticleListPanelShell.vue', async () => {
         return () =>
           h('div', { class: 'article-list-panel' }, [
             h('div', { 'data-testid': 'virtual-list-container' }),
+            h(
+              'button',
+              { 'data-testid': 'list-date-filter', onClick: () => emit('dateFilterChange', '2026-01-01', '2026-01-31') },
+              '日期筛选'
+            ),
+            h(
+              'button',
+              { 'data-testid': 'list-date-filter-clear', onClick: () => emit('dateFilterClear') },
+              '清除日期'
+            ),
             ...(props.articles ?? []).map((a, i) =>
               h(
                 'button',
@@ -157,10 +213,14 @@ vi.mock('~/features/feeds/public', () => ({
   useRefreshPolling: vi.fn(() => ({ updateSelection: vi.fn() })),
 }))
 
+const articleApi = vi.hoisted(() => ({
+  getArticle: vi.fn<(id: number) => Promise<{ success: boolean; data?: object }>>(),
+  updateArticle: vi.fn(async () => ({ success: true })),
+}))
+
 vi.mock('~/api/articles', () => ({
   useArticlesApi: () => ({
-    getArticle: vi.fn(async () => ({ success: true, data: null })),
-    updateArticle: vi.fn(async () => ({ success: true })),
+    ...articleApi,
     getArticles: vi.fn(async () => ({ success: true, data: { items: [] } })),
   }),
 }))
@@ -168,6 +228,12 @@ vi.mock('~/api/articles', () => ({
 vi.mock('~/api/watchedTags', () => ({
   useWatchedTagsApi: () => ({
     listWatchedTags: vi.fn(async () => ({ success: true, data: [] })),
+  }),
+}))
+
+vi.mock('~/api/semanticBoards', () => ({
+  useSemanticBoardsApi: () => ({
+    getBoardsNormalized: vi.fn(async () => ({ success: true, data: { items: [], total: 0 } })),
   }),
 }))
 
@@ -309,6 +375,11 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
     vi.stubGlobal('CAT_UNCATEGORIZED', 'uncategorized')
     vi.stubGlobal('CAT_WATCHED_TAGS', 'watched-tags')
 
+    articleApi.getArticle.mockReset().mockImplementation(async id => ({
+      success: true,
+      data: { id, title: id === 1 ? '标题一' : '标题二', feed_id: 1 },
+    }))
+
     const mocks = articlesPublic.mocks!
     Object.assign(mocks.state, {
       articles: [makeArticle(1, '标题一'), makeArticle(2, '标题二')],
@@ -351,6 +422,22 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
       expect(document.querySelector('.reading-back-bar')).toBeNull()
       expect(document.body.textContent).toContain('标题一')
     })
+  })
+
+  it('正文失败只重试详情，不重发标记已读', async () => {
+    stub.resizeTo(1280)
+    articleApi.getArticle.mockResolvedValueOnce({ success: false })
+    const wrapper = await mountShell()
+    await clickTestId('article-item-0')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('文章正文读取失败')
+
+    const retry = wrapper.findAll('button').find(button => button.text() === '重试读取文章正文')
+    await retry!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="article-content"]').text()).toBe('标题一')
+    expect(articleApi.getArticle).toHaveBeenCalledTimes(2)
+    expect(articleApi.updateArticle).toHaveBeenCalledTimes(1)
   })
 
   describe('单栏切换与滚动记忆（任务 3.1）', () => {
@@ -498,7 +585,7 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
       await flushPromises()
 
       // 应用筛选（复用宽屏 handleFeedClick 逻辑）
-      expect(apiStoreStub.refreshFeed).toHaveBeenCalledWith('feed-1')
+      expect(apiStoreStub.refreshFeed).toHaveBeenCalledWith('1')
       // 关抽屉 + 回列表态
       expect(document.body.querySelector('.app-sidebar-drawer')!.classList.contains('is-open')).toBe(false)
       expect(mainContentEl().classList.contains('is-reading')).toBe(false)
@@ -525,6 +612,164 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
       await clickTestId('header-open-drawer')
 
       expect(document.querySelector('.app-sidebar-drawer')).toBeNull()
+    })
+  })
+
+  describe('「全部已读」的作用域（rework-glass-panel-visual R-4）', () => {
+    async function mountEmbedded() {
+      stub.resizeTo(1280)
+      const wrapper = mount(FeedLayoutShell, {
+        attachTo: document.body,
+        props: { embedded: true },
+        global: { components: { AppButton } },
+      })
+      await flushPromises()
+      return wrapper
+    }
+
+    function markAllReadButton(wrapper: Awaited<ReturnType<typeof mountEmbedded>>) {
+      return wrapper.findAll('.embedded-list-tools button').find(button => button.text() === '全部已读')!
+    }
+
+    /** 被拦下时不打原生 disabled（键盘能停、悬停能出 tooltip），只打 aria-disabled（R-15） */
+    function expectMarkAllReadBlocked(wrapper: Awaited<ReturnType<typeof mountEmbedded>>, blocked: boolean) {
+      const button = markAllReadButton(wrapper)
+      expect(button.attributes('disabled'), '拦截不得用原生 disabled：不可聚焦、不派发指针事件，tooltip 与键盘都拿不到原因').toBeUndefined()
+      expect(button.attributes('aria-disabled')).toBe(blocked ? 'true' : undefined)
+      const describedBy = button.attributes('aria-describedby')
+      if (blocked) expect(describedBy, '被拦下时 aria-describedby 必须指向说明节点').toMatch(/\S/)
+      else expect(describedBy).toBeUndefined()
+    }
+
+    it('按版块筛选：按钮标 aria-disabled，即使事件到达也不发全站 all=true；版块复位后恢复', async () => {
+      const wrapper = await mountEmbedded()
+      expectMarkAllReadBlocked(wrapper, false)
+
+      await clickTestId('sidebar-board-item')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, true)
+      // handler 自己也拦得住：键盘 Enter/Space 到达也只提示、不发请求
+      await markAllReadButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).not.toHaveBeenCalled()
+
+      await clickTestId('sidebar-board-item')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, false)
+    })
+
+    it('被拦下时仍可聚焦，原因经 aria-describedby 读得到；键盘触发只提示不标记（R-15）', async () => {
+      const wrapper = await mountEmbedded()
+      const reason = '按版块筛选时不能一键已读，先在左栏点回「全部」'
+
+      // 未被拦下时不渲染说明节点，也不挂 aria-describedby
+      expect(wrapper.find('.embedded-list-tools .sr-only').exists()).toBe(false)
+      expectMarkAllReadBlocked(wrapper, false)
+      await clickTestId('sidebar-board-item')
+      await flushPromises()
+
+      const button = markAllReadButton(wrapper)
+      const describedBy = button.attributes('aria-describedby')!
+      const description = document.getElementById(describedBy)
+      expect(description?.textContent).toBe(reason)
+      expect(description?.classList.contains('sr-only')).toBe(true)
+
+      // 键盘用户：按钮能拿到焦点（原生 disabled 做不到）；Enter/Space 由浏览器合成 click，happy-dom 不合成，直接派发
+      const element = button.element as HTMLElement
+      element.focus()
+      expect(document.activeElement).toBe(element)
+      element.click()
+      await flushPromises()
+      expect(notifyStub.warn).toHaveBeenCalledWith(reason)
+      expect(articlesStoreStub.markAllAsRead).not.toHaveBeenCalled()
+
+      // 清掉筛选后说明节点撤掉、按钮恢复可点
+      await clickTestId('sidebar-board-item')
+      await flushPromises()
+      expect(document.getElementById(describedBy)).toBeNull()
+      await markAllReadButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).toHaveBeenCalledTimes(1)
+    })
+
+    it('收藏 / 关注标签 / 日期范围：同样拦下，清掉筛选后才按原作用域发出', async () => {
+      const wrapper = await mountEmbedded()
+
+      await clickTestId('sidebar-favorites-on')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, true)
+      await clickTestId('sidebar-favorites-off')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, false)
+
+      await clickTestId('sidebar-watched-tags')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, true)
+      await markAllReadButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).not.toHaveBeenCalled()
+      await clickTestId('sidebar-all-articles')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, false)
+
+      await clickTestId('list-date-filter')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, true)
+      await clickTestId('list-date-filter-clear')
+      await flushPromises()
+      expectMarkAllReadBlocked(wrapper, false)
+
+      await markAllReadButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).toHaveBeenCalledTimes(1)
+      expect(articlesStoreStub.markAllAsRead).toHaveBeenCalledWith()
+    })
+
+    it('从版块换到源 / 普通分类时重置版块，列表与全部已读都使用新作用域（R-20）', async () => {
+      const wrapper = await mountEmbedded()
+      const { fetchFirstPage } = articlesPublic.mocks!
+
+      await clickTestId('sidebar-board-item')
+      await flushPromises()
+      expect(fetchFirstPage).toHaveBeenLastCalledWith({ concept_id: 42 })
+      expectMarkAllReadBlocked(wrapper, true)
+
+      await clickTestId('drawer-feed-item')
+      await flushPromises()
+      expect(fetchFirstPage).toHaveBeenLastCalledWith({ feed_id: 1 })
+      expectMarkAllReadBlocked(wrapper, false)
+      await markAllReadButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).toHaveBeenLastCalledWith({ feedId: '1' })
+
+      await clickTestId('sidebar-board-item')
+      await flushPromises()
+      expect(fetchFirstPage).toHaveBeenLastCalledWith({ concept_id: 42 })
+      expectMarkAllReadBlocked(wrapper, true)
+
+      await clickTestId('sidebar-category-7')
+      await flushPromises()
+      expect(fetchFirstPage).toHaveBeenLastCalledWith({ category_id: 7 })
+      expectMarkAllReadBlocked(wrapper, false)
+      await markAllReadButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).toHaveBeenLastCalledWith({ categoryId: 7 })
+    })
+
+    it('独立阅读页顶栏触发：关注标签视图下不调用批量已读', async () => {
+      stub.resizeTo(1280)
+      const wrapper = await mountShell()
+      await clickTestId('header-mark-all-read')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).toHaveBeenCalledWith()
+
+      ;(articlesStoreStub.markAllAsRead as ReturnType<typeof vi.fn>).mockClear()
+      await clickTestId('sidebar-watched-tags')
+      await flushPromises()
+      await clickTestId('header-mark-all-read')
+      await flushPromises()
+      expect(articlesStoreStub.markAllAsRead).not.toHaveBeenCalled()
+      expect(wrapper).toBeTruthy()
     })
   })
 })

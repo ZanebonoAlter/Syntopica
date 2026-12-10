@@ -16,8 +16,8 @@ const lanes = computed(() => props.board.lanes.toSorted((a, b) => b.threadCount1
 const laneMax = computed(() => Math.max(...lanes.value.map(lane => lane.threadCount14d), 1))
 
 function matrixInk(value: number | null) {
-  if (value === null) return 'var(--color-bg-sunken)'
-  return `color-mix(in srgb, var(--color-text-primary) ${8 + value / matrixMax.value * 22}%, var(--color-bg-base))`
+  if (value === null) return 'var(--color-panel-sunken)'
+  return `color-mix(in srgb, var(--color-text-primary) ${8 + value / matrixMax.value * 22}%, var(--glass-card))`
 }
 </script>
 
@@ -90,7 +90,7 @@ function matrixInk(value: number | null) {
   flex: none;
   padding: 1px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--color-text-primary) 10%, var(--color-bg-base));
+  background: color-mix(in srgb, var(--color-text-primary) 10%, var(--glass-card));
   color: var(--color-text-secondary);
   font-size: 12px;
   font-weight: 600;
@@ -122,8 +122,8 @@ function matrixInk(value: number | null) {
 .board-card__lane-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .board-card__lane-name { overflow: hidden; color: var(--color-text-primary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .board-card__lane-count { flex: none; color: var(--color-text-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; font-weight: 600; }
-.board-card__lane-track { display: block; height: 3px; margin-block-start: 4px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--color-text-primary) 7%, var(--color-bg-base)); }
-.board-card__lane-fill { display: block; height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--color-bg-base)); }
+.board-card__lane-track { display: block; height: 3px; margin-block-start: 4px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--color-text-primary) 7%, var(--glass-card)); }
+.board-card__lane-fill { display: block; height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--glass-card)); }
 .board-card__footer { margin-block-start: 12px; padding-block-start: 8px; border-block-start: 1px solid var(--color-border-subtle); }
 .board-card__report {
   display: -webkit-box;

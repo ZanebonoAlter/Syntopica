@@ -121,7 +121,7 @@ const detail = computed(() => {
   padding: 16px;
   overflow: hidden;
   border-radius: 12px;
-  background: var(--color-bg-elevated);
+  background: var(--glass-card);
   box-shadow: var(--shadow-subtle);
   container: engine / inline-size;
   transition: transform var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
@@ -149,7 +149,7 @@ const detail = computed(() => {
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: var(--color-bg-sunken);
+  background: var(--color-panel-sunken);
   color: var(--color-text-primary);
 }
 .engine-avatar-icon { width: 22px; height: 22px; }
@@ -159,7 +159,7 @@ const detail = computed(() => {
   bottom: 1px;
   width: 8px;
   height: 8px;
-  border: 2px solid var(--color-bg-elevated);
+  border: 2px solid var(--glass-card);
   border-radius: 50%;
   background: var(--color-text-primary);
   content: '';
@@ -199,12 +199,13 @@ const detail = computed(() => {
   /* 4px 是下限（再窄文字就贴边了）：1920 卡内容宽 180px 时身份列 ≈66.6px，够放「打标引擎」59.41px */
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--color-bg-elevated);
-  box-shadow: var(--shadow-subtle), 0 0 0 1px var(--color-border-subtle);
-  color: var(--color-text-secondary);
+  background: var(--color-panel-sunken);
+  box-shadow: var(--shadow-subtle);
+  border: 1px solid var(--glass-edge);
+  color: var(--color-error-text);
   font-size: 12px;
 }
-.engine-retry:hover { background: var(--color-bg-elevated); color: var(--color-text-primary); }
+.engine-retry:hover { background: var(--glass-card); color: var(--color-text-primary); }
 /* 窄卡（内容宽 <173px：1440 两卡 120px）只留「N ⟳」并让出头像——卡名必须完整，1920（180px）与更宽显示「失败 N ⟳」 */
 @container engine (max-width: 172px) {
   .engine-retry__word { display: none; }
@@ -244,7 +245,7 @@ const detail = computed(() => {
   height: 24px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--color-bg-sunken);
+  background: var(--color-panel-sunken);
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--color-bg-overlay) 12%, transparent);
   mask-image: linear-gradient(to right, var(--color-text-primary) 70%, transparent);
   /* 装饰层不吃指针（R-36 回归：曾因它压住重试片而点不动） */
@@ -257,11 +258,11 @@ const detail = computed(() => {
   animation: engine-flow calc(var(--duration-skeleton) + var(--duration-slow) / 2) linear infinite;
 }
 .engine-flow__group { display: flex; flex: none; align-items: center; gap: 8px; height: 100%; padding-inline-end: 8px; }
-.engine-mat { flex: none; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--color-bg-base)); }
+.engine-mat { flex: none; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--glass-card)); }
 .engine-mat--tag { width: 12px; height: 8px; border-radius: 3px; }
 .engine-mat--vector { width: 5px; height: 5px; border-radius: 50%; }
 .engine-mat--cluster { display: inline-flex; align-items: center; gap: 2px; }
-.engine-mat--cluster i { width: 5px; height: 5px; border-radius: 50%; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--color-bg-base)); }
+.engine-mat--cluster i { width: 5px; height: 5px; border-radius: 50%; background: color-mix(in srgb, var(--color-text-primary) 22%, var(--glass-card)); }
 .engine-line[data-state='unreachable'] .engine-flow { opacity: .35; }
 
 .engine-hint {
@@ -282,7 +283,7 @@ const detail = computed(() => {
   pointer-events: none;
 }
 .engine-hint__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-muted); }
-.engine-hint--pill { padding: 2px 8px; border-radius: 999px; background: var(--color-bg-elevated); box-shadow: var(--shadow-subtle); }
+.engine-hint--pill { padding: 2px 8px; border-radius: 999px; background: var(--color-panel-sunken); }
 .engine-hint--pill.is-error { color: var(--color-error-text); }
 .engine-hint--pill.is-error .engine-hint__dot { background: var(--color-error); }
 .engine-hint--pill.is-warning { color: var(--color-warning-text); }
@@ -291,7 +292,7 @@ const detail = computed(() => {
 .engine-body :deep(.app-progress__track) {
   --progress-accent: var(--color-text-primary);
   height: 3px;
-  background: var(--color-bg-sunken);
+  background: var(--color-panel-sunken);
 }
 .engine-body :deep(.app-progress__completed) { border-radius: inherit; }
 

@@ -76,6 +76,60 @@ doc-impact-applies: front/app/pages/, front/app/features/, front/app/components/
 - **WHEN** 两个标题位置冲突或超出画布
 - **THEN** 实现 SHALL 跳过冲突标题（可悬停看全文），SHALL NOT 互相压字或溢出画布
 
+### Requirement: 阅读列 breakout 宽度按容器查询收敛
+
+**级别**: MUST
+
+文章正文的标题 / 图片 / 表格 breakout（比阅读列宽出 `--breakout-extra`，默认 200px）SHALL 按**容器**可用宽度收敛，SHALL NOT 硬编码视口断点——阅读层三栏下正文列右侧没有视口边界那么远，按视口算会溢出面板被裁。实现用容器查询（`container-type: inline-size` + `cqw`）：收敛值 SHALL 为 `clamp(0, 100cqw - min(840px, 100cqw), 200px)`。SHALL NOT 因此改动阅读列宽（840px 是 `reading-article-pane` 的正式合同）。
+
+#### Scenario: 窄面板下 breakout 收敛
+
+- **WHEN** 阅读面板的内容宽不足以容纳 200px breakout
+- **THEN** 标题 / 图片 / 表格的额外宽度按容器查询收敛到 0，内容完整可见不被裁
+
+#### Scenario: 宽面板下 breakout 保留
+
+- **WHEN** 阅读面板的内容宽足够容纳（如 1920 视口）
+- **THEN** 标题 / 图片 / 表格仍比阅读列宽出 `--breakout-extra`，不被一刀切归零
+
+### Requirement: 首页阅读层的底边 MUST 锚在地图画布底边
+
+**级别**: MUST
+
+首页阅读层（`HomeReadingLayer`）是**盖在 WebGL 地图画布之上**的浮层，它的底边 MUST 锚在地图画布的底边（即定位父级 `.home-map` 的底边，该父级高度本就是 `100% − var(--home-dock-height)`），SHALL NOT 按视口高度（`100dvh − 控制条高`）计算而伸到画布之外。
+
+**为什么**：不透明面板一旦伸出画布底边，Chromium 会把画布上方一块当成「已遮挡」而不合成 —— 实测表现为阅读层底部变成近白块、深色地图被拦腰截断、视口最顶露出一条页面底色条。控制条高与画布底边是两个独立变量，按视口算必然越界。
+
+阅读层高度 SHALL 随前景坞高度自动变化（坞展开 200px / 折叠 52px 走 `--home-dock-height` 变量），SHALL NOT 写死；阅读层内的左栏 / 文章列表 / 正文各自内滚，页面级不滚。
+
+#### Scenario: 坞展开时阅读层不压坞
+
+- **WHEN** 用户在首页打开阅读层且前景坞处于展开态
+- **THEN** 阅读层底边停在坞顶边，坞完整可见、可点击，坞与阅读层之间露出地图
+
+#### Scenario: 坞折叠时阅读层变高
+
+- **WHEN** 用户折叠前景坞
+- **THEN** 阅读层底边随之下移（读到的地图更多），无空白或裁切
+
+### Requirement: 首页 embedded 阅读层的表面透明约定
+
+**级别**: MUST
+
+首页 embedded 阅读层（`HomeReadingLayer` → `FeedLayoutShell` 的 `embedded` 模式）垫在 WebGL 地图之上：阅读层容器 SHALL NOT 铺不透明底色（否则地图被盖住、玻璃失去透出意义），左栏与文章列表用玻璃表面（`AppGlassSurface`），正文区 SHALL 仍是不透明纸面（可读性优先）。独立阅读页（非 embedded）不适用——它没有地图垫底，SHALL NOT 变透明。
+
+SHALL NOT 用「同特异性 + 产物顺序」来压过底色：容器自身不铺底色是唯一可靠解法（`:global(...)` 选择器与组件 scoped 规则同特异性时由构建产物顺序决定，MUST NOT 依赖这个顺序）。
+
+#### Scenario: embedded 阅读层透出地图
+
+- **WHEN** 用户在首页打开阅读层
+- **THEN** 左栏与文章列表的玻璃底下能看到地图，正文区仍是不透明冷白纸面
+
+#### Scenario: 独立阅读页不透明
+
+- **WHEN** 用户在独立阅读页（非首页 embedded）读文章
+- **THEN** 页面底色与正文纸面不透明，不透出下层内容
+
 ### Requirement: 弹窗必须使用统一尺寸档
 
 **级别**: MUST

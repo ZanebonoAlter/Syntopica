@@ -272,11 +272,13 @@ describe('前景坞接线', () => {
   it('坞的导航与双队列动作复用现有入口，未指定队列时打开打标', async () => {
     const wrapper = mount(HomeMap, {
       attachTo: document.body,
-      global: { components, stubs: { TagQueuePanel: true, EmbeddingQueuePanel: true } },
+      global: { components, stubs: { TagQueuePanel: true, EmbeddingQueuePanel: true, transition: false } },
     })
     cleanup.push(() => wrapper.unmount())
     await settleScene()
     const dock = wrapper.getComponent(HomeForegroundDock)
+    const trigger = dock.get('button').element as HTMLButtonElement
+    trigger.focus()
     dock.vm.$emit('navigate', '/settings?section=runtime-status&tab=schedulers')
     expect(navigateTo).toHaveBeenCalledExactlyOnceWith('/settings?section=runtime-status&tab=schedulers')
     dock.vm.$emit('open-queue', 'embedding')
@@ -284,7 +286,16 @@ describe('前景坞接线', () => {
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toContain('向量队列')
     dock.vm.$emit('open-queue')
     await nextTick()
-    expect(document.querySelector('[role="dialog"] h2')?.textContent).toContain('打标队列')
+    const heading = document.querySelector('[role="dialog"] h2')!
+    expect(heading.textContent).toContain('打标队列')
+    expect(document.activeElement).toBe(heading)
+    const drawer = document.querySelector<HTMLElement>('[data-testid="app-drawer"]')!
+    drawer.querySelector<HTMLButtonElement>('[data-testid="app-drawer-close"]')!.click()
+    await nextTick()
+    expect(drawer.isConnected).toBe(true)
+    expect(heading.textContent).toContain('打标队列')
+    await vi.waitFor(() => expect(drawer.isConnected).toBe(false))
+    expect(document.activeElement).toBe(trigger)
   })
 
   it.each([
@@ -654,6 +665,20 @@ describe('首页脉络地图骨架', () => {
     await flushPromises()
     expect(setAnalysisPaused).toHaveBeenCalledWith(false)
     expect(notifySuccess).toHaveBeenCalledWith('分析已恢复')
+  })
+
+  it('HUD 按 Esc 后先禁用旧卡、归还焦点，再移除退场画面', async () => {
+    const wrapper = mount(HomeMap, { attachTo: document.body, global: { components, stubs: { transition: false } } })
+    cleanup.push(() => wrapper.unmount())
+    await settleScene()
+    const badge = wrapper.get('button[data-home-station="7"]')
+    await badge.trigger('click')
+    const panel = wrapper.get<HTMLElement>('[data-home-panel="full"]')
+    await panel.trigger('keydown', { key: 'Escape' })
+    expect(panel.element.isConnected).toBe(true)
+    expect(panel.attributes('inert')).toBeDefined()
+    expect(document.activeElement).toBe(badge.element)
+    await vi.waitFor(() => expect(panel.element.isConnected).toBe(false))
   })
 
   it('真实站点按钮和画布拾取走同一入口，Esc 清理选中并把焦点交还徽章', async () => {

@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 @import "tw-animate-css";
+@import "@fontsource/noto-sans-sc/400.css";
+@import "@fontsource/noto-sans-sc/500.css";
+@import "@fontsource/noto-sans-sc/600.css";
+@import "@fontsource/noto-sans-sc/700.css";
 
 @theme inline {
   --radius-xs: .125rem;
@@ -18,6 +22,8 @@
   --duration-base: 200ms;
   --duration-slow: 320ms;
   --duration-skeleton: 1400ms;
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --default-transition-duration: var(--duration-base);
   --default-transition-timing-function: var(--ease-out);
   --animate-skeleton: skeleton var(--duration-skeleton) ease-in-out infinite;
@@ -132,12 +138,30 @@ html {
 }
 
 body {
+  /* 面板显式引用此字体，保留 Tailwind 在根元素上的默认字体。 */
+  --font-sans: "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
   background: var(--color-bg-base, #faf7f2);
   color: var(--color-text-primary);
 }
 
 /* === Layer 2: Semantic Tokens (Editorial — 印刷厂暖白) === */
 [data-theme="editorial"] {
+  --glass-bg: rgba(255, 255, 255, .78);
+  --glass-blur: 24px;
+  --glass-saturate: 1.4;
+  --glass-highlight: rgba(255, 255, 255, .70);
+  --glass-edge: rgba(16, 24, 40, .08);
+  --glass-shadow: 0 12px 32px rgba(16, 24, 40, .16);
+  --glass-card: #ffffff;
+  --glass-text: #0f172a;
+  --glass-text-secondary: rgba(15, 23, 42, .72);
+  --glass-text-muted: rgba(15, 23, 42, .52);
+  --color-panel-sunken: #eceff3;
+  --color-panel-skeleton: #d5dbe3;
+  --color-pane-skeleton: #e6e9ee;
+  --color-success-text: #14532d;
+  --panel-paper: #f8f9fb;
+
   color-scheme: light;
 
   /* Nuxt UI 的变量只在这里桥接到项目 Layer 2 语义 token。 */
@@ -258,6 +282,22 @@ body {
 
 /* === Layer 2: Semantic Tokens (Dark — 调查风格深色) === */
 [data-theme="dark"] {
+  --glass-bg: rgba(17, 27, 38, .80);
+  --glass-blur: 24px;
+  --glass-saturate: 1.2;
+  --glass-highlight: rgba(255, 255, 255, .10);
+  --glass-edge: rgba(255, 255, 255, .08);
+  --glass-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+  --glass-card: #18212b;
+  --glass-text: rgba(255, 255, 255, .92);
+  --glass-text-secondary: rgba(255, 255, 255, .72);
+  --glass-text-muted: rgba(255, 255, 255, .52);
+  --color-panel-sunken: #0d1218;
+  --color-panel-skeleton: #22303d;
+  --color-pane-skeleton: #22303d;
+  --color-success-text: #86efac;
+  --panel-paper: #0e161d;
+
   color-scheme: dark;
 
   --ui-bg: var(--color-bg-base);

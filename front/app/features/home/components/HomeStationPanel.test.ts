@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
-import type { HomeBoard, HomeMapSnapshot, RadarBoard } from '~/api'
+import type { HomeBoard, HomeMapDataKey, HomeMapSnapshot, RadarBoard } from '~/api'
 import AppButton from '~/components/ui/AppButton.vue'
 import EmbeddingQueuePanel from '~/features/ai/components/EmbeddingQueuePanel.vue'
 import TagQueuePanel from '~/features/settings/components/TagQueuePanel.vue'
@@ -72,11 +73,11 @@ vi.mock('./HomeFunctionDialog.vue', () => ({
 }))
 
 const cleanup: (() => void)[] = []
-function panel(station: PanelStation, mode: 'preview' | 'full', state: Partial<HomeMapSnapshot> = {}, loading = false) {
+function panel(station: PanelStation, mode: 'preview' | 'full', state: Partial<HomeMapSnapshot> = {}, loading = false, errors: Partial<Record<HomeMapDataKey, string>> = {}) {
   const snapshot = { ...base, ...state }
   const wrapper = mount(HomeStationPanel, {
     props: {
-      station, mode, snapshot, derived: deriveHomeMap(snapshot), map: document.createElement('div'), loading,
+      station, mode, snapshot, derived: deriveHomeMap(snapshot), map: document.createElement('div'), loading, errors,
       scene: { onFrame: () => () => {} } as unknown as HomeSceneHandle,
     },
     global: { components: { AppButton } },
@@ -139,6 +140,34 @@ describe('站体面板', () => {
     expect(wrapper.emitted('navigate')).toBeUndefined()
   })
 
+  it.each([
+    [3, 'tag', { tagQueue: queue }],
+    [4, 'embedding', { embeddingQueue: { ...queue, oldestPendingAgeSeconds: 90 } }],
+  ] as const)('站点 %i 读失败的「重试」与脚注的「重试」去向不同，各占一个按钮互不覆盖（R-16）', async (station, kind, state) => {
+    // 读失败只在 poll 未对账时判、脚注只在已对账时出，真实数据流里二者不同时出现；
+    // 这里把已对账时算出的脚注塞给未对账的卡，钉住「去重键不是展示文案」。
+    const reconciled = deriveHomeMap({ ...base, ...state, pollReconciled: true })
+    expect(reconciled.notes.some(note => note.station === station && note.action === 'retry')).toBe(true)
+    const wrapper = mount(HomeStationPanel, {
+      props: {
+        station, mode: 'full', snapshot: { ...base, ...state, pollFailed: true }, derived: reconciled,
+        map: document.createElement('div'), loading: false, errors: {},
+        scene: { onFrame: () => () => {} } as unknown as HomeSceneHandle,
+      },
+      global: { components: { AppButton } },
+    })
+    cleanup.push(() => wrapper.unmount())
+
+    const retries = wrapper.findAll('button').filter(button => button.text() === '重试')
+    expect(retries).toHaveLength(2)
+    await retries[0]!.trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    expect(wrapper.emitted('open-queue')).toBeUndefined()
+    await retries[1]!.trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    expect(wrapper.emitted('open-queue')).toEqual([[kind]])
+  })
+
   it('① 空库主操作是去添加订阅源', async () => {
     const wrapper = panel(1, 'full', {
       feeds: { total: 0, errors: 0, autoSummaryEnabled: 0, items: [] },
@@ -172,6 +201,34 @@ describe('站体面板', () => {
     expect(error.emitted('navigate')).toEqual([['/settings?section=feeds']])
   })
 
+  it('① 动作超过 3 个也不截断：脚注与指定动作都留在卡上（R-3）', async () => {
+    const wrapper = panel(1, 'full', {
+      pollReconciled: true,
+      feeds: { total: 3, errors: 1, autoSummaryEnabled: 0, items: [
+        { id: 'a', title: '报错源', categoryId: '', refreshStatus: 'error', refreshError: '超时', articleSummaryEnabled: false, completionOnRefresh: false },
+        { id: 'b', title: '正常源', categoryId: '', refreshStatus: 'success', articleSummaryEnabled: false, completionOnRefresh: false },
+        { id: 'c', title: '另一正常源', categoryId: '', refreshStatus: 'success', articleSummaryEnabled: false, completionOnRefresh: false },
+      ] },
+    }, false, { boardHitStats: 'boom' })
+    // 读取失败「重试」+ 自动刷新停了「看调度器」+ 脚注「看信源」+ 指定动作「阅读全部文章」
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['重试', '看调度器', '看信源', '阅读全部文章'])
+    await wrapper.findAll('button').find(button => button.text() === '阅读全部文章')!.trigger('click')
+    expect(wrapper.emitted('open-reading')).toEqual([[{}]])
+    await wrapper.findAll('button').find(button => button.text() === '看信源')!.trigger('click')
+    expect(wrapper.emitted('navigate')).toEqual([['/settings?section=feeds']])
+  })
+
+  it('④ 「最老任务年龄」在完整卡与 hover 小卡上都有位置，挤下去的「失败」进 hover 明细（R-10）', () => {
+    const full = panel(4, 'full', { pollReconciled: true, embeddingQueue: { ...queue, oldestPendingAgeSeconds: 5400 } })
+    expect(full.get('dl').text()).toBe('在岗3 标签今日完成8 标签最老任务年龄1 小时 30 分钟')
+    const hover = (full.vm as unknown as { hoverDetails: string }).hoverDetails
+    expect(hover).toContain('失败 · 2 标签')
+    expect(hover).not.toContain('最老任务年龄')
+
+    const preview = panel(4, 'preview', { pollReconciled: true, embeddingQueue: { ...queue, oldestPendingAgeSeconds: 5400 } })
+    expect(preview.get('dl').text()).toBe('今日完成8 标签失败2 标签最老任务年龄1 小时 30 分钟')
+  })
+
   it('② 补全失败看调度器、等首批看信源，待补全量纲是篇', async () => {
     const completion = {
       aiConfigured: true, isExecuting: false, pending: 2, processing: 1, completed: 8, blocked: 0, failed: 3,
@@ -187,6 +244,9 @@ describe('站体面板', () => {
     expect(failed.find('[data-panel-cause]').exists()).toBe(false)
     expect(failed.get('dl').text()).toContain('待补全2 篇')
     expect(failed.text()).toContain('失败3 篇')
+    const hover = (failed.vm as unknown as { hoverDetails: string }).hoverDetails
+    expect(hover).not.toContain('待补全')
+    expect(hover).toContain('已补全 · 8 篇')
     await failed.get('button').trigger('click')
     expect(failed.emitted('navigate')).toEqual([['/settings?section=runtime-status&tab=schedulers']])
     expect(failed.emitted('open-queue')).toBeUndefined()
@@ -244,7 +304,7 @@ describe('站体面板', () => {
           AppButton, AppPopover: { template: '<span><slot /></span>' }, AppTooltip: { template: '<span><slot /></span>' },
           NotificationBell: { template: '<button aria-label="通知" />' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
         },
-        stubs: { TagQueuePanel: true, EmbeddingQueuePanel: true },
+        stubs: { TagQueuePanel: true, EmbeddingQueuePanel: true, transition: false },
       },
     })
     cleanup.push(() => wrapper.unmount())
@@ -263,8 +323,9 @@ describe('站体面板', () => {
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
-    await nextTick()
-    expect(document.body.querySelector('[data-testid="app-drawer"]')).toBeNull()
+    // 抽屉先播退场（期间整块不可聚焦），卸载后才把焦点交还触发按钮。
+    expect(document.body.querySelector('[data-testid="app-drawer"] [role="dialog"]')?.hasAttribute('inert')).toBe(true)
+    await vi.waitFor(() => expect(document.body.querySelector('[data-testid="app-drawer"]')).toBeNull())
     expect(document.activeElement).toBe(trigger.element)
     expect(wrapper.find('[data-home-panel]').exists()).toBe(true)
   })
@@ -441,5 +502,81 @@ describe('站体面板', () => {
     expect(placeStationCard(badge, [badge], area, 252, 130)).toEqual({ x: 274, y: 92 })
     expect(placeStationCard(badge, [badge, control], area, 252, 130)).toEqual({ x: 274, y: 268 })
     expect(placeStationCard(badge, [area], area, 252, 130)).toBeNull()
+  })
+})
+
+describe('站体面板样式（回退态描边与次级按钮底色）', () => {
+  const source = readFileSync('app/features/home/components/HomeStationPanel.vue', 'utf8')
+  const cards = '.station-panel__visual,.station-panel__rows'
+
+  // Happy DOM 不做玻璃合成：把 scoped 样式喂给样式表，按规则层核对「哪条分支写了什么」。
+  function scopedRules() {
+    const sheet = document.createElement('style')
+    sheet.textContent = source.match(/<style scoped>([\s\S]+)<\/style>/)?.[1] ?? ''
+    document.head.append(sheet)
+    const rules = Array.from(sheet.sheet!.cssRules)
+    sheet.remove()
+    return rules
+  }
+  function styleOf(rules: CSSRule[], selector: string) {
+    const rule = rules.find((rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && rule.selectorText.replace(/\s/g, '') === selector)
+    return rule?.style
+  }
+
+  it('正常玻璃态下主视觉卡与明细卡不加描边', () => {
+    const base = styleOf(scopedRules(), cards)
+    expect(base?.getPropertyValue('border-top-width')).toBe('')
+    expect(base?.getPropertyValue('border-color')).toBe('')
+  })
+
+  it.each([
+    ['无模糊支持', CSSSupportsRule, 'not (backdrop-filter: blur(1px))'],
+    ['减少透明', CSSMediaRule, '(prefers-reduced-transparency: reduce)'],
+  ] as const)('%s回退态给主视觉卡与明细卡补一圈细描边（R-23）', (_name, ruleType, condition) => {
+    const fallback = scopedRules().find((rule): rule is CSSSupportsRule | CSSMediaRule =>
+      rule instanceof ruleType && rule.conditionText === condition)
+    expect(fallback).toBeDefined()
+    // Happy DOM 把 border 简写拆成长效属性存放（border-width / border-style 读数不可靠），只读可靠的三个
+    const style = styleOf(Array.from(fallback!.cssRules), cards)
+    expect(style?.getPropertyValue('border-top-width')).toBe('1px')
+    expect(style?.getPropertyValue('border-top-style')).toBe('solid')
+    expect(style?.getPropertyValue('border-color')).toBe('var(--glass-edge)')
+  })
+
+  it('动作按钮都是次级按钮，底色变量只在这类按钮自身重绑到面板冷白（R-24）', () => {
+    const wrapper = panel(3, 'full', { pollReconciled: true, tagQueue: queue })
+    const actions = wrapper.findAll('.station-panel__actions button')
+    expect(actions.map(button => button.text())).toEqual(['去配 AI', '看队列', '重试'])
+    for (const button of actions) expect(button.classes()).toContain('station-panel__action')
+
+    // 重绑面只有次级按钮这一条规则：不上移到面板根，ghost 行按钮与文字色都不受波及
+    const rebound = scopedRules()
+      .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.style.getPropertyValue('--ui-bg') !== '')
+    expect(rebound.map(rule => rule.selectorText)).toEqual(['.station-panel__action'])
+    expect(rebound[0]!.style.getPropertyValue('--ui-bg')).toBe('var(--panel-paper)')
+    expect(rebound[0]!.style.getPropertyValue('--ui-bg-elevated')).toBe('var(--glass-card)')
+  })
+
+  it('明细行 ghost 按钮的 hover / 按下只把 --ui-bg-elevated 重绑到下一档冷白（R-25）', () => {
+    const wrapper = panel(7, 'full', {
+      boards: [board],
+      overview: { boards: [radar], date: '2026-12-04', topLanes: null },
+    })
+    expect(wrapper.findAll('button.station-panel__row-button').length).toBeGreaterThan(0)
+
+    // ghost 静息透明，只重绑 hover / 按下读的那一个变量，不动 --ui-bg（与其他按钮的静息底色解耦）
+    const ghost = scopedRules().filter((rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && rule.selectorText === '.station-panel__row-button'
+      && rule.style.getPropertyValue('--ui-bg-elevated') !== '')
+    expect(ghost).toHaveLength(1)
+    // 行卡底色是 --glass-card，hover 取 --panel-paper，白上白才看得出反馈
+    expect(ghost[0]!.style.getPropertyValue('--ui-bg-elevated')).toBe('var(--panel-paper)')
+    expect(ghost[0]!.style.getPropertyValue('--ui-bg')).toBe('')
+
+    // 重绑面只有这两条元素级规则：不上移到面板根，范围外面板保持原样
+    const allRebinds = scopedRules()
+      .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.style.getPropertyValue('--ui-bg-elevated') !== '')
+    expect(allRebinds.map(rule => rule.selectorText)).toEqual(['.station-panel__action', '.station-panel__row-button'])
   })
 })

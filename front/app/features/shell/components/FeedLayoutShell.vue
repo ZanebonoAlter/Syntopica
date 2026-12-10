@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { nextTick, provide, watch } from 'vue'
+import { nextTick, provide, useId, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppSidebarDrawer from '~/components/ui/AppSidebarDrawer.vue'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
 import { useConfirm } from '~/composables/useConfirm'
 import { useNotify } from '~/composables/useNotify'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppSidebarView from '~/features/shell/components/AppSidebarView.vue'
 import { FEED_LIST_SCROLL_BRIDGE, type FeedListScrollBridge } from './feedListScrollBridge'
 import { applyArticleDeepLink } from '../composables/useArticleDeepLink'
@@ -13,6 +14,8 @@ import LayoutAppHeader from '~/features/shell/components/AppHeaderShell.vue'
 import LayoutAppSidebar from '~/features/shell/components/AppSidebarShell.vue'
 import LayoutArticleListPanel from '~/features/shell/components/ArticleListPanelShell.vue'
 import { useArticlesApi } from '~/api/articles'
+import { useSemanticBoardsApi } from '~/api/semanticBoards'
+import type { HomeBoard } from '~/api/normalizers/homeMap'
 import { ArticleContentView as ArticleContent } from '~/features/articles/public'
 import { normalizeArticle, type ArticlePayload } from '~/api/normalizers/article'
 import { useGlobalAutoRefresh } from '~/features/feeds/public'
@@ -62,7 +65,41 @@ const sidebarCollapsed = ref(false)
 const sidebarWidth = ref(SIDEBAR_DEFAULT_WIDTH)
 const selectedCategory = ref<string | null>(null)
 const selectedFeed = ref<string | null>(null)
+const selectedBoard = ref<string | null>(null)
+const boards = ref<HomeBoard[]>([])
+const boardsState = ref<'loading' | 'ready' | 'error'>('loading')
+
+async function loadBoards() {
+  boardsState.value = 'loading'
+  try {
+    const response = await useSemanticBoardsApi().getBoardsNormalized()
+    if (!response.success || !response.data) {
+      boardsState.value = 'error'
+      return
+    }
+    boards.value = response.data.items
+    boardsState.value = 'ready'
+  } catch {
+    boardsState.value = 'error'
+  }
+}
+
 const selectedArticle = ref<Article | null>(null)
+const detailState = ref<'ready' | 'loading' | 'error'>('ready')
+const categoriesLoading = ref(false)
+const categoriesFailed = ref(false)
+
+async function loadCategories() {
+  categoriesLoading.value = true
+  categoriesFailed.value = false
+  try {
+    categoriesFailed.value = !(await apiStore.fetchCategories()).success
+  } catch {
+    categoriesFailed.value = true
+  } finally {
+    categoriesLoading.value = false
+  }
+}
 
 const showAddFeedDialog = ref(false)
 
@@ -173,7 +210,9 @@ async function fetchFeeds() {
 
 function buildArticleFilters() {
 	const filters: ArticleFilters = {}
-  if (selectedCategory.value === CAT_WATCHED_TAGS) {
+  if (selectedBoard.value) {
+    filters.concept_id = Number(selectedBoard.value)
+  } else if (selectedCategory.value === CAT_WATCHED_TAGS) {
     if (selectedWatchedTagId.value) {
       filters.watched_tag_ids = selectedWatchedTagId.value
       filters.sort_by = 'date'
@@ -210,6 +249,8 @@ onMounted(async () => {
     props.embedded ? undefined : loadArticles(),
     loadWatchedTags(),
     fetchGlobalUnreadCount(),
+    feedsStore.categories.length === 0 ? loadCategories() : undefined,
+    props.embedded ? loadBoards() : undefined,
   ])
 
   // 深链 /?article=<id>（add-article-search D1）：初始数据就绪后按 id 详情直取进阅读态，
@@ -226,12 +267,17 @@ onUnmounted(() => {
   stopPollingRefreshStatus()
 })
 
+let detailRequest = 0
+
 async function hydrateSelectedArticle(article: Article) {
+  const request = ++detailRequest
   selectedArticle.value = article
+  detailState.value = 'loading'
 
   try {
     const response = await articlesApi.getArticle(Number(article.id))
-    if (response.success && response.data && selectedArticle.value?.id === article.id) {
+    if (request !== detailRequest || selectedArticle.value?.id !== article.id) return
+    if (response.success && response.data) {
       const hydrated = normalizeArticle(response.data as unknown as ArticlePayload)
       // 保留乐观更新（hydrate 期间可能已调用 markAsRead）
       selectedArticle.value = {
@@ -241,10 +287,17 @@ async function hydrateSelectedArticle(article: Article) {
         excerpt: hydrated.excerpt || selectedArticle.value.excerpt,
         read: selectedArticle.value.read || hydrated.read,
       }
+      detailState.value = 'ready'
+      return
     }
-  } catch (error) {
-    console.error('Failed to load article detail:', error)
+  } catch {
+    // Retry only fetches the detail; it doesn't mark the row as read again.
   }
+  if (request === detailRequest && selectedArticle.value?.id === article.id) detailState.value = 'error'
+}
+
+function retryArticleDetail() {
+  if (selectedArticle.value) void hydrateSelectedArticle(selectedArticle.value)
 }
 
 let openRequest = 0
@@ -253,7 +306,10 @@ let openRequest = 0
 async function openReading({ feedId, articleId }: { feedId?: string; articleId?: string }) {
   if (!props.embedded) return
   const request = ++openRequest
+  ++detailRequest
+  detailState.value = 'ready'
   const feed = feedsStore.feeds.find(feed => feed.id === feedId)
+  selectedBoard.value = null
   selectedCategory.value = feed ? (feed.category || CAT_UNCATEGORIZED) : null
   selectedFeed.value = feedId ?? null
   selectedArticle.value = null
@@ -343,6 +399,7 @@ function handleDateFilterClear() {
 }
 
 const handleCategoryClick = async (categoryId: string) => {
+  selectedBoard.value = null
   selectedCategory.value = categoryId
   selectedFeed.value = null
   selectedWatchedTagId.value = null
@@ -355,6 +412,7 @@ const handleCategoryClick = async (categoryId: string) => {
 }
 
 async function handleFeedClick(feedId: string) {
+  selectedBoard.value = null
   selectedFeed.value = feedId
   selectedWatchedTagId.value = null
   startDate.value = ''
@@ -380,6 +438,7 @@ async function handleFeedClick(feedId: string) {
 }
 
 async function handleFavoritesClick() {
+  selectedBoard.value = null
   selectedCategory.value = CAT_FAVORITES
   selectedFeed.value = null
   selectedWatchedTagId.value = null
@@ -389,7 +448,18 @@ async function handleFavoritesClick() {
   await loadArticles()
 }
 
+async function handleBoardClick(boardId: string) {
+  selectedBoard.value = selectedBoard.value === boardId ? null : boardId
+  selectedCategory.value = null
+  selectedFeed.value = null
+  selectedWatchedTagId.value = null
+  startDate.value = ''
+  endDate.value = ''
+  await loadArticles()
+}
+
 async function handleAllArticlesClick() {
+  selectedBoard.value = null
   selectedCategory.value = null
   selectedFeed.value = null
   selectedWatchedTagId.value = null
@@ -402,10 +472,12 @@ async function handleAllArticlesClick() {
 
 function setFavoritesOnly(value: boolean) {
   favoritesOnly.value = value
+  if (!value) selectedBoard.value = null
   void loadArticles()
 }
 
 async function handleWatchedTagsClick() {
+  selectedBoard.value = null
   selectedCategory.value = CAT_WATCHED_TAGS
   selectedFeed.value = null
   selectedWatchedTagId.value = null
@@ -416,6 +488,7 @@ async function handleWatchedTagsClick() {
 }
 
 async function handleWatchedTagClick(tagId: string) {
+  selectedBoard.value = null
   selectedCategory.value = 'watched-tags'
   selectedFeed.value = null
   selectedWatchedTagId.value = tagId
@@ -489,7 +562,29 @@ async function handleRefresh() {
   }
 }
 
+/**
+ * 「全部已读」只对批量接口能表达的列表范围开放（全部 / 单个源 / 普通分类 / 未分类）。
+ * 版块、收藏、关注标签、日期范围在 bulk 接口里没有对应 scope，硬发会落到全站 `all=true` 且不可撤销，
+ * 所以这些筛选下按钮禁用并说明原因（非嵌入态的顶栏按钮不归本组件渲染，由 handleMarkAllRead 兜底拦下）。
+ */
+const markAllReadBlock = computed<string | null>(() => {
+  if (selectedBoard.value) return '按版块筛选时不能一键已读，先在左栏点回「全部」'
+  if (selectedCategory.value === CAT_FAVORITES || (props.embedded && favoritesOnly.value)) return '只看收藏时不能一键已读，先切回「全部」'
+  if (selectedCategory.value === CAT_WATCHED_TAGS) return '按关注标签筛选时不能一键已读，先切回「全部」'
+  if (startDate.value || endDate.value) return '按日期筛选时不能一键已读，先清除日期筛选'
+  return null
+})
+/**
+ * 被拦下的原因给读屏的落点。按钮不打原生 `disabled`（那样不可聚焦、悬停事件也不派发，tooltip 与键盘都够不着），
+ * 改打 `aria-disabled` 并用 `aria-describedby` 指到这里；tooltip 只是给鼠标用户的同一句话。
+ */
+const markAllReadReasonId = useId()
+
 async function handleMarkAllRead() {
+  if (markAllReadBlock.value) {
+    notify.warn(markAllReadBlock.value)
+    return
+  }
   let response: ApiResponse<unknown> | undefined
   if (selectedFeed.value) {
     response = await articlesStore.markAllAsRead({ feedId: selectedFeed.value })
@@ -613,7 +708,14 @@ import '~/components/FeedLayout.css'
       <AppButton v-else variant="ghost" size="sm" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
         {{ sidebarCollapsed ? '展开文件夹' : '折叠文件夹' }}
       </AppButton>
-      <AppButton variant="ghost" size="sm" @click="handleMarkAllRead">全部已读</AppButton>
+      <AppTooltip :content="markAllReadBlock ?? ''" :disabled="!markAllReadBlock" placement="bottom">
+        <AppButton
+          :aria-disabled="markAllReadBlock ? 'true' : undefined"
+          :aria-describedby="markAllReadBlock ? markAllReadReasonId : undefined"
+          @click="handleMarkAllRead"
+        >全部已读</AppButton>
+      </AppTooltip>
+      <span v-if="markAllReadBlock" :id="markAllReadReasonId" class="sr-only">{{ markAllReadBlock }}</span>
       <span class="embedded-list-spacer" />
       <slot name="embedded-actions" />
     </div>
@@ -639,6 +741,14 @@ import '~/components/FeedLayout.css'
       <LayoutAppSidebar
         :embedded="embedded"
         :favorites-only="favoritesOnly"
+        :categories-loading="categoriesLoading"
+        :categories-failed="categoriesFailed"
+        @retry-categories="loadCategories"
+        :boards="boards"
+        :boards-state="boardsState"
+        :selected-board="selectedBoard"
+        @retry-boards="loadBoards"
+        @board-click="handleBoardClick"
         :sidebar-collapsed="sidebarCollapsed"
         :sidebar-width="sidebarWidth"
         :selected-category="selectedCategory"
@@ -668,11 +778,13 @@ import '~/components/FeedLayout.css'
         :selected-feed="selectedFeed"
         :selected-article="selectedArticle"
         :loading="loading"
+        :failed="Boolean(paginationState.error)"
         :has-more="hasMore"
         :total="total"
         :start-date="startDate"
         :end-date="endDate"
         @refresh="handleRefresh"
+        @retry="loadArticles"
         @article-click="handleArticleClick"
         @article-favorite="handleArticleFavorite"
         @load-more="handleLoadMore"
@@ -695,18 +807,36 @@ import '~/components/FeedLayout.css'
           <Icon icon="mdi:arrow-left" width="18" height="18" />
           <span>返回列表</span>
         </AppButton>
-        <FeedEmptyGuide
-          v-if="!hasAnyFeedsOrCategories"
-          @add="showAddFeedDialog = true"
-        />
-        <ArticleContent
-          v-else
-          :article="selectedArticle"
-          :articles="articles"
-          @favorite="handleArticleFavorite"
-          @navigate="handleArticleClick"
-          @article-update="handleArticleUpdate"
-        />
+        <div class="reading-pane-stack glass-state-stack">
+          <Transition name="glass-state">
+            <FeedEmptyGuide
+              v-if="!hasAnyFeedsOrCategories"
+              @add="showAddFeedDialog = true"
+            />
+            <div v-else-if="!selectedArticle" class="reading-pane-empty">
+              <h3>选择一篇文章开始阅读</h3>
+              <p>点击左侧文章列表查看内容</p>
+            </div>
+            <div v-else-if="detailState === 'loading'" class="reading-pane-state" role="status">
+              <span class="sr-only">正在读取文章正文</span>
+              <AppSkeleton width="70%" :height="24" />
+              <AppSkeleton :lines="6" />
+            </div>
+            <div v-else-if="detailState === 'error'" class="reading-pane-state">
+              <p role="alert">文章正文读取失败</p>
+              <AppButton variant="ghost" size="sm" @click="retryArticleDetail">重试读取文章正文</AppButton>
+            </div>
+            <div v-else class="reading-pane-article">
+              <ArticleContent
+                :article="selectedArticle"
+                :articles="articles"
+                @favorite="handleArticleFavorite"
+                @navigate="handleArticleClick"
+                @article-update="handleArticleUpdate"
+              />
+            </div>
+          </Transition>
+        </div>
       </div>
     </div>
 
@@ -739,6 +869,9 @@ import '~/components/FeedLayout.css'
       <AppSidebarView
         :embedded="embedded"
         :favorites-only="favoritesOnly"
+        :categories-loading="categoriesLoading"
+        :categories-failed="categoriesFailed"
+        @retry-categories="loadCategories"
         :selected-category="selectedCategory"
         :selected-feed="selectedFeed"
         :global-unread-count="globalUnreadCount"
@@ -748,6 +881,11 @@ import '~/components/FeedLayout.css'
         @category-click="handleDrawerCategoryClick"
         @feed-click="handleDrawerFeedClick"
         @favorites-click="handleDrawerFavoritesClick"
+        :boards="boards"
+        :boards-state="boardsState"
+        :selected-board="selectedBoard"
+        @retry-boards="loadBoards"
+        @board-click="drawerOpen = false; handleBoardClick($event)"
         @all-articles-click="handleDrawerAllArticlesClick"
         @edit-category="handleDrawerEditCategory"
         @edit-feed="handleDrawerEditFeed"
@@ -761,7 +899,8 @@ import '~/components/FeedLayout.css'
 </template>
 
 <style scoped>
-.feed-layout--embedded { height: 100%; }
+/* embedded 阅读壳自身不铺底色，玻璃底下透出首页地图（宿主 HomeReadingLayer 同样是透明底） */
+.feed-layout--embedded { height: 100%; background: transparent; }
 .embedded-list-tools {
   display: flex;
   align-items: center;
@@ -771,8 +910,54 @@ import '~/components/FeedLayout.css'
   border-bottom: 1px solid var(--color-border-subtle);
 }
 .embedded-list-spacer { flex: 1; }
-.feed-layout--embedded .main-content { min-height: 0; }
-.feed-layout--embedded .content-panel { min-width: 0; }
+.main-content {
+  min-height: 0;
+  gap: 12px;
+  padding: 12px;
+}
+.content-panel {
+  min-width: 0;
+  margin: 0;
+  border-radius: 16px;
+  background: var(--panel-paper);
+  backdrop-filter: none;
+}
+.reading-back-bar, .embedded-list-tools, .reading-pane-state, .reading-pane-empty {
+  font-family: var(--font-sans);
+}
+.reading-back-bar, .embedded-list-tools { background: var(--panel-paper); }
+.reading-pane-empty {
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  min-height: 100%;
+  padding: 20px;
+  text-align: center;
+  color: var(--glass-text-secondary);
+}
+.reading-pane-empty h3 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--glass-text);
+}
+.reading-pane-state {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 16px;
+  max-width: 840px;
+  margin-inline: auto;
+  padding: 32px 24px;
+}
+.reading-pane-state [role='alert'] { color: var(--color-error-text); }
+.reading-pane-state :deep(.app-skeleton__line) { background: var(--color-pane-skeleton); }
+.reading-pane-state :deep(.app-skeleton__sheen) { animation-iteration-count: 1; }
+.reading-pane-stack, .reading-pane-article { height: 100%; }
+.main-content.is-narrow > :deep(.article-list-panel),
+.main-content.is-narrow .content-panel {
+  width: 100%;
+  margin: 0;
+}
 </style>
 
 

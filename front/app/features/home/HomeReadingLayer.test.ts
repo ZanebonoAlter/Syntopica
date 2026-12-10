@@ -170,7 +170,7 @@ describe('首页文章阅读层', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
-  it('阅读层高度扣掉控制条，三栏各自内滚且页面级不滚', async () => {
+  it('阅读层顶边让开控制条、底边停在坞顶，三栏各自内滚且页面级不滚', async () => {
     const heightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
     Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 72 })
     const wrapper = mountReading()
@@ -185,7 +185,9 @@ describe('首页文章阅读层', () => {
     await nextTick()
     try {
       const layerStyle = getComputedStyle(wrapper.get(layer).element)
-      expect(layerStyle.height).toBe('calc(100dvh - 72px)')
+      expect(layerStyle.top).toBe('72px')
+      // 底边贴定位父级（.home-map 已扣掉坞高），不写死视口高：坞折叠 / 展开两档都停在坞顶。
+      expect(layerStyle.bottom).toBe('0px')
       expect(layerStyle.overflow).toBe('hidden')
       // 当前 happy-dom 不计算独立 overflow-y 长属性，直接读取它已解析的真实样式规则。
       const rules = [...style.sheet!.cssRules].filter((rule): rule is CSSStyleRule => rule.type === CSSRule.STYLE_RULE)

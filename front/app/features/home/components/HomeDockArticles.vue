@@ -128,7 +128,7 @@ function detail(feed: HomeFeedItem) {
 
 .dock-source-tile {
   position: relative;
-  background: color-mix(in srgb, var(--color-text-primary) 4%, var(--color-bg-base));
+  background: color-mix(in srgb, var(--color-text-primary) 4%, var(--glass-card));
   transition: transform var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
 
@@ -141,7 +141,7 @@ function detail(feed: HomeFeedItem) {
 }
 
 .dock-source-tile:hover {
-  background: color-mix(in srgb, var(--color-text-primary) 8%, var(--color-bg-base));
+  background: color-mix(in srgb, var(--color-text-primary) 8%, var(--glass-card));
   box-shadow: var(--shadow-subtle);
   transform: translateY(-1px);
 }
@@ -155,7 +155,7 @@ function detail(feed: HomeFeedItem) {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--color-bg-hover) 70%, transparent), transparent);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--color-panel-skeleton) 70%, transparent), transparent);
   content: '';
   opacity: 1;
   animation: dock-source-sweep calc(var(--duration-skeleton) * .8) ease-out forwards;
@@ -166,7 +166,7 @@ function detail(feed: HomeFeedItem) {
   right: -2px;
   bottom: -2px;
   border-radius: 8px;
-  background: var(--color-bg-elevated);
+  background: var(--glass-card);
   box-shadow: var(--shadow-subtle);
   color: var(--color-text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -185,7 +185,7 @@ function detail(feed: HomeFeedItem) {
   padding: 2px 6px;
   overflow: hidden;
   border-radius: 8px;
-  background: var(--color-bg-sunken);
+  background: var(--color-panel-sunken);
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--color-bg-overlay) 10%, transparent);
 }
 

@@ -2,6 +2,7 @@
 import { inject } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useVirtualList } from '@vueuse/core'
+import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
 import { ArticleCardView as ArticleCard } from '~/features/articles/public'
 import { FEED_LIST_SCROLL_BRIDGE } from './feedListScrollBridge'
 import type { Article } from '~/types'
@@ -13,6 +14,7 @@ interface Props {
   selectedFeed?: string | null
   selectedArticle?: Article | null
   loading?: boolean
+  failed?: boolean
   hasMore?: boolean
   total?: number
   startDate?: string
@@ -33,6 +35,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   refresh: []
+  retry: []
   articleClick: [article: Article]
   articleFavorite: [id: string]
   loadMore: []
@@ -42,14 +45,14 @@ const emit = defineEmits<{
 
 const feedsStore = useFeedsStore()
 
-/** 行式布局固定行高（design D1）：标题 2 行 + meta，实测校准值 */
 const ROW_HEIGHT = 100
+const ROW_GAP = 8
 
 const listContainerRef = ref<HTMLElement | null>(null)
 
 const { list, containerProps, wrapperProps } = useVirtualList(
   toRef(() => props.articles),
-  { itemHeight: ROW_HEIGHT, overscan: 5 }
+  { itemHeight: ROW_HEIGHT + ROW_GAP, overscan: 5 }
 )
 
 // 窄屏滚动记忆桥（任务 3.1，design.md D4）：把虚拟列表滚动容器注册给 FeedLayoutShell，
@@ -61,7 +64,7 @@ function onContainerScroll(event: Event) {
   if (!target) return
 
   const scrollBottom = target.scrollHeight - target.scrollTop - target.clientHeight
-  if (scrollBottom < 100 && props.hasMore && !props.loading) {
+  if (scrollBottom < 100 && props.hasMore && !props.loading && !props.failed) {
     emit('loadMore')
   }
 }
@@ -226,10 +229,10 @@ import '~/components/layout/ArticleListPanel.css'
 </script>
 
 <template>
-  <div class="article-list-panel">
+  <AppGlassSurface class="article-list-panel">
     <div class="panel-header">
       <h2 class="header-title">{{ panelTitle }}</h2>
-      <span class="article-count">{{ props.total }}</span>
+      <span v-if="props.articles.length && props.total > 0" class="article-count">{{ props.total }}</span>
 
       <span v-if="dateFilterActive" class="filter-chip">
         <span class="filter-chip-text">{{ dateFilterLabel }}</span>
@@ -331,63 +334,135 @@ import '~/components/layout/ArticleListPanel.css'
       </AppPopover>
     </div>
 
-    <div ref="listContainerRef" class="panel-content">
-      <div v-if="props.loading && props.articles.length === 0" class="loading-state">
-        <div class="text-center">
-          <Icon icon="mdi:loading" width="32" height="32" class="animate-spin mx-auto mb-2" style="color: var(--color-accent)" />
-          <p class="text-sm" style="color: var(--color-text-secondary)">加载中...</p>
+    <div ref="listContainerRef" class="panel-content glass-state-stack">
+      <Transition name="glass-state">
+        <div v-if="props.loading && props.articles.length === 0" class="list-skeletons" role="status">
+          <span class="sr-only">正在读取文章列表</span>
+          <AppSkeleton v-for="row in 3" :key="row" variant="rect" :height="ROW_HEIGHT" />
         </div>
-      </div>
 
-      <div v-else-if="props.articles.length > 0" class="articles-list">
-        <div v-bind="containerProps" class="virtual-list scroll-thin">
-          <div v-bind="wrapperProps">
-            <div v-for="{ data: article, index } in list" :key="article.id" class="virtual-item">
-              <ArticleCard
-                :article="article"
-                :selected="props.selectedArticle?.id === article.id"
-                :show-feed-title="!currentFeed"
-                :show-retag-menu="embedded"
-                compact
-                @click="handleArticleClick"
-                @favorite="handleFavorite"
-              />
+        <div v-else-if="props.failed && props.articles.length === 0" class="list-error">
+          <p role="alert">文章列表读取失败</p>
+          <AppButton variant="ghost" size="sm" @click="emit('retry')">重试读取文章列表</AppButton>
+        </div>
+
+        <div v-else-if="props.articles.length > 0" class="articles-list">
+          <div v-bind="containerProps" class="virtual-list scroll-thin">
+            <div v-bind="wrapperProps">
+              <div
+                v-for="{ data: article, index } in list" :key="article.id" class="virtual-item"
+                :class="{ 'virtual-item--entering': index < 6 }"
+                :style="index < 6 ? { '--row-index': index } : undefined"
+              >
+                <ArticleCard
+                  :article="article"
+                  :selected="props.selectedArticle?.id === article.id"
+                  :show-feed-title="!currentFeed"
+                  :show-retag-menu="embedded"
+                  compact
+                  @click="handleArticleClick"
+                  @favorite="handleFavorite"
+                />
+              </div>
             </div>
+          </div>
+
+          <div v-if="props.loading" class="loading-more" role="status">
+            <span class="text-sm" style="color: var(--glass-text-secondary)">正在加载更多文章</span>
+          </div>
+
+          <div v-else-if="props.failed" class="list-error">
+            <p role="alert">后续文章读取失败</p>
+            <AppButton variant="ghost" size="sm" @click="emit('retry')">重新读取文章列表</AppButton>
+          </div>
+          <div v-else-if="!props.hasMore && props.articles.length > 0" class="no-more">
+            <span class="text-xs" style="color: var(--color-text-muted)">已加载全部文章</span>
           </div>
         </div>
 
-        <div v-if="props.loading" class="loading-more">
-          <Icon icon="mdi:loading" width="20" height="20" class="animate-spin" style="color: var(--color-accent)" />
-          <span class="text-sm" style="color: var(--color-text-secondary)">加载更多...</span>
+        <div v-else class="empty-state">
+          <div class="text-center">
+            <Icon icon="mdi:file-document-outline" width="48" height="48" class="mx-auto mb-2" style="color: var(--color-text-muted)" />
+            <h3 class="mb-1 text-base font-semibold" style="color: var(--color-text-secondary)">暂无文章</h3>
+            <p class="text-sm" style="color: var(--color-text-muted)">
+              {{ localStartDate || localEndDate ? '所选日期内没有文章。' : '当前范围内没有文章。' }}
+            </p>
+          </div>
         </div>
-
-        <div v-else-if="!props.hasMore && props.articles.length > 0" class="no-more">
-          <span class="text-xs" style="color: var(--color-text-muted)">已加载全部文章</span>
-        </div>
-      </div>
-
-      <div v-else class="empty-state">
-        <div class="text-center">
-          <Icon icon="mdi:file-document-outline" width="48" height="48" class="mx-auto mb-2" style="color: var(--color-text-muted)" />
-          <h3 class="mb-1 text-base font-semibold" style="color: var(--color-text-secondary)">暂无文章</h3>
-          <p class="text-sm" style="color: var(--color-text-muted)">
-            {{ localStartDate || localEndDate ? '当前筛选条件下没有文章，请调整日期范围。' : '添加一些 RSS 订阅源开始阅读吧。' }}
-          </p>
-        </div>
-      </div>
+      </Transition>
     </div>
-  </div>
+  </AppGlassSurface>
 </template>
 
 <style scoped>
+.article-list-panel {
+  color: var(--glass-text);
+  font-family: var(--font-sans);
+}
+.panel-header .article-count { color: var(--glass-text-secondary); }
+.panel-header .header-icon-btn { transition: none; }
+.list-skeletons {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  overflow: hidden;
+}
+.list-skeletons :deep(.app-skeleton__line) { background: var(--color-panel-skeleton); }
+.list-skeletons :deep(.app-skeleton__sheen) { animation-iteration-count: 1; }
+.articles-list.glass-state-leave-active { block-size: 100%; }
+.list-error {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px;
+  color: var(--color-error-text);
+}
 .virtual-list {
   flex: 1;
   overflow-y: auto;
 }
 
 .virtual-item {
-  padding: 0 0.5rem;
+  padding: 0 8px 8px;
   position: relative;
+}
+
+.virtual-item :deep(.article-row) {
+  border: 1px solid var(--glass-edge);
+  border-inline-start: 2px solid var(--glass-edge);
+  border-radius: 10px;
+  background: var(--glass-card);
+  box-shadow: none;
+  transition: transform var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+@media (hover: hover) {
+  .virtual-item :deep(.article-row:hover) {
+    border-color: var(--glass-text-muted);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-subtle);
+  }
+}
+.virtual-item :deep(.article-row.selected) {
+  border-inline-start-color: var(--color-accent);
+  background: linear-gradient(var(--color-accent-subtle), var(--color-accent-subtle)), var(--glass-card);
+}
+.virtual-item :deep(.row-cover) { background: var(--color-panel-sunken); }
+.virtual-item--entering {
+  opacity: 1;
+  transform: none;
+  animation: reading-row-enter var(--duration-base) var(--ease-spring)
+    calc(var(--row-index, 0) * var(--duration-fast) / 3) backwards;
+}
+@keyframes reading-row-enter {
+  from { opacity: 0; transform: translateY(8px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .virtual-item--entering { animation: none; }
+  .virtual-item :deep(.article-row), .virtual-item :deep(.article-row:hover) {
+    transition: none;
+    transform: none;
+  }
 }
 
 .loading-more {

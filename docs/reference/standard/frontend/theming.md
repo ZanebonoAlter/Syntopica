@@ -193,6 +193,21 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 
 具体三系列实例（日报 section 头部徽章 + thread 行降级）见 [daily-report.md](../../flow/daily-report.md) §4；本规范仅收敛为跨 feature 可复用的展示约定。
 
+## 玻璃面板（首页与阅读层）
+
+| Layer 2 token | 用途 |
+| --- | --- |
+| `--glass-bg`、`--glass-blur`、`--glass-saturate` | 两套主题各一档背景，模糊 24px；底色不透明度不低于 `.78` |
+| `--glass-edge`、`--glass-highlight`、`--glass-shadow` | 外侧勾边、内侧高光、单层软阴影；不可用阴影模拟描边 |
+| `--glass-card` | 玻璃内部的不透明卡片底，也是玻璃不可用或减少透明时的外壳底 |
+| `--glass-text`、`--glass-text-secondary`、`--glass-text-muted` | 主／次文字至少 4.5:1；弱化文字至少 3:1，不单独承载信息 |
+| `--color-panel-sunken`、`--color-panel-skeleton`、`--color-pane-skeleton` | 面板底轨、面板骨架、阅读纸面骨架；不重绑全局暖色 token |
+| `--color-success-text` | 成功徽章文字，与其背景至少 4.5:1；不拿 `--color-success` 当文字色 |
+
+- 统一外壳用 `AppGlassSurface`：`as` 默认 `div`，透传根元素属性。调用方负责布局、动效和内部卡片；内部卡片不再套玻璃。回退保留双线描边和单层阴影。
+- 面板及阅读标题／导语显式用 `--font-sans`（自托管 Noto Sans SC，400／500／600／700，按 Unicode 分片加载）；文章正文保留衬线。
+- 入退场用 `--ease-spring`，悬停和状态切换用 `--ease-standard`，时长复用既有 token。只过渡 `transform`、`opacity`、`box-shadow`，不对模糊做动画；减少动效时停在可见终态。
+
 ## 资料来源
 
 本规范源自 v1.3.3 架构深化，内容收敛自原 `front/AGENTS.md` §主题系统 与 `development.md` §前端样式约定。

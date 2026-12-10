@@ -102,6 +102,18 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('区分文章列表空态和错误态，失败后可重试且不显示 0', async () => {
+  const { wrapper } = mountPanel()
+  expect(wrapper.text()).toContain('当前范围内没有文章')
+  expect(wrapper.find('.article-count').exists()).toBe(false)
+  await wrapper.setProps({ failed: true })
+  expect(wrapper.get('[role="alert"]').text()).toBe('文章列表读取失败')
+  expect(wrapper.text()).not.toContain('暂无文章')
+  await click('重试读取文章列表')
+  expect(wrapper.emitted('retry')).toHaveLength(1)
+  wrapper.unmount()
+})
+
 describe('ArticleListPanelView 日期筛选 API', () => {
   it('打开面板显示四个快捷日期与内嵌区间日历，不渲染原生日期输入', async () => {
     const { wrapper } = mountPanel()

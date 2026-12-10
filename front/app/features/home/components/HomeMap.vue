@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { usePreferredReducedMotion } from '@vueuse/core'
 import { createQueueApi } from '~/api/createQueueApi'
 import AddFeedDialog from '~/components/dialog/AddFeedDialog.vue'
 import AppDrawer from '~/components/ui/AppDrawer.vue'
+import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
 import { Z_INDEX } from '~/components/ui/layout-contract'
 import { useAnalysisPauseFavicon } from '~/composables/useAnalysisPauseFavicon'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
@@ -49,6 +51,7 @@ const control = ref<HTMLElement | null>(null)
 const overview = ref<HTMLElement | null>(null)
 const mounted = ref(false)
 const narrow = useIsNarrowViewport()
+const motion = usePreferredReducedMotion()
 const showAddFeed = ref(false)
 const functionStation = ref<6 | 9 | null>(null)
 const tourOpen = ref(false)
@@ -56,12 +59,12 @@ const dockCollapsed = ref(false)
 const queueRetrying = ref({ tag: false, embedding: false })
 const queueApis = { tag: createQueueApi('tag-queue'), embedding: createQueueApi('embedding/queue') }
 const queueKind = ref<'tag' | 'embedding' | null>(null)
-const queueOpen = computed(() => queueKind.value !== null)
+const queueOpen = ref(false)
 const queueTitle = computed(() => queueKind.value === 'embedding' ? '④ 向量炉 · 向量队列' : '③ 打标车间 · 打标队列')
 const queueHeading = ref<HTMLElement | null>(null)
 let queueTrigger: HTMLElement | null = null
 const overlayActive = computed(() => props.overlayActive || showAddFeed.value || functionStation.value !== null)
-const mapBlocked = computed(() => overlayActive.value || queueOpen.value)
+const mapBlocked = computed(() => overlayActive.value || queueKind.value !== null)
 const activeStation = ref<StationId | null>(null)
 const hoveredStation = ref<StationId | null>(null)
 const analysisLoading = ref(false)
@@ -211,6 +214,13 @@ async function retrySnapshot() {
   await data.load()
 }
 
+async function retryStationReads() {
+  const tasks: Promise<unknown>[] = [retrySnapshot()]
+  if (activeStation.value === 1 && data.errors.recentArticles && recentFeedId.value) tasks.push(data.loadRecentArticles(recentFeedId.value))
+  if (activeStation.value === 8 && data.errors.reportGaps) tasks.push(data.loadReportGaps())
+  await Promise.all(tasks)
+}
+
 async function retryQueue(kind: keyof typeof queueApis) {
   if (queueRetrying.value[kind]) return
   queueRetrying.value[kind] = true
@@ -238,17 +248,21 @@ function openBoards() {
   navigateToDestination('/tags')
 }
 
+// 关闭分两拍：先把 open 置假让 AppDrawer 播退场，抽屉卸载后再清队列态、把焦点交还触发按钮。
 function openQueue(kind: 'tag' | 'embedding' = 'tag') {
-  if (!queueOpen.value) queueTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  if (queueKind.value === null) queueTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
   queueKind.value = kind
+  queueOpen.value = true
   void nextTick(() => queueHeading.value?.focus())
 }
 
-function closeQueue(restoreFocus = true) {
+function finishQueueClose() {
   const trigger = queueTrigger
   queueKind.value = null
   queueTrigger = null
-  if (restoreFocus) void nextTick(() => trigger?.focus({ preventScroll: true }))
+  void nextTick(() => {
+    if (!queueOpen.value && !narrow.value) trigger?.focus({ preventScroll: true })
+  })
 }
 
 watch([overlayActive, narrow], (blocked) => {
@@ -256,7 +270,9 @@ watch([overlayActive, narrow], (blocked) => {
   if (narrow.value) {
     closeFunction(false)
     closeTour(false)
-    closeQueue(false)
+    queueOpen.value = false
+    queueKind.value = null
+    queueTrigger = null
   }
 })
 const recentFeedId = computed(() => {
@@ -376,19 +392,29 @@ function runStatusAction(action: GlobalStatusAction) {
           :scene="scene" :control="control" :overview="overview" :alerts="derived.alerts" :active-station="activeStation"
           @open-station="openStation($event)"
         />
-        <HomeStationPanel
-          v-if="panelStation && map" :key="`${panelStation}:${activeStation === null ? 'preview' : 'full'}`"
-          :station="panelStation" :mode="activeStation === null ? 'preview' : 'full'"
-          :map="map" :scene="scene" :snapshot="data.snapshot.value" :derived="derived" :loading="data.loading.value"
-          :recent="data.recentArticles.value?.feedId === recentFeedId ? data.recentArticles.value : null"
-          :report-gaps="data.reportGaps.value"
-          @open-reading="finishPanelAction(); emit('open-reading', $event)"
-          @open-daily-report="finishPanelAction(); emit('open-daily-report', $event)"
-          @open-queue="openQueue" @navigate="navigateToDestination"
-        />
-        <AppDrawer v-if="queueOpen" open :label="queueTitle" width="420px" @close="closeQueue()">
+        <Transition
+          name="home-station" type="animation" :css="motion !== 'reduce'"
+          @before-leave="el => el.setAttribute('inert', '')"
+        >
+          <HomeStationPanel
+            v-if="panelStation && map" :key="`${panelStation}:${activeStation === null ? 'preview' : 'full'}`"
+            :station="panelStation" :mode="activeStation === null ? 'preview' : 'full'"
+            :map="map" :scene="scene" :snapshot="data.snapshot.value" :derived="derived" :loading="data.loading.value"
+            :errors="data.errors" @retry="retryStationReads"
+            :recent="data.recentArticles.value?.feedId === recentFeedId ? data.recentArticles.value : null"
+            :report-gaps="data.reportGaps.value"
+            @open-reading="finishPanelAction(); emit('open-reading', $event)"
+            @open-daily-report="finishPanelAction(); emit('open-daily-report', $event)"
+            @open-queue="openQueue" @navigate="navigateToDestination"
+          />
+        </Transition>
+        <AppDrawer
+          v-if="queueKind !== null" :open="queueOpen" animated :label="queueTitle" width="480px"
+          @close="queueOpen = false" @closed="finishQueueClose"
+        >
           <template #head>
-            <h2 ref="queueHeading" tabindex="-1">{{ queueTitle }}</h2>
+            <AppGlassSurface class="home-queue-glass" aria-hidden="true" />
+            <h2 ref="queueHeading" class="home-queue-heading" tabindex="-1">{{ queueTitle }}</h2>
           </template>
           <TagQueuePanel v-if="queueKind === 'tag'" :auto-refresh="false" :allow-retag-today="false" />
           <EmbeddingQueuePanel v-else :auto-refresh="false" />
@@ -452,4 +478,30 @@ function runStatusAction(action: GlobalStatusAction) {
   color: var(--color-text-primary);
   background: var(--color-bg-base);
 }
+/* AppDrawer 保留自己的关闭、焦点与滚动；只替换首页队列抽屉的表面。 */
+:global(.ad-panel:has(.home-queue-glass)) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--glass-text);
+  font-family: var(--font-sans);
+}
+.home-queue-glass { position: absolute; inset: 0; pointer-events: none; }
+/* 玻璃抽屉的淡入淡出落在遮罩、玻璃面和各内容层上，不落在它们的祖先上：
+   祖先 opacity<1 会让 backdrop-filter 只模糊到抽屉内部的遮罩，抽屉先发灰再淡出。
+   根节点不跑动画时 Vue 探不到结束，AppDrawer 按显式时长收尾。 */
+@media (prefers-reduced-motion: no-preference) {
+  :global(.ad.app-drawer-enter-active:has(.home-queue-glass)),
+  :global(.ad.app-drawer-leave-active:has(.home-queue-glass)) { animation: none; }
+  :global(.app-drawer-enter-active:has(.home-queue-glass) :is(.ad-scrim, .home-queue-glass, .home-queue-heading, .ad-close, .ad-body, .ad-foot)) {
+    animation: home-queue-fade-in var(--duration-base) var(--ease-spring) backwards;
+  }
+  :global(.app-drawer-leave-active:has(.home-queue-glass) :is(.ad-scrim, .home-queue-glass, .home-queue-heading, .ad-close, .ad-body, .ad-foot)) {
+    animation: home-queue-fade-out var(--duration-base) var(--ease-standard) both;
+  }
+}
+@keyframes home-queue-fade-in { from { opacity: 0; } }
+@keyframes home-queue-fade-out { to { opacity: 0; } }
+.home-queue-heading,
+:global(.ad-panel:has(.home-queue-glass) :is(.ad-close, .ad-body)) { position: relative; }
 </style>

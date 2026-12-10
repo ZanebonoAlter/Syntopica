@@ -4,14 +4,21 @@ import { useRefreshPolling } from '~/features/feeds/public'
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from '~/utils/constants'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppButton from '~/components/ui/AppButton.vue'
+import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
 import AppSegmentedControl from '~/components/ui/AppSegmentedControl.vue'
 import FeedActionMenu from '~/components/feed/FeedActionMenu.vue'
 import type { WatchedTag } from '~/api/watchedTags'
+import type { HomeBoard } from '~/api/normalizers/homeMap'
 
 
 interface Props {
   embedded?: boolean
   favoritesOnly?: boolean
+  categoriesLoading?: boolean
+  categoriesFailed?: boolean
+  boards?: HomeBoard[]
+  boardsState?: 'loading' | 'ready' | 'error'
+  selectedBoard?: string | null
   sidebarCollapsed?: boolean
   sidebarWidth?: number
   selectedCategory?: string | null
@@ -24,6 +31,9 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   embedded: false,
   favoritesOnly: false,
+  boards: () => [],
+  boardsState: 'ready',
+  selectedBoard: null,
   sidebarCollapsed: false,
   sidebarWidth: 256,
   selectedCategory: null,
@@ -49,6 +59,9 @@ const emit = defineEmits<{
   stopResizing: []
   watchedTagsClick: []
   watchedTagClick: [tagId: string]
+  retryCategories: []
+  retryBoards: []
+  boardClick: [boardId: string]
 }>()
 
 const apiStore = useApiStore()
@@ -132,6 +145,33 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 </script>
 
 <style scoped>
+.app-sidebar {
+  margin: 0;
+  color: var(--glass-text);
+  font-family: var(--font-sans);
+}
+.app-sidebar :is(.resize-handle, .sidebar-item, .category-item, .action-btn, .feed-item) {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar .resize-handle::after, .app-sidebar .category-actions { transition: none; }
+}
+.sidebar-section-title {
+  padding: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.sidebar-state {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  padding: 0 0.5rem 0.5rem;
+  color: var(--glass-text-secondary);
+  font-size: 0.8rem;
+}
+.sidebar-state [role='alert'] { color: var(--color-error-text); }
+.sidebar-state :deep(.app-skeleton__line) { background: var(--color-panel-skeleton); }
+.sidebar-state :deep(.app-skeleton__sheen) { animation-iteration-count: 1; }
 .reading-sidebar-top { display: grid; justify-items: start; gap: 0.35rem; padding: 0.5rem; }
 .reading-folder-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .reading-folder-name span { font-size: 0.75rem; color: var(--color-text-muted); }
@@ -165,7 +205,6 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
   color: var(--color-accent);
   font-size: 0.72rem;
   cursor: pointer;
-  transition: all var(--duration-fast) ease;
 }
 .watched-tags-go-btn:hover {
   background: var(--color-bg-hover);
@@ -174,14 +213,14 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 </style>
 
 <template>
-  <aside class="app-sidebar" :style="sidebarCollapsed ? 'width: 48px' : `width: ${sidebarWidth}px`">
+  <AppGlassSurface as="aside" class="app-sidebar" :style="sidebarCollapsed ? 'width: 48px' : `width: ${sidebarWidth}px`">
     <div v-if="!sidebarCollapsed" class="resize-handle" :class="{ active: isResizing }" @mousedown="startResizing" />
 
     <div class="sidebar-content scroll-thin">
       <div v-if="embedded && !sidebarCollapsed" class="reading-sidebar-top">
         <AppSegmentedControl
           aria-label="文章范围" size="sm" :items="readingFilters"
-          :model-value="favoritesOnly ? 'favorites' : 'all'"
+          :model-value="favoritesOnly ? 'favorites' : selectedBoard ? undefined : 'all'"
           @update:model-value="emit('update:favoritesOnly', $event === 'favorites')"
         />
         <AppButton
@@ -230,6 +269,15 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 
       <div v-if="!sidebarCollapsed && !activeFolder" class="divider" />
 
+      <h2 v-if="embedded && !sidebarCollapsed && !activeFolder" class="sidebar-section-title">文件夹</h2>
+      <AppButton
+        v-if="embedded && !sidebarCollapsed && !activeFolder && uncategorizedFeeds.length"
+        variant="ghost" class="sidebar-item justify-start" @click="handleCategoryClick('uncategorized')"
+      >
+        <Icon icon="mdi:folder-off" width="18" height="18" />
+        <span class="text-sm font-medium">未分类</span>
+        <span class="count">{{ uncategorizedFeeds.length }}</span>
+      </AppButton>
       <div v-if="!sidebarCollapsed && !activeFolder" class="watched-tags-section">
         <div class="watched-tags-header" data-onboarding="watched-tags">
           <Icon icon="mdi:heart-outline" width="14" style="color: var(--color-text-muted)" />
@@ -269,51 +317,94 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
 
       <div v-if="!sidebarCollapsed && !activeFolder" class="divider" />
 
-      <div v-if="!sidebarCollapsed" class="categories" data-onboarding="sidebar-feeds">
-        <div v-for="category in visibleFolders" :key="category.id" class="category-group">
-          <div v-if="!activeFolder" class="category-item" :class="{ active: selectedCategory === category.id }">
-            <AppButton variant="ghost" class="category-btn justify-start" :class="{ active: selectedCategory === category.id }" @click="handleCategoryClick(category.id)">
-              <Icon :icon="category.icon" width="18" height="18" />
-              <span class="text-sm font-medium">{{ category.name }}</span>
-              <span class="count">{{ category.feedCount }}</span>
-            </AppButton>
-            <div class="category-actions">
-              <AppTooltip content="编辑分类">
-                <AppButton variant="ghost" size="sm" class="action-btn" aria-label="编辑分类" @click.stop="$emit('editCategory', category.id)">
-                  <Icon icon="mdi:pencil" width="15" height="15" style="color: var(--color-text-muted)" />
-                </AppButton>
-              </AppTooltip>
-              <AppTooltip content="删除分类">
-                <AppButton variant="ghost" size="sm" class="action-btn" aria-label="删除分类" @click.stop="$emit('deleteCategory', category.id, category.name)">
-                  <Icon icon="mdi:delete" width="15" height="15" style="color: var(--color-text-muted)" />
-                </AppButton>
-              </AppTooltip>
+      <section v-if="embedded && !sidebarCollapsed && !activeFolder">
+        <h2 class="sidebar-section-title">版块</h2>
+        <div class="glass-state-stack">
+          <Transition name="glass-state">
+            <div v-if="boardsState === 'loading'" class="sidebar-state" role="status">
+              <span class="sr-only">正在读取版块</span>
+              <AppSkeleton :lines="3" />
             </div>
-          </div>
-
-          <div v-if="selectedCategory === category.id" class="feeds-list">
-            <div v-for="feed in feedsStore.getFeedsByCategory(category.id)" :key="feed.id" class="feed-item" :class="{ active: selectedFeed === feed.id }">
-              <AppTooltip :content="`${feedsStore.unreadCountsByFeed[feed.id] || 0} 篇未读文章`" :disabled="(feedsStore.unreadCountsByFeed[feed.id] || 0) <= 0">
-                <span v-if="(feedsStore.unreadCountsByFeed[feed.id] || 0) > 0" class="badge badge-sm">
-                  {{ feedsStore.unreadCountsByFeed[feed.id] || 0 }}
-                </span>
-              </AppTooltip>
-
-              <AppButton variant="ghost" class="feed-btn justify-start" @click="handleFeedClick(feed.id)">
-                <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="16" />
-                <AppTooltip :content="feed.title">
-                  <span class="truncate">{{ feed.title }}</span>
-                </AppTooltip>
-              </AppButton>
-
-              <div class="feed-action-wrapper">
-                <FeedActionMenu :feed-id="feed.id" :feed-title="feed.title" @mark-as-read="handleMarkFeedAsRead" @edit="$emit('editFeed', $event)" />
+            <div v-else-if="boardsState === 'error'" class="sidebar-state">
+              <p role="alert">版块读取失败</p>
+              <AppButton variant="ghost" size="sm" @click="emit('retryBoards')">重试读取版块</AppButton>
+            </div>
+            <p v-else-if="boards.length === 0" class="sidebar-state">没有活跃版块</p>
+            <div v-else>
+              <div v-for="board in boards" :key="board.id" class="category-item" :class="{ active: selectedBoard === board.id }">
+                <AppButton
+                  variant="ghost" class="category-btn justify-start" :class="{ active: selectedBoard === board.id }"
+                  :aria-pressed="selectedBoard === board.id" @click="emit('boardClick', board.id)"
+                >
+                  <span class="text-sm font-medium truncate">{{ board.label }}</span>
+                  <span v-if="Number.isFinite(board.tagCount)" class="count">{{ board.tagCount }}<span class="sr-only"> 个标签</span></span>
+                </AppButton>
               </div>
             </div>
-          </div>
+          </Transition>
+        </div>      </section>
+
+      <div v-if="!sidebarCollapsed" class="categories" data-onboarding="sidebar-feeds">
+        <h2 v-if="!activeFolder" class="sidebar-section-title">分类</h2>
+        <div class="glass-state-stack">
+          <Transition name="glass-state">
+            <div v-if="categoriesLoading" class="sidebar-state" role="status">
+              <span class="sr-only">正在读取分类</span>
+              <AppSkeleton :lines="3" />
+            </div>
+            <div v-else-if="categoriesFailed" class="sidebar-state">
+              <p role="alert">分类读取失败</p>
+              <AppButton variant="ghost" size="sm" @click="emit('retryCategories')">重试读取分类</AppButton>
+            </div>
+            <p v-else-if="visibleFolders.length === 0" class="sidebar-state">还没有创建分类</p>
+            <div v-else>
+              <div v-for="category in visibleFolders" :key="category.id" class="category-group">
+                <div v-if="!activeFolder" class="category-item" :class="{ active: selectedCategory === category.id }">
+                  <AppButton variant="ghost" class="category-btn justify-start" :class="{ active: selectedCategory === category.id }" @click="handleCategoryClick(category.id)">
+                    <Icon :icon="category.icon" width="18" height="18" />
+                    <span class="text-sm font-medium">{{ category.name }}</span>
+                    <span class="count">{{ category.feedCount }}</span>
+                  </AppButton>
+                  <div class="category-actions">
+                    <AppTooltip content="编辑分类">
+                      <AppButton variant="ghost" size="sm" class="action-btn" aria-label="编辑分类" @click.stop="$emit('editCategory', category.id)">
+                        <Icon icon="mdi:pencil" width="15" height="15" style="color: var(--color-text-muted)" />
+                      </AppButton>
+                    </AppTooltip>
+                    <AppTooltip content="删除分类">
+                      <AppButton variant="ghost" size="sm" class="action-btn" aria-label="删除分类" @click.stop="$emit('deleteCategory', category.id, category.name)">
+                        <Icon icon="mdi:delete" width="15" height="15" style="color: var(--color-text-muted)" />
+                      </AppButton>
+                    </AppTooltip>
+                  </div>
+                </div>
+
+                <div v-if="selectedCategory === category.id" class="feeds-list">
+                  <div v-for="feed in feedsStore.getFeedsByCategory(category.id)" :key="feed.id" class="feed-item" :class="{ active: selectedFeed === feed.id }">
+                    <AppTooltip :content="`${feedsStore.unreadCountsByFeed[feed.id] || 0} 篇未读文章`" :disabled="(feedsStore.unreadCountsByFeed[feed.id] || 0) <= 0">
+                      <span v-if="(feedsStore.unreadCountsByFeed[feed.id] || 0) > 0" class="badge badge-sm">
+                        {{ feedsStore.unreadCountsByFeed[feed.id] || 0 }}
+                      </span>
+                    </AppTooltip>
+
+                    <AppButton variant="ghost" class="feed-btn justify-start" @click="handleFeedClick(feed.id)">
+                      <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="16" />
+                      <AppTooltip :content="feed.title">
+                        <span class="truncate">{{ feed.title }}</span>
+                      </AppTooltip>
+                    </AppButton>
+
+                    <div class="feed-action-wrapper">
+                      <FeedActionMenu :feed-id="feed.id" :feed-title="feed.title" @mark-as-read="handleMarkFeedAsRead" @edit="$emit('editFeed', $event)" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </Transition>
         </div>
 
-        <div v-if="showUncategorized && (uncategorizedFeeds.length > 0 || activeFolder)" class="uncategorized">
+        <div v-if="showUncategorized && (activeFolder || (!embedded && uncategorizedFeeds.length > 0))" class="uncategorized">
           <div v-if="!activeFolder" class="category-item" :class="{ active: selectedCategory === 'uncategorized' }">
             <AppButton variant="ghost" class="category-btn justify-start" :class="{ active: selectedCategory === 'uncategorized' }" @click="handleCategoryClick('uncategorized')">
               <Icon icon="mdi:folder-off" width="18" height="18" />
@@ -355,5 +446,5 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
         </div>
       </div>
     </div>
-  </aside>
+  </AppGlassSurface>
 </template>

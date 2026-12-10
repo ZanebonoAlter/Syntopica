@@ -65,6 +65,11 @@ const rankRows = Array.from({ length: 5 }, (_, index) => index)
 .board-placeholder,
 .track-placeholder { height: var(--dock-visual-height, 128px); min-width: 0; }
 
+.source-placeholder:deep(.app-skeleton__line),
+.engine-placeholder:deep(.app-skeleton__line),
+.board-placeholder:deep(.app-skeleton__line),
+.track-placeholder:deep(.app-skeleton__line) { background: var(--color-panel-skeleton); }
+
 .source-placeholder { display: flex; flex-direction: column; gap: 4px; }
 .source-placeholder__grid { display: grid; grid-template-columns: repeat(auto-fill, 32px); grid-template-rows: repeat(2, 32px); gap: 6px; }
 .source-placeholder__tile { border-radius: 8px; }
@@ -78,7 +83,7 @@ const rankRows = Array.from({ length: 5 }, (_, index) => index)
   min-width: 0;
   padding: 16px;
   border-radius: 12px;
-  background: var(--color-bg-elevated);
+  background: var(--glass-card);
   box-shadow: var(--shadow-subtle);
 }
 .engine-shell__head { display: flex; align-items: center; gap: 8px; height: 40px; }

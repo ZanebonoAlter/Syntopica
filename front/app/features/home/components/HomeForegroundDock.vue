@@ -4,6 +4,7 @@ import { Icon } from '@iconify/vue'
 import type { HomeMapDataKey, HomeMapSnapshot } from '~/api'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppButton from '~/components/ui/AppButton.vue'
+import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
 import {
   SETTINGS_PATH_RUNTIME_SCHEDULERS, STAGE_STATIONS,
   dockReportCoverage, reportsOnLatest, type DockStage, type HomeMapDerivation, type HomeStageId,
@@ -57,23 +58,31 @@ function toggle() {
 }
 
 const failed = computed(() => props.snapshotFailed || (!props.snapshot.pollReconciled && props.snapshot.pollFailed === true))
+const stageReads: Record<HomeStageId, [HomeMapDataKey, string][]> = {
+  1: [['articles', '文章统计']],
+  2: [],
+  3: [['overview', '版块概览'], ['boards', '版块清单']],
+  4: [['todayReports', '今日出报记录'], ['overview', '最近一期日报']],
+}
 const stages = computed(() => props.derived.dockStages.map((stage) => {
   const missing = stage.level === 'unknown'
-  const endpointFailed = stage.stage === 1 ? !props.snapshot.feeds && !props.snapshot.articles && props.errors.articles
-    : stage.stage === 3 ? props.errors.overview : stage.stage === 4 ? props.errors.todayReports : false
-  const loading = missing && props.loading && !failed.value && !endpointFailed
+  const unreadable = stageReads[stage.stage].filter(([key]) => props.errors[key] != null).map(([, label]) => label)
+  if (props.snapshot.pollFailed && !props.snapshot.pollReconciled) unreadable.push('流程状态')
+  const problem = unreadable.length ? `${unreadable.join('、')}读取失败` : null
+  const loading = missing && props.loading && !failed.value && !problem
   const emptyLibrary = props.snapshot.feeds?.total === 0
-  const emptyBoards = (activeBoards(props.snapshot) ?? props.snapshot.overview?.boards)?.length === 0
-  const empty = stage.stage === 1 && emptyLibrary ? '等首批'
-    : stage.stage === 3 && emptyBoards ? '还没有版块'
+  const emptyBoards = activeBoards(props.snapshot)?.length === 0
+  const empty = stage.stage === 1 && emptyLibrary ? '还没有订阅源，添加后才能收文章。'
+    : stage.stage === 3 && emptyBoards ? '还没有版块，暂无排行可看。'
       : stage.stage === 4 && (emptyLibrary || emptyBoards) && props.snapshot.todayReports?.reports.length === 0
-        && !reportsOnLatest(props.snapshot) && stage.level === 'schedule' ? '还没出过报' : null
+        && !reportsOnLatest(props.snapshot) && stage.level === 'schedule' ? '还没出过报，没有往期可读。' : null
   const pill = stage.stage === 4 && stage.level === 'schedule' && props.derived.dailyReport === 'empty-run'
     ? '已跑未出报' : stage.pill
-  return { ...stage, missing, loading, empty, status: failed.value ? '读取失败'
-    : loading ? '读取中' : missing ? '读取失败' : pill ?? empty }
+  return { ...stage, missing, loading, empty, problem, hideAction: !!empty && stage.stage === 4,
+    status: loading ? '读取中' : failed.value || problem || missing ? '读取失败' : empty ? null : pill }
 }))
-const primary = computed(() => failed.value ? null : stages.value.find(stage => stage.stage === props.derived.primaryStage))
+const primary = computed(() => failed.value ? null : stages.value.find(stage =>
+  stage.stage === props.derived.primaryStage && !stage.hideAction && !stage.problem))
 
 function stageAction(stage: DockStage): { label: string; run: () => void } {
   const go = (label: string, path: string) => ({ label, run: () => emit('navigate', path) })
@@ -122,7 +131,7 @@ function detail(stage: HomeStageId) {
 </script>
 
 <template>
-  <section class="foreground-dock" :class="{ 'is-collapsed': collapsed }" aria-label="首页流程">
+  <AppGlassSurface as="section" class="foreground-dock" style="--glass-surface-radius: 0px" :class="{ 'is-collapsed': collapsed }" aria-label="首页流程">
     <div class="dock-scroll scroll-thin">
       <div class="dock-track">
         <div class="dock-controls" data-testid="dock-controls">
@@ -141,7 +150,7 @@ function detail(stage: HomeStageId) {
             <div v-if="requestedCollapsed" key="summary" class="dock-summary" data-testid="dock-summary">
               <ol>
                 <li v-for="stage in stages" :key="stage.stage" :data-alert="failed ? 'unknown' : stage.level">
-                  <AppTooltip :content="detail(stage.stage)" :delay="400" multiline>
+                  <AppTooltip :content="stage.problem || (stage.empty ? '' : detail(stage.stage))" :delay="400" multiline>
                     <span>{{ stage.name }}</span>
                   </AppTooltip>
                 </li>
@@ -167,8 +176,8 @@ function detail(stage: HomeStageId) {
                   </h2>
                   <span class="dock-connector" aria-hidden="true" />
                   <div class="dock-stage-action">
-                    <span v-if="stage.status" class="dock-stage-status">{{ stage.status }} ·</span>
-                    <AppTooltip :content="detail(stage.stage)" :delay="400" multiline>
+                    <span v-if="stage.status" class="dock-stage-status" :data-error="!!stage.problem || failed || undefined">{{ stage.status }}<span v-if="!stage.problem && !stage.hideAction" aria-hidden="true"> ·</span></span>
+                    <AppTooltip v-if="!stage.hideAction && !stage.problem" :content="stage.empty ? '' : detail(stage.stage)" :delay="400" multiline>
                       <AppButton
                         size="sm" :variant="primary?.stage === stage.stage ? 'primary' : 'ghost'"
                         :data-home-dock-primary="primary?.stage === stage.stage ? '' : undefined"
@@ -181,26 +190,34 @@ function detail(stage: HomeStageId) {
                     </AppTooltip>
                   </div>
                 </header>
-                <HomeDockMetricSkeleton v-if="stage.loading" :stage="stage.stage" />
-                <template v-else-if="!failed && (!stage.missing || stage.stage === 2 || stage.stage === 4)">
-                  <div v-if="stage.empty" class="dock-empty">{{ stage.empty }}</div>
-                  <HomeDockArticles v-else-if="stage.stage === 1" :snapshot="snapshot" @navigate="emit('navigate', $event)" />
-                  <HomeDockTagging
-                    v-else-if="stage.stage === 2" :snapshot="snapshot" :retrying="retrying"
-                    @retry="emit('retry')" @retry-queue="emit('retry-queue', $event)" @navigate="emit('navigate', $event)"
-                  />
-                  <HomeDockBoards
-                    v-else-if="stage.stage === 3" :snapshot="snapshot" :overview-boards="snapshot.overview?.boards ?? []"
-                  />
-                  <HomeDockReport v-else-if="!stage.empty" :snapshot="snapshot" :ai-missing="stage.level === 'attention'" />
-                </template>
+                <div class="dock-stage-metric glass-state-stack">
+                  <Transition name="glass-state">
+                    <HomeDockMetricSkeleton v-if="stage.loading" :stage="stage.stage" />
+                    <div v-else-if="stage.problem" class="dock-problem" role="status">
+                      <span>{{ stage.problem }}</span>
+                      <AppButton size="sm" variant="secondary" @click="emit('retry')">重试</AppButton>
+                    </div>
+                    <div v-else-if="!failed && (!stage.missing || stage.stage === 2 || stage.stage === 4)" class="dock-stage-metric">
+                      <div v-if="stage.empty" class="dock-empty">{{ stage.empty }}</div>
+                      <HomeDockArticles v-else-if="stage.stage === 1" :snapshot="snapshot" @navigate="emit('navigate', $event)" />
+                      <HomeDockTagging
+                        v-else-if="stage.stage === 2" :snapshot="snapshot" :retrying="retrying"
+                        @retry="emit('retry')" @retry-queue="emit('retry-queue', $event)" @navigate="emit('navigate', $event)"
+                      />
+                      <HomeDockBoards
+                        v-else-if="stage.stage === 3" :snapshot="snapshot" :overview-boards="snapshot.overview?.boards ?? []"
+                      />
+                      <HomeDockReport v-else-if="!stage.empty" :snapshot="snapshot" :ai-missing="stage.level === 'attention'" />
+                    </div>
+                  </Transition>
+                </div>
               </li>
             </ol>
           </Transition>
         </div>
       </div>
     </div>
-  </section>
+  </AppGlassSurface>
 </template>
 
 <style scoped>
@@ -212,9 +229,9 @@ function detail(stage: HomeStageId) {
   position: absolute;
   inset: auto 0 0;
   height: var(--home-dock-height, 200px);
-  border-block-start: 1px solid var(--color-border-strong);
-  background: var(--color-bg-base);
-  color: var(--color-text-primary);
+  border-radius: 0;
+  color: var(--glass-text);
+  font-family: var(--font-sans);
 }
 
 .foreground-dock.is-collapsed { height: var(--home-dock-height, 52px); }
@@ -274,7 +291,7 @@ function detail(stage: HomeStageId) {
   background: linear-gradient(to right, var(--color-error-subtle), transparent 70%);
 }
 
-.dock-stage:is([data-alert='attention'], [data-alert='halted']) { box-shadow: inset 2px 0 var(--dock-rule); }
+.dock-stage:is([data-alert='attention'], [data-alert='halted']) { border-inline-start: 2px solid var(--dock-rule); }
 
 .dock-stage-head {
   display: flex;
@@ -292,7 +309,7 @@ function detail(stage: HomeStageId) {
   min-width: 0;
   margin: 0;
   color: var(--dock-heading, var(--color-text-primary));
-  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  font-family: var(--font-sans);
   font-size: 16px;
   font-weight: 650;
   line-height: 22px;
@@ -316,7 +333,27 @@ function detail(stage: HomeStageId) {
 }
 
 .dock-stage-action { display: flex; flex: none; align-items: center; gap: 4px; font-size: 13px; }
-.dock-stage-status { color: var(--dock-heading, var(--color-text-secondary)); font-size: 12px; font-weight: 500; }
+.dock-stage-status {
+  padding-inline: 6px;
+  border-radius: 6px;
+  background: var(--color-panel-sunken);
+  color: var(--dock-heading, var(--glass-text-secondary));
+  font-size: 12px;
+  font-weight: 500;
+}
+.dock-stage-status[data-error] { color: var(--color-error-text); }
+.dock-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-inline-start: 2px solid var(--color-error);
+  border-radius: 6px;
+  background: var(--color-error-subtle);
+  color: var(--color-error-text);
+  font-size: 13px;
+}
 
 .dock-action {
   gap: 4px;
@@ -349,8 +386,13 @@ function detail(stage: HomeStageId) {
   background-color: color-mix(in srgb, var(--color-text-primary) 78%, var(--color-bg-base));
 }
 
-.dock-action-arrow { transition: transform var(--duration-fast) ease; }
-.dock-action:hover .dock-action-arrow { transform: translateX(2px); }
+.dock-stage-metric {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.foreground-dock :deep(.app-skeleton__sheen) { animation-iteration-count: 1; }
 .dock-empty {
   display: grid;
   flex: 1;
@@ -378,8 +420,12 @@ function detail(stage: HomeStageId) {
 .dock-summary li[data-alert='halted'] { border-inline-start: 2px solid var(--dock-rule); }
 .dock-summary-action { gap: 5px; font-size: 13px; font-weight: 500; box-shadow: var(--shadow-subtle); }
 
-.dock-view-enter-active { transition: opacity var(--duration-base) ease-out, transform var(--duration-base) ease-out; }
-.dock-view-leave-active { transition: opacity var(--duration-base) ease-in, transform var(--duration-base) ease-in; }
+.dock-view-enter-active {
+  transition: opacity var(--duration-base) var(--ease-spring), transform var(--duration-base) var(--ease-spring);
+}
+.dock-view-leave-active {
+  transition: opacity var(--duration-base) var(--ease-spring), transform var(--duration-base) var(--ease-spring);
+}
 .dock-view-enter-from, .dock-view-leave-to { opacity: 0; }
 .dock-summary.dock-view-enter-from, .dock-summary.dock-view-leave-to { transform: translateY(-4px); }
 .dock-stages.dock-view-enter-from, .dock-stages.dock-view-leave-to { transform: translateY(6px); }
@@ -393,7 +439,7 @@ function detail(stage: HomeStageId) {
 
 @media (prefers-reduced-motion: reduce) {
   .dock-view-enter-active,
-  .dock-view-leave-active,
-  .dock-action-arrow { transition: none; }
+  .dock-view-leave-active { transition: none; }
+  .dock-summary.dock-view-enter-from, .dock-stages.dock-view-enter-from { opacity: 1; transform: none; }
 }
 </style>

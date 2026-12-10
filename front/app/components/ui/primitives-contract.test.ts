@@ -470,6 +470,23 @@ describe('基建断言（动效 token / 主题映射 / 层级档位 / 图标离�
     expect(css).toContain('--animate-skeleton: skeleton var(--duration-skeleton)')
   })
 
+  it('AppDrawer 退场收尾时长 MOTION_MS 与 main.css 的 --duration-base 同值，且仍绑在 Transition 上', () => {
+    // 根节点不跑动画时 Vue 探不到结束，只按 :duration 卸载：常量比 token 短会截断退场，长了会多留一层透明 inert 面板。
+    const css = readAppSource('assets/css/main.css')
+    const token = /--duration-base:\s*(\d+(?:\.\d+)?)(ms|s)\s*;/.exec(css)
+    expect(token, 'main.css 缺 --duration-base 时长 token').not.toBeNull()
+    const expected = Number(token![1]) * (token![2] === 's' ? 1000 : 1)
+
+    const source = readAppSource('components/ui/AppDrawer.vue')
+    const constant = /const\s+MOTION_MS\s*(?::\s*\w+\s*)?=\s*(\d+)\b/.exec(source)
+    expect(constant, 'AppDrawer.vue 缺 MOTION_MS 常量（Transition 的显式收尾时长）').not.toBeNull()
+    expect(
+      Number(constant![1]),
+      `AppDrawer.vue 的 MOTION_MS=${constant![1]} 与 main.css 的 --duration-base=${expected}ms 脱钩：改 token 时同步改常量`,
+    ).toBe(expected)
+    expect(source, ':duration="MOTION_MS" 必须留在 <Transition> 上，否则常量不生效').toMatch(/<Transition[^>]*:duration="MOTION_MS"/s)
+  })
+
   it('skeleton keyframes 只动 transform；AppSkeleton 底色行静止且负责裁剪（样式层回归，结构断言守不到）', () => {
     const css = readAppSource('assets/css/main.css')
     const keyframes = cssBlock(css, /@keyframes\s+skeleton\s*\{/)

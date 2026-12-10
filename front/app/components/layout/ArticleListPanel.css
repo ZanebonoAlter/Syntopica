@@ -6,12 +6,7 @@
   display: flex;
   flex-direction: column;
   width: 20rem;
-  background: var(--color-bg-elevated);
-  backdrop-filter: blur(10px);
-  border-right: 1px solid var(--color-border-subtle);
   flex-shrink: 0;
-  margin: 0.5rem 0 0.5rem 0;
-  border-radius: 0.75rem;
   overflow: hidden;
 }
 
@@ -59,7 +54,9 @@
   background: transparent;
   color: var(--color-text-muted);
   cursor: pointer;
-  transition: all var(--duration-fast) ease;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 
 .header-icon-btn:hover {

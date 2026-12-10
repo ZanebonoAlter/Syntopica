@@ -94,7 +94,8 @@ export const UButton = defineComponent({
           type: tag === 'button' ? props.type : undefined,
           href: props.href || undefined,
           disabled: busy || undefined,
-          'aria-disabled': busy || undefined,
+          // 真实 UButton 不碰按钮上的 aria-disabled（调用方的透传原样落到根元素）；桩也不能拿自己算的 undefined 盖掉它
+          'aria-disabled': busy || (attrs['aria-disabled'] as string | undefined),
           'aria-busy': props.loading || undefined,
           'data-variant': props.variant,
           'data-color': props.color,

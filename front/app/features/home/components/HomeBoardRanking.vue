@@ -149,7 +149,7 @@ function fillWidth(board: RadarBoard) {
   height: 6px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--color-bg-sunken);
+  background: var(--color-panel-sunken);
 }
 
 .rank-row__fill {
@@ -157,7 +157,7 @@ function fillWidth(board: RadarBoard) {
   inset-block: 0;
   inset-inline-start: 0;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-bg-base));
+  background: color-mix(in srgb, var(--color-text-primary) 12%, var(--glass-card));
   opacity: 1;
   transform: scaleX(1);
   transform-origin: left center;
@@ -166,10 +166,10 @@ function fillWidth(board: RadarBoard) {
 }
 
 .rank-row[data-tier='hot'] .rank-row__fill {
-  background: color-mix(in srgb, var(--color-text-primary) 30%, var(--color-bg-base));
+  background: color-mix(in srgb, var(--color-text-primary) 30%, var(--glass-card));
   box-shadow: inset 0 2px var(--color-accent);
 }
-.rank-row[data-tier='attention'] .rank-row__fill { background: color-mix(in srgb, var(--color-text-primary) 20%, var(--color-bg-base)); }
+.rank-row[data-tier='attention'] .rank-row__fill { background: color-mix(in srgb, var(--color-text-primary) 20%, var(--glass-card)); }
 
 .rank-row__meta {
   /* 值列定宽（3.5em 等宽 + 12px 箭头），各行条轨右端对齐（第九轮：auto 宽差 5px） */
