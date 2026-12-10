@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Bucket, GeoKit } from './geometry'
-import { SurfaceIndex, chevrons, crateStack, ground, height, lamp, plinth, tree } from './terrain'
+import { LIFT, SurfaceIndex, chevrons, crateStack, ground, height, lamp, plinth, tree, westRefluxElbow } from './terrain'
 
 type Point = [x: number, y: number, z: number]
 
@@ -55,6 +55,15 @@ describe('首页城市地面', () => {
     expect(sampledYs('fine')).toEqual(sampledYs('coarse'))
   })
 
+  it('坡带从城区平顺降到台地，两端不跳高', () => {
+    for (const [z, expected] of [[-33, 6], [-32, 6], [-29, 5], [-26, 4], [-25, 4]] as const) {
+      expect(height(0, z)).toBeCloseTo(expected)
+    }
+    for (let z = -32; z < -26; z += 0.25) {
+      expect(height(0, z)).toBeGreaterThan(height(0, z + 0.25))
+    }
+  })
+
   it('坡面剪裁边仍采用共用采样线，避免斜坡上标线陷进地面', () => {
     const r = recordGeometry()
     ground(r.kit, 'grass', 0, 2, -33, -26, { step: 2, lift: 0.02 })
@@ -65,6 +74,38 @@ describe('首页城市地面', () => {
       const b = heights.get(-28)!
       expect(y - (a + (b - a) * (z + 29))).toBeCloseTo(0.07)
     }
+  })
+
+  it('西回流转角铺齐四米路面，路缘不伸进横路也不横断开口', () => {
+    const r = recordGeometry()
+    westRefluxElbow(r.kit)
+    function triangles(role: string): Point[][] {
+      const points = r.points(role)
+      return Array.from({ length: points.length / 3 }, (_, i) => points.slice(i * 3, i * 3 + 3))
+    }
+    for (const role of ['shoulder', 'curb']) {
+      for (const tri of triangles(role)) {
+        const overlap = (i: 0 | 2, lo: number, hi: number) =>
+          Math.max(...tri.map(p => p[i])) > lo && Math.min(...tri.map(p => p[i])) < hi
+        expect(overlap(0, -64, -60) && overlap(2, -57, -53)).toBe(false)
+        expect(tri.every(([, , z]) => z === -53) && overlap(0, -64, -60)).toBe(false)
+      }
+    }
+    const road = triangles('road')
+    const joins = road.filter(tri => tri.every(([, y]) => y === height(0, -53) + LIFT.road))
+    for (const x of [-63.9, -62, -60.1]) {
+      for (const z of [-53.1, -53, -52.9]) {
+        const inside = joins.some(tri => {
+          const cross = tri.map(([ax, , az], i) => {
+            const [bx, , bz] = tri[(i + 1) % 3]!
+            return (bx - ax) * (z - az) - (bz - az) * (x - ax)
+          })
+          return cross.every(c => c >= 0) || cross.every(c => c <= 0)
+        })
+        expect(inside, `${x}, ${z}`).toBe(true)
+      }
+    }
+    expect(road.some(tri => tri.every(([, , z]) => z === -53) && tri.some(([x]) => x < -60))).toBe(false)
   })
 
   it('同层重叠条带按序号每级抬高 5 毫米', () => {

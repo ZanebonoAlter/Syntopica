@@ -18,7 +18,7 @@ export function height(x: number, z: number): number {
   if (z >= 6) return QUAY_Y
   if (z >= 2) return DECK_Y + (QUAY_Y - DECK_Y) * smooth((z - 2) / 4)
   if (z >= -26) return DECK_Y
-  if (z >= -32) return TOWN_Y + (DECK_Y - TOWN_Y) * smooth((-26 - z) / 6)
+  if (z >= -32) return TOWN_Y + (DECK_Y - TOWN_Y) * smooth((z + 32) / 6)
   return TOWN_Y
 }
 
@@ -126,6 +126,8 @@ export interface SlabOpt {
   bottom?: number
   step?: number
   stripIndex?: number
+  z0Wall?: false
+  z1WallFrom?: number
 }
 
 /** 有厚度的地面块：顶面 + 四周侧壁（顶面贴地形，侧壁下探到 `bottom`）。 */
@@ -143,9 +145,11 @@ export function slab(k: GeoKit, role: string, x0: number, x1: number, z0: number
   })
   // 南北侧壁：height 与 x 无关，粗步长也不会裂缝
   for (const [z, nz] of [[z0, -1], [z1, 1]] as const) {
+    if (nz === -1 && opt.z0Wall === false) continue
+    const start = nz === 1 ? (opt.z1WallFrom ?? x0) : x0
     const y = sampledHeight(x0, z) + top
     const yb = sampledHeight(x0, z) + foot
-    for (let xa = x0; xa < x1 - 1e-6; xa += 8) wall(k, b, xa, y, z, Math.min(xa + 8, x1), y, z, yb, yb, 0, nz)
+    for (let xa = start; xa < x1 - 1e-6; xa += 8) wall(k, b, xa, y, z, Math.min(xa + 8, x1), y, z, yb, yb, 0, nz)
   }
   // 东西侧壁：沿 z 走，必须跟地形的折线采样
   const cuts = zCuts(z0, z1)
@@ -377,21 +381,54 @@ export function uplands(k: GeoKit): void {
 /** 道路：路肩（最宽最矮）→ 路缘 → 路面三层真实厚度；同时登记落脚高度供动件 / 杆件对地。 */
 export function road(k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, stripIndex = 0): void {
   const { left, right } = LAND
-  const grow = (d: number): [number, number, number, number] => [Math.max(x0 - d, left), Math.min(x1 + d, right), z0 - d, z1 + d]
+  const alongX = x1 - x0 >= z1 - z0
+  const grow = (d: number): [number, number, number, number] => alongX
+    ? [x0, x1, z0 - d, z1 + d]
+    : [Math.max(x0 - d, left), Math.min(x1 + d, right), z0, z1]
   const layers: [string, number, number][] = [['shoulder', ROAD.shoulder, LIFT.shoulder], ['curb', ROAD.curb, LIFT.curb]]
   for (const [layer, d, top] of layers) {
     const [a, b, c, e] = grow(d)
-    // 路肩 / 路缘只露出一圈，顶面用粗步长（其余被上面一层盖住），省下的三角形留给路面
+    // 路肩和路缘用粗步长：顶面大部分被上层盖住。
     slab(k, layer, a, b, c, e, { top, bottom: ROAD.foot, stripIndex, step: 8 })
-    k.surfaces.add({ x0: a, x1: b, z0: c, z1: e, top })
+    k.surfaces.add({ x0: a, x1: b, z0: c, z1: e, top: top + stripIndex * 0.005 })
   }
   slab(k, role, x0, x1, z0, z1, { top: LIFT.road, bottom: ROAD.foot, stripIndex })
-  k.surfaces.add({ x0, x1, z0, z1, top: LIFT.road })
+  k.surfaces.add({ x0, x1, z0, z1, top: LIFT.road + stripIndex * 0.005 })
 }
 
-/** 步行小径：单层有厚度的路面（不做三层截面）。 */
-export function path(k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, stripIndex = 0): void {
-  slab(k, role, x0, x1, z0, z1, { top: LIFT.path, bottom: ROAD.foot, stripIndex })
+/** 回流道西侧等宽转角：每层共边，接缝只铺顶面，不留横穿开口的侧壁。 */
+export function westRefluxElbow(k: GeoKit): void {
+  // At the harbor end, butt against the existing asphalt instead of overlapping it at the same height.
+  const west = -64, inner = -60, east = 30, north = -57, join = -53, south = 5.4
+  for (const [role, edge, top] of [['shoulder', ROAD.shoulder, LIFT.shoulder], ['curb', ROAD.curb, LIFT.curb]] as const) {
+    // Only the exposed rim: no curb under the other road where depth bias can bring it through.
+    for (const [x0, x1, z0, z1] of [
+      [west - edge, west, north - edge, south], [west, east, north - edge, north],
+      [inner, east, join, join + edge], [inner, inner + edge, join + edge, south],
+    ] as const) {
+      slab(k, role, x0, x1, z0, z1, { top, step: 8 })
+      k.surfaces.add({ x0, x1, z0, z1, top })
+    }
+  }
+  const top = LIFT.road
+  slab(k, 'road', west, east, north, join, { top, z1WallFrom: inner })
+  slab(k, 'road', west, inner, join, south, { top, z0Wall: false, z1WallFrom: inner })
+  k.surfaces.add({ x0: west, x1: east, z0: north, z1: join, top })
+  k.surfaces.add({ x0: west, x1: inner, z0: join, z1: south, top })
+}
+
+/** 步行小径：石色路面，两侧用低窄路缘收边。 */
+export function path(k: GeoKit, x0: number, x1: number, z0: number, z1: number): void {
+  const edge = 0.12
+  const lift = LIFT.path - 0.03
+  if (x1 - x0 >= z1 - z0) {
+    ground(k, 'curb', x0, x1, z0 - edge, z0, { lift })
+    ground(k, 'curb', x0, x1, z1, z1 + edge, { lift })
+  } else {
+    ground(k, 'curb', x0 - edge, x0, z0, z1, { lift })
+    ground(k, 'curb', x1, x1 + edge, z0, z1, { lift })
+  }
+  slab(k, 'walkway', x0, x1, z0, z1, { top: LIFT.path, bottom: ROAD.foot })
   k.surfaces.add({ x0, x1, z0, z1, top: LIFT.path })
 }
 

@@ -4,7 +4,7 @@
  *
  * 时钟默认跟随本机时刻；减动时保留打开时的真实时刻，演示加速由用户开启。
  */
-import { getCurrentScope, onScopeDispose, ref, toValue, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, toValue, watch } from 'vue'
 import type { MaybeRefOrGetter, Ref, WatchStopHandle } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import type { PollSample } from '~/composables/usePollBundle'
@@ -17,7 +17,7 @@ import type { HaltStationId, PulseStationId, StationId } from './stations'
 import type { StationPoint } from './types'
 import type { FrameCallback, SceneRuntime, StationPickCallback } from './sceneRuntime'
 import { createSceneRuntime } from './sceneRuntime'
-import { applyThroughput } from './movers'
+import { applyThroughput, type FlowLoads, type FlowRates } from './movers'
 import { createPulse, type PulseSample } from './pulse'
 
 export interface HomeSceneHandle {
@@ -105,7 +105,9 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
   watch(reduced, mirror)
 
   const flow = options.flow
-  let lastPollSnapshot: HomeMapSnapshot | undefined
+  let freshness: Pick<HomeMapSnapshot, 'stale' | 'pollFailed'> | undefined
+  let confirmedCut: HomeStageId | null = null
+  const bootLoads: FlowLoads = {}
   const halted: Record<HaltStationId, boolean> = { 3: false, 4: false, 9: false }
   const pulse = { 2: createPulse(), 3: createPulse(), 4: createPulse() }
 
@@ -115,45 +117,61 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
     runtime?.city.setStationHalt(station, value)
   }
 
-  function updatePulse(station: PulseStationId, sample: PulseSample | null): void {
+  function updatePulse(station: PulseStationId, sample: PulseSample | null): number | null {
     const rate = pulse[station].sample(sample)
-    if (rate === null) return
     const motion = runtime?.city.dynamics.motion[station]
-    if (motion && rate !== motion.rate) motion.rate = rate
+    if (motion && rate !== null && rate !== motion.rate) motion.rate = rate
+    return rate
   }
 
   if (flow) {
-    watch(flow.poll, (sample) => {
-      const snapshot = sample ? flow.readSnapshot() : null
-      if (!sample || !snapshot || snapshot.pollFailed) {
-        for (const station of [2, 3, 4] as const) updatePulse(station, null)
-        return
-      }
-      // 这拍已对账，不依赖打标进度戳；缺队列时也能独立使用新鲜的停机信号。
-      const reconciled = { ...snapshot, pollReconciled: true }
-      lastPollSnapshot = reconciled
-      if (sample.hasAnalysisState) {
-        const stop = isPipelineHalted(reconciled)
-        setHalt(3, stop)
-        setHalt(4, stop)
-      }
-      if (sample.hasHealthRoutes) setHalt(9, capabilityState(reconciled, HOME_AI_CAPABILITY.feedDiscovery) === 'unreachable')
+    const current = computed(flow.readSnapshot)
+    watch([
+      flow.poll, flow.ingest, () => flow.stageCut?.value ?? null,
+      () => current.value.pollFailed, () => current.value.stale.ingestStats === true,
+      () => current.value.ingestStats?.total,
+    ] as const, ([sample, ingest, stageCut, pollFailed, ingestStale, ingestTotal], previous) => {
+      const snapshot = current.value
+      freshness = { pollFailed, stale: snapshot.stale }
+      const loads: FlowLoads = {}
+      const rates: FlowRates = {}
+      const reconciledSample = pollFailed ? null : sample
+      if (reconciledSample) {
+        confirmedCut = stageCut
+        if (sample !== previous?.[0] || previous?.[3]) {
+          // 停机只读本拍明确给到的信号，不等队列，也不从失败快照推导。
+          const reconciled = { ...snapshot, pollReconciled: true }
+          if (reconciledSample.hasAnalysisState) {
+            const stop = isPipelineHalted(reconciled)
+            setHalt(3, stop)
+            setHalt(4, stop)
+          }
+          if (reconciledSample.hasHealthRoutes) setHalt(9, capabilityState(reconciled, HOME_AI_CAPABILITY.feedDiscovery) === 'unreachable')
 
-      const { receivedAt } = sample
-      const at = { cycle: receivedAt, observedAt: receivedAt, day: snapshot.now?.slice(0, 10) }
-      const tag = sample.hasTagCompletedToday && !halted[3] ? snapshot.tagQueue : null
-      const embedding = sample.hasEmbeddingCompletedToday && !halted[4] ? snapshot.embeddingQueue : null
-      updatePulse(3, tag ? { ...at, total: tag.completedToday } : null)
-      updatePulse(4, embedding ? { ...at, total: embedding.completedToday } : null)
-      if (runtime) applyThroughput(runtime.city.dynamics, snapshot)
+          const { receivedAt } = reconciledSample
+          const at = { cycle: receivedAt, observedAt: receivedAt, day: snapshot.now?.slice(0, 10) }
+          const tag = reconciledSample.hasTagCompletedToday && !halted[3] ? snapshot.tagQueue : null
+          const embedding = reconciledSample.hasEmbeddingCompletedToday && !halted[4] ? snapshot.embeddingQueue : null
+          rates.tag = updatePulse(3, tag ? { ...at, total: tag.completedToday } : null)
+          rates.embedding = updatePulse(4, embedding ? { ...at, total: embedding.completedToday } : null)
+        }
+        // 打标排队量只信本拍打标槽位，不借完成数或向量队列的可信位。
+        if (snapshot.tagQueue) loads.tag = snapshot.tagQueue.pending
+        if (snapshot.embeddingQueue) loads.embedding = snapshot.embeddingQueue.pending
+      } else {
+        for (const station of [3, 4] as const) updatePulse(station, null)
+      }
+      // 入库请求单独落地：失败只标过期，成功时按它自己的响应时间采样。
+      if (!reconciledSample || ingestStale) updatePulse(2, null)
+      else if (ingest !== previous?.[1]) rates.ingest = updatePulse(2, ingest)
+      if (!ingestStale && ingestTotal !== undefined && !snapshot.ingestStats?.totalMissing) loads.ingest = ingestTotal
+      for (const driver of ['ingest', 'tag', 'embedding'] as const) {
+        const load = loads[driver]
+        if (load !== undefined && Number.isFinite(load)) bootLoads[driver] = load
+      }
+      if (runtime) applyThroughput(runtime.city.dynamics, freshness, loads, rates, halted, confirmedCut)
     }, { immediate: true })
 
-    watch(flow.ingest, (sample) => {
-      // 只在入库请求真正完成时消费，跨 poll 合并不挪用上一拍的值。
-      updatePulse(2, flow.poll.value ? sample : null)
-    }, { immediate: true })
-
-    if (flow.stageCut) watch(flow.stageCut, stage => runtime?.city.dynamics.setStageCut(stage))
     if (flow.report) {
       let date: string | undefined
       let seenOut = false
@@ -217,8 +235,15 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
       for (const station of [2, 3, 4] as const) {
         if (pulse[station].rate !== 1) rt.city.dynamics.motion[station].rate = pulse[station].rate
       }
-      if (lastPollSnapshot) applyThroughput(rt.city.dynamics, lastPollSnapshot)
-      if (flow?.stageCut?.value != null) rt.city.dynamics.setStageCut(flow.stageCut.value)
+      if (freshness) {
+        const d = rt.city.dynamics
+        // 建城前已收到的可信采样给新对象打底，再恢复确认门控与过期标记。
+        applyThroughput(d, { pollFailed: false, stale: {} }, bootLoads, {
+          ingest: pulse[2].rate, tag: pulse[3].rate, embedding: pulse[4].rate,
+        })
+        applyThroughput(d, freshness, {}, {}, halted, confirmedCut)
+        lateWatchers.push(rt.onFrame(d.syncVehicleCargo))
+      }
       if (flow?.report?.value?.state === 'printing') rt.city.dynamics.setPrinting(true)
       attachCallbacks(rt)
       runtime = rt

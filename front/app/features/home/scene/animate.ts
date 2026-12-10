@@ -2,13 +2,14 @@
  * 逐帧驱动动线。站内机构用可独立暂停的累计秒数，站间运转仍用全城的 `anim`。
  */
 import type { Color } from 'three'
-import { DECK_Y, QUAY_Y } from './terrain'
+import { ROPE_RAIL_LIFT, ROPE_RAIL_OFFSET, ropeEndpoints } from './city'
+import { DECK_Y, QUAY_Y, height } from './terrain'
 import { NEON_GLOW_HEX, PING_DAY_HEX, PING_HEX } from './palette'
 import { hash1, lerp, smooth, smoothstep } from './mathx'
 import { TOWER_H, TOWER_SEGS } from './stationTower'
 import { HALL, LANE_TIER } from './stationHall'
+import { movePipeCargo, SEARCH_SHADOW_RX, SEARCH_SHADOW_RZ, type Dynamics } from './movers'
 import { FLAP_ROLES } from './stationsTown'
-import type { Dynamics } from './movers'
 
 export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Color): void {
   const { curves, motion } = d
@@ -33,36 +34,44 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
   d.cable.scale.y = Math.max(0.1, BEAM_Y - d.crane.position.y)
   d.cable.position.set(d.crane.position.x, (BEAM_Y + d.crane.position.y) / 2, d.crane.position.z)
   d.craneLoad.visible = g > 0.6
-  d.trucks.forEach((t, i) => { // 02 ↔ 03 港后货运
-    const u = (anim / 26 + i / 3) % 1
+  d.trucks.forEach((t) => { // 02 ↔ 03 港后货运（相位在造车时定好：低积压两辆正好一去一回）
+    const u = (anim / 26 + t.ph) % 1
     const p = curves.truck.getPointAt(u)
     const tg = curves.truck.getTangentAt(u)
     t.g.position.set(p.x, d.surfaceY(p.x, p.z), p.z)
     t.g.rotation.y = Math.atan2(tg.x, tg.z)
-    t.load.visible = u < 0.5
   })
+  d.syncArticleTrucks()
   animateReports(d, dt)
-  for (const r of d.rings) { // 管道料环：03 → 04 → 05
-    const u = (anim * r.cyclesPerSecond + r.ph) % 1
-    r.m.position.set(lerp(r.f.a[0], r.f.b[0], u), r.f.y, lerp(r.f.a[1], r.f.b[1], u))
-  }
-  for (const c of d.cabins) { // 索道吊厢：05 → 07 → 08，往返
+  for (const cargo of d.rings) movePipeCargo(cargo, anim)
+  for (let i = 0; i < d.cabins.length; i++) { // 每条索道的两辆吊厢各占一根索，原路往返。
+    const c = d.cabins[i]!
+    const { a, b } = ropeEndpoints(c.f)
     const t = (anim / 16 + c.ph) % 2
-    const u = t < 1 ? t : 2 - t
-    c.g.position.set(lerp(c.f.a[0], c.f.b[0], u), c.f.y - 0.05 - 0.9 * 4 * u * (1 - u), lerp(c.f.a[1], c.f.b[1], u))
+    const secondRail = i % 2 !== 0
+    const firstOutbound = t < 1
+    const progress = firstOutbound ? t : 2 - t
+    const u = secondRail ? 1 - progress : progress
+    // Compare the shared clock once per leg so rounding at a turnaround cannot put both rails on the same leg.
+    c.cargo.visible = firstOutbound !== secondRail
+    const dx = b[0] - a[0]
+    const dz = b[1] - a[1]
+    const side = (secondRail ? ROPE_RAIL_OFFSET : -ROPE_RAIL_OFFSET) / Math.hypot(dx, dz)
+    c.g.position.set(lerp(a[0], b[0], u) - dz * side, c.f.y + ROPE_RAIL_LIFT, lerp(a[1], b[1], u) + dx * side)
   }
   d.beam.rotation.y = anim * 0.5
   for (const b of d.boats) {
     b.g.position.y = 0.3 + Math.sin(anim * 0.9 + b.ph) * 0.07
     b.g.rotation.z = Math.sin(anim * 0.7 + b.ph) * 0.035
   }
-  for (const bt of d.backTokens) { // 回流 ⑩ 意见箱 → 09 → 01
-    const u = (anim / 48 + bt.ph) % 1
+  animateSearchBranch(d)
+  for (const truck of d.backTokens) { // ⑨ → ①：车和货一起沿回流道离开路口。
+    if (!truck.g.visible) continue
+    const u = (anim * truck.cyclesPerSecond + truck.ph) % 1
     const p = curves.trunk.getPointAt(u)
-    const pop = u < 0.03 ? 1 - u / 0.03 : 0 // 从意见箱顶弹出
-    bt.m.position.set(p.x, d.surfaceY(p.x, p.z) + 0.8 + pop * 1.2, p.z)
-    bt.m.scale.setScalar(u < 0.015 ? lerp(0.3, 1, u / 0.015) : 1)
-    bt.m.rotation.y = anim * 0.9 + bt.ph * 6
+    const tangent = curves.trunk.getTangentAt(u)
+    truck.g.position.set(p.x, d.surfaceY(p.x, p.z), p.z)
+    truck.g.rotation.y = Math.atan2(tangent.x, tangent.z)
   }
   animateTower(d, anim, night, tint)
   if (!motion[9].halted) {
@@ -80,7 +89,7 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
     const kk = u < 0.085 ? smooth(u / 0.085) : 1
     p.m.rotation.y = (Math.floor(t) + kk) * Math.PI
   }
-  { // ⑩ 投信节拍：信落进箱口 → token 从箱顶弹出走回流道（8s 一拍，与 backTokens 出发同步）
+  { // ⑩ 投信节拍：信落进箱口（8s 一拍）。
     const { mail } = d.reader
     const mu = (anim % 8) / 8
     const lk = mu > 0.86 ? (mu - 0.86) / 0.14 : -1
@@ -92,11 +101,14 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
     }
     mail.flag.rotation.y = Math.sin(anim * 1.7) * 0.25
   }
+  // Turn together and keep a gap along the narrow path, including at both turns.
+  const walk = (anim / 18) % 2
+  const walkProgress = walk < 1 ? smooth(walk) : smooth(2 - walk)
+  const walkerGap = 3.2
   d.walkers.forEach((w, i) => { // ⑩ → ⑨ 读者小径
-    const t = (anim / 18 + i / 2) % 2
-    const kk = t < 1 ? smooth(t) : smooth(2 - t)
-    w.position.set(lerp(34.2, 26.9, kk), d.surfaceY(30, -46.2) + Math.abs(Math.sin(anim * 5.5 + i * 2)) * 0.07, -46.2)
-    w.rotation.y = t < 1 ? Math.PI : 0
+    const x = lerp(34.2, 26.9 + walkerGap, walkProgress) - i * walkerGap
+    w.position.set(x, d.surfaceY(x, -46.2) + Math.abs(Math.sin(anim * 5.5 + i * 2)) * 0.07, -46.2)
+    w.rotation.y = walk < 1 ? Math.PI : 0
   })
   if (!motion[4].halted) { // ④ 烟囱的炉火只吃昼夜色，没有独立周期
     motion[4].elapsed += dt * motion[4].rate
@@ -111,6 +123,28 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
     c.position.x += dt * 1.6
     if (c.position.x > 420) c.position.x = -420
   }
+}
+
+function animateSearchBranch(d: Dynamics): void {
+  const { cargo, shadow } = d.searchBranch
+  const curve = d.curves.searchBranch
+  const u = (d.anim / 30) % 1 // 只读支线无 driver，始终按基础速率 1.0 运行。
+  const p = curve.getPoint(u)!
+  const tangent = curve.getTangent(u)
+  const yaw = Math.atan2(tangent.x, tangent.z)
+  const y = d.surfaceY(p.x, p.z)
+
+  cargo.position.set(p.x, y + 0.3 + 0.12 * Math.sin(u * 8 * Math.PI), p.z)
+  cargo.rotation.y = yaw
+
+  // Follow the ground, not the cargo's bob. At a crossing the footprint can straddle a higher road.
+  const reach = Math.hypot(SEARCH_SHADOW_RX * Math.sin(yaw), SEARCH_SHADOW_RZ * Math.cos(yaw))
+  const north = p.z - reach, south = p.z + reach
+  const rise = height(p.x, south) - height(p.x, north)
+  const top = Math.max(y, d.surfaceY(p.x, north) + rise / 2, d.surfaceY(p.x, south) - rise / 2)
+  shadow.position.set(p.x, top + 0.09, p.z)
+  shadow.rotation.set(Math.atan2(-rise, 2 * reach), 0, 0)
+  shadow.rotateY(yaw)
 }
 
 function animateReports(d: Dynamics, dt: number): void {

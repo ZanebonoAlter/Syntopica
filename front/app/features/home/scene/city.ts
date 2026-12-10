@@ -3,9 +3,12 @@
  * 连接端语汇：管子 / 缆绳不直接插到房子边上，一律经「中继（门套 / 站房 / 立管塔）→ 过渡（栈桥 /
  * 溜槽）→ 建筑上的口（悬挑接货口 / 顶置料斗）」三段进建筑。接货口一律悬挑在立面上，不落地、不压路。
  */
+import type { BufferGeometry } from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import type { GeoKit } from './geometry'
+import { FLOWS as FLOW_SEMANTICS } from './flowSemantics'
 import { TRUNK_ARROW_SEGMENTS } from './routes'
-import { BEACH, DECK_Y, LAND, LIFT, QUAY_Y, TOWN_Y, beach, chevrons, coast, crateStack, dashes, dashesZ, foam, ground, height, lamp, path, quayWall, road, tree, uplands } from './terrain'
+import { BEACH, DECK_Y, LAND, LIFT, QUAY_Y, ROAD, TOWN_Y, beach, chevrons, coast, crateStack, dashes, dashesZ, foam, ground, height, lamp, path, quayWall, road, tree, uplands, westRefluxElbow } from './terrain'
 
 export type PipeSegment = 'trunk-tag' | 'trunk-embedding' | 'furnace-feed'
 export type CableSegment = 'board-cable' | 'report-cable'
@@ -20,43 +23,85 @@ export type FlowDef = {
   st?: [boolean, boolean]
 } & ({ kind: 'pipe'; segment: PipeSegment } | { kind: 'rope'; segment: CableSegment })
 
-/** 管道料环 03 → 04 → 05（架空管廊）；索道吊厢 05 → 07 → 08（跨街跨主干道） */
-export const FLOWS: readonly FlowDef[] = [
-  { kind: 'pipe', segment: 'trunk-tag', a: [29, -8.6], b: [41.2, -8.6], y: DECK_Y + 3.4 }, // 03 → 04：终点在立管塔
-  { kind: 'pipe', segment: 'trunk-embedding', a: [49.4, -6.6], b: [58.3, -6.6], y: DECK_Y + 3.4 }, // 04 → 05：绕开烟囱（z=-8.8），从窑门上方出料
-  { kind: 'pipe', segment: 'furnace-feed', a: [41.2, -8.6], b: [44.4, -5.4], y: DECK_Y + 9.5, hang: true }, // 04 顶置投料
-  { kind: 'rope', segment: 'board-cable', a: [70, -10.8], b: [84.9, -14.6], y: 9.2, st: [true, true] }, // 05 → 07：两端站房
-  { kind: 'rope', segment: 'report-cable', a: [104, -29.6], b: [94.5, -40.1], y: 11.4, st: [true, true] }, // 07 → 08：两端站房
+export const FURNACE_RISER = { at: [41.2, -8.6], bottom: DECK_Y + 3.4, top: DECK_Y + 9.5 } as const
+
+/** 管腔输送 03 → 04 → 05（架空管廊）；索道吊厢 05 → 07 → 08（跨街跨主干道） */
+const FLOW_GEOMETRY: readonly Omit<FlowDef, 'kind'>[] = [
+  { segment: 'trunk-tag', a: [29, -8.6], b: [...FURNACE_RISER.at], y: FURNACE_RISER.bottom }, // 03 → 04：终点在立管塔
+  { segment: 'trunk-embedding', a: [49.4, -6.6], b: [58.3, -6.6], y: DECK_Y + 3.4 }, // 04 → 05：绕开烟囱（z=-8.8），从窑门上方出料
+  { segment: 'furnace-feed', a: [...FURNACE_RISER.at], b: [44.4, -5.4], y: FURNACE_RISER.top, hang: true }, // 04 顶置投料
+  { segment: 'board-cable', a: [70, -10.8], b: [84.9, -14.6], y: 9.2, st: [true, true] }, // 05 → 07：两端站房
+  { segment: 'report-cable', a: [104, -29.6], b: [94.5, -40.1], y: 11.4, st: [true, true] }, // 07 → 08：两端站房
 ]
 
-function pipe(k: GeoKit, f: FlowDef): void {
-  // 架空管廊：主管 + 并排细管 + 法兰 + 门形架 + 端头阀门
+export const FLOWS: readonly FlowDef[] = FLOW_GEOMETRY.map((geometry) => {
+  const kind = FLOW_SEMANTICS.find(flow => flow.id === geometry.segment)?.carrier
+  if (kind !== 'pipe' && kind !== 'rope') throw new Error(`Missing pipe or rope semantics: ${geometry.segment}`)
+  return { ...geometry, kind } as FlowDef
+})
+
+const PIPE_SIDES = 10
+const PIPE_RADIUS: Readonly<Record<PipeSegment, number>> = {
+  'trunk-tag': 0.7,
+  'furnace-feed': 0.7,
+  // At the chimney the centerline has 0.624 of lateral clearance.
+  'trunk-embedding': 0.62,
+}
+
+export function pipeBoreRadius(segment: PipeSegment): number {
+  return PIPE_RADIUS[segment] * Math.cos(Math.PI / PIPE_SIDES)
+}
+
+const BOARD_ROPE = { a: [70, -16.1], b: [85.7, -16.1] } as const
+export const ROPE_RAIL_LIFT = 0.02
+export const ROPE_RAIL_OFFSET = 0.5
+const ROPE_RAIL_THICKNESS = 0.09
+
+export function ropeEndpoints(f: FlowDef): { a: readonly [number, number]; b: readonly [number, number] } {
+  return f.segment === 'board-cable' ? BOARD_ROPE : f
+}
+
+function pipe(k: GeoKit, f: Extract<FlowDef, { kind: 'pipe' }>): BufferGeometry {
   const T = k.T
   const [x0, z0] = f.a
   const [x1, z1] = f.b
   const len = Math.hypot(x1 - x0, z1 - z0)
-  const ang = Math.atan2(-(z1 - z0), x1 - x0)
+  const ang = Math.atan2(z0 - z1, x1 - x0)
   const mx = (x0 + x1) / 2
   const mz = (z0 + z1) / 2
-  const y = f.y
-  const nx = Math.sin(ang)
-  const nz = Math.cos(ang)
-  k.addGeom('pipe', new T.CylinderGeometry(0.5, 0.5, len, 10), { x: mx, y, z: mz, rz: Math.PI / 2, ry: ang, edgeAngle: 40 })
-  for (const [s, r, role] of [[-1.05, 0.2, 'iron'], [1.05, 0.26, 'pipe']] as const) {
-    k.addGeom(role, new T.CylinderGeometry(r, r, len, 8), { x: mx + nx * s, y: y - 0.12, z: mz + nz * s, rz: Math.PI / 2, ry: ang, ink: false })
+  const radius = PIPE_RADIUS[f.segment]
+  const underside = f.y - pipeBoreRadius(f.segment)
+  if (!f.hang) {
+    const legOffset = radius + 0.75
+    const beamY = underside - 0.18
+    // Keep the first embedding portal entirely beyond the chimney.
+    for (let d = f.segment === 'trunk-embedding' ? 3.6 : 1.4; d < len - 0.6; d += 3.2) {
+      const px = x0 + ((x1 - x0) * d) / len
+      const pz = z0 + ((z1 - z0) * d) / len
+      for (const s of [-legOffset, legOffset]) {
+        const x = px + Math.sin(ang) * s
+        const z = pz + Math.cos(ang) * s
+        const gy = height(x, z)
+        k.box('iron', x, gy, z, 0.2, beamY - gy, 0.2, { ry: ang })
+      }
+      k.box('iron', px, beamY, pz, 0.24, 0.18, 2 * legOffset + 0.4, { ry: ang })
+    }
+    const valve = f.segment === 'trunk-embedding' ? 'embeddingValve' : 'hazard'
+    const plinth = 2 * radius - 0.1
+    for (const [px, pz] of [f.a, f.b]) {
+      k.box('iron', px, underside - 1, pz, plinth, 0.84, plinth)
+      k.cyl(valve, px, underside - 0.16, pz, radius + 0.05, radius + 0.05, 0.16, 8, { ink: false })
+    }
   }
-  for (let d = 1.4; d < len - 0.6 && !f.hang; d += 3.2) {
-    const px = x0 + ((x1 - x0) * d) / len
-    const pz = z0 + ((z1 - z0) * d) / len
-    const gy = height(px, pz)
-    k.addGeom('iron', new T.CylinderGeometry(0.64, 0.64, 0.3, 10), { x: px, y, z: pz, rz: Math.PI / 2, ry: ang, ink: false })
-    for (const s of [-1, 1]) k.box('iron', px + nx * 1.25 * s, gy, pz + nz * 1.25 * s, 0.2, y - 0.5 - gy, 0.2, { ry: ang })
-    k.box('iron', px, y - 0.7, pz, 0.24, 0.18, 2.9, { ry: ang })
+  return new T.CylinderGeometry(radius, radius, len, PIPE_SIDES, 1, true)
+    .rotateZ(Math.PI / 2).rotateY(ang).translate(mx, f.y, mz)
+}
+
+function pipePortal(k: GeoKit, x: number, y: number, z: number, radius: number): void {
+  for (const s of [-1, 1]) {
+    k.box('iron', x, y - radius - 0.2, z + s * (radius + 0.14), 0.4, 2 * radius + 0.28, 0.2, { ink: false })
   }
-  for (const [px, pz] of [f.a, f.b]) {
-    k.box('iron', px, y - 0.5, pz, 0.9, 1.6, 0.9)
-    k.cyl('hazard', px, y + 1.1, pz, 0.55, 0.55, 0.16, 8, { ink: false })
-  }
+  k.box('cap', x, y + radius + 0.08, z, 0.68, 0.14, 2 * radius + 0.48, { ink: false })
 }
 
 /** 索道站房：缆绳进站房，塔从屋顶升起 */
@@ -107,10 +152,23 @@ function gangway(k: GeoKit, ax: number, ay: number, az: number, bx: number, by: 
   for (const s of [-0.5, 0.5]) k.addGeom('iron', new T.BoxGeometry(len, 0.07, 0.07), { x: mx + nx * s, y: my + 0.55, z: mz + nz * s, ry: ang, rz: tilt, ink: false })
 }
 
+function ropeTower(k: GeoKit, x: number, z: number, y: number, flanks: readonly [number, number] = [z - 1.3, z + 1.3]): void {
+  const head = y + ROPE_RAIL_LIFT + ROPE_RAIL_THICKNESS
+  for (const pz of flanks) {
+    const gy = height(x, pz)
+    const h = head - gy
+    for (const sx of [-1, 1]) k.box('iron', x + sx * 0.75, gy, pz, 0.2, h, 0.2)
+    for (const q of [0.25, 0.5, 0.75]) k.box('iron', x, gy + h * q, pz, 1.7, 0.14, 0.2, { ink: false })
+  }
+  const [lo, hi] = flanks
+  k.box('iron', x, head, (lo + hi) / 2, 1.7, 0.26, hi - lo + 0.2)
+}
+
 /** 跨街索道：格构塔（或站房）+ 双索 */
 function ropeway(k: GeoKit, f: FlowDef): void {
-  const [x0, z0] = f.a
-  const [x1, z1] = f.b
+  const { a, b } = ropeEndpoints(f)
+  const [x0, z0] = a
+  const [x1, z1] = b
   const dx = x1 - x0
   const dz = z1 - z0
   const hlen = Math.hypot(dx, dz)
@@ -119,19 +177,13 @@ function ropeway(k: GeoKit, f: FlowDef): void {
   const mz = (z0 + z1) / 2
   const nx = Math.sin(ang)
   const nz = Math.cos(ang)
-  ;[f.a, f.b].forEach(([px, pz], i) => {
-    if (f.st?.[i]) {
-      ropeStation(k, px, pz, f.y, ang)
-      return
-    }
-    const gy = height(px, pz)
-    const h = f.y - gy
-    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) k.box('iron', px + sx * 0.75, gy, pz + sz * 0.75, 0.2, h, 0.2)
-    for (let q = 1; q <= 3; q++) k.box('iron', px, gy + (h * q) / 4 - 0.07, pz, 1.9, 0.14, 1.9, { ink: false })
-    k.box('iron', px, f.y, pz, 0.5, 0.26, 2.4, { ry: ang })
-    k.box('neon', px, f.y + 0.26, pz, 0.3, 0.3, 0.3, { ink: false })
+  ;[a, b].forEach(([px, pz], i) => {
+    if (f.st?.[i]) ropeStation(k, px, pz, f.y, ang)
+    else ropeTower(k, px, pz, f.y)
   })
-  for (const s of [-0.5, 0.5]) k.box('iron', mx + nx * s, f.y + 0.02, mz + nz * s, hlen, 0.09, 0.09, { ry: ang, ink: false })
+  // 报社索道跨主干道，中塔两侧落脚，不能在路中间种塔腿。
+  ropeTower(k, mx, mz, f.y, f.segment === 'report-cable' ? [-40, -31] : undefined)
+  for (const s of [-ROPE_RAIL_OFFSET, ROPE_RAIL_OFFSET]) k.box('iron', mx + nx * s, f.y + ROPE_RAIL_LIFT, mz + nz * s, hlen, ROPE_RAIL_THICKNESS, ROPE_RAIL_THICKNESS, { ry: ang, ink: false })
   k.shadow(mx, mz, Math.abs(dx) + 2, Math.abs(dz) + 2, 0.4)
 }
 
@@ -193,7 +245,7 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
   road(k, 'street', 14, 108, -14, -10) // R2 版块街
   road(k, 'road', L, R, -39, -32) // R5 城区主干道
   road(k, 'road', 30, 112, -57, -53) // R8 北后场道
-  road(k, 'road', -18, -14, -32, 11.4, 1) // V1 纵街：港 → 城
+  road(k, 'road', -18, -14, -32, 9.4, 1) // V1 纵街：港 → 城
   road(k, 'street', 36, 39, -32, -14) // V2
   road(k, 'road', 80.5, 83.5, -53, 2, 1) // V3 东脊纵街
   road(k, 'street', -24, 34, 9.4, 11.4) // R1 港前路
@@ -204,11 +256,11 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
   dashes(k, 30, 112, -55)
 
   // 回流道 ⑩ → ⑨ → ①：读者的意见与订阅建议沿城界绕回信源港
-  road(k, 'road', -62, 30, -57, -53)
+  const turnWest = -64 - ROAD.shoulder
+  westRefluxElbow(k)
   road(k, 'road', 20, 24, -55, -50, 1)
-  road(k, 'road', -64, -60, -55, 6, 2)
-  road(k, 'road', -62, -44, 6.4, 8.4)
-  path(k, 'shoulder', 26.5, 34.5, -47, -45.4) // 读者步行小径：阅览室 → 咨询处
+  road(k, 'road', turnWest, -44, 5.4, 9.4)
+  path(k, 26.5, 34.5, -47, -45.4) // 读者步行小径：阅览室 → 咨询处
   for (const segment of TRUNK_ARROW_SEGMENTS) chevrons(k, segment)
   crateStack(k, 58, -49, 4, 2, 0.25, LIFT.plaza) // 08 西侧空地：货场 + 树
   for (let i = 0; i < 6; i++) tree(k, 60 + i * 3.1 + k.rnd(), -43.4 + k.rnd() * 1.2, 0.8 + k.rnd() * 0.25, undefined, LIFT.plaza)
@@ -277,27 +329,38 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
   for (let i = 0; i < 8; i++) tree(k, 134 + k.rnd() * 14, -26 + k.rnd() * 20, 0.8) // 07 长街往东扩到 x≈126，树挪到东侧外
   for (let i = 0; i < 6; i++) tree(k, 24 + k.rnd() * 10, -24 + k.rnd() * 8, 0.75)
 
-  for (const f of FLOWS) (f.kind === 'pipe' ? pipe : ropeway)(k, f)
-  for (const [cx, cz, s] of [[29.6, -8.6, 1], [49.7, -6.6, 1], [57.9, -6.6, -1]] as const) { // 管道进墙门套：03 出发端 / 04 窑体 / 05 到达端
-    k.box('iron', cx, DECK_Y + 2.2, cz, 0.4, 2.4, 2.4, { ink: false })
-    k.box('cap', cx + s * 0.35, DECK_Y + 4.6, cz, 1.1, 0.2, 3.0, { ink: false })
+  const pipeShells: BufferGeometry[] = []
+  for (const f of FLOWS) {
+    if (f.kind === 'pipe') pipeShells.push(pipe(k, f))
+    else ropeway(k, f)
   }
-  { // 04 顶置投料：管道抬升（立管塔）→ 高位斜管 → 顶置料斗 → 落进窑顶
-    const rx = 41.2
-    const rz = -8.6
-    const y0 = DECK_Y + 3.4
-    const y1 = DECK_Y + 9.5
-    k.addGeom('pipe', new k.T.CylinderGeometry(0.5, 0.5, y1 - y0 + 0.6, 10), { x: rx, y: (y0 + y1) / 2, z: rz, edgeAngle: 40 })
-    for (const yy of [y0 + 0.6, y1 - 0.6]) k.addGeom('iron', new k.T.CylinderGeometry(0.66, 0.66, 0.3, 10), { x: rx, y: yy, z: rz, ink: false })
-    for (const s of [-0.95, 0.95]) k.box('iron', rx + s, DECK_Y, rz, 0.18, y1 - DECK_Y, 0.18)
-    for (const q of [0.34, 0.68]) k.box('iron', rx, DECK_Y + (y1 - DECK_Y) * q, rz, 2.1, 0.12, 0.12, { ink: false })
-    k.shadow(rx, rz, 2.4, 1.2, y1 - DECK_Y)
+  pipePortal(k, 29.6, DECK_Y + 3.4, -8.6, PIPE_RADIUS['trunk-tag'])
+  pipePortal(k, 49.7, DECK_Y + 3.4, -6.6, PIPE_RADIUS['trunk-embedding'])
+  pipePortal(k, 57.9, DECK_Y + 3.4, -6.6, PIPE_RADIUS['trunk-embedding'])
+  { // 04 顶置投料：立管塔接高位斜管，横撑绕开管腔。
+    const { at: [rx, rz], bottom: y0, top: y1 } = FURNACE_RISER
+    const radius = PIPE_RADIUS['furnace-feed']
+    const flank = radius + 0.24
+    pipeShells.push(new k.T.CylinderGeometry(radius, radius, y1 - y0, PIPE_SIDES, 1, true).translate(rx, (y0 + y1) / 2, rz))
+    for (const s of [-flank, flank]) {
+      k.box('iron', rx + s, DECK_Y, rz, 0.18, y1 - DECK_Y, 0.18)
+      for (const q of [0.34, 0.68]) k.box('iron', rx + s, DECK_Y + (y1 - DECK_Y) * q, rz, 0.16, 0.12, 2 * flank, { ink: false })
+    }
+    k.shadow(rx, rz, 2 * flank + 0.5, 1.2, y1 - DECK_Y)
   }
+  // 静态批次在 B 风格下会切成 Lambert；管壁单独合批，保留共享无光照材质。
+  const pipeGlass = mergeGeometries(pipeShells)
+  for (const shell of pipeShells) shell.dispose()
+  k.dyn('pipeGlass', pipeGlass, null, false).name = 'pipeGlass|env'
   { // 索道接货口：站房 → 短栈桥 → 立面悬挑平台
+    const { a: [ax, az], b: [bx, bz] } = BOARD_ROPE
+    const y5 = DECK_Y + 2.6 // 05 北墙（出发）
+    dock(k, ax, y5, -10.4, 2.2, 1.6, Math.PI)
+    gangway(k, ax, y5, az + 1, ax, y5, -11.2)
     const y7 = DECK_Y + 2.2 // 07 西山墙（到达）
     dock(k, 85.25, y7, -20, 2.2, 1.5, -Math.PI / 2)
     k.box('win', 85.8, y7, -20, 0.12, 1.7, 1.2, { ink: false })
-    gangway(k, 84.9, y7, -15.6, 85.25, y7, -18.9)
+    gangway(k, bx, y7, bz - 1, 85.25, y7, -18.9)
     const y7n = height(104, -29.6) + 2.2 // 07 北墙（出发）
     dock(k, 104, y7n, -26.35, 2.2, 1.5, Math.PI)
     k.box('win', 104, y7n, -25.65, 1.2, 1.7, 0.12, { ink: false })
@@ -308,10 +371,10 @@ export function buildCityTexture(k: GeoKit, lighthouse: { x: number; z: number }
     gangway(k, 93.3, y8, -40.1, 92.95, y8, -42.9)
   }
   // 只读支线 05 → 06：窄路 + 斑马线，跨主干道上山
-  path(k, 'shoulder', 55.4, 57.4, -32, -10.2)
-  path(k, 'shoulder', 55.4, 61, -10.4, -9.4)
-  path(k, 'shoulder', 55.4, 57.4, -64, -39)
-  path(k, 'shoulder', 25.5, 57.4, -64, -62)
+  path(k, 55.4, 57.4, -32, -9.4)
+  path(k, 57.4, 61, -11.4, -9.4)
+  path(k, 55.4, 57.4, -64, -39)
+  path(k, 25.5, 57.4, -64, -62)
   for (let z = -38.6; z < -32.4; z += 0.9) ground(k, 'mark', 55.5, 57.3, z, z + 0.45, { lift: LIFT.mark })
   dashes(k, 56.0, 56.8, -21, 0.16, 1.4, 0.7, LIFT.path + 0.02)
   dashes(k, 56.0, 56.8, -51, 0.16, 1.4, 0.7, LIFT.path + 0.02)

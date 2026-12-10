@@ -22,3 +22,6 @@
 **/ui-prototype/**/*.jpeg
 **/ui-prototype/**/*.gif
 **/ui-prototype/**/*.webp
+
+# ui-verification 里的像素级原始测量数据（内嵌截图像素，数 MB）与证据图同样只留本机，不入库；文字记录（Q-far-measure.md、measure-blobs-raw.txt）照常入库
+**/ui-verification/measure-blobs-raw.json

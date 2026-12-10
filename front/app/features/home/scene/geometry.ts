@@ -191,7 +191,7 @@ if ( uStationHalt > 0.5 ) {
 const GROUND_LAYER: Readonly<Record<string, number>> = {
   quay: 0, grass1: 0, grass2: 0, grass3: 0,
   slab1: 1, slab2: 1, slab3: 1, field1: 1, field2: 1, field3: 1,
-  seam: 2, road: 3, street: 3, shoulder: 3, curb: 4, mark: 5, chevron: 6,
+  seam: 2, road: 3, street: 3, shoulder: 3, walkway: 3, curb: 4, mark: 5, chevron: 6,
 }
 
 /** 非地面批里也要靠深度偏移分层的角色：岸壁立面外移后仍可能与地形前缘土立面抢深度。 */
@@ -289,6 +289,11 @@ export class GeoKit {
     const hex = typeof def === 'string' ? def : def.c
     const kind: MatKind = typeof def === 'string' ? 'base' : def.kind
     m = new this.T.MeshBasicMaterial({ vertexColors: true })
+    if (role === 'pipeGlass') {
+      m.transparent = true
+      m.opacity = 0.26
+      m.depthWrite = false
+    }
     const b = PAL_B[paletteRole] ?? hex
     const base = new this.T.Color(this.style === 'A' ? hex : b)
     this.paint.set(key, { base, a: hex, b })

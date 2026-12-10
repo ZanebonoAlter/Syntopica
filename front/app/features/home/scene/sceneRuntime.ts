@@ -155,6 +155,13 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   }
   watchDpr()
 
+  let appliedHour: number | null = null
+  function applyClockHour(force = false): void {
+    if (!force && clock.hour === appliedHour) return
+    city.applyHour(clock.hour)
+    appliedHour = clock.hour
+  }
+
   function frame(now: number): void {
     if (disposed || !running) return
     raf = requestAnimationFrame(frame)
@@ -164,7 +171,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     clock.tick(elapsed)
     if (clock.playing) city.animate(dt)
     city.updateCamera(dt)
-    city.applyHour(clock.hour)
+    applyClockHour()
     const points = city.projectStations(cssW, cssH)
     const view: FrameView = { r: orbit.r, phi: orbit.phi }
     for (const cb of frameCallbacks) cb(points, view)
@@ -300,7 +307,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     if (disposed || !contextLost) return
     contextLost = false
     resize()
-    city.applyHour(clock.hour)
+    applyClockHour(true)
     resume()
   }
 
@@ -366,6 +373,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     clock,
     setHour(hour) {
       clock.setHour(hour)
+      applyClockHour(true)
       opts.onTick?.()
     },
     togglePlay() {
