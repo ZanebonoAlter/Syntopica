@@ -71,3 +71,12 @@ internal/<domain>/
 - Lint：`golangci-lint run ./...`（配置 `backend-go/.golangci.yml`）
 
 → `docs/reference/standard/backend/testing.md`（含 DSN 红线全文）、`docs/reference/standard/backend/lint.md`
+
+## 存储与 IO（树莓派单机）
+
+- 唯一持久盘是 SD 卡，数据库、日志、前端产物全在上面
+- **红线量是「每次 IO 服务时间」，不是写吞吐**：事故实测 12ms → 143ms 时磁盘繁忙度只有 28.9%
+- checkpoint 的 `write=` 是匀速节流窗口，不能当卡顿证据；看 `sync=` 与 wall 是否超 `checkpoint_timeout`
+- 越线排查、明确不该做的三件事（调小 `max_wal_size` / `synchronous_commit=off` / 拿 `autovacuum_count=0` 当证据）
+
+→ `docs/reference/standard/backend/storage-io.md`

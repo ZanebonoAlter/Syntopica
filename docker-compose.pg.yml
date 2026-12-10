@@ -43,13 +43,19 @@ services:
       # pg_prewarm autoprewarm（2026-11-25）：每 autoprewarm_interval 秒把 shared_buffers
       # 里的页 dump 到 $PGDATA/autoprewarm.blocks，重启后自动恢复——否则每次 recreate
       # 容器后 HNSW 索引（212MB）要从 SD 卡重新读，L2 召回首访问 ~278ms。
-      # autoprewarm worker 依赖 shared_preload_libraries，必须 preload + 重启容器。
+      # autoprewarm worker 依赖 shared_preload_libraries，必须保留 pg_prewarm。
+      # 本次事故未能定案谁写了 1.8GB WAL；记录慢 autovacuum，并采集 I/O 耗时与语句级统计。
+      # 修改这里的启动参数后必须 recreate 容器，ALTER SYSTEM + reload 不生效。
       - -c
-      - shared_preload_libraries=pg_prewarm
+      - shared_preload_libraries=pg_prewarm,pg_stat_statements
       - -c
       - pg_prewarm.autoprewarm=on
       - -c
       - pg_prewarm.autoprewarm_interval=300s
+      - -c
+      - track_io_timing=on
+      - -c
+      - log_autovacuum_min_duration=10s
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     environment:

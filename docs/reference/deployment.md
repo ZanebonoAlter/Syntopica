@@ -415,6 +415,17 @@ bash scripts/dev/start-dev.sh back --restart   # 或手动重启 go run
 
 **推荐做法**：把主机地址写死进环境变量很脆（换网段、加设备、手机访问都要重配）。浏览器与后端不同机的常驻部署优先用**同源**（单镜像或反代），两个变量都不用配。
 
+### 树莓派存储约束（SD 卡是唯一持久盘）
+
+本机部署在树莓派 5 上，**唯一持久盘是一张 SD 卡**（`/dev/mmcblk0p2`，ext4，`rw,noatime`）。数据库、日志、前端静态产物全在上面。这带来两个必须知道的约束：
+
+1. **卡的空载能力尚可，并发下每 IO 延迟会失控。** 实测空载时连续写 607MB 用时 116 秒（**5.2MB/s**，约标称 8MB/s 的 2/3）；但 2026-12-10 事故窗口里每次 IO 从 12ms 恶化到 **130~143ms**（退化 10 倍），磁盘繁忙度只有 28.9%、IOPS 只有 6~8。所以**不要用「卡没写满」推断「没事」**。
+2. **参数改动必须 recreate 容器。** `docker-compose.pg.yml` 里 `command:` 段的参数是**启动期参数**：`ALTER SYSTEM` + reload 不生效，**普通 `docker restart` 也不生效**（用的仍是创建时那套参数）。改完必须 `docker compose -f docker-compose.pg.yml up -d postgres`（会 recreate，约 10 秒连接抖动）；数据在 `./data` bind mount，recreate 不丢数据，但**旧容器的 json-file 日志会一并消失**——需要保留取证日志就先拷出来。
+
+**红线量、排查顺序、明确不该做的事**（例如为什么不能调小 `max_wal_size`、为什么 `write=` 不是卡顿证据、为什么 `autovacuum_count=0` 不能当证据）→ [standard/backend/storage-io.md](./standard/backend/storage-io.md)。
+
+**日常巡检**：`bash scripts/harness/sd-card-io-guard.sh`（默认 dry-run）检查 IO 延迟、磁盘水位、WAL 体积、表膨胀、testcontainers 泄漏、journald 生效状态；`--snapshot` 写现场快照到 `~/.syntopica/logs/`。
+
 ### PostgreSQL autovacuum 调优（docker-compose.pg.yml）
 
 `docker-compose.pg.yml` 为 postgres 服务追加了 autovacuum 调优参数（optimize-pg-storage，2026-08-28）：
@@ -435,16 +446,49 @@ command:
   - -c
   - idle_in_transaction_session_timeout=60s    # 事务内慢调用硬护栏（fix-aux-label-idle-tx-cache）
   - -c
-  - shared_buffers=512MB                       # 容纳 HNSW 索引（2026-11-25，见下）
+  - shared_buffers=1GB                         # 容纳 HNSW 索引（2026-11-25，见下）
+  - -c
+  - track_io_timing=on                         # 读写耗时可见（guard-sd-card-io-pressure）
+  - -c
+  - log_autovacuum_min_duration=10s            # 跑超 10 秒的 autovacuum 留痕（同上）
+  - -c
+  - shared_preload_libraries=pg_prewarm,pg_stat_statements
+  - -c
+  - pg_prewarm.autoprewarm=on
+  - -c
+  - pg_prewarm.autoprewarm_interval=300s
 ```
+
+> 上表是**摘录**（展示与 autovacuum/取证相关的项），完整列表以 `docker-compose.pg.yml` 的 `command:` 段为准。
 
 **为什么**：默认参数下高写入量表（otel_spans 日增 ~82 万行、embedding 缓存反复重写）的死元组回收严重滞后，实测 TOAST 膨胀 13 倍、库体积膨胀到 12GB；收紧触发阈值 + 提高 cost limit 后 vacuum 跟得上写入。
 
-#### shared_buffers 512MB（fix-aux-label-dedup-ann，2026-11-25）
+后三项是 2026-12-10 事故后的取证能力（guard-sd-card-io-pressure）：那次 1.8GB WAL 洪峰至今无法定案——`pg_stat_*` 在重启时清零，应用侧可查的活动量又与改页量不匹配，autovacuum 在旧阈值（10 分钟）下也可能隐形，所以把「IO 耗时、autovacuum 活动、语句级统计」三处数据源补齐。存储与 IO 的红线量、排查顺序见 [standard/backend/storage-io.md](./standard/backend/storage-io.md)。
+
+#### 启用 `pg_stat_statements` 需要额外两步（新库必做）
+
+`shared_preload_libraries` 只负责**加载**，查询视图还要求扩展已创建；全新数据目录（`./data` 为空）不会自动建它（`docker/postgres/init/` 只初始化了 `vector`）。
+
+```bash
+# 1) 让参数生效：必须是 recreate，不是 restart
+#    普通 docker restart 用的是「创建时那套参数」，新改的 command 不会生效
+docker compose -f docker-compose.pg.yml up -d postgres
+
+# 2) 建扩展（幂等；已有库也应跑一次确认）
+docker exec syntopica-postgres psql -U postgres -d syntopica -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+
+# 3) 只读复核三项
+docker exec syntopica-postgres psql -U postgres -d syntopica -tAc "select name||'='||setting from pg_settings where name in ('track_io_timing','log_autovacuum_min_duration','shared_preload_libraries') order by name"
+docker exec syntopica-postgres psql -U postgres -d syntopica -tAc "select count(*) from pg_stat_statements"
+```
+
+> 反馈：`pg_stat_*` 类累计统计**每次重启清零**（`stats_reset`），所以重启前的计数不能事后回看。靠它定案就得在事故当下（或重启前）先取一次。
+
+#### shared_buffers 1GB（fix-aux-label-dedup-ann，2026-11-25 首调 512MB，后据实控升至 1GB）
 
 **默认 128MB 装不下向量索引**：`semantic_labels` 的 `idx_semantic_labels_merge_halfvec_hnsw` 建成后 212MB，`idx_topic_tag_embeddings_identity_halfvec_hnsw` 更大。索引装不进 shared_buffers 时每次 HNSW 图遍历都回落到磁盘——本机数据在 SD 卡（`/dev/mmcblk0p2`），实测 L2 召回冷读 **278ms**，而全命中 shared_buffers 时只有 **5ms**。
 
-512MB 可容纳 212MB 索引 + 热页（树莓派 8GB 内存，留足余量）。配合 `pg_prewarm` 预热索引，冷读基本消失：
+512MB 当时可容纳 212MB 索引 + 热页；后续两个 halfvec HNSW 索引合计约 412MB（218MB + 194MB），512MB 装不下（预热完被挤掩、`pg_prewarm` 重跑仍返回全部 27k 页），因此实控已升至 **1GB**（树莓派 8GB 内存，留足余量）。配合 `pg_prewarm` 预热索引，冷读基本消失：
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_prewarm;

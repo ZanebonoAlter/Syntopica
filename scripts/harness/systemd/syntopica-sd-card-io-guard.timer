@@ -1,0 +1,14 @@
+# 每天 04:30（本地时间）巡检；错过的执行由 Persistent 在用户管理器恢复后补跑。
+# 调周期：改 OnCalendar，再 systemctl --user daemon-reload 并重启此 timer。
+# 查下次：systemctl --user list-timers syntopica-sd-card-io-guard.timer
+[Unit]
+Description=每日触发 Syntopica SD 卡 IO 巡检
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+AccuracySec=1min
+Persistent=true
+Unit=syntopica-sd-card-io-guard.service
+
+[Install]
+WantedBy=timers.target

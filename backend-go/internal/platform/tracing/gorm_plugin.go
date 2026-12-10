@@ -3,6 +3,8 @@ package tracing
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -79,29 +81,142 @@ func (p *GORMTracePlugin) Initialize(db *gorm.DB) error {
 	return nil
 }
 
+const rawTableIdentifier = `"(?:[^"]|"")+"|[a-z_][a-z0-9_$]*`
+
+var rawWriteTarget = regexp.MustCompile(`(?i)^(?:delete from |insert into |update )(?:only )?(?:(?:` +
+	rawTableIdentifier + `) ?\. ?)?(` + rawTableIdentifier + `)(?:$| ?\(| (?:where|set|values|default|returning|using|as)(?: |\(|$))`)
+
+func shouldSkip(db *gorm.DB, op string) bool {
+	stmt := db.Statement
+	if stmt == nil {
+		return true
+	}
+	if op == "raw" {
+		return skipForRawSQL(stmt.SQL.String())
+	}
+	return skipForTable(stmt.Table)
+}
+
+func skipForTable(table string) bool {
+	return table == (OtelSpan{}).TableName()
+}
+
+func skipForRawSQL(sql string) bool {
+	// 不解析 WITH：漏跳只多一条 span，误跳会丢失业务追踪。
+	sql = normalizeRawSQL(sql)
+	target := rawWriteTarget.FindStringSubmatch(sql)
+	if target == nil {
+		return false
+	}
+	table := target[1]
+	if table[0] == '"' {
+		table = table[1 : len(table)-1] // PostgreSQL 的双引号标识符区分大小写。
+	} else {
+		table = strings.ToLower(table)
+	}
+	return skipForTable(table) && isSingleRawStatement(sql)
+}
+
+func normalizeRawSQL(sql string) string {
+	const space = " \t\n\r\f\v"
+	for {
+		sql = strings.TrimLeft(sql, space)
+		switch {
+		case strings.HasPrefix(sql, "--"):
+			end := strings.IndexAny(sql, "\r\n")
+			if end < 0 {
+				return ""
+			}
+			sql = sql[end+1:]
+		case strings.HasPrefix(sql, "/*"):
+			body, rest, closed := strings.Cut(sql[2:], "*/")
+			if !closed || strings.Contains(body, "/*") {
+				return "" // 不推断未闭合或嵌套注释之后的目标。
+			}
+			sql = rest
+		default:
+			return strings.Join(strings.FieldsFunc(sql, func(r rune) bool {
+				return strings.ContainsRune(space, r)
+			}), " ")
+		}
+	}
+}
+
+func isSingleRawStatement(sql string) bool {
+	var quote byte
+	for i := 0; i < len(sql); i++ {
+		c := sql[i]
+		if quote != 0 {
+			if c == '\\' && quote == '\'' {
+				return false // 转义含义取决于字符串写法及服务器配置。
+			}
+			if c == quote {
+				if i+1 < len(sql) && sql[i+1] == quote {
+					i++
+				} else {
+					quote = 0
+				}
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case ';':
+			return false
+		case '$':
+			if i+1 == len(sql) || sql[i+1] < '0' || sql[i+1] > '9' {
+				return false // 只接受 $1 形式的参数，不尝试扫描美元引号。
+			}
+		case '-', '/':
+			if strings.HasPrefix(sql[i:], "--") || strings.HasPrefix(sql[i:], "/*") {
+				return false // 只归一化前导注释。
+			}
+		}
+	}
+	return quote == 0
+}
+
+type gormSpanKey struct {
+	stmt *gorm.Statement
+	op   string
+}
+
+type gormSpanState struct {
+	span   trace.Span
+	parent context.Context
+}
+
 func (p *GORMTracePlugin) before(op string) func(*gorm.DB) {
 	return func(db *gorm.DB) {
-		// 跳过 otel_spans 表自身：DatabaseSpanExporter 的写入若被 trace，
-		// 会触发 span → export → 写入 → span 自循环，导致表指数膨胀。
-		if db.Statement != nil && db.Statement.Table == (OtelSpan{}).TableName() {
+		// 跳过 otel_spans 自身写入，避免 span → export → 写入 → span 自循环。
+		if shouldSkip(db, op) {
 			return
 		}
-		ctx := db.Statement.Context
+		stmt := db.Statement
+		ctx := stmt.Context
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		// Start 创建的 span 经 newCtx 传播；after 用 SpanFromContext 取回结束。
-		newCtx, _ := p.tracer.Start(ctx, "gorm."+op, trace.WithSpanKind(trace.SpanKindClient))
-		db.Statement.Context = newCtx
+		newCtx, span := p.tracer.Start(ctx, "gorm."+op, trace.WithSpanKind(trace.SpanKindClient))
+		key := gormSpanKey{stmt: stmt, op: op}
+		stmt.Context = context.WithValue(newCtx, key, gormSpanState{span: span, parent: stmt.Context})
 	}
 }
 
 func (p *GORMTracePlugin) after(op string) func(*gorm.DB) {
 	return func(db *gorm.DB) {
-		if db.Statement != nil && db.Statement.Table == (OtelSpan{}).TableName() {
+		stmt := db.Statement
+		if stmt == nil || stmt.Context == nil {
 			return
 		}
-		span := trace.SpanFromContext(db.Statement.Context)
+		state, ok := stmt.Context.Value(gormSpanKey{stmt: stmt, op: op}).(gormSpanState)
+		if !ok {
+			return
+		}
+		stmt.Context = state.parent
+		span := state.span
+		defer span.End()
 		if !span.IsRecording() {
 			return
 		}
@@ -109,19 +224,30 @@ func (p *GORMTracePlugin) after(op string) func(*gorm.DB) {
 			attribute.String("db.system", "postgresql"),
 			attribute.String("db.operation", op),
 		}
-		if db.Statement != nil {
-			if db.Statement.Table != "" {
-				attrs = append(attrs, attribute.String("db.sql.table", db.Statement.Table))
-			}
-			if db.Statement.SQL.String() != "" {
-				attrs = append(attrs, attribute.String("db.statement", db.Statement.SQL.String()))
-			}
+		if db.Statement.Table != "" {
+			attrs = append(attrs, attribute.String("db.sql.table", db.Statement.Table))
+		}
+		if sql := db.Statement.SQL.String(); sql != "" {
+			attrs = append(attrs, attribute.String("db.statement", truncateSQL(sql, 512)))
 		}
 		span.SetAttributes(attrs...)
 		if db.Error != nil && !errors.Is(db.Error, gorm.ErrRecordNotFound) {
 			span.RecordError(db.Error)
 			span.SetStatus(codes.Error, db.Error.Error())
 		}
-		span.End()
 	}
+}
+
+// 空白折叠与 db.sql.table 属性（表元数据可用时）共同帮助定位；
+// 长投影或长注释仍可能把表名挤出截断后的 SQL。
+func truncateSQL(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes-1]) + "…"
 }
