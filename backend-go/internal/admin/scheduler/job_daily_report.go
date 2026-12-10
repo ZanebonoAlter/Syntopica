@@ -397,6 +397,7 @@ func DailyReportJob(targetDate ...time.Time) scheduler.JobFunc {
 		reportCount := 0
 		failedCount := 0
 		emptyCount := 0
+		writtenTags := dailyReportWrittenTags{complete: true}
 		for _, boardID := range boardIDs {
 			report, genErr := generateAndSaveReport(ctx, boardID, date)
 			if genErr != nil {
@@ -411,6 +412,7 @@ func DailyReportJob(targetDate ...time.Time) scheduler.JobFunc {
 				continue
 			}
 			reportCount++
+			writtenTags.add(report.WrittenSectionTags)
 		}
 
 		// Broadcast completion.
@@ -473,7 +475,7 @@ func DailyReportJob(targetDate ...time.Time) scheduler.JobFunc {
 		// deliberate single-date rebuild, not a sweep (design D5).
 		backfilled := 0
 		if len(targetDate) == 0 {
-			count, backfillData := backfillMissingReports(baseCtx, date)
+			count, backfillData := backfillMissingReports(baseCtx, date, &writtenTags)
 			backfilled = count
 			for key, value := range backfillData {
 				resultData[key] = value
@@ -489,6 +491,7 @@ func DailyReportJob(targetDate ...time.Time) scheduler.JobFunc {
 		}
 		// Set last so the scheduled merge above cannot be overwritten by it.
 		resultData["backfilled_count"] = backfilled
+		observeDailyReportTagRates(baseCtx, startTime.In(time.Local), writtenTags, resultData)
 
 		// 痕迹字段（决策⑤）：异步启动即记 triggered，不等 heal 结果；调度
 		// scheduler_tasks 的 last_execution_result 由此可查当日是否触发过补齐轮。
@@ -528,7 +531,7 @@ func DailyReportJob(targetDate ...time.Time) scheduler.JobFunc {
 // produced by the main pass, and the window is the same
 // tag_edge_retention_days key the edge GC uses, so "an edge exists" and
 // "the day is rebuildable" can never drift apart.
-func backfillMissingReports(ctx context.Context, today time.Time) (int, map[string]interface{}) {
+func backfillMissingReports(ctx context.Context, today time.Time, writtenTags *dailyReportWrittenTags) (int, map[string]interface{}) {
 	data := map[string]interface{}{}
 
 	pending, leased, failed, err := countUnfinishedTagJobs()
@@ -596,6 +599,7 @@ func backfillMissingReports(ctx context.Context, today time.Time) (int, map[stri
 				continue
 			}
 			backfilled++
+			writtenTags.add(report.WrittenSectionTags)
 		}
 	}
 
