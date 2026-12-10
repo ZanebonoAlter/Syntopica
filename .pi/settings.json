@@ -3,7 +3,11 @@
     "defaultModel": "commandcode/deepseek/deepseek-v4.1-flash",
     "defaultThinking": "max",
     "agentOverrides": {
-      "change-review": {
+      "code-review": {
+        "model": "zai-coding-cn/glm-5.4",
+        "thinking": "max"
+      },
+      "ui-review": {
         "model": "zai-coding-cn/glm-5.4",
         "thinking": "max"
       },
@@ -20,15 +24,15 @@
         },
         "explore": {
           "model": "commandcode/deepseek/deepseek-v4.1-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "plan": {
           "model": "commandcode/deepseek/deepseek-v4.1-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "impl-light": {
           "model": "commandcode/deepseek/deepseek-v4.1-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "impl-heavy": {
           "model": "commandcode/deepseek/deepseek-v4.1-flash",
@@ -59,20 +63,20 @@
       },
       "zai-coding-cn": {
         "general-purpose": {
-          "model": "zai-coding-cn/glm-5.3",
+          "model": "zai-coding-cn/glm-5.4",
           "thinking": "max"
         },
         "explore": {
           "model": "zai-coding-cn/glm-5.3-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "plan": {
-          "model": "zai-coding-cn/glm-5.3",
-          "thinking": "high"
+          "model": "zai-coding-cn/glm-5.4",
+          "thinking": "max"
         },
         "impl-light": {
           "model": "zai-coding-cn/glm-5.3-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "impl-heavy": {
           "model": "zai-coding-cn/glm-5.4",
@@ -98,7 +102,7 @@
         },
         "impl-heavy": {
           "model": "openai-codex/gpt-6.2-sol",
-          "thinking": "max"
+          "thinking": "high"
         }
       },
       "deepseek": {
@@ -108,15 +112,15 @@
         },
         "explore": {
           "model": "deepseek/deepseek-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "plan": {
           "model": "deepseek/deepseek-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "impl-light": {
           "model": "deepseek/deepseek-flash",
-          "thinking": "high"
+          "thinking": "max"
         },
         "impl-heavy": {
           "model": "deepseek/deepseek-flash",

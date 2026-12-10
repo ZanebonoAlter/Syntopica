@@ -801,7 +801,7 @@ q_rep AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (
 rv_disp AS (SELECT json_extract(payload,'$.type') typ, json_extract(payload,'$.desc') dsc
   FROM ev WHERE kind='subagent.dispatch' AND json_valid(payload)),
 rv_cls AS (SELECT CASE WHEN dsc IS NOT NULL AND dsc LIKE '%修复%' THEN 'repair'
-    WHEN typ IN ('change-review-glm', 'change-review') OR (dsc LIKE '%review%' OR dsc LIKE '%审查%') THEN 'review'
+    WHEN (typ IS NOT NULL AND typ LIKE '%review%') OR (dsc LIKE '%review%' OR dsc LIKE '%审查%') THEN 'review'
     ELSE 'other' END cls FROM rv_disp)
 SELECT json_object(
   'name', ${NAME_LIT},
@@ -1182,7 +1182,7 @@ else:
     out.append('   痕迹形态        : 皆无（未归档——归档门禁 review-trace 将对账，两者皆无则阻断）')
 _rvdisp = (st.get('review') or {})
 if (_rvdisp.get('dispatch_total') or 0) > 0:
-    out.append('   review 类派发   : %s 次（参考口径：type=change-review-glm 或 desc 含 review/审查）' % (_rvdisp.get('review_disp') or 0))
+    out.append('   review 类派发   : %s 次（参考口径：type 含 review 或 desc 含 review/审查）' % (_rvdisp.get('review_disp') or 0))
     out.append('   修复类派发      : %s 次（参考口径：desc 含「修复」优先归类，不计 review 类）' % (_rvdisp.get('repair_disp') or 0))
 else:
     out.append('   review 类派发   : 归属改造前无数据（dispatch 事件 change 归属自 add-review-trace-gate 落地起记录，历史不回填）')

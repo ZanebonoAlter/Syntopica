@@ -13,7 +13,7 @@
  *    change 目录递归普通文件清单）——用户批准后不沿用旧 pending 缓存；判定全在
  *    lib/ui-design-gate.ts 纯函数（不读文件/不抛异常）。
  * 4. 使用项目 UI 工作流 schema 的合同 block 时：**具备写能力的** Agent 派发与越出当前 change 目录的
- *    mutation 阻断；只读档（explore/plan/change-review）与原型编辑档（ui-design）派发放行并留痕
+ *    mutation 阻断；只读档（explore/plan/code-review/ui-review）与原型编辑档（ui-design）派发放行并留痕
  *    （policy warn，reasonCode=ui-dispatch-allowed——放行的是「派发」这个动作，子线程经 edit/write
  *    工具的每次写入仍逐个过本门禁，写侧边界不放宽；shell 类通道不在本门禁覆盖范围——既有边界）；
  *    当前 change 目录内修改（ui-design.md / ui-prototype/** 等）放行。

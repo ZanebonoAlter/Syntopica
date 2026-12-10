@@ -140,7 +140,7 @@ export default function (pi: any) {
 		try {
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			if (!sessionId) return;
-			// 子会话（explore / general-purpose / change-review 等）本来就该干活——
+			// 子会话（explore / general-purpose / code-review / ui-review 等）本来就该干活——
 			// 对它们喊「你该派子线程」是荒谬的，且会污染子线程上下文（review R-2）。
 			if (isChildSession(ctx)) return;
 			const st = stateFor(sessionId);

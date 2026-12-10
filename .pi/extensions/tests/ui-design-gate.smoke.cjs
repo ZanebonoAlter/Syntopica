@@ -223,7 +223,7 @@ check('B8 legacy + 非 front mutation → 放行', decideUiToolGate(gate({ schem
 check('B9 阻断文案三要素：change 名 + reasonCode + 修复路径', (() => { const d = decideUiToolGate(gate()); return d.action === 'block' && d.message.includes('chg') && d.message.includes('ui-approval-pending') && d.message.includes('openspec/changes/chg/ui-design.md'); })());
 // B10~B14 派发放行（add-ui-prototype-editor-agent design D2/D3）：只读档与原型编辑档在合同
 // block 态放行（dispatch-allowed + ui-dispatch-allowed）；写能力档/未指定档位维持 block
-check('B10 合同 block + 只读档（explore/plan/change-review）派发 → dispatch-allowed ui-dispatch-allowed', ['explore', 'plan', 'change-review'].every((t) => { const d = decideUiToolGate(gate({ tool: dispatch(t) })); return d.action === 'dispatch-allowed' && d.reasonCode === 'ui-dispatch-allowed'; }));
+check('B10 合同 block + 只读档（explore/plan/code-review/ui-review）派发 → dispatch-allowed ui-dispatch-allowed', ['explore', 'plan', 'code-review', 'ui-review'].every((t) => { const d = decideUiToolGate(gate({ tool: dispatch(t) })); return d.action === 'dispatch-allowed' && d.reasonCode === 'ui-dispatch-allowed'; }));
 check('B11 合同 block + 原型编辑档（ui-design）派发 → dispatch-allowed ui-dispatch-allowed', (() => { const d = decideUiToolGate(gate({ tool: dispatch('ui-design') })); return d.action === 'dispatch-allowed' && d.reasonCode === 'ui-dispatch-allowed'; })());
 check('B12 合同 block + 写能力档（general-purpose）派发 → 维持 block', (() => { const d = decideUiToolGate(gate({ tool: dispatch('general-purpose') })); return d.action === 'block' && d.reasonCode === 'ui-approval-pending'; })());
 check('B13 合同 block + 未指定档位的派发（默认 general-purpose）→ 维持 block', decideUiToolGate(gate({ tool: dispatch(null) })).action === 'block');
@@ -539,7 +539,7 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		check('D8b minor 档 → 空（映射实物对账全在脚本）', missingArchiveUiEvidence({ schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, proposalText: '<!-- ui-impact: minor -->\n## Why\nx', uiDesignText: '<!-- ui-impact: minor -->\n<!-- ui-approval: not-required -->\n<!-- ui-prototype: none -->\n\n## Acceptance\n待定', changeDirFiles: [] }).length === 0);
 
 		// §E 派发放行与写侧不放宽（add-ui-prototype-editor-agent）
-		//  E1 只读档派发在合同未就绪时放行并记 ui-dispatch-allowed（explore/plan/change-review）
+		//  E1 只读档派发在合同未就绪时放行并记 ui-dispatch-allowed（explore/plan/code-review/ui-review）
 		//  E2 原型编辑档（ui-design）派发放行并留痕
 		//  E3 写能力档（general-purpose / 未指定档位）派发仍 block
 		//  E4 原型档在子线程会话内 edit front/ 下文件 → 仍 block（写侧不放宽）
@@ -554,10 +554,11 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		check('E1a 只读档 explore 派发（合同未就绪）→ 放行并留痕 ui-dispatch-allowed', rE1.result === undefined && (() => { const rows = policyRows(tE, 'ui-design-gate'); return rows.length === 1 && rows[0].payload.action === 'warn' && rows[0].payload.reasonCode === 'ui-dispatch-allowed' && rows[0].change === 'major-chg'; })());
 		const rE1b = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'Explore' });
 		check('E1b 只读档派发大小写不敏感（Explore ≡ explore）→ 同样放行留痕', rE1b.result === undefined && policyRows(tE, 'ui-design-gate').length === 2);
-		const rE1c = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'change-review' });
-		check('E1c 只读档 change-review 派发 → 放行并留痕', rE1c.result === undefined && policyRows(tE, 'ui-design-gate').length === 3);
+		const rE1c = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'code-review' });
+		const rE1d = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'ui-review' });
+		check('E1c 审查档 code-review / ui-review 派发 → 均放行并留痕', rE1c.result === undefined && rE1d.result === undefined && policyRows(tE, 'ui-design-gate').length === 4);
 		const rE2 = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'ui-design' });
-		check('E2 原型编辑档 ui-design 派发 → 放行并留痕 ui-dispatch-allowed', rE2.result === undefined && (() => { const rows = policyRows(tE, 'ui-design-gate'); return rows.length === 4 && rows[3].payload.action === 'warn' && rows[3].payload.reasonCode === 'ui-dispatch-allowed' && rows[3].change === 'major-chg'; })());
+		check('E2 原型编辑档 ui-design 派发 → 放行并留痕 ui-dispatch-allowed', rE2.result === undefined && (() => { const rows = policyRows(tE, 'ui-design-gate'); return rows.length === 5 && rows[4].payload.action === 'warn' && rows[4].payload.reasonCode === 'ui-dispatch-allowed' && rows[4].change === 'major-chg'; })());
 		const rE3 = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'general-purpose' });
 		check('E3 写能力档 general-purpose 派发（合同未就绪）→ 仍 block', rE3.result && rE3.result.block === true && rE3.result.reason.includes('ui-approval-pending'));
 		const rE3b = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x' }); // 未指定档位 = 默认 general-purpose

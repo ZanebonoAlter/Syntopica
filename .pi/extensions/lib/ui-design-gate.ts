@@ -777,17 +777,18 @@ export function scanImpactMismatch(
 
 /**
  * 合同未就绪时放行的子线程档位白名单（add-ui-prototype-editor-agent design D2）：
- * 只读档（explore/plan：无写工具；change-review：只读工具 + shell，shell 通道为既有边界）
+ * 只读档（explore/plan：无写工具；code-review/ui-review：带 shell 与报告用 write，无项目代码写入路径，shell 通道为既有边界）
  * + 原型编辑档（ui-design：带 edit/write，写边界由写侧门禁逐个兜住）。
- * 白名单划分依据是**档位语义**而非工具集（design D2）——change-review 带 shell，不满足
- * 「无写工具」的严格定义，但其用途限定为审查，故仍放行。
+ * 白名单划分依据是**档位语义**而非工具集（design D2）——两个审查档带 shell 与 write，不满足
+ * 「无写工具」的严格定义，但其 write 只用于写审查报告、不写项目代码，故仍放行。
  * 取舍：显式常量而非「读档位文件的 tools 字段」动态判定——门禁热路径必须零 I/O（D2）；
  * 代价是档位改名/新增须同步本常量与 `.pi/agents/`（smoke 用例做双向漂移防护）。
  */
 export const UI_DISPATCH_ALLOWED_AGENTS: readonly string[] = [
 	"explore",
 	"plan",
-	"change-review",
+	"code-review",
+	"ui-review",
 	"ui-design",
 ];
 
@@ -897,8 +898,8 @@ export function decideUiToolGate(input: UiToolGateInput): UiToolDecision {
 	// block 裁决 → 按工具动作分流
 	if (tool.kind === "other") return { action: "allow", silent: true };
 	if (tool.kind === "agent-dispatch") {
-		// 只读档与原型编辑档放行（design D2/D3）：只读档（explore/plan 无写工具；change-review
-		// 只读工具 + shell，shell 通道为既有边界）不产生前端实现；原型编辑档服务于
+		// 只读档与原型编辑档放行（design D2/D3）：只读档（explore/plan 无写工具；code-review/ui-review
+		// 带 shell 与报告用 write，无项目代码写入路径，shell 通道为既有边界）不产生前端实现；原型编辑档服务于
 		// 「修改当前 change 的 UI 设计与原型」这一被 spec 明确允许的路径。放行的是「派发」
 		// 这个动作——子线程经 edit/write 工具的每次写入仍逐个过本门禁，越出 change 目录照常阻断（D4）。
 		if (isDispatchAllowedAgent(tool.subagentType)) {

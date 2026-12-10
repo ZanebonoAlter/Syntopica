@@ -25,7 +25,7 @@
 
 ## 5. Review
 
-- [ ] 5.1 派 change-review 子线程聚焦 review（审查制品 specs/design/test-cases 与实现 diff），意见按 High/Medium/Low 处置后在 `review.md` 建账。验证：review.md 存在且每条意见有处置行。
+- [ ] 5.1 派 code-review 子线程聚焦 review（审查制品 specs/design/test-cases 与实现 diff），意见按 High/Medium/Low 处置后在 `review.md` 建账。验证：review.md 存在且每条意见有处置行。
 
 ## 6. 测试
 
