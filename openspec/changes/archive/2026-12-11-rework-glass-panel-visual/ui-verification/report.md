@@ -42,8 +42,8 @@
 ### A-3 队列抽屉卡片行【pass】
 依据：抽屉内任务为三段卡片行（标题 ≤2 行 / 来源·时间 / 状态徽章 + 重试 + 错误摘要截断），不是 7 列表格；行高稳定、底部有渐隐遮罩。截图：impl-queue-1440-editorial.png、impl-queue-1440-dark.png
 
-### A-4 阅读层三栏玻璃 + 冷白纸面【pass】
-依据：左栏与文章列表是玻璃面板（实测 `rgba(255,255,255,0.78)` + `blur(24px)`），栏间 12px 缝隙与左右外边距透出地图夜景（editorial `#1c354f` / dark `#15293c`），**地图透出来了**；正文区仍是不透明冷白纸面（实测 `#f8f9fb` / dark `#0e161d`）；标题与导语无衬线、正文衬线；正文列宽 840px 居中。截图：impl-reading-1440-editorial.png、impl-reading-1440-dark.png、impl-reading-1920-editorial.png、impl-reading-1920-dark.png
+### A-4 阅读层三栏玻璃 + 冷白纸面 + 坞不被压住【pass】
+依据：左栏与文章列表是玻璃面板（实测 `rgba(255,255,255,0.78)` + `blur(24px)`），栏间 12px 缝隙与左右外边距透出地图夜景（editorial `#1c354f` / dark `#15293c`），**地图透出来了**；正文区仍是不透明冷白纸面（实测 `#f8f9fb` / dark `rgb(14,22,29)`）；标题与导语无衬线、正文衬线；正文列宽 840px 居中。**坞不被压住**：实测 1440 画布底 700 / 阅读层底 700 / 坞顶 700（间隙 12px 地图）、1920 画布底 880 / 坞顶 880（间隙 12px），`elementFromPoint(1000,694)` 命中地图；**顶部无米色条**：y∈[0,60] 区域扫描 0 个 `#faf7f2` 漏画像素，`elementFromPoint(1000,5)` 命中 `canvas`。截图：impl-reading-1440-editorial.png、impl-reading-1440-dark.png、impl-reading-1920-editorial.png、impl-reading-1920-dark.png
 
 ### A-5 阅读层左栏「版块」分区【pass】
 依据：左栏「文件夹」与「分类」之间有「版块」分区，列活跃版块、右侧数字是标签数（无障碍名形如「中东地缘政治与美伊关系 139 个标签」，不是文章数）；点版块在阅读层内按既有 `concept_id` 过滤列表，不跳转、不新增写路径。截图：impl-reading-boards-1440-editorial.png
@@ -52,7 +52,7 @@
 依据：1440 下标题盒 645–1395（750px，与正文列同宽），`scrollWidth == clientWidth`、首字完整不被裁；1920 下标题盒 740–1780（1040px），正文列 840–1680（840px），两侧各 breakout 100px —— **没被一刀切归零**。正文列宽 840px 未动。截图：impl-reading-1440-editorial.png、impl-reading-1920-editorial.png
 
 ### A-7 减少透明（`prefers-reduced-transparency: reduce`）【pass】
-依据：模拟方式为浏览器级 `Emulation.setEmulatedMedia`（页面自证 `matchMedia('(prefers-reduced-transparency: reduce)').matches === true`）。坞 / 建筑 HUD / 抽屉玻璃面 / 阅读层左栏 / 文章列表五个面的 computed `backgroundColor` 全为 `rgb(255, 255, 255)`、`backdropFilter` 全为 `none` —— **冷白不透明回退，无米黄**。回退后可读性：主文字 15.3–17.9:1、次级 ≥5.2:1、弱化 3.45:1（过 3:1 弱化线）、HUD 最低 5.96:1。截图：impl-home-1440-reduced-transparency.png
+依据：模拟方式为浏览器级 `Emulation.setEmulatedMedia`（页面自证 `matchMedia('(prefers-reduced-transparency: reduce)').matches === true`）。坞 / 建筑 HUD / 抽屉玻璃面 / 阅读层左栏 / 文章列表五个面的 computed `backgroundColor` 全为 `rgb(255, 255, 255)`、`backdropFilter` 全为 `none` —— **冷白不透明回退，无米黄**。回退后可读性：主文字 15.3–17.9:1、次级 ≥5.2:1、弱化 3.45:1（过 3:1 弱化线）、HUD 最低 5.96:1。**回退态下 HUD 内的主视觉卡与明细卡有 1px 描边**（`--glass-edge`），白上白能看出边界——该描边只写在两个回退分支内，基态无描边。截图自证三项：`matchMedia('(prefers-reduced-transparency: reduce)').matches = true`、玻璃面 `backdropFilter = none`、`backgroundColor = rgb(255, 255, 255)`。截图：impl-home-1440-reduced-transparency.png
 
 ### A-8 减少动效（`prefers-reduced-motion: reduce`）【pass】
 依据：agent-browser 原生 `set media light reduced-motion` 真模拟。首屏：坞 / HUD 预览卡与完整卡 / 抽屉玻璃面 / 阅读层两栏 / hover 明细卡全部 `opacity: 1` + `animation: none`；遮罩、标题、关闭钮、队列 20 行卡、文章 13 行全不透明；全页 0 个无限循环 CSS 动画。抽屉开→关：同一次点击事件内 `.ad` 与 `.ad-scrim` 已移除、`inert` 0、滚动锁已释放、焦点回到 HUD「看队列」按钮，600ms 后仍干净。HUD 开→关（Esc）：同一次按键事件内 `.station-panel` 已不在 DOM、`inert` 0、无 leave 类残留、焦点回到 ③ 徽标。截图：impl-home-1440-reduced-motion.png

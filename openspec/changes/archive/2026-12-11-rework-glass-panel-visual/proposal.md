@@ -1,6 +1,7 @@
 <!-- complexity: complex -->
 <!-- ui-impact: major -->
 <!-- constraint-domains: home-pipeline, reading, content-enrichment -->
+<!-- diagrams: none(纯视觉层改造：表面材质 / 字体 / 面板内信息分组 / 动效 token，未新增或改动任何数据流、状态机与实体关系；信息架构层面只做了「阅读层左栏新增版块分区」一处，既有四格主视觉与坞的信息架构不变，文字描述即可说清，无需图) -->
 <!-- intent: pinned -->
 
 # Proposal: 首页与阅读页面板改玻璃质感（去淡黄 / 去宋体 / 重排骨架）
