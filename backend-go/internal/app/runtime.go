@@ -110,6 +110,19 @@ func resetStaleStates() {
 	if detectionJobResult.RowsAffected > 0 {
 		logging.Infof("Reset %d detection job(s) stuck in 'leased' state", detectionJobResult.RowsAffected)
 	}
+
+	translationJobResult := database.DB.Model(&models.TranslationJob{}).
+		Where("status = ?", models.TranslationJobStatusLeased).
+		Updates(map[string]any{
+			"status":           models.TranslationJobStatusPending,
+			"leased_at":        nil,
+			"lease_expires_at": nil,
+		})
+	if translationJobResult.Error != nil {
+		logging.Warnf("Reset translation job leases: %v", translationJobResult.Error)
+	} else if translationJobResult.RowsAffected > 0 {
+		logging.Infof("Reset %d translation job(s) stuck in 'leased' state", translationJobResult.RowsAffected)
+	}
 }
 
 func StartRuntime() *Runtime {
@@ -160,6 +173,12 @@ func StartRuntime() *Runtime {
 	// 作业）；不阻塞应用启动。
 	if err := content.StartAIDetectionWorker(); err != nil {
 		logging.Warnf("Failed to start the AI detection worker: %v", err)
+	}
+
+	// 文章翻译队列（add-feed-auto-translate task 3.1）：独立作业表 + 独立 worker 循环，
+	// 与打标 / 判定互不影响。启动失败只记日志（作业表持久化，不丢作业）。
+	if err := content.StartTranslationQueue(); err != nil {
+		logging.Warnf("Failed to start the translation queue: %v", err)
 	}
 
 	// 辅助标签描述修复链的后台执行器（board-health-triage-advice tasks 2.6）：
@@ -458,10 +477,12 @@ var (
 
 var (
 	// stopWorkersFn 是工作队列停止的注入缝（D4）：真身依赖 DB 单例，单测替换为记录型 fake 即可无 DB 运行。
-	// 两族 worker 相互独立，串行停下（打标/嵌入族 + 疑似 AI 判定 worker）。
 	stopWorkersFn = func() {
+		var translationDone sync.WaitGroup
+		translationDone.Go(content.StopTranslationQueue)
 		tagging.StopAllWorkers()
 		content.StopAIDetectionWorker()
+		translationDone.Wait()
 	}
 	// startRepairExecutorFn / stopRepairExecutorFn 是描述修复 worker 生命周期的注入缝：
 	// 真身走 tagmanagement 域门面（域根持有 service+executor 单例），单测替换为记录型 fake 即可无 DB 运行。

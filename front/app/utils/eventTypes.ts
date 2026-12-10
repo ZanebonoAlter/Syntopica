@@ -8,6 +8,10 @@ export const EVENT_TYPES = {
   TAG_COMPLETED: 'tag_completed',
   TAG_FAILED: 'tag_failed',
 
+  // 文章翻译完成 / 失败（复用 topic_tagging 路由，但状态独立观测）
+  TRANSLATION_COMPLETED: 'translation_completed',
+  TRANSLATION_FAILED: 'translation_failed',
+
   // 自动刷新
   AUTO_REFRESH_COMPLETE: 'auto_refresh_complete',
 

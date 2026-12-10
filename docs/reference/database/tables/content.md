@@ -36,6 +36,11 @@
 | `ai_detection_score` | DOUBLE PRECISION | NOT NULL DEFAULT 0 | 疑似 AI 置信分 0-1（未判定 0；人工标记写界值——标记 `1`、取消/确认非 AI `0`） |
 | `ai_detection_source` | VARCHAR(20) | NOT NULL DEFAULT '' | 判定来源：`llm`（自动判定）/ `manual`（人工标记）/ `''`（未判定）。人工结论优先：判定作业执行前会跳过已有 `manual` 结论的文章（显式重判除外） |
 | `ai_detection_at` | TIMESTAMPTZ | NULL | 判定时间（人工标记与自动判定都写） |
+| `translated_title` | VARCHAR(500) | —（AutoMigrate 加列） | 译名（add-feed-auto-translate）；未翻译或译名失败为空串，前端回落原标题 |
+| `translated_content` | TEXT | —（AutoMigrate 加列） | 译文正文（Markdown）；正文类大字段，**只经详情接口下发**（`ToDictWithTranslation`），列表 / `PUT` / 版块列表都不带 |
+| `translation_status` | VARCHAR(20) | DEFAULT 'incomplete' | 翻译状态：`incomplete`（未翻译）/ `pending` / `complete` / `failed` / `skipped`（中文源文或无可译正文，零模型调用） |
+| `translation_error` | TEXT | — | 最近一次最终失败原因 |
+| `translated_at` | TIMESTAMP | NULL | 译文落库时间 |
 | `created_at` | TIMESTAMP | — | 创建时间 |
 
 **全文检索（tsvector 路径已彻底退场，2026-10-13）**：`search_vector` 列（tsvector）与触发器/旧 GIN 索引自迁移 `20260417_0002` 引入，但业务零引用且 `simple` 分词器对中文失效（实测漏 97%）——索引与触发器先于 2026-08-20 删除，列随迁移 `20261013_0002` DROP（add-article-search；列数据可由 title/description 重算，可再生；归档 cleanup 置 NULL 的行为已同步移除）。
@@ -77,6 +82,7 @@
 | `firecrawl_enabled` | BOOLEAN | DEFAULT false | 是否启用 Firecrawl 抓取 |
 | `tagging_enabled` | BOOLEAN | DEFAULT true | 是否启用自动打标签 |
 | `ai_detection_enabled` | BOOLEAN | NOT NULL DEFAULT false（迁移 `20261120_0001`） | 订阅源级「AI 生成检测」开关：只有 `true` 时该源文章才在内容就绪（全文抓取成功 / 抓取终态失败降级 / 未开抓取时入库）时入 `detection_jobs` 判定队列；与 `tagging_enabled` 互不联动，存量行默认为关 |
+| `auto_translate` | BOOLEAN | DEFAULT false（AutoMigrate 加列，add-feed-auto-translate） | 订阅源级「自动翻译」开关：只有 `true` 时该源文章才在内容就绪节点入 `translation_jobs`；与 `tagging_enabled` 互不联动；关→开不回填历史，开→关删该 feed 的 `pending` 自动作业并复位停在中途的文章；存量行一律为关 |
 
 > ⚠️ 旧文档曾列 `ai_summary_enabled`（DEFAULT true）：**代码无此字段**。实际是 `article_summary_enabled`（DEFAULT false），两者曾被混淆，请勿再引用 `ai_summary_enabled`。
 
@@ -120,6 +126,7 @@ erDiagram
     articles ||--o{ firecrawl_jobs : "article_id"
     articles ||--o{ reading_behaviors : "article_id"
     articles ||--o{ tag_jobs : "article_id"
+    articles ||--o{ translation_jobs : "article_id"
     categories ||--o{ ai_summaries : "category_id (已废弃)"
     categories ||--o{ feeds : "category_id"
     categories ||--o{ user_preferences : "category_id (已废弃)"
@@ -148,6 +155,12 @@ erDiagram
     reading_behaviors {
     }
     tag_jobs {
+    }
+    translation_jobs {
+        SERIAL id PK
+        INTEGER article_id FK
+        INTEGER feed_id
+        VARCHAR status
     }
     user_preferences {
     }

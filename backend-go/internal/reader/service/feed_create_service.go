@@ -98,6 +98,7 @@ type FeedCreateOptions struct {
 	MaxCompletionRetries  int
 	FirecrawlEnabled      bool
 	TaggingEnabled        bool
+	AutoTranslate         bool
 }
 
 // FeedCreateService 是共享建源服务。
@@ -238,6 +239,7 @@ func buildFeedFromOptions(normalizedURL string, opts FeedCreateOptions) models.F
 		MaxCompletionRetries:  opts.MaxCompletionRetries,
 		FirecrawlEnabled:      opts.FirecrawlEnabled,
 		TaggingEnabled:        opts.TaggingEnabled,
+		AutoTranslate:         opts.AutoTranslate,
 		LastUpdated:           &now,
 	}
 	if feed.Title == "" {

@@ -57,6 +57,8 @@ export interface RssFeed {
   taggingEnabled?: boolean
   /** 订阅源级「AI 生成检测」开关（add-ai-generated-article-detection）：默认关闭，逐源人工开启 */
   aiDetectionEnabled?: boolean
+  /** 订阅源级「自动翻译」开关（add-feed-auto-translate）：默认关闭，只影响开启后入队的新文章 */
+  autoTranslate?: boolean
 }
 
 /**
@@ -152,4 +154,5 @@ export interface UpdateFeedData {
   firecrawl_enabled?: boolean
   tagging_enabled?: boolean
   ai_detection_enabled?: boolean
+  auto_translate?: boolean
 }

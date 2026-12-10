@@ -70,6 +70,7 @@ type ChatResult struct {
 	UsedFallback bool        `json:"used_fallback"`
 	AttemptCount int         `json:"attempt_count"`
 	Usage        *TokenUsage `json:"usage,omitempty"`
+	FinishReason string      `json:"-"`
 }
 
 // TokenUsage mirrors the OpenAI usage block.

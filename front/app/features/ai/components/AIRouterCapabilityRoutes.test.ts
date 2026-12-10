@@ -510,6 +510,14 @@ describe('AIRouterCapabilityRoutes 定位跳入（observability Scenario: 定位
 })
 
 describe('CapabilitySwimlane 供血说明行（spec Scenario: 未收录能力不渲染空说明行）', () => {
+  it('「主题提取」行的正文说明写明文章翻译及原文 / 译文切换', async () => {
+    installMocks()
+    const wrapper = await mountRoutes()
+    const lane = section(wrapper, 'topic_tagging')
+    expect(lane.get('.swimlane__name').text()).toBe('主题提取')
+    expect(lane.get('.swimlane__desc').text()).toContain('文章翻译（阅读页原文 / 译文切换）')
+  })
+
   it('不传 description 时不渲染 .swimlane__desc（空占位不出现）', async () => {
     const { default: CapabilitySwimlane } = await import('./CapabilitySwimlane.vue')
     const wrapper = mount(CapabilitySwimlane, {

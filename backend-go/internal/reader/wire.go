@@ -192,3 +192,10 @@ var (
 	// ErrAIDetectionNoInput is a re-export: 文章没有可用的判定输入。
 	ErrAIDetectionNoInput = service.ErrAIDetectionNoInput
 )
+
+var (
+	EnqueueAutoTranslationJob = service.EnqueueAutoTranslationJob
+	StartTranslationQueue     = service.StartTranslationQueue
+	StopTranslationQueue      = service.StopTranslationQueue
+	SaveCrawledArticle        = repository.SaveCrawledArticle
+)

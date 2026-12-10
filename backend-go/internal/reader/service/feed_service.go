@@ -135,7 +135,7 @@ func (s *FeedService) RefreshFeed(ctx context.Context, feedID uint) (err error) 
 
 		linkSet[entry.Link] = true
 
-		if err := s.enqueueArticleProcessing(feed, article); err != nil {
+		if err := s.enqueueArticleProcessing(feed, article, models.TranslationReasonArticleCreated); err != nil {
 			logging.Errorf("Error enqueueing processing for article %d (feed %d): %v", article.ID, feed.ID, err)
 		}
 
@@ -147,11 +147,10 @@ func (s *FeedService) RefreshFeed(ctx context.Context, feedID uint) (err error) 
 
 	s.CleanupOldArticles(&feed)
 
-	if err := repository.Repo.DB().Save(&feed).Error; err != nil {
-		return err
-	}
-
-	return nil
+	// Don't save the stale processing switches: the refresh outlives edits to the feed.
+	return repository.Repo.DB().Model(&feed).
+		Select("title", "description", "last_updated", "last_refresh_at", "refresh_status", "refresh_error", "icon", "icon_source").
+		Updates(&feed).Error
 }
 
 // newestEntryByLink 按 link 分组选代表：同 link 多次出现时取 pubDate 最新的
@@ -175,7 +174,7 @@ func newestEntryByLink(entries []ParsedEntry) map[string]ParsedEntry {
 	return best
 }
 
-func (s *FeedService) enqueueArticleProcessing(feed models.Feed, article models.Article) error {
+func (s *FeedService) enqueueArticleProcessing(feed models.Feed, article models.Article, translationReason string) error {
 	if feed.FirecrawlEnabled {
 		return repository.NewFirecrawlJobQueue(repository.Repo.DB()).Enqueue(article)
 	}
@@ -187,16 +186,19 @@ func (s *FeedService) enqueueArticleProcessing(feed models.Feed, article models.
 		logging.Warnf("Error enqueueing AI detection for article %d (feed %d): %v", article.ID, feed.ID, err)
 	}
 
-	if !feed.TaggingEnabled {
-		return nil
+	var tagErr error
+	if feed.TaggingEnabled {
+		tagErr = tagging.NewTagJobQueue(repository.Repo.DB()).Enqueue(tagging.TagJobRequest{
+			ArticleID:    article.ID,
+			FeedName:     feed.Title,
+			CategoryName: tagging.FeedCategoryName(feed),
+			Reason:       "article_created",
+		})
 	}
-
-	return tagging.NewTagJobQueue(repository.Repo.DB()).Enqueue(tagging.TagJobRequest{
-		ArticleID:    article.ID,
-		FeedName:     feed.Title,
-		CategoryName: tagging.FeedCategoryName(feed),
-		Reason:       "article_created",
-	})
+	if err := EnqueueAutoTranslationJob(repository.Repo.DB(), &feed, &article, translationReason); err != nil {
+		logging.Warnf("Error enqueueing translation for article %d (feed %d): %v", article.ID, feed.ID, err)
+	}
+	return tagErr
 }
 
 // refreshExistingArticle applies the update semantics for an RSS entry whose
@@ -274,13 +276,14 @@ func (s *FeedService) refreshExistingArticle(feed models.Feed, entry ParsedEntry
 		"firecrawl_content":             "",
 		"firecrawl_crawled_at":          nil,
 	}
+	repository.InvalidateArticleTranslation(updates)
 	if fresh.PubDate != nil {
 		updates["pub_date"] = fresh.PubDate
 	}
-	if err := repository.Repo.DB().Model(&models.Article{}).
-		Where("id = ?", existing.ID).
-		Updates(updates).Error; err != nil {
-		return err
+	result := repository.Repo.DB().Model(&models.Article{}).
+		Where("id = ? AND COALESCE(archived, false) = false", existing.ID).Updates(updates)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return result.Error
 	}
 
 	// Stale tags describe the old content: drop them (retag re-creates any
@@ -307,7 +310,7 @@ func (s *FeedService) refreshExistingArticle(feed models.Feed, entry ParsedEntry
 		logging.Warnf("Error recomputing tag_count for refreshed article %d: %v", existing.ID, err)
 	}
 
-	if err := s.enqueueArticleProcessing(feed, existing); err != nil {
+	if err := s.enqueueArticleProcessing(feed, existing, models.TranslationReasonContentChanged); err != nil {
 		logging.Errorf("Error enqueueing processing for refreshed article %d (feed %d): %v", existing.ID, feed.ID, err)
 	}
 	return nil
@@ -318,7 +321,8 @@ func (s *FeedService) updateFeedError(feed *models.Feed, err error) {
 	feed.RefreshStatus = "error"
 	feed.RefreshError = err.Error()
 	feed.LastRefreshAt = &now
-	repository.Repo.DB().Save(feed)
+	repository.Repo.DB().Model(feed).
+		Select("refresh_status", "refresh_error", "last_refresh_at").Updates(feed)
 }
 
 func (s *FeedService) CleanupOldArticles(feed *models.Feed) {

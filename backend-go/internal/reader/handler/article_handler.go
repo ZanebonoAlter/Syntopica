@@ -418,7 +418,7 @@ func GetArticle(c *gin.Context) {
 		return
 	}
 
-	articleData := article.ToDict()
+	articleData := article.ToDictWithTranslation()
 	tags, err := tagging.GetArticleTags(article.ID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -488,6 +488,44 @@ func RetagArticleHandler(c *gin.Context) {
 			"job_id":     tagJob.ID,
 			"article_id": article.ID,
 			"status":     tagJob.Status,
+		},
+	})
+}
+
+// TranslateArticle handles POST /api/articles/:article_id/translate（add-feed-auto-translate
+// design D6 / task 3.4）：手动翻译 / 重译单篇。镜像手动打标端点——只入队、不校验 feed
+// 自动翻译开关；已有未完成作业返回同一 job_id；没有可翻译正文返回 409。
+func TranslateArticle(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("article_id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid article ID"})
+		return
+	}
+
+	job, err := service.RequestArticleTranslation(c.Request.Context(), uint(id))
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Article not found"})
+		return
+	case errors.Is(err, service.ErrTranslationNoContent):
+		c.JSON(http.StatusConflict, gin.H{
+			"success": false,
+			"error":   "没有可翻译的正文",
+			"code":    "no_content",
+		})
+		return
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "翻译任务已提交，请稍后刷新查看结果",
+		"data": gin.H{
+			"job_id":     job.ID,
+			"article_id": job.ArticleID,
+			"status":     job.Status,
 		},
 	})
 }

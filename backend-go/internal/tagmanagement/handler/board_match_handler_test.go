@@ -130,6 +130,55 @@ func TestBoardArticlesWeakEvidenceUsesStrongestMatch(t *testing.T) {
 	}
 }
 
+func TestBoardArticlesOmitTranslationFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:board-translation-%d?mode=memory&cache=shared", time.Now().UnixNano())), &gorm.Config{})
+	require.NoError(t, err)
+	for _, ddl := range []string{
+		`CREATE TABLE feeds (id INTEGER PRIMARY KEY, title TEXT)`, `INSERT INTO feeds VALUES (1, 'feed')`,
+		`CREATE TABLE articles (id INTEGER PRIMARY KEY, feed_id INTEGER, pub_date DATETIME, title TEXT, content TEXT, translated_title TEXT, translated_content TEXT, translation_status TEXT, translation_error TEXT, translated_at DATETIME)`,
+		`INSERT INTO articles VALUES (1,1,'2026-12-09','Original title','Original body','译文标题','译文正文','complete','','2026-12-09 12:00:00')`,
+		`CREATE TABLE topic_tags (id INTEGER PRIMARY KEY, label TEXT, category TEXT, description TEXT, status TEXT)`,
+		`INSERT INTO topic_tags VALUES (1,'event','event','','active')`,
+		`CREATE TABLE article_topic_tags (article_id INTEGER, topic_tag_id INTEGER)`,
+		`INSERT INTO article_topic_tags VALUES (1,1)`,
+		`CREATE TABLE topic_tag_board_labels (topic_tag_id INTEGER, semantic_board_id INTEGER, score REAL, match_reason TEXT, direction_mismatch BOOLEAN, aux_hits INTEGER)`,
+		`INSERT INTO topic_tag_board_labels VALUES (1,10,0.9,'direct_hit',0,2)`,
+		`CREATE TABLE board_daily_reports (id INTEGER PRIMARY KEY, semantic_board_id INTEGER, period_date DATE)`,
+		`CREATE TABLE daily_report_sections (id INTEGER PRIMARY KEY, report_id INTEGER)`,
+		`CREATE TABLE daily_report_threads (id INTEGER PRIMARY KEY, section_id INTEGER, related_article_ids TEXT)`,
+	} {
+		require.NoError(t, db.Exec(ddl).Error)
+	}
+
+	h := &semanticBoardHandler{db: db}
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/10/articles?sort=time&tentative=include", http.NoBody)
+	ctx.Params = gin.Params{{Key: "id", Value: "10"}}
+	h.getBoardArticles(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+	var body struct {
+		Success bool                     `json:"success"`
+		Data    []map[string]interface{} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.True(t, body.Success)
+	require.NotEmpty(t, body.Data)
+	require.Equal(t, "Original title", body.Data[0]["title"])
+	require.Equal(t, "Original body", body.Data[0]["content"])
+	for _, key := range []string{
+		"translated_title",
+		"translated_content",
+		"translation_status",
+		"translation_error",
+		"translated_at",
+	} {
+		require.NotContains(t, body.Data[0], key)
+	}
+}
+
 func TestMatchTier(t *testing.T) {
 	// downgraded 标记已于 2026-11-12 退役：max_sim 统一 tier 2。
 	cases := []struct {

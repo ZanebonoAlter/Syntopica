@@ -269,9 +269,7 @@ function arrowDegraded(prev: SwimCard, next: SwimCard): number | null {
   line-height: 1.35;
   color: var(--color-text-muted);
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .swimlane__health {

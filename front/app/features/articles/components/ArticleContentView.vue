@@ -43,20 +43,21 @@ const emit = defineEmits<{
 
 const {
   viewMode, iframeLoading, isFullscreen,
-  selectedContentSource,
-  manualFirecrawlLoading, manualSummaryLoading, manualTaggingLoading, manualDetectionLoading, manualRecheckLoading,
-  manualActionError, taggingError,
+  manualFirecrawlLoading, manualSummaryLoading, manualTaggingLoading, manualTranslationLoading,
+  manualDetectionLoading, manualRecheckLoading,
+  manualActionError, taggingError, translationActionError,
   scrollProgress, scrollTop, contentContainer, fullscreenContentContainer,
   showBackTop,
   feed, hasPrev, hasNext, mergedArticle, currentIndex,
   actionBusy,
   manualFirecrawlLabel, manualSummaryLabel, manualTaggingLabel,
-  showContentSourceToggle, displayContent, showDescription,
-  detailLines, renderedStoredSummary,
+  showContentSourceToggle, displayContent, displayTitle, showDescription,
+  detailLines, renderedStoredSummary, showTranslationDetail,
   activeContentSource,
   onContentScroll, scrollToTop,
-  handleManualFirecrawl, handleManualSummary, handleManualTagging, handleManualAiDetection,
-  handleRecheckAiDetection,
+  handleManualFirecrawl, handleManualSummary, handleManualTagging, handleManualTranslation,
+  handleManualAiDetection, handleRecheckAiDetection,
+  setContentSource,
   handleTagWatchToggle, openOriginal, toggleViewMode, toggleFullscreen,
   handleIframeLoad, handleIframeError,
   readingTime, trackEvent, uploadEvents, lastScrollDepth,
@@ -87,10 +88,6 @@ function handleFavorite() {
 
 const hasMultipleArticles = computed(() => (props.articles?.length ?? 0) > 1)
 
-function setContentSource(source: string) {
-  selectedContentSource.value = source as any
-}
-
 /** 工具栏状态/菜单数据（design D3：从 composable 直取，不经 PreviewPanel 转发） */
 const statusMenuProps = computed<ArticleStatusMenuProps>(() => ({
   article: mergedArticle.value,
@@ -103,6 +100,7 @@ const statusMenuProps = computed<ArticleStatusMenuProps>(() => ({
   manualFirecrawlLoading: Boolean(manualFirecrawlLoading.value),
   manualSummaryLoading: Boolean(manualSummaryLoading.value),
   manualTaggingLoading: Boolean(manualTaggingLoading.value),
+  manualTranslationLoading: Boolean(manualTranslationLoading.value),
   manualDetectionLoading: Boolean(manualDetectionLoading.value),
   manualRecheckLoading: Boolean(manualRecheckLoading.value),
   manualFirecrawlLabel: manualFirecrawlLabel.value,
@@ -110,7 +108,9 @@ const statusMenuProps = computed<ArticleStatusMenuProps>(() => ({
   manualTaggingLabel: manualTaggingLabel.value,
   manualActionError: manualActionError.value,
   taggingError: taggingError.value,
+  translationActionError: translationActionError.value,
   detailLines: detailLines.value,
+  showTranslationDetail: Boolean(showTranslationDetail.value),
   showContentSourceToggle: Boolean(showContentSourceToggle.value),
   activeContentSource: (activeContentSource.value ?? 'original') as string,
 }))
@@ -131,7 +131,7 @@ const previewProps = computed(() => ({
   articlePubDate: props.article?.pubDate ?? '',
   articleAuthor: props.article?.author ?? null,
   articleRead: Boolean(props.article?.read),
-  articleTitleFull: props.article?.title ?? '',
+  articleTitleFull: displayTitle.value,
   handleManualTagging: handleManualTagging,
   handleTagWatchToggle: handleTagWatchToggle,
   openOriginal: openOriginal,
@@ -160,7 +160,8 @@ const previewProps = computed(() => ({
       @toggle-fullscreen="toggleFullscreen" @navigate-prev="handleNavigatePrev"
       @navigate-next="handleNavigateNext" @open-original="openOriginal"
       @manual-firecrawl="handleManualFirecrawl" @manual-summary="handleManualSummary"
-      @manual-tagging="handleManualTagging" @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
+      @manual-tagging="handleManualTagging" @manual-translation="handleManualTranslation"
+      @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
       @set-content-source="setContentSource"
     />
 
@@ -201,7 +202,8 @@ const previewProps = computed(() => ({
         @toggle-fullscreen="toggleFullscreen" @navigate-prev="handleNavigatePrev"
         @navigate-next="handleNavigateNext" @open-original="openOriginal"
         @manual-firecrawl="handleManualFirecrawl" @manual-summary="handleManualSummary"
-        @manual-tagging="handleManualTagging" @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
+        @manual-tagging="handleManualTagging" @manual-translation="handleManualTranslation"
+        @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
         @set-content-source="setContentSource"
       />
 

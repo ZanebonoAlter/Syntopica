@@ -67,6 +67,7 @@ vi.mock('~/components/ui/AppDropdownMenu.vue', async () => {
   const { cloneVNode, Fragment, h } = await import('vue')
   interface MenuItem {
     type?: string
+    slot?: string
     label?: string
     disabled?: boolean
     onSelect?: () => void
@@ -84,9 +85,10 @@ vi.mock('~/components/ui/AppDropdownMenu.vue', async () => {
             : node
           const content = props.open
             ? h('div', { class: 'menu-stub', role: 'menu' }, props.items.map((item, index) => {
-              if (item.type === 'separator') return h('hr', { key: index })
-              const body = slots.item?.({ item }) ?? []
-              if (item.type === 'label') return h('div', { key: index }, body)
+              if (item.type === 'separator') return h('div', { key: index, role: 'separator' })
+              // Nuxt UI dispatches labels and actions through item.slot || 'item'.
+              const body = slots[item.slot || 'item']?.({ item, index }) ?? item.label
+              if (item.type === 'label') return h('div', { key: index, 'data-slot': 'label' }, body)
               return h('button', {
                 key: index,
                 role: 'menuitem',
@@ -118,7 +120,8 @@ function article(over: Partial<Article> = {}): Article {
     feedId: 'f1',
     title: '测试文章标题',
     description: '',
-    content: '',
+    content: '<p>Original body</p>',
+    firecrawlContent: '# Firecrawl body',
     link: '',
     pubDate: '2026-09-18T00:00:00Z',
     category: '',
@@ -139,12 +142,15 @@ function baseProps(over: Record<string, unknown> = {}) {
     manualFirecrawlLoading: false,
     manualSummaryLoading: false,
     manualTaggingLoading: false,
+    manualTranslationLoading: false,
     manualFirecrawlLabel: '手动抓取全文',
     manualSummaryLabel: '手动生成总结',
     manualTaggingLabel: '手动打标签',
     manualActionError: null,
     taggingError: null,
+    translationActionError: null,
     detailLines: ['抓取时间：2026-09-18 10:00', '总结时间：2026-09-18 10:05'],
+    showTranslationDetail: false,
     showContentSourceToggle: false,
     activeContentSource: 'firecrawl',
     ...over,
@@ -249,18 +255,20 @@ describe('ArticleStatusMenu', () => {
     expect(wrapper.find('[role="menu"]').exists()).toBe(false)
   })
 
-  it('hides the ⋯ button entirely when no manual action and no source toggle is available', () => {
+  it('always keeps the ⋯ menu available because manual translation is unconditional', async () => {
     const wrapper = mount(ArticleStatusMenu, {
       props: baseProps({ showManualFirecrawlAction: false, showManualSummaryAction: false, showManualTaggingAction: false }),
     })
-    expect(wrapper.find('[aria-label="更多操作"]').exists()).toBe(false)
+    const moreBtn = wrapper.get('[aria-label="更多操作"]')
+    await moreBtn.trigger('click')
+    expect(wrapper.get('[role="menu"]').text()).toContain('翻译本篇')
   })
 
   it('disables all manual items while a manual action is busy', async () => {
     const wrapper = mount(ArticleStatusMenu, { props: baseProps({ actionBusy: true }) })
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
     const items = wrapper.findAll('.asm-menu-item')
-    expect(items.length).toBe(3)
+    expect(items.length).toBe(4)
     for (const item of items) expect((item.element as HTMLElement).closest('button')?.disabled).toBe(true)
   })
 
@@ -281,13 +289,14 @@ describe('ArticleStatusMenu', () => {
     expect(onSourceChange).toHaveBeenCalledWith('firecrawl')
   })
 
-  it('emits manual-firecrawl / manual-summary / manual-tagging on item click', async () => {
+  it('emits manual-firecrawl / manual-summary / manual-tagging / manual-translation on item click', async () => {
     const onFirecrawl = vi.fn()
     const onSummary = vi.fn()
     const onTagging = vi.fn()
+    const onTranslation = vi.fn()
     const wrapper = mount(ArticleStatusMenu, {
       props: baseProps(),
-      attrs: { onManualFirecrawl: onFirecrawl, onManualSummary: onSummary, onManualTagging: onTagging },
+      attrs: { onManualFirecrawl: onFirecrawl, onManualSummary: onSummary, onManualTagging: onTagging, onManualTranslation: onTranslation },
     })
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
     const items = wrapper.findAll('.asm-menu-item')
@@ -302,6 +311,10 @@ describe('ArticleStatusMenu', () => {
     const taggingItem = wrapper.findAll('.asm-menu-item')[2]!
     await taggingItem.trigger('click')
     expect(onTagging).toHaveBeenCalledTimes(1)
+    await wrapper.find('[aria-label="更多操作"]').trigger('click')
+    const translationItem = wrapper.findAll('.asm-menu-item')[3]!
+    await translationItem.trigger('click')
+    expect(onTranslation).toHaveBeenCalledTimes(1)
   })
 
   it('shows inline manual action errors inside the menu popover', async () => {
@@ -323,6 +336,168 @@ describe('ArticleStatusMenu', () => {
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
     expect(wrapper.find('.asm-status-pop').exists()).toBe(false)
     expect(wrapper.find('[role="menu"]').exists()).toBe(true)
+  })
+
+  // ===== 文章翻译（add-feed-auto-translate）=====
+
+  it('「翻译本篇」与「重新翻译」进行中都禁用并显示转圈图标', async () => {
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({ article: article({ translationStatus: 'pending' }) }),
+    })
+    await wrapper.get('[aria-label="更多操作"]').trigger('click')
+    const item = wrapper.findAll('.asm-menu-item').find(item => item.text().includes('翻译本篇'))!
+    expect(item.exists()).toBe(true)
+    expect((item.element as HTMLElement).closest('button')?.disabled).toBe(true)
+    expect(item.get('.icon-stub.animate-spin').attributes('data-icon')).toBe('mdi:loading')
+
+    await wrapper.setProps({
+      article: article({ translatedContent: '# 中文译文', translationStatus: 'complete' }),
+      manualTranslationLoading: true,
+    })
+    const retranslate = wrapper.findAll('.asm-menu-item').find(item => item.text().includes('重新翻译'))!
+    expect((retranslate.element as HTMLElement).closest('button')?.disabled).toBe(true)
+    expect(retranslate.get('.icon-stub.animate-spin').attributes('data-icon')).toBe('mdi:loading')
+
+    await wrapper.setProps({ manualTranslationLoading: false })
+    expect((retranslate.element as HTMLElement).closest('button')?.disabled).toBe(false)
+    expect(retranslate.find('.animate-spin').exists()).toBe(false)
+  })
+
+  it('翻译失败时以菜单内联错误样式显示原因，且「重新翻译」仍可点击', async () => {
+    const onTranslation = vi.fn()
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({
+        article: article({
+          translatedContent: '# 旧译文',
+          translationStatus: 'failed',
+          translationError: '模型超时',
+        }),
+      }),
+      attrs: { onManualTranslation: onTranslation },
+    })
+    await wrapper.get('[aria-label="更多操作"]').trigger('click')
+    expect(wrapper.get('[data-slot="label"] .asm-menu-error').text()).toBe('模型超时')
+    const retranslate = wrapper.findAll('.asm-menu-item').find(item => item.text().includes('重新翻译'))!
+    expect((retranslate.element as HTMLElement).closest('button')?.disabled).toBe(false)
+    await retranslate.trigger('click')
+    expect(onTranslation).toHaveBeenCalledTimes(1)
+  })
+
+  it('手动翻译提交失败（如 409 无可翻译正文）在菜单内显示错误且可重试', async () => {
+    const onTranslation = vi.fn()
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({ translationActionError: '没有可翻译的正文' }),
+      attrs: { onManualTranslation: onTranslation },
+    })
+    await wrapper.get('[aria-label="更多操作"]').trigger('click')
+    expect(wrapper.get('[data-slot="label"] .asm-menu-error').text()).toBe('没有可翻译的正文')
+    const item = wrapper.findAll('.asm-menu-item').find(item => item.text().includes('翻译本篇'))!
+    expect((item.element as HTMLElement).closest('button')?.disabled).toBe(false)
+    await item.trigger('click')
+    expect(onTranslation).toHaveBeenCalledTimes(1)
+  })
+
+  it('「译文」源仅有有效译文时出现并默认选中，可切回原文', async () => {
+    const onSourceChange = vi.fn()
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({
+        article: article({ translatedContent: '# 中文译文', translationStatus: 'complete' }),
+        showContentSourceToggle: true,
+        activeContentSource: 'translation',
+      }),
+      attrs: { 'onUpdate:activeContentSource': onSourceChange },
+    })
+    await wrapper.get('[aria-label="更多操作"]').trigger('click')
+    const seg = wrapper.get('[data-slot="label"] .asm-seg')
+    expect(seg.findAll('button').map(button => button.text())).toEqual(['原始内容', 'Firecrawl 全文', '译文'])
+    const translationButton = seg.findAll('button').find(button => button.text() === '译文')!
+    expect(translationButton.classes()).toContain('asm-seg-on')
+    expect(seg.findAll('[aria-pressed="true"]').map(button => button.text())).toEqual(['译文'])
+    await seg.findAll('button').find(button => button.text() === '原始内容')!.trigger('click')
+    expect(onSourceChange).toHaveBeenCalledWith('original')
+
+    await wrapper.setProps({ article: article({ content: '', firecrawlContent: '', translatedContent: '# 中文译文' }) })
+    expect(seg.findAll('button').map(button => button.text())).toEqual(['译文'])
+
+    await wrapper.setProps({ article: article({ translatedContent: '   ', translationStatus: 'incomplete' }) })
+    expect(seg.findAll('button').map(button => button.text())).toEqual(['原始内容', 'Firecrawl 全文'])
+  })
+
+  it('处理详情「翻译」行按需出现，显示状态、完成时间与失败原因，状态图标四态不变', async () => {
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({
+        article: article({
+          translationStatus: 'complete',
+          translatedAt: '2026-12-09T10:00:00+08:00',
+        }),
+        showTranslationDetail: true,
+      }),
+    })
+    expect(wrapper.get('.status-btn').attributes('aria-label')).toBe('处理状态：完成')
+    await wrapper.get('.status-btn').trigger('click')
+    const pop = wrapper.get('.asm-status-pop')
+    expect(pop.text()).toContain('翻译')
+    expect(pop.text()).toContain('已翻译')
+    expect(pop.text()).toContain('翻译时间：2026-12-09 10:00')
+
+    await wrapper.setProps({
+      article: article({ translationStatus: 'failed', translationError: '翻译服务不可用' }),
+    })
+    expect(wrapper.get('.asm-status-pop').text()).toContain('失败')
+    expect(wrapper.get('.asm-status-pop').text()).toContain('翻译服务不可用')
+    expect(wrapper.get('.status-btn').attributes('aria-label')).toBe('处理状态：完成')
+
+    await wrapper.setProps({ showTranslationDetail: false, article: article({ translationStatus: 'incomplete' }) })
+    expect(wrapper.get('.asm-status-pop').text()).not.toContain('翻译')
+  })
+
+  it('翻译在途（pending）时出现状态图标，可点开处理详情看到「翻译中」', async () => {
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({
+        article: article({ firecrawlStatus: undefined, summaryStatus: undefined, tagCount: 0, translationStatus: 'pending' }),
+        showManualFirecrawlAction: false,
+        showManualSummaryAction: false,
+        showTranslationDetail: true,
+        detailLines: [],
+      }),
+    })
+    await wrapper.get('.status-btn').trigger('click')
+    const pop = wrapper.get('.asm-status-pop')
+    expect(pop.text()).toContain('翻译')
+    expect(pop.text()).toContain('翻译中')
+  })
+
+  it('翻译完成不单独撑起状态图标（四态取值不因翻译变化）', () => {
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({
+        article: article({ firecrawlStatus: undefined, summaryStatus: undefined, tagCount: 0, translationStatus: 'complete' }),
+        showManualFirecrawlAction: false,
+        showManualSummaryAction: false,
+        showTranslationDetail: true,
+        detailLines: [],
+      }),
+    })
+    expect(wrapper.find('.status-btn').exists()).toBe(false)
+  })
+
+  it('翻译未开始 + feed 开自动翻译：不因翻译出现状态图标，浮层「翻译」行仍按 showTranslationDetail 显示', async () => {
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({
+        article: article({ firecrawlStatus: undefined, summaryStatus: undefined, tagCount: 0, translationStatus: 'incomplete' }),
+        showManualFirecrawlAction: false,
+        showManualSummaryAction: false,
+        showTranslationDetail: true,
+        detailLines: [],
+      }),
+    })
+    expect(wrapper.find('.status-btn').exists()).toBe(false)
+
+    // 其它处理信号出现时图标照常出现，浮层里「翻译」行不受影响
+    await wrapper.setProps({ article: article({ firecrawlStatus: 'completed', summaryStatus: 'complete', translationStatus: 'incomplete' }) })
+    await wrapper.get('.status-btn').trigger('click')
+    const pop = wrapper.get('.asm-status-pop')
+    expect(pop.text()).toContain('翻译')
+    expect(pop.text()).toContain('未翻译')
   })
 
   // ===== 人工标记疑似 AI（add-ai-generated-article-detection）=====

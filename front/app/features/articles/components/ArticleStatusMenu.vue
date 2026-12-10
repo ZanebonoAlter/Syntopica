@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { Article } from '~/types'
+import type { ArticleContentSource } from '~/utils/articleContentSource'
 
 /** 工具栏状态图标 + 处理详情浮层 + ⋯ 更多菜单的 props（design D3，数据从 ArticleContentView 直取） */
 export interface ArticleStatusMenuProps {
@@ -13,7 +14,7 @@ export interface ArticleStatusMenuProps {
   showManualTaggingAction: boolean
   /** 出现「标记为疑似 AI 生成 / 取消疑似 AI 标记」（人工结论不依赖 feed 开关与 AI 能力，由宿主显式开） */
   showManualDetectionAction?: boolean
-  /** 任一抓取/总结操作进行中（同一时刻至多一个手动操作） */
+  /** 任一手动操作进行中（同一时刻至多一个手动操作） */
   actionBusy: boolean
   manualFirecrawlLoading: boolean
   manualSummaryLoading: boolean
@@ -22,6 +23,8 @@ export interface ArticleStatusMenuProps {
   manualDetectionLoading?: boolean
   /** 「交由模型重新判定」的请求进行中（入队异步作业，不写本地判定字段） */
   manualRecheckLoading?: boolean
+  /** 手动翻译请求已入队、等待 translation_completed / failed */
+  manualTranslationLoading?: boolean
   manualFirecrawlLabel: string
   manualSummaryLabel: string
   manualTaggingLabel: string
@@ -29,9 +32,13 @@ export interface ArticleStatusMenuProps {
   manualActionError: string | null
   /** 手动打标签的行内错误 */
   taggingError: string | null
+  /** 手动翻译提交失败（如 409 无可翻译正文）的行内错误 */
+  translationActionError?: string | null
   /** 抓取/总结时间与尝试次数明细（原 detailLines） */
   detailLines: string[]
-  /** 双源可用时出现内容源切换分段控件 */
+  /** 翻译状态非未翻译，或所属 feed 开启自动翻译时显示处理详情「翻译」行 */
+  showTranslationDetail?: boolean
+  /** 多源可用时出现内容源切换分段控件 */
   showContentSourceToggle: boolean
   activeContentSource: string | null
 }
@@ -63,12 +70,15 @@ const props = withDefaults(defineProps<ArticleStatusMenuProps>(), {
   manualTaggingLoading: false,
   manualDetectionLoading: false,
   manualRecheckLoading: false,
+  manualTranslationLoading: false,
   manualFirecrawlLabel: '手动抓取全文',
   manualSummaryLabel: '手动生成总结',
   manualTaggingLabel: '手动打标签',
   manualActionError: null,
   taggingError: null,
+  translationActionError: null,
   detailLines: () => [],
+  showTranslationDetail: false,
   showContentSourceToggle: false,
   activeContentSource: null,
 })
@@ -77,22 +87,25 @@ const emit = defineEmits<{
   'manual-firecrawl': []
   'manual-summary': []
   'manual-tagging': []
+  'manual-translation': []
   /** 人工标记/取消疑似 AI：suspect=标记疑似 / not_ai=取消标记（就地生效，不弹确认） */
   'manual-ai-detection': [status: 'suspect' | 'not_ai']
   /** 显式重新判定：交回模型判（绕过人工结论优先），异步作业 */
   'recheck-ai-detection': []
-  'update:activeContentSource': [source: string]
+  'update:activeContentSource': [source: ArticleContentSource]
 }>()
 
 // ---- 状态图标四态（语义与 reading-list-panel 一致：琥珀时钟/info 旋转/error 警示/淡灰完成） ----
 const pipelineState = computed(() => (props.article ? getArticlePipelineState(props.article) : 'done'))
 const stateMeta = computed(() => getPipelineStateMeta(pipelineState.value))
 
+// 翻译只在「在途」时算状态信号（否则自动翻译 feed 里每篇都会多出一个图标，违反 A-6：翻译行不进四态聚合）
 const hasStatusSignal = computed(() => {
   if (!props.article) return false
   return Boolean(
     props.showManualFirecrawlAction
     || props.showManualSummaryAction
+    || props.article.translationStatus === 'pending'
     || props.detailLines.length > 0
     || (props.article.firecrawlStatus && props.article.firecrawlStatus !== 'pending')
     || (props.article.summaryStatus && props.article.summaryStatus !== 'incomplete'),
@@ -119,7 +132,7 @@ const detailRows = computed<DetailRow[]>(() => {
   if (!props.article) return []
   const firecrawl = getFirecrawlStatusMeta(props.article)
   const summary = getSummaryStatusMeta(props.article)
-  return [
+  const rows: DetailRow[] = [
     { label: '全文抓取', value: firecrawl.label, tone: firecrawl.tone },
     { label: 'AI 总结', value: summary.label, tone: summary.tone },
     {
@@ -128,11 +141,37 @@ const detailRows = computed<DetailRow[]>(() => {
       tone: props.article.tagCount ? 'success' : 'neutral',
     },
   ]
+  if (props.showTranslationDetail) {
+    rows.push({ label: '翻译', ...getTranslationStatusMeta(props.article) })
+  }
+  return rows
+})
+
+function getTranslationStatusMeta(article: Article): Pick<DetailRow, 'value' | 'tone'> {
+  switch (article.translationStatus) {
+    case 'pending': return { value: '翻译中', tone: 'info' }
+    case 'complete': return { value: '已翻译', tone: 'success' }
+    case 'failed': return { value: '失败', tone: 'danger' }
+    case 'skipped': return { value: '无需翻译', tone: 'neutral' }
+    default: return { value: '未翻译', tone: 'neutral' }
+  }
+}
+
+const displayDetailLines = computed(() => {
+  const lines = [...props.detailLines]
+  if (props.article?.translatedAt && !lines.some(line => line.startsWith('翻译时间：'))) {
+    lines.push(`翻译时间：${props.article.translatedAt.slice(0, 16).replace('T', ' ')}`)
+  }
+  return lines
 })
 
 const detailError = computed(() => {
   if (!props.article) return ''
-  return props.article.completionError || props.article.firecrawlError || ''
+  return [
+    props.article.completionError,
+    props.article.firecrawlError,
+    props.article.translationStatus === 'failed' ? props.article.translationError : null,
+  ].filter(Boolean).join('；')
 })
 
 const detailTitle = computed(() => {
@@ -155,12 +194,14 @@ const statusOpen = ref(false)
 const menuOpen = ref(false)
 const rootRef = ref<HTMLElement | null>(null)
 
-const hasMenuContent = computed(() =>
-  props.showManualFirecrawlAction
-  || props.showManualSummaryAction
-  || props.showManualTaggingAction
-  || props.showManualDetectionAction
-  || props.showContentSourceToggle,
+const hasValidTranslation = computed(() => Boolean(props.article?.translatedContent?.trim()))
+const hasOriginalContent = computed(() => Boolean(props.article?.content?.trim()))
+const hasFirecrawlContent = computed(() => Boolean(props.article?.firecrawlContent?.trim()))
+const translationBusy = computed(() => props.manualTranslationLoading || props.article?.translationStatus === 'pending')
+const translationMenuError = computed(() =>
+  props.translationActionError
+  || (props.article?.translationStatus === 'failed' ? props.article.translationError : null)
+  || '',
 )
 
 interface StatusMenuItem {
@@ -169,15 +210,16 @@ interface StatusMenuItem {
   disabled?: boolean
   spinning?: boolean
   type?: 'label' | 'separator'
-  slot?: 'heading' | 'action' | 'error' | 'source'
+  kind?: 'heading' | 'action' | 'error' | 'source'
   onSelect?: () => void
 }
 
 const menuItems = computed<StatusMenuItem[]>(() => {
-  const items: StatusMenuItem[] = [{ type: 'label', slot: 'heading', label: '手动操作' }]
+  // Nuxt UI uses `slot` to route the item away from #item.
+  const items: StatusMenuItem[] = [{ type: 'label', kind: 'heading', label: '手动操作' }]
   if (props.showManualFirecrawlAction) {
     items.push({
-      slot: 'action',
+      kind: 'action',
       label: props.manualFirecrawlLabel,
       icon: 'mdi:web-sync',
       disabled: props.actionBusy,
@@ -187,7 +229,7 @@ const menuItems = computed<StatusMenuItem[]>(() => {
   }
   if (props.showManualSummaryAction) {
     items.push({
-      slot: 'action',
+      kind: 'action',
       label: props.manualSummaryLabel,
       icon: 'mdi:brain',
       disabled: props.actionBusy,
@@ -197,7 +239,7 @@ const menuItems = computed<StatusMenuItem[]>(() => {
   }
   if (props.showManualTaggingAction) {
     items.push({
-      slot: 'action',
+      kind: 'action',
       label: props.manualTaggingLabel,
       icon: 'mdi:tag-plus-outline',
       disabled: props.actionBusy || props.manualTaggingLoading,
@@ -205,24 +247,32 @@ const menuItems = computed<StatusMenuItem[]>(() => {
       onSelect: () => emit('manual-tagging'),
     })
   }
+  items.push({
+    kind: 'action',
+    label: hasValidTranslation.value ? '重新翻译' : '翻译本篇',
+    icon: translationBusy.value ? 'mdi:loading' : 'mdi:translate',
+    disabled: props.actionBusy || translationBusy.value,
+    spinning: translationBusy.value,
+    onSelect: () => emit('manual-translation'),
+  })
   if (props.showManualDetectionAction) {
     items.push(
       {
-        slot: 'action',
+        kind: 'action',
         label: '标记为疑似 AI 生成',
         icon: 'mdi:robot-outline',
         disabled: props.actionBusy || props.manualDetectionLoading,
         onSelect: () => emit('manual-ai-detection', 'suspect'),
       },
       {
-        slot: 'action',
+        kind: 'action',
         label: '取消疑似 AI 标记',
         icon: 'mdi:check-circle-outline',
         disabled: props.actionBusy || props.manualDetectionLoading,
         onSelect: () => emit('manual-ai-detection', 'not_ai'),
       },
       {
-        slot: 'action',
+        kind: 'action',
         label: '交由模型重新判定',
         icon: 'mdi:refresh',
         disabled: props.actionBusy || props.manualRecheckLoading,
@@ -231,10 +281,11 @@ const menuItems = computed<StatusMenuItem[]>(() => {
       },
     )
   }
-  if (props.manualActionError) items.push({ type: 'label', slot: 'error', label: props.manualActionError })
-  if (props.taggingError) items.push({ type: 'label', slot: 'error', label: props.taggingError })
+  if (props.manualActionError) items.push({ type: 'label', kind: 'error', label: props.manualActionError })
+  if (props.taggingError) items.push({ type: 'label', kind: 'error', label: props.taggingError })
+  if (translationMenuError.value) items.push({ type: 'label', kind: 'error', label: translationMenuError.value })
   if (props.showContentSourceToggle) {
-    items.push({ type: 'separator' }, { type: 'label', slot: 'source' })
+    items.push({ type: 'separator' }, { type: 'label', kind: 'source' })
   }
   return items
 })
@@ -316,8 +367,8 @@ onUnmounted(() => {
             <span>{{ row.label }}</span>
             <span class="asm-row-value" :style="{ color: toneColor(row.tone) }">{{ row.value }}</span>
           </div>
-          <div v-if="detailLines.length" class="asm-meta">
-            <div v-for="line in detailLines" :key="line">{{ line }}</div>
+          <div v-if="displayDetailLines.length" class="asm-meta">
+            <div v-for="line in displayDetailLines" :key="line">{{ line }}</div>
           </div>
           <div v-if="detailError" class="asm-error">{{ detailError }}</div>
           <AppButton
@@ -331,8 +382,8 @@ onUnmounted(() => {
       </template>
     </AppPopover>
 
-    <!-- ⋯ 更多操作菜单 -->
-    <AppDropdownMenu v-if="hasMenuContent" v-model:open="menuOpen" :items="menuItems">
+    <!-- ⋯ 更多操作菜单（「翻译本篇」始终在，故入口常驻） -->
+    <AppDropdownMenu v-model:open="menuOpen" :items="menuItems">
       <template #default>
         <AppTooltip content="更多操作">
           <AppButton
@@ -347,30 +398,44 @@ onUnmounted(() => {
         </AppTooltip>
       </template>
       <template #item="{ item }">
-        <span v-if="item.slot === 'heading'" class="asm-menu-label">{{ item.label }}</span>
-        <span v-else-if="item.slot === 'action'" class="asm-menu-item" :class="{ 'is-disabled': item.disabled }">
+        <span v-if="item.kind === 'heading'" class="asm-menu-label">{{ item.label }}</span>
+        <span v-else-if="item.kind === 'action'" class="asm-menu-item" :class="{ 'is-disabled': item.disabled }">
           <Icon :icon="item.icon" width="15" height="15" :class="{ 'animate-spin': item.spinning }" />
           <span>{{ item.label }}</span>
         </span>
-        <div v-else-if="item.slot === 'error'" class="asm-menu-error">{{ item.label }}</div>
-        <div v-else-if="item.slot === 'source'" class="asm-menu-source">
+        <div v-else-if="item.kind === 'error'" class="asm-menu-error">{{ item.label }}</div>
+        <div v-else-if="item.kind === 'source'" class="asm-menu-source">
           <span>内容源</span>
           <div class="asm-seg" role="group" aria-label="内容源切换">
             <AppButton
+              v-if="hasOriginalContent"
               variant="ghost"
               size="sm"
               :class="{ 'asm-seg-on': activeContentSource === 'original' }"
+              :aria-pressed="activeContentSource === 'original'"
               @click="emit('update:activeContentSource', 'original')"
             >
               原始内容
             </AppButton>
             <AppButton
+              v-if="hasFirecrawlContent"
               variant="ghost"
               size="sm"
               :class="{ 'asm-seg-on': activeContentSource === 'firecrawl' }"
+              :aria-pressed="activeContentSource === 'firecrawl'"
               @click="emit('update:activeContentSource', 'firecrawl')"
             >
               Firecrawl 全文
+            </AppButton>
+            <AppButton
+              v-if="hasValidTranslation"
+              variant="ghost"
+              size="sm"
+              :class="{ 'asm-seg-on': activeContentSource === 'translation' }"
+              :aria-pressed="activeContentSource === 'translation'"
+              @click="emit('update:activeContentSource', 'translation')"
+            >
+              译文
             </AppButton>
           </div>
         </div>

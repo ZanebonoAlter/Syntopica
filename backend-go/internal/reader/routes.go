@@ -51,6 +51,9 @@ func RegisterRoutes(rg *gin.RouterGroup) {
 		articles.GET("", handler.GetArticles)
 		articles.GET("/:article_id", handler.GetArticle)
 		articles.POST("/:article_id/tags", handler.RetagArticleHandler)
+		// 手动翻译 / 重译单篇（add-feed-auto-translate design D6）：与手动打标端点并排，
+		// 不校验 feed 自动翻译开关；已有未完成作业时返回同一 job_id。
+		articles.POST("/:article_id/translate", handler.TranslateArticle)
 		articles.PUT("/:article_id", handler.UpdateArticle)
 		// 疑似 AI 标记的显式重新判定（design D10 / task 4.7）：入队 manual_recheck
 		// 作业，绕过判定执行前的「人工结论优先」跳过。

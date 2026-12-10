@@ -34,6 +34,7 @@ function createFeed(overrides: Partial<RssFeed> = {}): RssFeed {
     maxCompletionRetries: 3,
     firecrawlEnabled: true,
     taggingEnabled: true,
+    autoTranslate: false,
     ...overrides,
   } as RssFeed
 }
@@ -70,9 +71,11 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     // 旧名不得再出现
     expect(text).not.toContain('内容补全')
     expect(text).not.toContain('刷新时自动补全')
-    // 四条处理管线开关 + AI 生成检测（add-ai-generated-article-detection）
+    // 四条处理管线开关 + AI 生成检测 + 自动翻译（add-feed-auto-translate）
     expect(text).toContain('AI 生成检测')
-    expect(wrapper.findAll('.feed-detail__toggle-row')).toHaveLength(5)
+    expect(text).toContain('自动翻译')
+    expect(text).toContain('正文就绪后自动翻译成中文，预览里可切回原文；只影响开启后的新文章')
+    expect(wrapper.findAll('.feed-detail__toggle-row')).toHaveLength(6)
   })
 
   it('FE-2: 切换「AI 总结」toggle → update-feed(article_summary_enabled)', async () => {
@@ -144,6 +147,24 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     // 互不联动：只发检测一个字段，「AI 打标签」保持原态
     expect(taggingRow.find('.app-toggle__track').attributes('data-state')).toBe('checked')
     expect(wrapper.emitted('update-feed')!.some(args => args[1] === 'tagging_enabled')).toBe(false)
+  })
+
+  it('FE-7: 「自动翻译」默认关闭、受控即时保存，保存失败不自行翻转', async () => {
+    const wrapper = mountEditor({ autoTranslate: false })
+    const row = wrapper.get('[data-testid="feed-toggle-auto-translate"]')
+    const track = row.get('.app-toggle__track')
+
+    expect(track.attributes('data-state')).not.toBe('checked')
+    await track.trigger('click')
+    expect(wrapper.emitted('update-feed')![0]).toEqual(['7', 'auto_translate', true])
+
+    // 组件不乐观写：父级保存成功并回传新 prop 前保持原态
+    expect(track.attributes('data-state')).not.toBe('checked')
+    await wrapper.setProps({ saveError: '保存失败' })
+    expect(track.attributes('data-state')).not.toBe('checked')
+
+    await wrapper.setProps({ feed: createFeed({ autoTranslate: true }) })
+    expect(row.get('.app-toggle__track').attributes('data-state')).toBe('checked')
   })
 })
 

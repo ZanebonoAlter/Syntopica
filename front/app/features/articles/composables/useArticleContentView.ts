@@ -2,6 +2,7 @@ import { ref, computed, watch, nextTick } from 'vue'
 import { marked } from 'marked'
 import type { Article, RssFeed } from '~/types'
 import { useArticlesApi } from '~/api/articles'
+import { normalizeArticle, type ArticlePayload } from '~/api/normalizers/article'
 import { useReadingTracker, useScrollDepthTracker } from '~/features/preferences/public'
 import { useContentCompletion, type ContentCompletionStatus } from '~/features/articles/composables/useContentCompletion'
 import { useFirecrawlApi } from '~/api/firecrawl'
@@ -30,6 +31,28 @@ import { useNotify } from '~/composables/useNotify'
 
 marked.setOptions({ gfm: true, breaks: true })
 
+const TRANSLATION_FIELDS = new Set<keyof Article>([
+  'translatedTitle',
+  'translatedContent',
+  'translationStatus',
+  'translationError',
+  'translatedAt',
+])
+
+/**
+ * PUT /api/articles/:id 的响应不含译文字段；合并时缺键 / undefined 一律跳过，
+ * 避免标记已读、收藏或人工判定后把本地译文清空。
+ */
+export function mergeArticlePutResponse(current: Article, update: Partial<Article>): Article {
+  const merged = { ...current }
+  for (const key of Object.keys(update) as Array<keyof Article>) {
+    const value = update[key]
+    if (TRANSLATION_FIELDS.has(key) && value === undefined) continue
+    Object.assign(merged, { [key]: value })
+  }
+  return merged
+}
+
 /**
  * 原文源的一条内容从入库值到可渲染 HTML 的加工链已提到
  * `~/utils/articleContentHtml`（`buildOriginalContentHtml`）——纯函数、不依赖
@@ -47,21 +70,24 @@ export function useArticleContentView(props: {
   const watchedTagsApi = useWatchedTagsApi()
   const { crawlArticle } = useFirecrawlApi()
   const { getCompletionStatus, completeArticle } = useContentCompletion()
-  const { onResult: onTagResult, onError: onTagError, watchArticle, clearWatch } = useTagWebSocket()
+  const { onResult: onTagResult, onError: onTagError, watchArticle, clearWatch,
+    onTranslationResult, onTranslationError, watchTranslationArticle } = useTagWebSocket()
 
   // ---- State ----
   const viewMode = ref<'preview' | 'iframe'>('preview')
   const iframeLoading = ref(true)
   const isFullscreen = ref(false)
   const liveStatus = ref<ContentCompletionStatus | null>(null)
-  const selectedContentSource = ref<ArticleContentSource>('firecrawl')
+  const userContentSourceOverride = ref<ArticleContentSource | null>(null)
   const manualFirecrawlLoading = ref(false)
   const manualSummaryLoading = ref(false)
   const manualTaggingLoading = ref(false)
+  const manualTranslationLoading = ref(false)
   const manualDetectionLoading = ref(false)
   const manualRecheckLoading = ref(false)
   const manualActionError = ref<string | null>(null)
   const taggingError = ref<string | null>(null)
+  const translationActionError = ref<string | null>(null)
   const watchPendingIds = ref(new Set<number>())
   const scrollProgress = ref(0)
   const scrollTop = ref(0)
@@ -130,14 +156,21 @@ export function useArticleContentView(props: {
   const showSummaryStatus = computed(() => mergedArticle.value ? shouldShowSummaryStatus(mergedArticle.value, feed.value) : false)
   const showManualFirecrawlAction = computed(() => feed.value?.firecrawlEnabled === true)
   const showManualSummaryAction = computed(() => feed.value?.articleSummaryEnabled === true)
+  const showTranslationDetail = computed(() => {
+    if (!mergedArticle.value) return false
+    return (mergedArticle.value.translationStatus ?? 'incomplete') !== 'incomplete'
+      || feed.value?.autoTranslate === true
+  })
   const showProcessingPanel = computed(() => {
     if (!mergedArticle.value) return false
-    return showFirecrawlStatus.value || showSummaryStatus.value
+    return showFirecrawlStatus.value || showSummaryStatus.value || showTranslationDetail.value
       || showManualFirecrawlAction.value || showManualSummaryAction.value
       || detailLines.value.length > 0
       || Boolean(manualActionError.value || mergedArticle.value.firecrawlError || mergedArticle.value.completionError)
   })
-  const actionBusy = computed(() => manualFirecrawlLoading.value || manualSummaryLoading.value)
+  const actionBusy = computed(() => manualFirecrawlLoading.value || manualSummaryLoading.value
+    || manualTaggingLoading.value || manualTranslationLoading.value
+    || manualDetectionLoading.value || manualRecheckLoading.value)
 
   const manualFirecrawlLabel = computed(() => {
     if (manualFirecrawlLoading.value) return '抓取中...'
@@ -151,15 +184,21 @@ export function useArticleContentView(props: {
     if (manualTaggingLoading.value) return '打标签中...'
     return (mergedArticle.value?.tagCount ?? 0) > 0 ? '重新打标签' : '手动打标签'
   })
+  const manualTranslationLabel = computed(() =>
+    mergedArticle.value?.translatedContent?.trim() ? '重新翻译' : '翻译本篇',
+  )
 
   // ---- Content source ----
   const contentSources = computed(() => getArticleContentSources({
     firecrawlContent: mergedArticle.value?.firecrawlContent,
     content: mergedArticle.value?.content,
+    translatedContent: mergedArticle.value?.translatedContent,
   }))
   const availableContentSources = computed(() => contentSources.value.available)
   const activeContentSource = computed<ArticleContentSource | null>(() => {
-    if (availableContentSources.value.includes(selectedContentSource.value)) return selectedContentSource.value
+    if (userContentSourceOverride.value && availableContentSources.value.includes(userContentSourceOverride.value)) {
+      return userContentSourceOverride.value
+    }
     return contentSources.value.defaultSource
   })
   const showContentSourceToggle = computed(() => availableContentSources.value.length > 1)
@@ -169,13 +208,22 @@ export function useArticleContentView(props: {
     const resolvedContent = resolveArticleContentBySource(contentSources.value, activeContentSource.value ?? undefined)
     if (!resolvedContent) return ''
     let content: string
-    if (activeContentSource.value === 'firecrawl') {
+    if (activeContentSource.value === 'firecrawl' || activeContentSource.value === 'translation') {
       content = marked.parse(resolvedContent) as string
       return proxyImagesInHtml(content.replace(/<img[^>]*src=["']Base64-Image-Removed["'][^>]*\/?>/gi, ''))
     }
     // 原文源：清洗 → Base64 剔除 → 图片代理，整条链收在 buildOriginalContentHtml
     // 里（顺序即契约，行为断言见 ArticleContentView.test.ts）。
     return buildOriginalContentHtml(resolvedContent)
+  })
+
+  const displayTitle = computed(() => {
+    const article = mergedArticle.value
+    if (!article) return ''
+    if (activeContentSource.value === 'translation' && article.translatedTitle?.trim()) {
+      return article.translatedTitle
+    }
+    return article.title
   })
 
   // 导语取值优先级（slim-article-list-payload）：详情 description 优先，
@@ -206,6 +254,9 @@ export function useArticleContentView(props: {
     if ((mergedArticle.value.completionAttempts ?? 0) > 0) {
       lines.push(`总结尝试：${mergedArticle.value.completionAttempts} 次`)
     }
+    if (mergedArticle.value.translatedAt) {
+      lines.push(`翻译时间：${mergedArticle.value.translatedAt.slice(0, 16).replace('T', ' ')}`)
+    }
     return lines
   })
 
@@ -221,6 +272,24 @@ export function useArticleContentView(props: {
     Object.assign(props.article, updates)
     const storeArticle = useArticlesStore().articles.find(item => item.id === props.article!.id)
     if (storeArticle) Object.assign(storeArticle, updates)
+  }
+
+  async function refreshArticleDetail(articleId: string): Promise<boolean> {
+    const response = await articlesApi.getArticle(Number(articleId))
+    if (!response.success || !response.data || props.article?.id !== articleId) return false
+    const hydrated = normalizeArticle(response.data as unknown as ArticlePayload)
+    syncCurrentArticle({
+      ...hydrated,
+      excerpt: hydrated.excerpt || props.article.excerpt,
+      read: props.article.read ?? hydrated.read,
+      favorite: props.article.favorite ?? hydrated.favorite,
+    })
+    return true
+  }
+
+  function setContentSource(source: ArticleContentSource) {
+    if (!availableContentSources.value.includes(source)) return
+    userContentSourceOverride.value = source
   }
 
   function applyLiveStatusToArticle(status: ContentCompletionStatus | null) {
@@ -254,12 +323,20 @@ export function useArticleContentView(props: {
     try {
       const response = await crawlArticle(Number(props.article.id))
       if (!response.success) throw new Error(response.error || '手动抓取失败')
-      syncCurrentArticle({
-        firecrawlStatus: response.data?.firecrawl_status === 'completed' ? 'completed' : props.article.firecrawlStatus,
-        firecrawlContent: response.data?.firecrawl_content || props.article.firecrawlContent,
-        firecrawlError: undefined,
-        firecrawlCrawledAt: new Date().toISOString(),
-      })
+      // 抓到不同正文时服务端会清空译名 / 译文并把翻译状态置回未翻译（feed 开自动翻译
+      // 则转 pending）；只回写 firecrawl 四字段会留下上一版正文的译文当默认展示。
+      // 整篇重取详情（保留 read / favorite / excerpt 口径），译文被清后
+      // activeContentSource 自动回落到默认源。
+      const refreshed = await refreshArticleDetail(props.article.id).catch(() => false)
+      if (!refreshed) {
+        // 详情重取失败时退回抓取响应回写，至少别让状态卡在 processing
+        syncCurrentArticle({
+          firecrawlStatus: response.data?.firecrawl_status === 'completed' ? 'completed' : props.article.firecrawlStatus,
+          firecrawlContent: response.data?.firecrawl_content || props.article.firecrawlContent,
+          firecrawlError: undefined,
+          firecrawlCrawledAt: new Date().toISOString(),
+        })
+      }
       await loadCompletionStatus(props.article.id)
     } catch (error) {
       const message = error instanceof Error ? error.message : '手动抓取失败'
@@ -298,6 +375,22 @@ export function useArticleContentView(props: {
     }
   }
 
+  async function handleManualTranslation() {
+    if (!props.article || actionBusy.value) return
+    manualTranslationLoading.value = true
+    translationActionError.value = null
+    try {
+      const response = await articlesApi.translateArticle(Number(props.article.id))
+      if (!response.success || !response.data) throw new Error(response.error || '提交翻译任务失败')
+      syncCurrentArticle({ translationStatus: 'pending', translationError: null })
+      watchTranslationArticle(Number(props.article.id))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '提交翻译任务失败'
+      translationActionError.value = message
+      manualTranslationLoading.value = false
+    }
+  }
+
   /**
    * 人工标记/取消疑似 AI 生成（add-ai-generated-article-detection design D10/D14）。
    * 就地生效不弹确认；人工结论优先（source=manual），后续自动判定不覆盖。
@@ -313,7 +406,14 @@ export function useArticleContentView(props: {
         ai_detection_source: 'manual',
       })
       if (!response.success) throw new Error(response.error || '标记失败')
-      syncCurrentArticle({ aiDetectionStatus: status, aiDetectionSource: 'manual' })
+      const responseUpdate = response.data
+        ? normalizeArticle(response.data as unknown as ArticlePayload)
+        : {}
+      syncCurrentArticle(mergeArticlePutResponse(props.article, {
+        ...responseUpdate,
+        aiDetectionStatus: status,
+        aiDetectionSource: 'manual',
+      }))
     } catch (error) {
       manualActionError.value = error instanceof Error ? error.message : '标记失败'
     } finally { manualDetectionLoading.value = false }
@@ -394,19 +494,18 @@ export function useArticleContentView(props: {
     liveStatus.value = null
     manualActionError.value = null
     taggingError.value = null
+    translationActionError.value = null
     manualFirecrawlLoading.value = false
     manualSummaryLoading.value = false
     manualTaggingLoading.value = false
+    manualTranslationLoading.value = false
     manualDetectionLoading.value = false
     manualRecheckLoading.value = false
     lastScrollDepth = 0
     scrollProgress.value = 0
     scrollTop.value = 0
     clearWatch()
-    selectedContentSource.value = getArticleContentSources({
-      firecrawlContent: props.article?.firecrawlContent,
-      content: props.article?.content,
-    }).defaultSource ?? 'firecrawl'
+    userContentSourceOverride.value = null
     nextTick(() => {
       contentContainer.value?.scrollTo({ top: 0 })
       fullscreenContentContainer.value?.scrollTo({ top: 0 })
@@ -428,30 +527,49 @@ export function useArticleContentView(props: {
     manualTaggingLoading.value = false
   })
 
+  onTranslationResult((articleId: number) => {
+    if (!props.article || String(articleId) !== props.article.id) return
+    manualTranslationLoading.value = false
+    translationActionError.value = null
+    // 重取详情后译文进入 availableContentSources；用户没改选时
+    // activeContentSource 会自然落到默认源（译文）。
+    void refreshArticleDetail(props.article.id)
+  })
+
+  onTranslationError((articleId: number, error: string) => {
+    if (!props.article || String(articleId) !== props.article.id) return
+    manualTranslationLoading.value = false
+    void refreshArticleDetail(props.article.id).then((refreshed) => {
+      if (!refreshed) translationActionError.value = error
+    })
+  })
+
   return {
     // State
     viewMode, iframeLoading, isFullscreen, liveStatus,
-    selectedContentSource, manualFirecrawlLoading,
-    manualSummaryLoading, manualTaggingLoading, manualDetectionLoading, manualRecheckLoading,
-    manualActionError, taggingError, watchPendingIds,
+    manualFirecrawlLoading,
+    manualSummaryLoading, manualTaggingLoading, manualTranslationLoading,
+    manualDetectionLoading, manualRecheckLoading,
+    manualActionError, taggingError, translationActionError, watchPendingIds,
     scrollProgress, scrollTop, contentContainer, fullscreenContentContainer,
     showBackTop,
 
     // Computed
     feed, currentIndex, hasPrev, hasNext,
     mergedArticle, firecrawlMeta, summaryMeta,
-    showFirecrawlStatus, showSummaryStatus,
+    showFirecrawlStatus, showSummaryStatus, showTranslationDetail,
     showManualFirecrawlAction, showManualSummaryAction,
     showProcessingPanel, actionBusy,
-    manualFirecrawlLabel, manualSummaryLabel, manualTaggingLabel,
+    manualFirecrawlLabel, manualSummaryLabel, manualTaggingLabel, manualTranslationLabel,
     contentSources, availableContentSources, activeContentSource,
-    showContentSourceToggle, displayContent, showDescription,
+    showContentSourceToggle, displayContent, displayTitle, showDescription,
     detailLines, renderedStoredSummary,
 
     // Event handlers
     onContentScroll, scrollToTop,
-    handleManualFirecrawl, handleManualSummary, handleManualTagging, handleManualAiDetection,
-    handleRecheckAiDetection,
+    handleManualFirecrawl, handleManualSummary, handleManualTagging, handleManualTranslation,
+    handleManualAiDetection, handleRecheckAiDetection,
+    setContentSource,
     handleTagWatchToggle, handleFavorite,
     openOriginal, toggleViewMode, toggleFullscreen,
     handleIframeLoad, handleIframeError,

@@ -70,6 +70,31 @@
 
 > ⚠️ **部分唯一索引 `uq_detection_jobs_article_active`（迁移 `20261120_0003`，与 fix-feed-refresh-churn D4 同型）**：`(article_id) WHERE status IN ('pending','leased')` —— 同文章至多一条未完成作业；建索引前先删存量同文章重复未完成行（只保留最小 `id`）。入队 SQL 走 `ON CONFLICT DO NOTHING`，撞索引后按既有「原地更新」语义合并（`reason` 取新值、`priority` 只升不降），并发双插被收缩成零新行。`status` / `available_at` / `lease_expires_at` / `created_at` 各为单列索引（非复合）。
 
+### 7.4 translation_jobs（文章翻译任务，add-feed-auto-translate）
+
+镜像 `tag_jobs`（一篇一作业、乐观锁 claim + 租约、重试上限），但**没有** `priority` 与 feed / category 名称快照，**多 `feed_id`**（关自动翻译开关时按 feed 清积压）；`max_attempts` 默认 3。表由 GORM AutoMigrate 建出（`models.TranslationJob`），部分唯一索引由版本迁移 `20261209_0001` 幂等建出（非 postgres 方言跳过，与 `tag_jobs` 同款）。`article_id` 的物理外键 `fk_translation_jobs_article`（`ON DELETE CASCADE`）另由迁移 `20261210_0001` 幂等补齐——AutoMigrate 在 `DisableForeignKeyConstraintWhenMigrating=true` 下不建 FK，模型上的 `constraint:OnDelete:CASCADE` 不生效；该版本先删孤儿行（`article_id` 已不在 `articles`，任意状态）再在 5 秒锁超时内按 `pg_constraint` 存在性守卫 `ADD CONSTRAINT`（非 postgres 方言 / 表不存在则跳过）。
+
+| 字段名 | 类型 | 约束/默认/索引 | 用途 |
+| -------- | ------ | ------ | ------ |
+| `id` | SERIAL | PK | 主键 |
+| `article_id` | INTEGER | NOT NULL; index | 关联文章 ID（GORM 声明 OnDelete:CASCADE；物理外键 `fk_translation_jobs_article`（`ON DELETE CASCADE`）由迁移 `20261210_0001` 幂等补齐，建约束前先清 `article_id` 找不到文章的孤儿行；`articleDependents` 的应用层级联同事务删本表保留作双保险） |
+| `feed_id` | INTEGER | index | 所属订阅源 ID（关开关时按此清理积压） |
+| `status` | VARCHAR(20) | DEFAULT 'pending'; index | 状态：`pending` / `leased` / `completed` / `failed` |
+| `attempt_count` | INTEGER | DEFAULT 0 | 已尝试次数 |
+| `max_attempts` | INTEGER | DEFAULT 3 | 重试上限（达上限在 claim 时转 `failed`） |
+| `available_at` | TIMESTAMP | NOT NULL; index | 可领取时间（可重试失败按 1 / 2 / 4… 分钟退避，帽 30 分钟） |
+| `leased_at` | TIMESTAMP | —（`*time.Time`） | 租约获取时间 |
+| `lease_expires_at` | TIMESTAMP | —（`*time.Time`）; index | 租约过期时间（租约 10 分钟，过期可被重领） |
+| `last_error` | TEXT | — | 最近一次失败原因 |
+| `reason` | VARCHAR(50) | — | 入队来源：`article_created` / `firecrawl_completed` / `firecrawl_failed_fallback` / `manual_firecrawl_completed` / `content_changed` / `manual_api_trigger` |
+| `force` | BOOLEAN | DEFAULT false | 手动触发（重译）标记；关自动翻译开关时 `force=true` 的作业不被删 |
+| `created_at` | TIMESTAMP | index | 创建时间 |
+| `updated_at` | TIMESTAMP | — | 更新时间 |
+
+> 🔒 **部分唯一索引 `uq_translation_jobs_article_active`（迁移 `20261209_0001`）**：`(article_id) WHERE status IN ('pending','leased')` —— 同文章至多一条未完成作业。建索引前先把存量重复未完成行合并（保留最小 `id`，`force` 取 OR、`reason` 取最新非空）再删余行；入队走 `ON CONFLICT DO NOTHING`，撞索引后按「原地更新」语义复用同一作业。
+
+> 🧹 **清理与启动收敛**：`completed` 行保留 24 小时、`failed` 行保留 30 天，由 `log_cleanup` 统一按队列窗口删除（`job_log_cleanup.go` 已登记 `translation_jobs`）；进程启动时 `resetStaleStates` 把残留 `leased → pending`。claim 在单事务里走三步（回收过期租约 → `attempt_count >= max_attempts` 的 `pending` 转 `failed` → 取到期作业置 `leased`），后续写入用「`leased_at` + `attempt_count`」做租约 fencing。
+
 ---
 
 ## 域 ER 图
@@ -81,6 +106,7 @@ erDiagram
     articles ||--o{ firecrawl_jobs : "article_id"
     articles ||--o{ tag_jobs : "article_id"
     articles ||--o{ detection_jobs : "article_id"
+    articles ||--o{ translation_jobs : "article_id"
 
     articles {
     }
@@ -97,6 +123,13 @@ erDiagram
     detection_jobs {
         BIGSERIAL id PK
         BIGINT article_id FK
+        VARCHAR status
+        VARCHAR reason
+    }
+    translation_jobs {
+        SERIAL id PK
+        INTEGER article_id FK
+        INTEGER feed_id
         VARCHAR status
         VARCHAR reason
     }

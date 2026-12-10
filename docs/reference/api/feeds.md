@@ -90,6 +90,7 @@
 | `completion_on_refresh` | bool | 否 | 刷新时自动补全 |
 | `max_completion_retries` | int | 否 | 补全最大重试次数 |
 | `firecrawl_enabled` | bool | 否 | 启用 Firecrawl |
+| `auto_translate` | bool | 否 | 自动翻译开关（add-feed-auto-translate），默认 `false`；界面入口只在订阅源设置的处理开关组（第 6 行「自动翻译」） |
 
 > 新建时不接受 `ai_detection_enabled`（订阅源级「AI 生成检测」开关，默认 `false`）——建后用 `PUT /api/feeds/:feed_id` 开启。
 
@@ -112,8 +113,9 @@
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `ai_detection_enabled` | bool | 「AI 生成检测」开关（add-ai-generated-article-detection，默认 `false`，逐源人工开启）。只有 `true` 时该源文章才会在三个内容就绪节点（全文抓取成功 / 抓取终态失败降级 / 未开抓取时入库）入 `detection_jobs` 判定队列；与 `tagging_enabled` 互不联动，关闭即不再产生新判定作业（存量判定结论保留） |
+| `auto_translate` | bool | 「自动翻译」开关（add-feed-auto-translate，默认 `false`）。只有 `true` 时该源文章才在内容就绪节点（入库 / 全文抓取成功 / 抓取终态失败降级 / 手动抓全文完成 / 刷新判变）入 `translation_jobs`；与 `tagging_enabled` 互不联动。**关→开只影响之后入队的文章（MUST NOT 回填历史）**；**开→关在同一事务里删该 feed 的 `pending` 自动翻译作业（手动触发的不删）并把停在中途的文章复位（有译文→`complete`，否则→`incomplete`）**，正在跑的作业跑完为止 |
 
-`GET /api/feeds` 与详情响应也回该字段（`feed.ToDict()` 的 `ai_detection_enabled`）。
+`GET /api/feeds` 与详情响应也回这两个字段（`feed.ToDict()` 的 `ai_detection_enabled` 与 `auto_translate`）。
 
 传入非空 `icon` 时，`icon_source` 自动置为 `custom`（用户主权图标，后续 RefreshFeed 不会覆盖）。
 

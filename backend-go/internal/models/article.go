@@ -5,6 +5,14 @@ import (
 	"time"
 )
 
+const (
+	TranslationStatusIncomplete = "incomplete"
+	TranslationStatusPending    = "pending"
+	TranslationStatusComplete   = "complete"
+	TranslationStatusFailed     = "failed"
+	TranslationStatusSkipped    = "skipped"
+)
+
 // 判定状态取值（add-ai-generated-article-detection design D14 命名契约，前后端共用）。
 // 判定状态为「未判定」的文章不对外呈现任何疑似标记（无占位文案）。
 const (
@@ -73,6 +81,11 @@ type Article struct {
 	AIDetectionScore   float64    `gorm:"column:ai_detection_score;default:0" json:"ai_detection_score"`
 	AIDetectionSource  string     `gorm:"column:ai_detection_source;size:20" json:"ai_detection_source"`
 	AIDetectionAt      *time.Time `gorm:"column:ai_detection_at" json:"ai_detection_at"`
+	TranslatedTitle    string     `gorm:"size:500" json:"translated_title"`
+	TranslatedContent  string     `gorm:"type:text" json:"translated_content"`
+	TranslationStatus  string     `gorm:"size:20;default:incomplete" json:"translation_status"`
+	TranslationError   string     `gorm:"type:text" json:"translation_error"`
+	TranslatedAt       *time.Time `json:"translated_at"`
 	FirecrawlStatus    string     `gorm:"size:20;default:pending" json:"firecrawl_status"`
 	FirecrawlError     string     `gorm:"type:text" json:"firecrawl_error"`
 	FirecrawlContent   string     `gorm:"type:text" json:"firecrawl_content"`
@@ -85,6 +98,11 @@ type Article struct {
 
 func (Article) TableName() string {
 	return "articles"
+}
+
+// HasValidTranslation reports whether the article has non-blank translated body text.
+func (a *Article) HasValidTranslation() bool {
+	return strings.TrimSpace(a.TranslatedContent) != ""
 }
 
 func (a *Article) ToDict() map[string]interface{} {
@@ -121,6 +139,19 @@ func (a *Article) ToDict() map[string]interface{} {
 		"tag_count":            a.TagCount,
 		"relevance_score":      a.RelevanceScore,
 	}
+}
+
+// ToDictWithTranslation extends the detail payload with translation fields.
+// ToDict intentionally stays translation-free because PUT and board-list responses
+// share it; translated_content is only exposed by the article detail endpoint.
+func (a *Article) ToDictWithTranslation() map[string]any {
+	data := a.ToDict()
+	data["translated_title"] = a.TranslatedTitle
+	data["translated_content"] = a.TranslatedContent
+	data["translation_status"] = a.TranslationStatus
+	data["translation_error"] = a.TranslationError
+	data["translated_at"] = FormatDatetimeCSTPtr(a.TranslatedAt)
+	return data
 }
 
 // ToListDict returns the narrow payload for GET /api/articles list rows.

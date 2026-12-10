@@ -2493,6 +2493,8 @@ ON CONFLICT (route_id, param_name, value) DO NOTHING`,
 	migrations = append(migrations, laneManualCorrectionPendingMigration(), laneManualCorrectionOverridesTableMigration(), laneManualCorrectionAssignmentTraceMigration(), laneManualCorrectionAssignmentOverridesTableMigration())
 	migrations = append(migrations, dailyReportBackfillRunsMigration())
 	migrations = append(migrations, articlesCreatedAtIndexMigration()) // 20261205_0001
+	migrations = append(migrations, translationJobUniqueMigration())   // 20261209_0001
+	migrations = append(migrations, translationJobFKMigration())       // 20261210_0001
 	return append(migrations, storySignalContentKeyMigration(), unifyVectorColumnDimensionMigration(), ensureTopicTagHalfvecIndexMigration(), aiDetectionSchemaMigration(), tagJobUniqueMigration(), detectionJobUniqueMigration(), topicLaneConstraintMigration(), ensureSemanticLabelMergeHalfvecIndexMigration(), laneRecallConfigMigration(), confirmBoardAuxHitsMigration(), laneSubjectEvidenceMigration(), laneConstraintAnchorSourceMigration())
 }
 

@@ -3,6 +3,7 @@ import { Icon } from '@iconify/vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import type { RssFeed } from '~/types'
+import type { ArticleContentSource } from '~/utils/articleContentSource'
 import ArticleStatusMenu, { type ArticleStatusMenuProps } from './ArticleStatusMenu.vue'
 import '~/components/article/ArticleContent.css'
 
@@ -37,9 +38,10 @@ const emit = defineEmits<{
   'manual-firecrawl': []
   'manual-summary': []
   'manual-tagging': []
+  'manual-translation': []
   'manual-ai-detection': [status: 'suspect' | 'not_ai']
   'recheck-ai-detection': []
-  'set-content-source': [source: string]
+  'set-content-source': [source: ArticleContentSource]
 }>()
 </script>
 
@@ -110,6 +112,7 @@ const emit = defineEmits<{
         @manual-firecrawl="emit('manual-firecrawl')"
         @manual-summary="emit('manual-summary')"
         @manual-tagging="emit('manual-tagging')"
+        @manual-translation="emit('manual-translation')"
         @manual-ai-detection="emit('manual-ai-detection', $event)"
         @recheck-ai-detection="emit('recheck-ai-detection')"
         @update:active-content-source="emit('set-content-source', $event)"

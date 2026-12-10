@@ -34,4 +34,29 @@ describe('articleContentSource', () => {
     expect(sources.defaultSource).toBe('firecrawl')
     expect(resolveArticleContentBySource(sources, 'original')).toBe('# Firecrawl body')
   })
+
+  it('prefers a valid translation by default while keeping original and firecrawl selectable', () => {
+    const sources = getArticleContentSources({
+      firecrawlContent: '# Firecrawl body',
+      content: '<p>Original fallback</p>',
+      translatedContent: '  # 中文译文  ',
+    })
+
+    expect(sources.available).toEqual(['firecrawl', 'original', 'translation'])
+    expect(sources.defaultSource).toBe('translation')
+    expect(resolveArticleContentBySource(sources, 'translation')).toBe('# 中文译文')
+    expect(resolveArticleContentBySource(sources, 'original')).toBe('<p>Original fallback</p>')
+    expect(resolveArticleContentBySource(sources, 'firecrawl')).toBe('# Firecrawl body')
+  })
+
+  it('treats whitespace-only translation as absent and falls back to the existing default', () => {
+    const sources = getArticleContentSources({
+      firecrawlContent: '# Firecrawl body',
+      content: '<p>Original fallback</p>',
+      translatedContent: '   ',
+    })
+
+    expect(sources.available).toEqual(['firecrawl', 'original'])
+    expect(sources.defaultSource).toBe('firecrawl')
+  })
 })

@@ -82,6 +82,28 @@ func TestCreateFeedWithVerificationCreatesNormalizedFeed(t *testing.T) {
 	require.Equal(t, int64(1), countFeeds(t, db))
 }
 
+func TestCreateFeedWithVerificationPersistsAutoTranslateOption(t *testing.T) {
+	db := setupFeedCreateTestDB(t)
+	mockFeedCreateFetch(t, 200, testValidRSSBody, nil)
+	svc := NewFeedCreateService(db)
+
+	defaultFeed, created, err := svc.CreateFeedWithVerification(context.Background(), "https://example.com/default-translate.xml", FeedCreateOptions{})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.False(t, defaultFeed.AutoTranslate, "自动翻译默认关闭")
+	require.Equal(t, false, defaultFeed.ToDict(nil)["auto_translate"])
+
+	enabledFeed, created, err := svc.CreateFeedWithVerification(context.Background(), "https://example.com/enabled-translate.xml", FeedCreateOptions{AutoTranslate: true})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.True(t, enabledFeed.AutoTranslate, "建源选项必须透传并落库")
+	require.Equal(t, true, enabledFeed.ToDict(nil)["auto_translate"])
+
+	var reloaded models.Feed
+	require.NoError(t, db.First(&reloaded, enabledFeed.ID).Error)
+	require.True(t, reloaded.AutoTranslate)
+}
+
 // 探测标题回填（spec「探测标题回填」）：请求不带 title/description 时用验证阶段解析到的
 // feed 自身元数据，且不为此再抓一次；图标仍默认 mdi:rss + fallback（D5：交给首刷的
 // 既有图标管线，创建路径不复制一遍）。

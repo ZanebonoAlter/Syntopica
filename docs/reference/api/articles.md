@@ -6,6 +6,7 @@
 | GET | `/api/articles` | 文章列表 |
 | GET | `/api/articles/:article_id` | 单篇文章 |
 | POST | `/api/articles/:article_id/tags` | 重新打标签 |
+| POST | `/api/articles/:article_id/translate` | 手动翻译 / 重译单篇（add-feed-auto-translate） |
 | POST | `/api/articles/:article_id/ai-detection/recheck` | 重新判定疑似 AI（显式重判） |
 | PUT | `/api/articles/:article_id` | 更新文章（已读/收藏/疑似 AI 人工标记） |
 | PUT | `/api/articles/bulk-update` | 批量更新 |
@@ -40,7 +41,7 @@
 
 按发布日期降序，含 `tag_count`。使用 `watched_tag_ids` 时支持 `sort_by=relevance` 按标签相关度排序。
 
-**窄投影（slim-article-list-payload）**：列表接口只返回扫描-选择字段。列表字段：`id` / `feed_id` / `category_id` / `title` / `link` / `image_url` / `pub_date` / `author` / `read` / `favorite` / `archived` / `summary_status` / `summary_generated_at` / `firecrawl_status` / `firecrawl_error` / `firecrawl_crawled_at` / `completion_error` / `created_at` / `tag_count` / `relevance_score`（仅 `sort_by=relevance` 分支有值）/ `excerpt` / `ai_detection_status`。**不返回** `content` / `description` / `firecrawl_content` / `ai_content_summary`（正文类字段均为**详情接口专属**），也不返回 `summary_processing_started_at` / `completion_attempts` / `content_form`——正文与完整导语走详情接口。
+**窄投影（slim-article-list-payload）**：列表接口只返回扫描-选择字段。列表字段：`id` / `feed_id` / `category_id` / `title` / `link` / `image_url` / `pub_date` / `author` / `read` / `favorite` / `archived` / `summary_status` / `summary_generated_at` / `firecrawl_status` / `firecrawl_error` / `firecrawl_crawled_at` / `completion_error` / `created_at` / `tag_count` / `relevance_score`（仅 `sort_by=relevance` 分支有值）/ `excerpt` / `ai_detection_status`。**不返回** `content` / `description` / `firecrawl_content` / `ai_content_summary` / `translated_content` / `translated_title`（正文类字段与译文均为**详情接口专属**），也不返回 `summary_processing_started_at` / `completion_attempts` / `content_form`——正文、译文正文与完整导语走详情接口（列表行字段集不因翻译变化，add-feed-auto-translate）。
 
 > **疑似 AI 标记（add-ai-generated-article-detection）**：列表行只给判定状态 `ai_detection_status`（`unknown` 未判定 / `suspect` 疑似 AI 生成 / `not_ai` 已确认非 AI），**字段恒存在**（未判定也给 `unknown`，不省略键）；置信分 / 来源 / 判定时间与判定样本一律不在列表下发（见 `flow/reading.md` 约束 9）。
 
@@ -75,11 +76,28 @@
     "ai_detection_score": 0.83,
     "ai_detection_source": "llm",
     "ai_detection_at": "2026-11-20 21:00:00",
+    "translated_title": "",
+    "translated_content": "",
+    "translation_status": "incomplete",
+    "translation_error": "",
+    "translated_at": null,
     "tag_count": 3,
     "tags": [ ... ]
   }
 }
 ```
+
+**译文字段（add-feed-auto-translate，仅详情下发）**：
+
+| 字段 | 类型 | 取值 / 语义 |
+|------|------|------|
+| `translated_title` | string | 模型译名（≤500）；未翻译或译名失败时为空串（前端回落原标题） |
+| `translated_content` | string | 译文正文（Markdown）；无译文为空串。**只在详情接口下发**（`ToDictWithTranslation`） |
+| `translation_status` | string | `incomplete`（未翻译）/ `pending`（排队或进行中）/ `complete` / `failed` / `skipped`（中文源文或无可译正文，零模型调用） |
+| `translation_error` | string | 最近一次最终失败原因；无失败为空串 |
+| `translated_at` | string\|null | 译文落库时间（CST 格式化）；无译文为 `null` |
+
+无译文时五个字段恒存在（空串 / `incomplete` / `null`；`translation_status` 列默认 `incomplete`，存量行迁移后即为该值），与引入翻译前旧客户端兼容。`PUT /api/articles/:article_id` 与版块文章列表的响应走 `ToDict()`，**不含译文字段**。
 
 **疑似 AI 判定四元组（详情是唯一给出完整四字段的读路径）**：
 
@@ -125,6 +143,29 @@
 }
 ```
 
+### POST /api/articles/:article_id/translate
+
+手动翻译 / 重译单篇（add-feed-auto-translate，镜像手动打标端点）：只入队、不调模型，**不校验 `feed.auto_translate`**（开关只管自动入队）。
+
+```json
+{
+  "success": true,
+  "message": "翻译任务已提交，请稍后刷新查看结果",
+  "data": { "job_id": 128, "article_id": 42, "status": "pending" }
+}
+```
+
+| 情况 | 行为 |
+|------|------|
+| 文章不存在 | `404` `{"success":false,"error":"Article not found"}` |
+| 无可翻译正文（`firecrawl_content` 与 `content` 都空） | `409` `{"success":false,"error":"没有可翻译的正文","code":"no_content"}`，不建作业 |
+| 已有未完成作业（`pending` / `leased`） | 复用该作业，返回同一 `job_id`，不重复入队 |
+| 已有有效译文 | 视为重译：置 `translation_status=pending`、作业 `force=true`，旧译文保留到新译文落库 |
+| 上次最终失败 | 重新入队（`failed → pending` 语义），无单独重试端点 |
+| 文章 ID 非法 | `400` `{"success":false,"error":"Invalid article ID"}` |
+
+结果经 WebSocket 广播：完成（含「已判定无需翻译」的 `skipped`）为 `translation_completed` `{type, article_id, job_id}`，最终失败为 `translation_failed` `{type, article_id, job_id, error}`（只在 `max_attempts=3` 耗尽时发）。
+
 ### PUT /api/articles/:article_id
 
 更新已读/收藏状态：
@@ -133,7 +174,7 @@
 { "read": true, "favorite": false }
 ```
 
-返回更新后的文章（含 `tag_count`）。
+返回更新后的文章（含 `tag_count`）。**响应不含译文字段**（走 `ToDict()`，add-feed-auto-translate）：前端合并时对 `translated*` / `translation*` 缺键一律跳过，不得覆盖本地译文。
 
 #### 疑似 AI 的人工标记 / 取消标记（add-ai-generated-article-detection）
 

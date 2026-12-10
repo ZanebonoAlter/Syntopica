@@ -32,6 +32,7 @@ type CreateFeedRequest struct {
 	MaxCompletionRetries  int    `json:"max_completion_retries"`
 	FirecrawlEnabled      bool   `json:"firecrawl_enabled"`
 	TaggingEnabled        bool   `json:"tagging_enabled"`
+	AutoTranslate         bool   `json:"auto_translate"`
 }
 
 type UpdateFeedRequest struct {
@@ -52,6 +53,7 @@ type UpdateFeedRequest struct {
 	// detection design D4/D14）：前端 FeedDetailEditor 与其它处理管线 toggle 同层、
 	// 即时保存，写的就是这个字段；缺它会让开关看似生效实则不落库。
 	AIDetectionEnabled *bool `json:"ai_detection_enabled"`
+	AutoTranslate      *bool `json:"auto_translate"`
 }
 
 func GetFeeds(c *gin.Context) {
@@ -226,6 +228,7 @@ func CreateFeed(c *gin.Context) {
 		MaxCompletionRetries:  req.MaxCompletionRetries,
 		FirecrawlEnabled:      req.FirecrawlEnabled,
 		TaggingEnabled:        req.TaggingEnabled,
+		AutoTranslate:         req.AutoTranslate,
 	})
 	if err != nil {
 		writeFeedFetchError(c, err)
@@ -370,12 +373,27 @@ func UpdateFeed(c *gin.Context) {
 	if _, exists := bodyMap["ai_detection_enabled"]; exists && req.AIDetectionEnabled != nil {
 		updates["ai_detection_enabled"] = *req.AIDetectionEnabled
 	}
+	if _, exists := bodyMap["auto_translate"]; exists && req.AutoTranslate != nil {
+		updates["auto_translate"] = *req.AutoTranslate
+	}
 
-	if err := repository.Repo.DB().Model(&feed).Updates(updates).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success": false,
-			"error":   err.Error(),
+	db := repository.Repo.DB()
+	var errUpdate error
+	if updates["auto_translate"] == false {
+		// Serialize the switch with automatic enqueue and cancel pending jobs
+		// before the new switch value becomes visible.
+		errUpdate = db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&feed).Updates(updates).Error; err != nil {
+				return err
+			}
+			_, err := repository.DeletePendingAutoTranslationJobsByFeed(tx, feed.ID)
+			return err
 		})
+	} else {
+		errUpdate = db.Model(&feed).Updates(updates).Error
+	}
+	if errUpdate != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": errUpdate.Error()})
 		return
 	}
 	if _, exists := bodyMap["tagging_enabled"]; exists {
@@ -473,7 +491,8 @@ func RefreshFeed(c *gin.Context) {
 	feed.RefreshStatus = "refreshing"
 	feed.LastRefreshAt = &now
 	feed.RefreshError = ""
-	repository.Repo.DB().Save(&feed)
+	repository.Repo.DB().Model(&feed).
+		Select("refresh_status", "refresh_error", "last_refresh_at").Updates(&feed)
 
 	go func() {
 		refreshFeedWorker(uint(id))

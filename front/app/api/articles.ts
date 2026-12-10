@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import { normalizeArticleDetection, type ArticlePayload } from './normalizers/article'
+import { normalizeArticleDetection, normalizeArticleTranslation, type ArticlePayload } from './normalizers/article'
 import type {
   ApiResponse,
   PaginatedData,
@@ -32,6 +32,7 @@ export function useArticlesApi() {
       data: {
         ...(response.data as unknown as Article),
         ...normalizeArticleDetection(response.data),
+        ...normalizeArticleTranslation(response.data),
       },
     }
   }
@@ -49,6 +50,11 @@ export function useArticlesApi() {
     return apiClient.post<{ job_id: number; article_id: number; status: string }>(`/articles/${id}/tags`)
   }
 
+  /** 手动翻译 / 重译：入队异步作业，不校验 feed 自动翻译开关。 */
+  async function translateArticle(id: number): Promise<ApiResponse<{ job_id: number; article_id: number; status: string }>> {
+    return apiClient.post<{ job_id: number; article_id: number; status: string }>(`/articles/${id}/translate`)
+  }
+
   async function bulkUpdateArticles(data: BulkUpdateArticlesData): Promise<ApiResponse<void>> {
     return apiClient.put<void>('/articles/bulk-update', data)
   }
@@ -63,6 +69,7 @@ export function useArticlesApi() {
     updateArticle,
     recheckAIDetection,
     retagArticle,
+    translateArticle,
     bulkUpdateArticles,
     getArticlesStats,
   }

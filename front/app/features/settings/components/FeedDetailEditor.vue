@@ -30,7 +30,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  'update-feed': [feedId: string, setting: 'refresh_interval' | 'max_articles' | 'tagging_enabled' | 'firecrawl_enabled' | 'completion_on_refresh' | 'article_summary_enabled' | 'ai_detection_enabled' | 'max_completion_retries' | 'category_id' | 'url', value: number | boolean | string | null]
+  'update-feed': [feedId: string, setting: 'refresh_interval' | 'max_articles' | 'tagging_enabled' | 'firecrawl_enabled' | 'completion_on_refresh' | 'article_summary_enabled' | 'ai_detection_enabled' | 'auto_translate' | 'max_completion_retries' | 'category_id' | 'url', value: number | boolean | string | null]
   'refresh-feed': [feedId: string]
   'create-category': [name: string]
   'delete-feed': [feedId: string]
@@ -354,6 +354,22 @@ function formatStatus(feed: RssFeed): string {
             aria-label="AI 生成检测"
             data-testid="feed-toggle-ai-detection-input"
             @update:model-value="emit('update-feed', feed.id, 'ai_detection_enabled', $event)"
+          />
+        </div>
+
+        <div class="feed-detail__toggle-row" data-testid="feed-toggle-auto-translate">
+          <div class="feed-detail__toggle-label">
+            <Icon icon="mdi:translate" width="16" height="16" style="color: var(--color-text-secondary)" />
+            <div>
+              <span class="feed-detail__toggle-name">自动翻译</span>
+              <span class="feed-detail__toggle-desc">正文就绪后自动翻译成中文，预览里可切回原文；只影响开启后的新文章</span>
+            </div>
+          </div>
+          <AppToggle
+            :model-value="!!feed.autoTranslate"
+            aria-label="自动翻译"
+            data-testid="feed-toggle-auto-translate-input"
+            @update:model-value="emit('update-feed', feed.id, 'auto_translate', $event)"
           />
         </div>
       </div>
