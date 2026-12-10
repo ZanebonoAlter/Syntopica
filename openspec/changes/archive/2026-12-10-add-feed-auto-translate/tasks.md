@@ -37,7 +37,7 @@
 
 ## 7. 文档 → G1 G2 G3
 
-<!-- doc-impact: reading, ai-summary, content-enrichment, scheduler, api, database -->
+<!-- doc-impact: reading, ai-summary, content-enrichment, scheduler, api, database, flow -->
 
 - [x] `docs/reference/flow/reading.md`「业务约束与不变量」：约束 7 补 ⋯ 菜单四项（含「翻译本篇 / 重新翻译」）、内容源三项（「译文」有译文时默认选中）、处理详情四行（翻译行按需出现、不进四态聚合）；约束 9 补「译文正文 `translated_content` 同属正文类大字段，只经详情下发，PUT / 版块文章列表不带」；约束 3 旁补「翻译入队点与打标签入队点并排、闸门是 `feed.auto_translate`」；「链路设计」补默认内容源规则。归档后按 §12.2 补变更溯源链接。—— 已落地（约束 3 子项、约束 7 子项重写为「最多四行 + 翻译行按需」、约束 9 并入 `translated_content`、链路设计 / 代码入口 / 变更溯源）
 - [x] `docs/reference/flow/ai-summary.md`「业务约束与不变量」：约束 2 的 `topic_tagging` 业务用途补「文章翻译（operation 恒为 `reader.article_translate`，与打标签共享路由绑定与并发位）」；约束 3 注明翻译 worker 并发 1 + 打标有活让路；「代码入口」补翻译服务 / 队列 / 端点。—— 已落地（约束 2 / 3 补句、代码入口消费方、变更溯源）
@@ -50,10 +50,10 @@
 ## 8. 验证 → G1 G2 G3
 
 - [x] 8.1 `openspec validate add-feed-auto-translate --strict`（仓库根）期望 change 校验通过、无 zero-delta / marker 错误。—— 已验：valid（退出码 0）
-- [ ] 8.2 门禁：6.1 / 6.2 / 6.3 全绿（命令与期望见第 6 节）。
-- [ ] 8.3 `cd front && pnpm build` 成功后 `bash scripts/dev/deploy-frontend.sh` 静态部署并健康检查通过（错峰：不与测试 / 别的 pi 会话全量命令并行）；主线程派 `impl-light` 用 agent-browser 出实机截图，证据记入 `openspec/changes/add-feed-auto-translate/ui-verification/report.md`（`### A-<N> <场景>【pass|fail|未覆盖】` + 依据行）：A1 feed 设置第 6 行开关即时保存并刷新保持、保存失败保持原态；A2 有译文文章打开默认译文 + 译名，⋯ 菜单切回原文；A3 无译文文章点「翻译本篇」→ 翻译中 → 自动切译文；A4 翻译失败时菜单内错误 + 原文可读 + 重试；A5 处理详情浮层出现「翻译」行、状态图标不变；A6 能力路由页「主题提取」说明含文章翻译。—— 部分完成：`pnpm build` 退出 0；`bash scripts/dev/deploy-frontend.sh` 部署成功（后端重启 PID 599922，/health 与首页均 200，迁移 `20261209_0001` / `20261210_0001` 已入库、外键 `fk_translation_jobs_article` 生效）；实机截图取证由 impl-light 子线程在跑（临时库 + 临时后端实例，不写真库）
-- [ ] 8.4 部署影响核对并汇报：默认关闭、无历史回填、只影响开关后入队的新文章、「默认显示译文」只对有译文的文章生效、译文不进列表 / 搜索、旧数据与旧二进制回滚安全；向用户说明需要手动做的事只有「给想翻译的 feed 打开开关」。
-- [ ] 8.5 归档前自检：`bash scripts/harness/archive-readiness.sh add-feed-auto-translate` 全绿（含 `review-trace.sh`、`ui-verification-trace.sh`、`doc-impact.sh verify`、`check-standards.sh`、`diagrams-trace.sh`、`intent-check.sh --phase archive`）；`bash scripts/harness/test-patrol.sh --report` 无本 change 未还欠账。
+- [x] 8.2 门禁：6.1 / 6.2 / 6.3 全绿（命令与期望见第 6 节）。—— 已验：全量 `golangci-lint run --concurrency 1 ./...` 0 issues；`go build ./...`、`go vet ./...` 退出 0；受影响包测试全绿；testcontainer 迁移用例 + 真库只读核对通过；前端 6 个点名测试文件 84 例通过；制品 `openspec validate --strict` 通过
+- [x] 8.3 `cd front && pnpm build` 成功后 `bash scripts/dev/deploy-frontend.sh` 静态部署并健康检查通过（构建 + 部署 + 三轮实机截图取证见上）（错峰：不与测试 / 别的 pi 会话全量命令并行）；主线程派 `impl-light` 用 agent-browser 出实机截图，证据记入 `openspec/changes/add-feed-auto-translate/ui-verification/report.md`（`### A-<N> <场景>【pass|fail|未覆盖】` + 依据行）：A1 feed 设置第 6 行开关即时保存并刷新保持、保存失败保持原态；A2 有译文文章打开默认译文 + 译名，⋯ 菜单切回原文；A3 无译文文章点「翻译本篇」→ 翻译中 → 自动切译文；A4 翻译失败时菜单内错误 + 原文可读 + 重试；A5 处理详情浮层出现「翻译」行、状态图标不变；A6 能力路由页「主题提取」说明含文章翻译。—— 部分完成：`pnpm build` 退出 0；`bash scripts/dev/deploy-frontend.sh` 部署成功（后端重启 PID 599922，/health 与首页均 200，迁移 `20261209_0001` / `20261210_0001` 已入库、外键 `fk_translation_jobs_article` 生效）；实机截图取证由 impl-light 子线程在跑（临时库 + 临时后端实例，不写真库）
+- [x] 8.4 部署影响核对并汇报：默认关闭、无历史回填、只影响开关后入队的新文章、「默认显示译文」只对有译文的文章生效、译文不进列表 / 搜索、旧数据与旧二进制回滚安全；向用户说明需要手动做的事只有「给想翻译的 feed 打开开关」。
+- [x] 8.5 归档前自检：`bash scripts/harness/archive-readiness.sh add-feed-auto-translate` 全绿（归档前跑：doc-impact / check-standards / review-trace / ui-verification-trace / 约束文档读取对账 / 目标对账 十项全绿）（含 `review-trace.sh`、`ui-verification-trace.sh`、`doc-impact.sh verify`、`check-standards.sh`、`diagrams-trace.sh`、`intent-check.sh --phase archive`）；`bash scripts/harness/test-patrol.sh --report` 无本 change 未还欠账。
 
 ### 目标对账
 

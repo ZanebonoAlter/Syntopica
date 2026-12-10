@@ -123,7 +123,7 @@ auto_refresh scheduler
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
-| 2026-12-10 | add-feed-auto-translate | 约束 7 暂停判据扩到翻译 worker（`translation_jobs` 队列入 `TranslationQueue`，领取判据同为 `analysispause.IsPaused()`，另加「打标有活即让路」）；启动收敛清单补 `translation_jobs`（`leased → pending`） | [`openspec/changes/add-feed-auto-translate`](../../../openspec/changes/add-feed-auto-translate) |
+| 2026-12-10 | add-feed-auto-translate | 约束 7 暂停判据扩到翻译 worker（`translation_jobs` 队列入 `TranslationQueue`，领取判据同为 `analysispause.IsPaused()`，另加「打标有活即让路」）；启动收敛清单补 `translation_jobs`（`leased → pending`） | [`openspec/changes/archive/2026-12-10-add-feed-auto-translate`](../../../openspec/changes/archive/2026-12-10-add-feed-auto-translate) |
 | 2026-11-06 | enable-unbound-jit-injection | 约束标签辖区补全：补后端漏网目录与前端业务区信号，修 5 条孤儿标签；未激活档编辑路径 JIT 注入见 change（本 flow 无业务行为变更） | [`openspec/changes/archive/2026-11-06-enable-unbound-jit-injection`](../../../openspec/changes/archive/2026-11-06-enable-unbound-jit-injection) |
 | 2026-09-28 | ai-health-gate-tagging-required | 健康门加硬条件：判定由「宽松双类各一条」改为「核心路由硬条件」——embedding 主通 **且** topic_tagging 主通，打标路由缺失/未绑定/不可达一律 NOT 健康（fail-closed，文章入库前置拦截）；其余非核心路由退出判定（不含探测机制改动） | [`openspec/changes/archive/2026-09-28-ai-health-gate-tagging-required`](../../../openspec/changes/archive/2026-09-28-ai-health-gate-tagging-required) |
 | 2026-09-24 | auto-sync-demo-seed | 演示环境每周自动同步（非项目内调度器）：用户级 systemd timer 每周凌晨串联 dump-sanitizer 脱敏导出 → 三重安全断言（禁 ai_call_logs/schema_migrations INSERT 与 api_key 非空）→ deploy-remote.sh --demo 构建推送；断言失败不归档不推送 | [`openspec/changes/archive/2026-09-24-auto-sync-demo-seed`](../../../openspec/changes/archive/2026-09-24-auto-sync-demo-seed) |
