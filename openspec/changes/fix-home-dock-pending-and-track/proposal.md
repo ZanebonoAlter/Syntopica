@@ -2,6 +2,7 @@
 <!-- ui-impact: minor -->
 <!-- constraint-domains: home-pipeline -->
 <!-- intent: pinned -->
+<!-- diagrams: none(只改浮层挂点与轨道填充起点的呈现层参数，不改任何流程/数据链路/架构拓扑，无图可画) -->
 
 # Proposal: 首页前景坞两处读数修正（待修托盘浮层 / 日报实墨段起点）
 

@@ -64,17 +64,19 @@ function detail(feed: HomeFeedItem) {
         <span v-if="overflow" class="dock-source-overflow">+{{ overflow }}</span>
       </div>
       <div v-if="errorFeeds.length" class="dock-pending-tray" :aria-label="`待修 ${errorFeeds.length} 个源`">
-        <AppTooltip
-          v-for="feed in errorFeeds" :key="feed.id"
-          :content="detail(feed)" :delay="400" multiline
-        >
-          <span
-            class="dock-source-tile dock-source-tile--pending" data-status="error"
-            :aria-label="feed.title" data-testid="pending-tile-tooltip"
+        <span class="dock-pending-tray__tiles">
+          <AppTooltip
+            v-for="feed in errorFeeds" :key="feed.id"
+            :content="detail(feed)" :delay="400" multiline
           >
-            <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="28" />
-          </span>
-        </AppTooltip>
+            <span
+              class="dock-source-tile dock-source-tile--pending" data-status="error"
+              :aria-label="feed.title" data-testid="pending-tile-tooltip"
+            >
+              <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="28" />
+            </span>
+          </AppTooltip>
+        </span>
         <AppTooltip :content="`${errorFeeds.length} 个源待修 · 悬停图标看单个报错`" :delay="400" multiline>
           <span class="dock-pending-tray__label">待修 {{ errorFeeds.length }}</span>
         </AppTooltip>
@@ -187,6 +189,15 @@ function detail(feed: HomeFeedItem) {
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--color-bg-overlay) 10%, transparent);
 }
 
+.dock-pending-tray__tiles {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .dock-source-tile--pending {
   flex: none;
   width: 28px;
@@ -212,6 +223,7 @@ function detail(feed: HomeFeedItem) {
 }
 
 .dock-pending-tray__label {
+  flex: none;
   margin-inline-start: auto;
   color: var(--color-text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
