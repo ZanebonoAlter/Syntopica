@@ -32,12 +32,13 @@
  */
 import { computed, ref, shallowRef, type Ref } from 'vue'
 import { useDailyReportsApi } from '~/api/dailyReports'
-import type { SectionTimelineNode, TopicAnchorCentroid, TopicAnchorOrigin, TopicAnchorState, TopicAnchorWriteResult, TopicLaneConstraint } from '~/api/dailyReports'
+import type { LaneSubjectTerms, LaneTermFeedback, SectionTimelineNode, TopicAnchorCentroid, TopicAnchorOrigin, TopicAnchorState, TopicAnchorWriteResult, TopicLaneConstraint } from '~/api/dailyReports'
 import { SECTION_TIMELINE_ALL_DAYS } from '~/api/otherTopicObservation'
 import { usePersistentTopicsApi } from '~/api/persistentTopics'
 import type { ComposeCandidate, ComposeEarlyMember, ComposeRelation } from '~/api/persistentTopics'
 import { useLaneDynamicsWindowApi } from '~/api/laneDynamicsWindow'
 import { useNotify } from '~/composables/useNotify'
+import { laneSubjectTermError } from '~/utils/laneSubjectTerms'
 import {
   centroidRecommendations,
   laneSeriesFromDynamics,
@@ -109,12 +110,15 @@ export type LaneCorrectionChange =
   | { kind: 'anchor', topicId: number, sectionIds: number[] }
   | { kind: 'rename', topicId: number, label: string }
   | { kind: 'constraint', topicId: number, constraints: LaneConstraintInput[] }
+  | { kind: 'subject-term', topicId: number, constraints: LaneConstraintInput[], subject: LaneSubjectTerms }
 
 /** 落库回执：`constraints` 为服务端归一后的行集（锚向量由后端算），自定义 transport 可不回。 */
 export interface LaneCorrectionWriteResult {
   success: boolean
   error?: string
   constraints?: TopicLaneConstraint[]
+  subject?: LaneSubjectTerms
+  termFeedback?: LaneTermFeedback
   anchor?: TopicAnchorWriteResult
 }
 
@@ -216,6 +220,12 @@ export interface LaneConstraintDraftItem {
   row: LaneConstraintRow
 }
 
+export interface LaneSubjectDraftItem {
+  action: 'add' | 'remove'
+  list: 'terms' | 'aliases'
+  value: string
+}
+
 export interface LaneAssignmentDraftItem {
   sectionId: string
   /** 目标归属：本泳道 id / null（解除归属）。 */
@@ -246,7 +256,19 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
       case 'rename': return updateTopic(change.topicId, { label: change.label })
       case 'constraint': {
         const res = await putTopicLaneConstraints(change.topicId, change.constraints)
-        return { success: res.success, error: res.error, constraints: res.data?.constraints }
+        return { success: res.success, error: res.error, constraints: res.data?.constraints, termFeedback: res.data?.term_feedback }
+      }
+      case 'subject-term': {
+        const res = await putTopicLaneConstraints(change.topicId, change.constraints, change.subject)
+        return {
+          success: res.success,
+          error: res.error,
+          constraints: res.data?.constraints,
+          subject: res.data && ('subject_terms' in res.data || 'subject_aliases' in res.data)
+            ? { subject_terms: res.data.subject_terms ?? [], subject_aliases: res.data.subject_aliases ?? [] }
+            : undefined,
+          termFeedback: res.data?.term_feedback,
+        }
       }
     }
   })
@@ -1021,6 +1043,13 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
   const constraintBaseline = ref<LaneConstraintRow[] | null>(null)
   /** 辅助标签草稿（含新增与改模式；「待删除」= 基线有、草稿无，由 diff 派生）。 */
   const constraintDraft = ref<LaneConstraintRow[]>([])
+  /** 主体词基线；null = 未就绪，与约束一样禁止保存。 */
+  const subjectBaseline = ref<LaneSubjectTerms | null>(null)
+  /** 主体词 / 别名草稿。 */
+  const subjectDraft = ref<LaneSubjectTerms>({ subject_terms: [], subject_aliases: [] })
+  /** 最近一次成功保存返回的反馈；打开弹窗不请求反馈。 */
+  const subjectFeedback = ref<LaneTermFeedback | null>(null)
+  const subjectError = ref<string | null>(null)
   const constraintsLoading = ref(false)
   const constraintsError = ref<string | null>(null)
   /** 保存中（写入口全部只读；保存按钮 loading）。 */
@@ -1029,8 +1058,11 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
   const draftReceipts = ref<LaneDraftReceipt[]>([])
 
   const constraintsReady = computed(() => constraintBaseline.value !== null)
-  /** 顶部条徽标「辅助标签 M」：M = 草稿条数（与「保存 · N」同步）；未就绪为 null（显「—」）。 */
-  const constraintCount = computed<number | null>(() => (constraintBaseline.value === null ? null : constraintDraft.value.length))
+  /** 顶部条徽标：约束条数 + 主体词数 + 别名数；未就绪为 null。 */
+  const constraintCount = computed<number | null>(() => {
+    if (constraintBaseline.value === null || subjectBaseline.value === null) return null
+    return constraintDraft.value.length + subjectDraft.value.subject_terms.length + subjectDraft.value.subject_aliases.length
+  })
 
   function toConstraintRows(list: TopicLaneConstraint[]): LaneConstraintRow[] {
     return list.map(item => ({
@@ -1077,6 +1109,43 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
   }
 
   const constraintDirtyTerms = computed<Set<string>>(() => new Set(constraintItems.value.map(item => item.row.term)))
+
+  const subjectItems = computed<LaneSubjectDraftItem[]>(() => {
+    const base = subjectBaseline.value
+    if (base === null) return []
+    const out: LaneSubjectDraftItem[] = []
+    for (const list of ['terms', 'aliases'] as const) {
+      const key = list === 'terms' ? 'subject_terms' : 'subject_aliases'
+      const before = new Set(base[key].map(value => value.toLowerCase()))
+      const after = new Set(subjectDraft.value[key].map(value => value.toLowerCase()))
+      // 同列先删后加：单列有 30 个的上限，满额替换（删一个、加一个）时先加会以 31 个
+      // 被整单拒绝，只剩删除成功——用户的「换一个」变成「少一个」。
+      for (const value of base[key]) {
+        if (!after.has(value.toLowerCase())) out.push({ action: 'remove', list, value })
+      }
+      for (const value of subjectDraft.value[key]) {
+        if (!before.has(value.toLowerCase())) out.push({ action: 'add', list, value })
+      }
+    }
+    return out
+  })
+
+  const subjectDirtyKeys = computed<Set<string>>(() => new Set(
+    subjectItems.value.filter(item => item.action === 'add').map(item => subjectKey(item.list, item.value)),
+  ))
+
+  function subjectKey(list: 'terms' | 'aliases', value: string): string {
+    return `${list}:${value.toLowerCase()}`
+  }
+
+  function applySubjectItem(base: LaneSubjectTerms, item: LaneSubjectDraftItem): LaneSubjectTerms {
+    const key = item.list === 'terms' ? 'subject_terms' : 'subject_aliases'
+    const values = base[key].filter(value => value.toLowerCase() !== item.value.toLowerCase())
+    return {
+      ...base,
+      [key]: item.action === 'add' ? [...values, item.value] : values,
+    }
+  }
 
   /** 归属草稿项：工作副本（`assignmentChanges` 覆盖值）≠ 基线即为一项。 */
   const assignmentItems = computed<LaneAssignmentDraftItem[]>(() => {
@@ -1169,6 +1238,30 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     const saved = res.constraints ? toConstraintRows(res.constraints) : target
     constraintBaseline.value = saved
     constraintDraft.value = remaining.reduce(applyConstraintItem, saved)
+    if (res.termFeedback) subjectFeedback.value = res.termFeedback
+  }
+
+  async function commitSubjectItem(item: LaneSubjectDraftItem): Promise<void> {
+    const baseSubject = subjectBaseline.value
+    const baseConstraints = constraintBaseline.value
+    if (baseSubject === null || baseConstraints === null) throw new Error('尚未读取辅助标签与主体词')
+    const target = applySubjectItem(baseSubject, item)
+    const res = await submitChange({
+      kind: 'subject-term',
+      topicId: opts.topicId.value,
+      constraints: baseConstraints.map(toConstraintInput),
+      subject: target,
+    })
+    if (!res.success) throw new Error(res.error || '主体词保存失败')
+    const remaining = subjectItems.value.filter(pending => !sameSubjectItem(pending, item))
+    const saved = res.subject ?? target
+    subjectBaseline.value = saved
+    subjectDraft.value = remaining.reduce(applySubjectItem, saved)
+    if (res.termFeedback) subjectFeedback.value = res.termFeedback
+  }
+
+  function sameSubjectItem(a: LaneSubjectDraftItem, b: LaneSubjectDraftItem): boolean {
+    return a.action === b.action && a.list === b.list && a.value.toLowerCase() === b.value.toLowerCase()
   }
 
   /** 草稿清单（保存顺序：改名 → 归属 → 首义 → 辅助标签；辅助标签逐项按当时基线算整集）。 */
@@ -1191,6 +1284,15 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     for (const item of constraintItems.value) {
       const verb = item.op === 'add' ? '新增辅助标签' : item.op === 'delete' ? '删除辅助标签' : '切换标签模式'
       items.push({ key: `constraint:${item.op}:${item.row.term}`, label: `${verb}：${item.row.term}`, commit: () => commitConstraintItem(item) })
+    }
+    for (const item of subjectItems.value) {
+      const noun = item.list === 'terms' ? '主体词' : '别名'
+      const verb = item.action === 'add' ? '新增' : '移除'
+      items.push({
+        key: `subject:${item.action}:${subjectKey(item.list, item.value)}`,
+        label: `${verb}${noun}：${item.value}`,
+        commit: () => commitSubjectItem(item),
+      })
     }
     return items
   })
@@ -1256,6 +1358,11 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     opts.laneLabel.value = baselineLabel.value
     renameError.value = null
     constraintDraft.value = (constraintBaseline.value ?? []).map(row => ({ ...row }))
+    subjectDraft.value = {
+      subject_terms: [...(subjectBaseline.value?.subject_terms ?? [])],
+      subject_aliases: [...(subjectBaseline.value?.subject_aliases ?? [])],
+    }
+    subjectError.value = null
     actionError.value = null
     draftReceipts.value = []
   }
@@ -1297,6 +1404,15 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
         const rows = toConstraintRows(res.data.constraints)
         constraintBaseline.value = rows
         constraintDraft.value = rows
+        subjectBaseline.value = {
+          subject_terms: res.data.subject_terms ?? [],
+          subject_aliases: res.data.subject_aliases ?? [],
+        }
+        subjectDraft.value = {
+          subject_terms: [...subjectBaseline.value.subject_terms],
+          subject_aliases: [...subjectBaseline.value.subject_aliases],
+        }
+        subjectFeedback.value = null
         return true
       } catch (e) {
         constraintsError.value = e instanceof Error ? e.message : '读取辅助标签失败'
@@ -1342,6 +1458,30 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     })
     if (!changed) return false
     constraintDraft.value = next
+    return true
+  }
+
+  function addSubjectTerm(list: 'terms' | 'aliases', rawValue: string): boolean {
+    subjectError.value = null
+    if (subjectBaseline.value === null || draftSaving.value) return false
+    const value = rawValue.trim()
+    const key = list === 'terms' ? 'subject_terms' : 'subject_aliases'
+    const error = laneSubjectTermError(value, subjectDraft.value[key])
+    if (error) {
+      subjectError.value = error
+      return false
+    }
+    subjectDraft.value = { ...subjectDraft.value, [key]: [...subjectDraft.value[key], value] }
+    return true
+  }
+
+  function removeSubjectTerm(list: 'terms' | 'aliases', value: string): boolean {
+    if (subjectBaseline.value === null || draftSaving.value) return false
+    const key = list === 'terms' ? 'subject_terms' : 'subject_aliases'
+    const next = subjectDraft.value[key].filter(item => item.toLowerCase() !== value.toLowerCase())
+    if (next.length === subjectDraft.value[key].length) return false
+    subjectError.value = null
+    subjectDraft.value = { ...subjectDraft.value, [key]: next }
     return true
   }
 
@@ -1452,6 +1592,11 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     constraintDeleted: computed(() => (constraintBaseline.value ?? []).filter(row => !constraintDraft.value.some(item => item.term === row.term))),
     constraintDirtyTerms,
     constraintCount,
+    subjectDraft,
+    subjectItems,
+    subjectDirtyKeys,
+    subjectFeedback,
+    subjectError,
     constraintsLoading,
     constraintsError,
     constraintsReady,
@@ -1460,6 +1605,8 @@ export function useLaneCorrection(opts: UseLaneCorrectionOptions) {
     removeConstraint,
     restoreConstraint,
     setConstraintMode,
+    addSubjectTerm,
+    removeSubjectTerm,
     // 取数
     windowDays,
     windowLabel,

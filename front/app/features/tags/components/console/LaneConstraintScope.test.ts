@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import LaneConstraintScope from './LaneConstraintScope.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 
 /**
  * 左栏 · 辅助标签约束（topic-lane-auxiliary-label-constraint 第 6 组）。
@@ -282,6 +283,38 @@ describe('LaneConstraintScope · 草稿模式（新建泳道）', () => {
     expect(emitted!.at(-1)).toEqual([[{ term: '以色列', mode: 'required' }]])
   })
 
+  it('辅助标签占位不再误称主体词，新输入使用独立 id', async () => {
+    const wrapper = mount(LaneConstraintScope, { props: { topicId: null, draft: true } })
+    await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#lane-constraint-term').attributes('placeholder')).toBe('输入辅助标签，如：以色列')
+    expect(wrapper.find('#lane-constraint-term').attributes('placeholder')).not.toContain('主体词')
+    expect(wrapper.find('#lane-subject-term').exists()).toBe(true)
+    expect(wrapper.findAll('#lane-subject-term')).toHaveLength(1)
+  })
+
+  it('必须、偏好、主体词与别名使用固定 tooltip 口径', async () => {
+    const wrapper = mount(LaneConstraintScope, { props: { topicId: null, draft: true } })
+    await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('#lane-constraint-term').setValue('以色列')
+    await wrapper.find('[data-testid="lane-constraint-submit"]').trigger('click')
+    await wrapper.find('[data-testid="lane-constraint-draft-mode"]').trigger('click')
+    await wrapper.find('#lane-subject-term').setValue('DeepSeek')
+    await wrapper.find('[data-testid="lane-subject-submit"]').trigger('click')
+    await wrapper.find('[data-testid="lane-subject-kind-aliases"]').trigger('click')
+    await wrapper.find('#lane-subject-term').setValue('dsh')
+    await wrapper.find('[data-testid="lane-subject-submit"]').trigger('click')
+    await flushPromises()
+    const contents = wrapper.findAllComponents(AppTooltip).map(node => node.props('content'))
+    expect(contents).toEqual(expect.arrayContaining([
+      '含这个词的内容才进这条泳道；配多条时每条都得沾',
+      '两条泳道打平时优先选这条，不拦内容',
+      '有效标签里含任一主体词或别名，才算这条泳道的内容',
+      '主体词的其它写法，和主体词一样算命中',
+    ]))
+  })
+
   it('草稿模式可删行，变更继续上报', async () => {
     vi.clearAllMocks()
     const wrapper = mount(LaneConstraintScope, { props: { topicId: null, draft: true } })
@@ -301,5 +334,48 @@ describe('LaneConstraintScope · 草稿模式（新建泳道）', () => {
     expect(wrapper.find('[data-testid="lane-constraint-count"]').text()).toBe('1')
     const emitted = wrapper.emitted('update:draftConstraints')
     expect(emitted!.at(-1)).toEqual([[{ term: '黎巴嫩', mode: 'required' }]])
+  })
+
+  it('主体词与别名进入同一草稿并单独上报，计数包含两类', async () => {
+    vi.clearAllMocks()
+    const wrapper = mount(LaneConstraintScope, { props: { topicId: null, draft: true } })
+    await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('#lane-subject-term').setValue('DeepSeek')
+    await wrapper.find('[data-testid="lane-subject-submit"]').trigger('click')
+    await wrapper.find('[data-testid="lane-subject-kind-aliases"]').trigger('click')
+    await wrapper.find('#lane-subject-term').setValue('dsh')
+    await wrapper.find('#lane-subject-term').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.emitted('update:draftSubjectTerms')?.at(-1)).toEqual([
+      { subject_terms: ['DeepSeek'], subject_aliases: ['dsh'] },
+    ])
+    expect(wrapper.findAll('[data-testid="lane-subject-row"]')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="lane-constraint-count"]').text()).toBe('2')
+    expect(reportsMock.getTopicLaneConstraints).not.toHaveBeenCalled()
+    expect(reportsMock.putTopicLaneConstraints).not.toHaveBeenCalled()
+  })
+
+  it('空列表时切换按钮仍带说明；长度按码点计，超限提示不截断', async () => {
+    const wrapper = mount(LaneConstraintScope, { props: { topicId: null, draft: true } })
+    await wrapper.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+    const contents = wrapper.findAllComponents(AppTooltip).map(node => node.props('content'))
+    expect(contents).toContain('主体词的其它写法，和主体词一样算命中')
+    expect(contents).toContain('有效标签里含任一主体词或别名，才算这条泳道的内容')
+
+    const input = wrapper.find('#lane-subject-term')
+    expect(input.attributes('maxlength')).toBeUndefined()
+    await input.setValue('🚀'.repeat(100))
+    await wrapper.find('[data-testid="lane-subject-submit"]').trigger('click')
+    expect(wrapper.emitted('update:draftSubjectTerms')?.at(-1)).toEqual([
+      { subject_terms: ['🚀'.repeat(100)], subject_aliases: [] },
+    ])
+
+    await input.setValue('🚀'.repeat(101))
+    await wrapper.find('[data-testid="lane-subject-submit"]').trigger('click')
+    expect(wrapper.get('[data-testid="lane-subject-error"]').text()).toBe('主体词或别名不能超过 100 字')
+    // 超限只提示、不截断：输入框里仍是用户敲进去的 101 个 emoji。
+    expect((input.element as HTMLInputElement).value).toBe('🚀'.repeat(101))
   })
 })

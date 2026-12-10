@@ -588,15 +588,20 @@ type ManualTopicConstraint struct {
 // CreateManualTopic creates a manual (source=manual, status=active) topic from the
 // selected sections' mean embedding.
 func (r *TopicGraphRepository) CreateManualTopic(boardID uint, label string, sectionIDs []uint) (topic *BoardPersistentTopic, skipped []uint, err error) {
-	return r.CreateManualTopicWithConstraints(boardID, label, sectionIDs, nil)
+	return r.CreateManualTopicWithConstraints(boardID, label, sectionIDs, nil, nil)
 }
 
-// CreateManualTopicWithConstraints is CreateManualTopic plus optional auxiliary-label
-// constraints written in the SAME transaction.
-func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, label string, sectionIDs []uint, constraints []ManualTopicConstraint) (topic *BoardPersistentTopic, skipped []uint, err error) {
+// CreateManualTopicWithConstraints saves constraints and subject lists in the
+// same transaction as the new topic. Nil subject leaves the column defaults.
+func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, label string, sectionIDs []uint, constraints []ManualTopicConstraint, subject *LaneSubjectTermsInput) (topic *BoardPersistentTopic, skipped []uint, err error) {
 	sectionIDs = dedupeSectionIDs(sectionIDs)
 	if len(sectionIDs) == 0 {
 		return nil, nil, fmt.Errorf("CreateManualTopic: no sections provided")
+	}
+	if subject != nil {
+		if err := ValidateLaneSubjectTermsInput(subject); err != nil {
+			return nil, nil, fmt.Errorf("CreateManualTopic: %w", err)
+		}
 	}
 	usables, dropped, rejected, err := r.loadAnchorSectionVectors(boardID, sectionIDs)
 	if err != nil {
@@ -692,6 +697,14 @@ func (r *TopicGraphRepository) CreateManualTopicWithConstraints(boardID uint, la
 			if err := tx.Create(&row).Error; err != nil {
 				return fmt.Errorf("CreateManualTopic: create constraint %q: %w", c.Term, err)
 			}
+		}
+
+		if subject != nil {
+			if err := r.replaceTopicSubjectTermsTx(tx, created.ID, subject); err != nil {
+				return fmt.Errorf("CreateManualTopic: %w", err)
+			}
+			created.SubjectTerms = subject.Terms
+			created.SubjectAliases = subject.Aliases
 		}
 
 		// Rebuild relations — failure here MUST roll back the entire transaction.

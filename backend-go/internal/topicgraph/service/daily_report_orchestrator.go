@@ -110,6 +110,7 @@ func GenerateDailyReport(ctx context.Context, boardID uint, date time.Time) (*re
 		}
 	}
 	laneOpt := LoadLaneConstraintOption(existingTopics, tagIDs)
+	laneOpt.reportDate = startOfDay.Format(time.DateOnly)
 	laneOpt.LaneRecalled = laneRecalled
 	clusters, err := ClusterTagsLane(ctx, tags, existingTopics, tagEmb, topicBriefs, topicCfg, laneOpt)
 	if err != nil {
@@ -274,6 +275,7 @@ func GenerateDailyReport(ctx context.Context, boardID uint, date time.Time) (*re
 			BucketIndex:      plan.bucketIndex,
 			MatchedTopicID:   cluster.MatchedTopicID,
 			LaneTier:         clusterLaneToTier(cluster.Lane),
+			LaneSourceTagIDs: cluster.TagIDs,
 		})
 	}
 

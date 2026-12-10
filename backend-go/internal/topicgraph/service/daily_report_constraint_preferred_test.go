@@ -37,7 +37,8 @@ func TestConstraint_PreferredReachesL2PromptAsHint(t *testing.T) {
 		constraintCfg(),
 	)}
 
-	block := buildLaneConstraintStatusBlock(assigns, [][]uint{{1}}, opt, constraintCfg())
+	in := laneGroupJudgement{Vectors: []repository.LaneLabelVector{opt.LabelVectors[1]}, Texts: []string{"以色列空袭"}}
+	block := buildLaneConstraintStatusBlock(assigns, []laneGroupJudgement{in}, nil, opt, constraintCfg())
 
 	assert.Contains(t, block, "以色列, 黎巴嫩", "required legs are still listed")
 	assert.Contains(t, block, "偏好:真主党", "preferred term reaches the prompt as a hint")
@@ -101,7 +102,8 @@ func TestConstraint_PreferredAbsentLeavesBlockUnchanged(t *testing.T) {
 		constraintCfg(),
 	)}
 
-	block := buildLaneConstraintStatusBlock(assigns, [][]uint{{1}}, opt, constraintCfg())
+	in := laneGroupJudgement{Vectors: []repository.LaneLabelVector{opt.LabelVectors[1]}, Texts: []string{"以色列空袭"}}
+	block := buildLaneConstraintStatusBlock(assigns, []laneGroupJudgement{in}, nil, opt, constraintCfg())
 
 	assert.NotContains(t, block, "偏好", "no preferred constraints → no hint label")
 }

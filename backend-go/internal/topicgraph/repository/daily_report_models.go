@@ -235,6 +235,11 @@ type DailyReportSection struct {
 	// LanePreferredHits lists the lanes whose preferred constraints the
 	// section's tags hit (nil = none judged → no arbitration, legacy behaviour).
 	LanePreferredHits []LanePreferredHit `gorm:"-" json:"-"`
+	// LaneSourceTagIDs is the pre-bucketing lane group's tag ids: the evidence
+	// the group gate judged. Bucketing narrows ClusterTagIDs to one bucket;
+	// the literal constraint track still reads the whole group, and same-day
+	// merging unions the sources (nil = ClusterTagIDs is the whole group).
+	LaneSourceTagIDs []uint `gorm:"-" json:"-"`
 	// LaneTier records which lane produced this section's topic assignment:
 	// l1_direct (centroid strong match), l2_llm (LLM keep/switch), l3_new
 	// (new candidate). NULL on historical sections (pre-migration).

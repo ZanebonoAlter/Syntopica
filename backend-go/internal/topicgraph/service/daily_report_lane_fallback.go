@@ -10,7 +10,9 @@ import (
 // same-day merging. The write transaction chooses the landing using the section
 // vector and the live tags resolved from its persisted threads. It also judges
 // the 同距仲裁 input (which lanes' preferred constraints the section's tags hit)
-// here, where the day's tag vectors and the constraint rows are loaded.
+// here, using the day's tag texts, vectors and constraint rows. The text track
+// reads the section's pre-bucketing source group (the evidence the group gate
+// judged); the vector track keeps reading the section's own tags.
 func prepareLaneFallbacks(sections []repository.DailyReportSection, clusters []repository.ClusterGroup, tags []repository.TagInput, topics []repository.BoardPersistentTopic, opt LaneOption, cfg repository.PersistentTopicConfig) {
 	rejectionsByTag := make(map[uint][]repository.LaneRejection)
 	for _, group := range clusters {
@@ -34,7 +36,22 @@ func prepareLaneFallbacks(sections []repository.DailyReportSection, clusters []r
 		if len(ids) == 0 && section.ClusterIndex >= 0 && section.ClusterIndex < len(clusters) {
 			ids = clusters[section.ClusterIndex].TagIDs
 		}
-		section.LanePreferredHits = lanePreferredHitTopics(ids, topics, opt, cfg)
+		// 字面轨读分桶前的来源组：约束闸门落在 lane group 级，小节只是其中的一个桶。
+		// 向量轨取数不动，相对偏好路径的输入保持原样。
+		sourceIDs := section.LaneSourceTagIDs
+		if len(sourceIDs) == 0 && section.ClusterIndex >= 0 && section.ClusterIndex < len(clusters) {
+			sourceIDs = clusters[section.ClusterIndex].TagIDs
+		}
+		if len(sourceIDs) == 0 {
+			sourceIDs = ids
+		}
+		var in laneGroupJudgement
+		if len(opt.ConstraintsByTopic) > 0 {
+			in.Vectors = laneGroupLabelVectors(ids, opt.LabelVectors)
+			in.Texts = laneGroupLabelTexts(sourceIDs, tagByID)
+			in.LabelsMissing = len(sourceIDs) > 0 && len(in.Texts) == 0
+		}
+		section.LanePreferredHits = lanePreferredHitTopics(in, topics, opt, cfg)
 		var rejections []repository.LaneRejection
 		for _, id := range ids {
 			for _, rejection := range rejectionsByTag[id] {
@@ -55,7 +72,8 @@ func prepareLaneFallbacks(sections []repository.DailyReportSection, clusters []r
 				if !hasSubject[topic.ID] {
 					continue
 				}
-				if coverage, _ := laneGroupConstraintCoverage(ids, topic.ID, opt, cfg); !coverage.Blocks() {
+				in.Topic = topic
+				if cov := laneGroupConstraintCoverage(in, len(sourceIDs), opt.ConstraintsByTopic[topic.ID], cfg); !cov.Blocks() {
 					fallback.ConstraintPassedIDs = append(fallback.ConstraintPassedIDs, topic.ID)
 				}
 			}
@@ -66,15 +84,12 @@ func prepareLaneFallbacks(sections []repository.DailyReportSection, clusters []r
 
 // lanePreferredHitTopics lists the lanes whose preferred constraints the tag
 // set hits (同距仲裁 input, spec topic-lane-constraint). nil when no lane is
-// hit — the assignment planner then skips the arbitration entirely. Judged on
-// the same live label vectors the constraint gate uses, in topic order so the
-// result is deterministic.
-func lanePreferredHitTopics(tagIDs []uint, topics []repository.BoardPersistentTopic, opt LaneOption, cfg repository.PersistentTopicConfig) []repository.LanePreferredHit {
-	if len(opt.ConstraintsByTopic) == 0 {
-		return nil
-	}
-	labels := laneGroupLabelVectors(tagIDs, opt.LabelVectors)
-	if len(labels) == 0 {
+// hit. Uses the same two tracks as the gate, and returns hits in topic order.
+// A challenger must also clear its own required constraints (the group gate's
+// verdict): a lane whose required constraints are violated cannot take a
+// section through preferred, while an undecided one still can.
+func lanePreferredHitTopics(in laneGroupJudgement, topics []repository.BoardPersistentTopic, opt LaneOption, cfg repository.PersistentTopicConfig) []repository.LanePreferredHit {
+	if len(opt.ConstraintsByTopic) == 0 || (len(in.Vectors) == 0 && len(in.Texts) == 0) {
 		return nil
 	}
 	var hits []repository.LanePreferredHit
@@ -83,7 +98,11 @@ func lanePreferredHitTopics(tagIDs []uint, topics []repository.BoardPersistentTo
 		if len(constraints) == 0 {
 			continue
 		}
-		if hit, terms := LanePreferredHit(constraints, labels, cfg); hit {
+		in.Topic = topic
+		if EvaluateLaneConstraintCoverage(in, constraints, cfg).Blocks() {
+			continue
+		}
+		if hit, terms := LanePreferredHit(in, constraints, cfg); hit {
 			hits = append(hits, repository.LanePreferredHit{TopicID: topic.ID, Terms: terms})
 		}
 	}

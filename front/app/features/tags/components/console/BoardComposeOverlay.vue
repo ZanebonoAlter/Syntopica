@@ -38,6 +38,7 @@ import LaneRemovedPanel from '~/features/tags/components/console/LaneRemovedPane
 import ObservationRangeControls from '~/features/tags/components/console/ObservationRangeControls.vue'
 import { useLaneCompose, type LaneComposeConfirmRequest } from '~/features/tags/composables/useLaneCompose'
 import { useLaneCorrection } from '~/features/tags/composables/useLaneCorrection'
+import type { LaneSubjectTerms } from '~/api/dailyReports'
 import type { ManualTopicResult } from '~/api/persistentTopics'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
 
@@ -118,7 +119,7 @@ function onNamingDialogUpdate(open: boolean): void {
 }
 
 async function confirmCreate(): Promise<void> {
-  const ok = await compose.save(nameDraft.value)
+  const ok = await compose.save(nameDraft.value, draftSubjectTerms.value)
   if (ok) {
     namingOpen.value = false
   }
@@ -130,19 +131,21 @@ function handleSaved(topic?: ManualTopicResult): void {
   emit('close')
 }
 
+/** 新建模式的辅助标签约束草稿（由 LaneConstraintScope 的 draft 模式上报）。 */
+const draftConstraints = ref<Array<{ term: string, mode: 'required' | 'preferred' }>>([])
+/** 新建泳道的主体词 / 别名草稿，随建话题一次提交。 */
+const draftSubjectTerms = ref<LaneSubjectTerms>({ subject_terms: [], subject_aliases: [] })
+
+function onDraftSubjectTerms(subject: LaneSubjectTerms): void {
+  draftSubjectTerms.value = subject
+}
+
 const compose = useLaneCompose({
   boardId: computed(() => props.boardId),
   requestConfirm,
   onSaved: handleSaved,
   draftConstraints: () => draftConstraints.value,
 })
-
-/**
- * 新建模式的辅助标签约束草稿（由 LaneConstraintScope 的 draft 模式上报）。
- * 保存时随建话题一并提交 → 后端在同一个事务里写 topic + 首义留痕 + 约束行。
- * 无约束时不发该字段（与存量调用字节一致）。
- */
-const draftConstraints = ref<Array<{ term: string, mode: 'required' | 'preferred' }>>([])
 
 // ── 阈值三档（画布工具条控件；与右栏「可补充的事件」共用同一状态） ────────
 const THRESHOLD_TIERS: { key: LaneThresholdTier, label: string }[] = [
@@ -646,7 +649,7 @@ onBeforeUnmount(() => {
                 data-testid="lane-correction-open-constraints"
                 aria-haspopup="dialog"
                 @click="openConstraints"
-              >辅助标签 {{ correction.constraintCount.value ?? '—' }}</AppButton>
+              >辅助标签与主体词 {{ correction.constraintCount.value ?? '—' }}</AppButton>
             </div>
             <LaneRecommendationList
               :recommendations="correction.candidateNodes.value"
@@ -714,7 +717,9 @@ onBeforeUnmount(() => {
             <LaneConstraintScope
               draft
               :topic-id="null"
+              :subject-terms="draftSubjectTerms"
               @update:draft-constraints="rows => { draftConstraints = rows }"
+              @update:draftSubjectTerms="onDraftSubjectTerms"
             />
           </div>
 
@@ -802,6 +807,10 @@ onBeforeUnmount(() => {
         :rows="correction.constraintDraft.value"
         :deleted="correction.constraintDeleted.value"
         :dirty-terms="correction.constraintDirtyTerms.value"
+        :subject-terms="correction.subjectDraft.value"
+        :subject-dirty-keys="correction.subjectDirtyKeys.value"
+        :subject-feedback="correction.subjectFeedback.value"
+        :subject-error="correction.subjectError.value"
         :loading="correction.constraintsLoading.value"
         :error="correction.constraintsError.value"
         :disabled="correction.draftSaving.value"
@@ -810,6 +819,8 @@ onBeforeUnmount(() => {
         @remove="correction.removeConstraint"
         @restore="correction.restoreConstraint"
         @mode="correction.setConstraintMode"
+        @add-subject="correction.addSubjectTerm"
+        @remove-subject="correction.removeSubjectTerm"
         @retry="correction.loadConstraints()"
       />
 

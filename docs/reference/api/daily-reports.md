@@ -763,11 +763,11 @@ Response `data`：
 }
 ```
 
-- `subject_terms` / `subject_aliases`：泳道的**主体词**与别名（topic-lane-subject-evidence）——日报归属时用「有效标签里字面命中主体词的标签占比」判「这段是不是在讲这个泳道的主角」，与向量距离并列（口径见 [`flow/daily-report.md`](../flow/daily-report.md) 约束 77）。恒为数组（没配就是 `[]`，不是 null）；只能经 `PUT` 写入，`GET /semantic-boards/:id/topics` 不透出这两个字段。
+- `subject_terms` / `subject_aliases`：泳道的**主体词**与别名（topic-lane-subject-evidence）——日报归属时用「有效标签里字面命中主体词的标签占比」判「这段是不是在讲这个泳道的主角」，与向量距离并列（口径见 [`flow/daily-report.md`](../flow/daily-report.md) 约束 77）。恒为数组（没配就是 `[]`，不是 null）；可经 `PUT /daily-reports/topics/:id/constraints` 或 `POST /semantic-boards/:id/persistent-topics/manual` 写入，`GET /semantic-boards/:id/topics` 不透出这两个字段。
 
 - `term`：用户输入的短词（≤100 字符），同一话题内唯一。
 - `mode`：`required`（硬门，AND 语义）| `preferred`（不拦截，距离接近时优先；仍进 L2 提示词）。
-- `margin` / `max_distance`：`null` = 沿用 `ai_settings` 全局默认（`persistent_topic_constraint_margin_default` 默认 `0.05`、`persistent_topic_constraint_max_distance_default` 默认 `0.55`）；非空即该行覆写（取值 `[0,1]`）。注意：(a) **全局 `margin` 默认设 `0` 会被当作未设置回退到内置 `0.05`**——想表达「无余量」只能逐行把 `margin` 写成 `0`；(b) **行内 `max_distance` 写 `0` 表示不设绝对上限**（单约束话题因此退化「无法判定」并放行）。(c) 锚向量维度只在同一 `embedding_model` 已有存量 tag 向量时校验；新模型名首次使用时不做比对（约束可能落库但永远判 `undecided`，属已知限制）。取值实测与标定见 change `topic-lane-auxiliary-label-constraint` 的 `effect-check.md`。
+- `margin` / `max_distance`：`null` = 沿用 `ai_settings` 全局默认（`persistent_topic_constraint_margin_default` 默认 `0.05`、`persistent_topic_constraint_max_distance_default` 默认 `0.55`）；非空即该行覆写（取值 `[0,1]`）。注意：(a) **全局 `margin` 默认设 `0` 会被当作未设置回退到内置 `0.05`**——想表达「无余量」只能逐行把 `margin` 写成 `0`；(b) **行内 `max_distance` 写 `0` 表示不设绝对上限**；(c) **只有一条可比约束时（自身向量空间内没有其它约束锚）按标签文字字面命中判定，`margin` / `max_distance` 与标签向量都不参与**——本组全部有效标签里至少一个的文字含约束词才算覆盖；约束词同时是主体词时，同名主体词的别名也算字面写法。有两条及以上可比约束时仍按相对偏好与绝对上限判定。锚向量维度只在同一 `embedding_model` 已有存量 tag 向量时校验；新模型名首次使用时不做比对（约束可能落库但永远判 `undecided`，属已知限制）。取值实测与标定见 change `topic-lane-auxiliary-label-constraint` 的 `effect-check.md`。
 - `embedding_model`：锚向量的**向量空间标识**——与 tag 向量的 `model` 不同或维度不同时该 tag 被跳过（既不判满足也不判违反）。主体词 / 别名不走向量：它们是标签文字的字面匹配（大小写不敏感），不算锚、不占向量空间。
 - `anchor_source`：锚来源，`tag` = 复用本版块匹配标签的 semantic 向量；`term` = 没有可用标签向量时的「裸词 + event」近似。`anchor_hint` 仅 `term` 返回，提醒命中可能偏移；历史行默认 `term`，不做向量回填。
 
@@ -834,9 +834,9 @@ Response `data` 与 GET 同形（返回替换后的 `constraints` / `subject_ter
 
 ### 与手动建泳道的关系
 
-`POST /semantic-boards/:id/persistent-topics/manual` 接受可选的 `constraints`（同形），与建话题**同一事务**写入（锚向量在事务外预计算），避免「先建泳道、再重开修正面配约束」的空窗期。锚算失败同样答 `503` 且**不建话题**（严格拒绝，不留半成品）。手动建话题仍直接落 `active`、归属置信 `manual`；约束不改变这一语义，也不改命中计数与话题状态。
+`POST /semantic-boards/:id/persistent-topics/manual` 接受可选的 `constraints`（同形）与 `subject_terms` / `subject_aliases`，与建话题**同一事务**写入（锚向量在事务外预计算），避免「先建泳道、再重开修正面配约束或主体词」的空窗期。主体词校验与 `PUT /daily-reports/topics/:id/constraints` 相同（trim、去空、忽略大小写去重、单条 ≤100 字符、单列 ≤30 条）；缺省不写，传 `[]` 写入空数组。任一约束或主体词非法时拒绝整个请求（`400`），锚算失败答 `503`，均**不建话题**（严格拒绝，不留半成品）。手动建话题仍直接落 `active`、归属置信 `manual`；约束不改变这一语义，也不改命中计数与话题状态。
 
-> **主体词暂不随建泳道写入**（topic-lane-subject-evidence）：`POST /semantic-boards/:id/persistent-topics/manual` 目前**不接受** `subject_terms` / `subject_aliases`（传了也忽略）；主体词只能经 `PUT /daily-reports/topics/:id/constraints` 写入——建完泳道后再配一次。这是本期限制，不是口径。
+界面入口：修正工作面右栏「辅助标签与主体词」弹窗与新建泳道面板都可编辑主体词 / 别名；弹窗保存主体词时请求必须同时携带当前完整约束集（该路由对 `constraints` 是全量覆盖，漏带即清空）。命中率反馈只在保存成功后返回；新建泳道时一次提交，不补发第二次保存。
 
 ## GET `/semantic-boards/:id/topics`
 

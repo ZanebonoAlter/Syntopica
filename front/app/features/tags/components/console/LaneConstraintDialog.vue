@@ -2,18 +2,37 @@
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useTopicTagSearchApi, type TopicTagSearchResult } from '~/api/topicTagSearch'
 import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppDialog from '~/components/ui/AppDialog.vue'
 import AppInput from '~/components/ui/AppInput.vue'
 import AppSkeleton from '~/components/ui/AppSkeleton.vue'
+import type { LaneSubjectTerms, LaneTermFeedback } from '~/api/dailyReports'
 import type { LaneConstraintRow, LaneConstraintSelection } from '~/features/tags/composables/useLaneConstraint'
+import { laneSubjectTermError } from '~/utils/laneSubjectTerms'
+
+const REQUIRED_TOOLTIP = '含这个词的内容才进这条泳道；配多条时每条都得沾'
+const PREFERRED_TOOLTIP = '两条泳道打平时优先选这条，不拦内容'
+const SUBJECT_TOOLTIP = '有效标签里含任一主体词或别名，才算这条泳道的内容'
+const ALIAS_TOOLTIP = '主体词的其它写法，和主体词一样算命中'
 
 type Mode = LaneConstraintRow['mode']
+type SubjectList = 'terms' | 'aliases'
+
+interface SubjectRow {
+  list: SubjectList
+  value: string
+  key: string
+}
 
 const props = defineProps<{
   modelValue: boolean
   rows: LaneConstraintRow[]
   deleted: LaneConstraintRow[]
   dirtyTerms: ReadonlySet<string>
+  subjectTerms: LaneSubjectTerms
+  subjectDirtyKeys: ReadonlySet<string>
+  subjectFeedback: LaneTermFeedback | null
+  subjectError: string | null
   loading: boolean
   error: string | null
   disabled: boolean
@@ -25,10 +44,15 @@ const emit = defineEmits<{
   remove: [term: string]
   restore: [term: string]
   mode: [term: string, mode: Mode]
+  addSubject: [list: SubjectList, value: string]
+  removeSubject: [list: SubjectList, value: string]
   retry: []
 }>()
 
 const term = ref('')
+const subjectValue = ref('')
+const subjectList = ref<SubjectList>('terms')
+const subjectValidationError = ref<string | null>(null)
 const mode = ref<Mode>('required')
 const duplicate = ref(false)
 const selection = ref<LaneConstraintSelection | null>(null)
@@ -136,6 +160,9 @@ function clearForm(): void {
   dismissSearch()
   results.value = []
   term.value = ''
+  subjectValue.value = ''
+  subjectList.value = 'terms'
+  subjectValidationError.value = null
   mode.value = 'required'
   selection.value = null
   duplicate.value = false
@@ -156,6 +183,46 @@ function modeLabel(value: Mode): string {
   return value === 'required' ? '必须' : '偏好'
 }
 
+const subjectRows = computed<SubjectRow[]>(() => [
+  ...props.subjectTerms.subject_terms.map(value => ({ list: 'terms' as const, value, key: `terms:${value.toLowerCase()}` })),
+  ...props.subjectTerms.subject_aliases.map(value => ({ list: 'aliases' as const, value, key: `aliases:${value.toLowerCase()}` })),
+])
+
+function feedbackFor(row: SubjectRow) {
+  const source = row.list === 'terms' ? 'subject' : 'alias'
+  return props.subjectFeedback?.terms.find(item => (
+    item.source === source && item.term.toLowerCase() === row.value.toLowerCase()
+  ))
+}
+
+function feedbackLabel(row: SubjectRow): string | null {
+  const feedback = feedbackFor(row)
+  if (!feedback) return null
+  if (feedback.state === 'undecidable') return '暂无法评估'
+  return feedback.state === 'low' ? '命中率低' : `命中 ${feedback.hit_sections} 段`
+}
+
+function submitSubject(): void {
+  if (props.disabled) return
+  const value = subjectValue.value.trim()
+  const key = subjectList.value === 'terms' ? 'subject_terms' : 'subject_aliases'
+  subjectValidationError.value = null
+  const error = laneSubjectTermError(value, props.subjectTerms[key])
+  if (error) {
+    subjectValidationError.value = error
+    return
+  }
+  emit('addSubject', subjectList.value, value)
+  subjectValue.value = ''
+}
+
+function onSubjectKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault()
+    submitSubject()
+  }
+}
+
 function submit(): void {
   const value = term.value.trim()
   if (!value || !canSearch.value) return
@@ -170,7 +237,7 @@ function submit(): void {
 <template>
   <AppDialog
     :model-value="modelValue"
-    title="辅助标签"
+    title="辅助标签与主体词"
     size="md"
     semantic-dialog
     @update:model-value="open => { if (!open) clearForm(); emit('update:modelValue', open) }"
@@ -183,7 +250,7 @@ function submit(): void {
         <AppButton variant="secondary" size="sm" data-testid="lane-constraint-retry" @click="emit('retry')">重试</AppButton>
       </div>
       <template v-else>
-        <p v-if="!rows.length && !deleted.length" class="lcd-note" data-testid="lane-constraint-empty">尚未设置辅助标签。</p>
+        <p v-if="!rows.length && !deleted.length && !subjectRows.length" class="lcd-note" data-testid="lane-constraint-empty">尚未设置辅助标签与主体词。</p>
         <ul v-else class="lcd-list scroll-thin" aria-label="辅助标签约束">
           <li v-for="row in rows" :key="row.term" class="lcd-row" data-testid="lane-constraint-row">
             <span class="lcd-term">
@@ -192,15 +259,17 @@ function submit(): void {
               <span v-if="row.anchorSource === 'term'" class="lcd-meta" :title="row.anchorHint">裸词近似</span>
             </span>
             <span v-if="dirtyTerms.has(row.term)" class="lcd-draft">未保存</span>
-            <AppButton
-              variant="secondary"
-              size="sm"
-              :aria-label="`切换 ${row.term} 为${modeLabel(otherMode(row.mode))}`"
-              :aria-pressed="row.mode === 'required'"
-              :disabled="disabled"
-              data-testid="lane-constraint-mode"
-              @click="emit('mode', row.term, otherMode(row.mode))"
-            >{{ modeLabel(row.mode) }}</AppButton>
+            <AppTooltip :content="row.mode === 'required' ? REQUIRED_TOOLTIP : PREFERRED_TOOLTIP">
+              <AppButton
+                variant="secondary"
+                size="sm"
+                :aria-label="`切换 ${row.term} 为${modeLabel(otherMode(row.mode))}`"
+                :aria-pressed="row.mode === 'required'"
+                :disabled="disabled"
+                data-testid="lane-constraint-mode"
+                @click="emit('mode', row.term, otherMode(row.mode))"
+              >{{ modeLabel(row.mode) }}</AppButton>
+            </AppTooltip>
             <AppButton
               variant="ghost"
               size="sm"
@@ -244,16 +313,18 @@ function submit(): void {
             @compositionend="onCompositionEnd"
           />
           <!-- 按下不抢输入框焦点：否则下拉先收起、弹窗重排，click 会落空（得点两下） -->
-          <AppButton
-            variant="secondary"
-            size="sm"
-            aria-label="切换新标签的模式"
-            :aria-pressed="mode === 'required'"
-            :disabled="disabled"
-            data-testid="lane-constraint-draft-mode"
-            @mousedown.prevent
-            @click="mode = otherMode(mode)"
-          >{{ modeLabel(mode) }}</AppButton>
+          <AppTooltip :content="mode === 'required' ? REQUIRED_TOOLTIP : PREFERRED_TOOLTIP">
+            <AppButton
+              variant="secondary"
+              size="sm"
+              aria-label="切换新标签的模式"
+              :aria-pressed="mode === 'required'"
+              :disabled="disabled"
+              data-testid="lane-constraint-draft-mode"
+              @mousedown.prevent
+              @click="mode = otherMode(mode)"
+            >{{ modeLabel(mode) }}</AppButton>
+          </AppTooltip>
           <AppButton
             type="submit"
             size="sm"
@@ -291,6 +362,76 @@ function submit(): void {
           <span class="sr-only" role="status">{{ selection === 'tag' ? '匹配到标签' : '' }}</span>
         </form>
         <p v-if="duplicate" class="lcd-error" role="alert">该标签已存在</p>
+
+        <section class="lcd-subject" aria-labelledby="lane-subject-heading">
+          <div class="lcd-subject-head">
+            <AppTooltip :content="SUBJECT_TOOLTIP">
+              <h3 id="lane-subject-heading" class="lcd-subject-title">主体词</h3>
+            </AppTooltip>
+            <p v-if="subjectFeedback" class="lcd-subject-summary" data-testid="lane-subject-feedback-summary">
+              {{ subjectFeedback.decidable_sections === 0 ? '暂无法评估' : `近 30 天命中 ${subjectFeedback.hit_sections} / 可判定 ${subjectFeedback.decidable_sections} 段` }}
+            </p>
+          </div>
+          <ul v-if="subjectRows.length" class="lcd-subject-list scroll-thin" aria-label="主体词与别名">
+            <li v-for="row in subjectRows" :key="row.key" class="lcd-subject-row" data-testid="lane-subject-row">
+              <span class="lcd-term">
+                {{ row.value }}
+                <AppTooltip v-if="row.list === 'aliases'" :content="ALIAS_TOOLTIP">
+                  <span class="lcd-new" data-testid="lane-subject-alias">别名</span>
+                </AppTooltip>
+              </span>
+              <span v-if="subjectDirtyKeys.has(row.key)" class="lcd-draft" data-testid="lane-subject-draft">未保存</span>
+              <AppTooltip v-if="feedbackFor(row)?.state === 'low' && feedbackFor(row)?.hint" :content="feedbackFor(row)?.hint">
+                <span class="lcd-feedback" data-testid="lane-subject-feedback">{{ feedbackLabel(row) }}</span>
+              </AppTooltip>
+              <span v-else-if="feedbackLabel(row)" class="lcd-feedback" data-testid="lane-subject-feedback">{{ feedbackLabel(row) }}</span>
+              <AppButton
+                variant="ghost"
+                size="sm"
+                :disabled="disabled"
+                :aria-label="`移除${row.list === 'terms' ? '主体词' : '别名'} ${row.value}`"
+                data-testid="lane-subject-remove"
+                @click="emit('removeSubject', row.list, row.value)"
+              >移除</AppButton>
+            </li>
+          </ul>
+          <form class="lcd-form lcd-subject-form" @submit.prevent="submitSubject">
+            <AppInput
+              v-model="subjectValue"
+              input-id="lane-subject-term-input"
+              placeholder="输入一个词，如：DeepSeek"
+              :disabled="disabled"
+              data-testid="lane-subject-term"
+              @keydown="onSubjectKeydown"
+            />
+            <AppTooltip :content="SUBJECT_TOOLTIP">
+              <AppButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                :aria-pressed="subjectList === 'terms'"
+                :disabled="disabled"
+                data-testid="lane-subject-kind-terms"
+                @click="subjectList = 'terms'"
+              >主体词</AppButton>
+            </AppTooltip>
+            <AppTooltip :content="ALIAS_TOOLTIP">
+              <AppButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                :aria-pressed="subjectList === 'aliases'"
+                :disabled="disabled"
+                data-testid="lane-subject-kind-aliases"
+                @click="subjectList = 'aliases'"
+              >别名</AppButton>
+            </AppTooltip>
+            <AppButton type="submit" size="sm" :disabled="disabled" data-testid="lane-subject-submit">添加</AppButton>
+          </form>
+          <p v-if="subjectValidationError || subjectError" class="lcd-error" role="alert" data-testid="lane-subject-error">
+            {{ subjectValidationError || subjectError }}
+          </p>
+        </section>
       </template>
     </div>
   </AppDialog>
@@ -333,6 +474,55 @@ function submit(): void {
 .lcd-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.lcd-subject {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.lcd-subject-head,
+.lcd-subject-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lcd-subject-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lcd-subject-summary {
+  margin: 0 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.lcd-subject-list {
+  max-height: 24vh;
+  margin: 8px 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.lcd-subject-row {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.lcd-subject-form {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  margin-top: 8px;
+}
+
+.lcd-feedback {
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: 11px;
 }
 
 .lcd-search {

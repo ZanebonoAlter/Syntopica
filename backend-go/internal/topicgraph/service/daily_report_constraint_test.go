@@ -25,8 +25,7 @@ import (
 //   双侧 required 被不同标签分腿覆盖 / 单侧 required 未覆盖判违反 /
 //   纯单侧内容不因相对偏好误判为双侧 / preferred 未覆盖不拦截 /
 //   跨向量空间的标签被跳过 / 无标签 section 跳过约束检查 /
-//   单个标签不得独自满足多条 required 约束 / 单约束话题按绝对上限判定
-// 外加 tasks 3.1（margin 边界不含）与 3.4（两条退化路径）。
+//   单个标签不得独自满足多条 required 约束 / 单条可比约束按字面命中判定
 //
 // 判定部分全部是纯函数（不碰 DB / 网络 / 时钟）；只有「计算失败不落库」与
 // 「不要求用户补充描述」两条落在写入工作流，用 testcontainer PG 验真实落库。
@@ -56,6 +55,10 @@ func labelFixture(tagID uint, model string, vec []float64) repository.LaneLabelV
 	return repository.LaneLabelVector{TagID: tagID, Model: model, Vector: vec}
 }
 
+func vectorJudgement(vectors ...repository.LaneLabelVector) laneGroupJudgement {
+	return laneGroupJudgement{Vectors: vectors}
+}
+
 // constraintCfg is the default knob set (margin 0.05 / max_distance 0.55) —
 // the values the migration seeds.
 func constraintCfg() repository.PersistentTopicConfig {
@@ -78,49 +81,23 @@ func bilateralConstraints() []repository.TopicLaneConstraint {
 // 使 d(t,A_i)+margin_i < d(t,A_j)（∀ 其它 required j）；恰好等于 margin 的边界
 // 不含（严格不等式）。
 func TestConstraint_RelativePreference(t *testing.T) {
-	onlyIsrael := []repository.TopicLaneConstraint{
-		laneConstraintFixture("以色列", repository.LaneConstraintModeRequired, []float64{1, 0}, nil, nil),
-	}
 	cfg := constraintCfg()
-
-	tests := []struct {
-		name   string
-		tagDeg float64
-		want   LaneConstraintVerdict
-	}{
-		// 单锤退化（无其它锤可比）→ 只看 max_distance（默认 0.55）。
-		{"well inside absolute ceiling", 18, LaneConstraintSatisfied},
-		// 1 - cos(58°) ≈ 0.470 < 0.55 → 仍覆盖（退化判定只看绝对上限）。
-		{"still inside absolute ceiling", 45, LaneConstraintSatisfied},
-		// 1 - cos(0.001°)≈0 → 无条件覆盖（距离塌到 0）。
-		{"degenerate near zero distance", 0.001, LaneConstraintSatisfied},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			cov := EvaluateLaneConstraintCoverage(onlyIsrael, []repository.LaneLabelVector{
-				labelFixture(1, "qwen3-embedding", unitVec(tc.tagDeg)),
-			}, cfg)
-			assert.Equal(t, tc.want, cov.Verdict)
-		})
-	}
-
-	// margin 边界：absolute-value 判据在双锤下才有 margin 参与。
 	bilateral := bilateralConstraints()
 	t.Run("margin boundary is exclusive (diff below margin is not covered)", func(t *testing.T) {
 		// φ=43.5° → d(以色列)=0.274626、d(黎巴嫩)=0.311645，差 0.037020 < 0.05
 		// → 以色列 未被覆盖 → 违反。
-		cov := EvaluateLaneConstraintCoverage(bilateral, []repository.LaneLabelVector{
+		cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 			labelFixture(1, "qwen3-embedding", unitVec(43.5)),
-		}, cfg)
+		), bilateral, cfg)
 		assert.Equal(t, LaneConstraintViolated, cov.Verdict)
 		// 锤距几乎相等 → 两条腿都拿不到 margin 优势，都不算覆盖。
 		assert.ElementsMatch(t, []string{"以色列", "黎巴嫩"}, cov.Uncovered)
 	})
 	t.Run("diff above margin is covered", func(t *testing.T) {
 		// φ=42.5° → 差 0.061687 > 0.05 → 以色列 被覆盖（黎巴嫩仍未被覆盖）。
-		cov := EvaluateLaneConstraintCoverage(bilateral, []repository.LaneLabelVector{
+		cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 			labelFixture(1, "qwen3-embedding", unitVec(42.5)),
-		}, cfg)
+		), bilateral, cfg)
 		assert.Equal(t, LaneConstraintViolated, cov.Verdict)
 		assert.Equal(t, []string{"以色列"}, cov.Covered)
 		assert.Equal(t, []string{"黎巴嫩"}, cov.Uncovered)
@@ -132,10 +109,10 @@ func TestConstraint_RelativePreference(t *testing.T) {
 // TestConstraint_SplitLegCoverage covers Scenario「双侧 required 被不同标签分腿
 // 覆盖」：以色列侧的标签满足以色列锤、黎巴嫩侧的标签满足黎巴嫩锤 → 满足。
 func TestConstraint_SplitLegCoverage(t *testing.T) {
-	cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+	cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 		labelFixture(1, "qwen3-embedding", unitVec(18)), // d以色列=0.049, d黎巴嫩=0.691
 		labelFixture(2, "qwen3-embedding", unitVec(72)), // d黎巴嫩=0.049, d以色列=0.691
-	}, constraintCfg())
+	), bilateralConstraints(), constraintCfg())
 	assert.Equal(t, LaneConstraintSatisfied, cov.Verdict)
 	assert.ElementsMatch(t, []string{"以色列", "黎巴嫩"}, cov.Covered)
 	assert.Empty(t, cov.Uncovered)
@@ -149,18 +126,18 @@ func TestConstraint_SingleSidedViolates(t *testing.T) {
 	cfg := constraintCfg()
 
 	t.Run("only the israel leg present", func(t *testing.T) {
-		cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+		cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 			labelFixture(1, "qwen3-embedding", unitVec(18)),
-		}, cfg)
+		), bilateralConstraints(), cfg)
 		assert.Equal(t, LaneConstraintViolated, cov.Verdict)
 		assert.Equal(t, []string{"黎巴嫩"}, cov.Uncovered)
 	})
 	t.Run("a whole set of pure israel tags", func(t *testing.T) {
-		cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+		cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 			labelFixture(1, "qwen3-embedding", unitVec(10)),
 			labelFixture(2, "qwen3-embedding", unitVec(20)),
 			labelFixture(3, "qwen3-embedding", unitVec(30)),
-		}, cfg)
+		), bilateralConstraints(), cfg)
 		assert.Equal(t, LaneConstraintViolated, cov.Verdict)
 		assert.Equal(t, []string{"黎巴嫩"}, cov.Uncovered)
 	})
@@ -169,9 +146,9 @@ func TestConstraint_SingleSidedViolates(t *testing.T) {
 // TestConstraint_SingleTagCannotSatisfyBothRequired covers Scenario
 // 「单个标签不得独自满足多条 required 约束」——几何上分腿覆盖必须由不同标签实现。
 func TestConstraint_SingleTagCannotSatisfyBothRequired(t *testing.T) {
-	cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+	cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 		labelFixture(1, "qwen3-embedding", unitVec(18)),
-	}, constraintCfg())
+	), bilateralConstraints(), constraintCfg())
 	assert.Equal(t, LaneConstraintViolated, cov.Verdict)
 	assert.NotContains(t, cov.Covered, "黎巴嫩")
 }
@@ -184,19 +161,19 @@ func TestConstraint_CrossSpaceLabelsSkipped(t *testing.T) {
 	cfg := constraintCfg()
 
 	// 全部标签在另一个空间：无法判定，但 SHALL NOT 判违反。
-	cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+	cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 		labelFixture(1, "local-gguf-q4", unitVec(18)),
 		labelFixture(2, "local-gguf-q4", unitVec(72)),
-	}, cfg)
+	), bilateralConstraints(), cfg)
 	assert.Equal(t, LaneConstraintUndecided, cov.Verdict)
 	assert.False(t, cov.Blocks(), "cross-space tags SHALL NOT 判违反")
 
 	// 一条同空间标签覆盖一侧、另一条腿只有异空间证据：未覆盖腿记
 	// Undecided 并整体放行，不能把异空间标签当成反证。
-	withForeign := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+	withForeign := EvaluateLaneConstraintCoverage(vectorJudgement(
 		labelFixture(1, "qwen3-embedding", unitVec(18)),
 		labelFixture(2, "local-gguf-q4", unitVec(72)),
-	}, cfg)
+	), bilateralConstraints(), cfg)
 	assert.Equal(t, LaneConstraintUndecided, withForeign.Verdict)
 	assert.Equal(t, []string{"以色列"}, withForeign.Covered)
 	assert.Empty(t, withForeign.Uncovered, "uncovered with skipped cross-space labels is undecided, not violated")
@@ -204,9 +181,9 @@ func TestConstraint_CrossSpaceLabelsSkipped(t *testing.T) {
 	assert.False(t, withForeign.Blocks())
 
 	// 没有任何跳过标签时，未覆盖仍然是真违反，行为不变。
-	withoutForeign := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+	withoutForeign := EvaluateLaneConstraintCoverage(vectorJudgement(
 		labelFixture(1, "qwen3-embedding", unitVec(18)),
-	}, cfg)
+	), bilateralConstraints(), cfg)
 	assert.Equal(t, LaneConstraintViolated, withoutForeign.Verdict)
 	assert.Equal(t, []string{"黎巴嫩"}, withoutForeign.Uncovered)
 }
@@ -216,10 +193,10 @@ func TestConstraint_CrossSpaceLabelsSkipped(t *testing.T) {
 // has only a different-dimension vector. The uncovered leg is undecided and
 // the aggregate verdict passes the gate.
 func TestConstraint_SplitLegWithCrossSpaceEvidenceIsUndecided(t *testing.T) {
-	cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), []repository.LaneLabelVector{
+	cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 		labelFixture(1, "qwen3-embedding", unitVec(18)),
 		labelFixture(2, "qwen3-embedding", []float64{0, 1, 0}),
-	}, constraintCfg())
+	), bilateralConstraints(), constraintCfg())
 	assert.Equal(t, LaneConstraintUndecided, cov.Verdict)
 	assert.Equal(t, []string{"以色列"}, cov.Covered)
 	assert.Empty(t, cov.Uncovered)
@@ -227,42 +204,78 @@ func TestConstraint_SplitLegWithCrossSpaceEvidenceIsUndecided(t *testing.T) {
 	assert.False(t, cov.Blocks())
 }
 
-// --- 3.4 单约束退化 --------------------------------------------------------
-
-// TestConstraint_SingleConstraintDegradesToAbsoluteCeiling covers Scenario
-// 「单约束话题按绝对上限判定」.
-func TestConstraint_SingleConstraintDegradesToAbsoluteCeiling(t *testing.T) {
-	cfg := constraintCfg()
-	constraints := []repository.TopicLaneConstraint{
-		laneConstraintFixture("以色列", repository.LaneConstraintModeRequired, []float64{1, 0}, nil, floatPtr(0.45)),
-	}
-	// 距离 0.30 < 0.45 → 覆盖。
-	cov := EvaluateLaneConstraintCoverage(constraints, []repository.LaneLabelVector{
-		labelFixture(1, "qwen3-embedding", []float64{0.7, 0.714142843}),
-	}, cfg)
-	assert.Equal(t, LaneConstraintSatisfied, cov.Verdict)
-
-	// 距离 0.60 > 0.45 → 违反。
-	cov = EvaluateLaneConstraintCoverage(constraints, []repository.LaneLabelVector{
-		labelFixture(1, "qwen3-embedding", []float64{0.4, 0.916515139}),
-	}, cfg)
-	assert.Equal(t, LaneConstraintViolated, cov.Verdict)
+func TestConstraint_RelativePreferenceIgnoresTextOnlyLabels(t *testing.T) {
+	constraints := bilateralConstraints()
+	in := vectorJudgement(labelFixture(1, "qwen3-embedding", unitVec(18)))
+	in.Texts = []string{"以色列空袭加沙"}
+	want := EvaluateLaneConstraintCoverage(in, constraints, constraintCfg())
+	require.Equal(t, LaneConstraintViolated, want.Verdict)
+	in.Texts = append(in.Texts, "黎巴嫩停火谈判")
+	assert.Equal(t, want, EvaluateLaneConstraintCoverage(in, constraints, constraintCfg()))
 }
 
-// TestConstraint_SingleConstraintWithoutCeilingIsUndecidable covers the second
-// degenerate path of tasks 3.4：单约束 + 无 max_distance（行内为空且全局默认
-// 缺失）→ 视为无法判定，SHALL NOT 参与拦截。
-func TestConstraint_SingleConstraintWithoutCeilingIsUndecidable(t *testing.T) {
+func TestConstraint_RelativePreferenceUsesAbsoluteCeiling(t *testing.T) {
+	constraints := bilateralConstraints()
+	constraints[0].MaxDistance = floatPtr(0.02)
+	in := vectorJudgement(labelFixture(1, "qwen3-embedding", unitVec(18)), labelFixture(2, "qwen3-embedding", unitVec(72)))
+	cov := EvaluateLaneConstraintCoverage(in, constraints, constraintCfg())
+	assert.Equal(t, LaneConstraintViolated, cov.Verdict)
+	assert.Equal(t, []string{"以色列"}, cov.Uncovered)
+}
+
+func TestConstraint_SingleConstraintUsesLiteralLabels(t *testing.T) {
+	topic := repository.BoardPersistentTopic{SubjectTerms: []string{"DeepSeek"}, SubjectAliases: []string{"深度求索", "dsh"}}
+	atDistance030 := labelFixture(1, "qwen3-embedding", []float64{0.7, 0.714142843})
 	cfg := constraintCfg()
-	cfg.ConstraintMaxDistanceDefault = 0 // 模拟「绝对上限也为空」
-	constraints := []repository.TopicLaneConstraint{
-		laneConstraintFixture("以色列", repository.LaneConstraintModeRequired, []float64{1, 0}, nil, nil),
+	cfg.ConstraintMaxDistanceDefault = 0
+	for _, tc := range []struct {
+		name, term, text string
+		vectors          []repository.LaneLabelVector
+		maxDistance      *float64
+		want             LaneConstraintVerdict
+	}{
+		{"distance 0.30 is not a literal hit", "DeepSeek", "AI 图标设计", []repository.LaneLabelVector{atDistance030}, floatPtr(0.45), LaneConstraintViolated},
+		{"distance 0.30 with a literal hit", "DeepSeek", "DeepSeek Flash 性能下降", []repository.LaneLabelVector{atDistance030}, floatPtr(0.45), LaneConstraintSatisfied},
+		{"literal hit beyond the override", "DeepSeek", "DeepSeek Flash 性能下降", []repository.LaneLabelVector{atDistance030}, floatPtr(0.20), LaneConstraintSatisfied},
+		{"literal hit with no ceiling", "DeepSeek", "DeepSeek Flash 性能下降", []repository.LaneLabelVector{atDistance030}, nil, LaneConstraintSatisfied},
+		{"identical vector without a literal hit", "DeepSeek", "SVG 图标", []repository.LaneLabelVector{labelFixture(1, "qwen3-embedding", unitVec(0))}, nil, LaneConstraintViolated},
+		{"alias ignores case", "DeepSeek", "DSH 插件市场上线", []repository.LaneLabelVector{atDistance030}, nil, LaneConstraintSatisfied},
+		{"alias is a substring", "DeepSeek", "dsh-market-pro 插件市场上线", []repository.LaneLabelVector{atDistance030}, nil, LaneConstraintSatisfied},
+		{"alias does not expand other terms", "图标", "DSH 插件市场上线", []repository.LaneLabelVector{atDistance030}, nil, LaneConstraintViolated},
+		{"literal hit without a vector", "DeepSeek", "深度求索发布新模型", nil, nil, LaneConstraintSatisfied},
+		{"literal hit across vector spaces", "DeepSeek", "深度求索发布新模型", []repository.LaneLabelVector{labelFixture(1, "foreign", unitVec(90))}, nil, LaneConstraintSatisfied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			constraint := laneConstraintFixture(tc.term, repository.LaneConstraintModeRequired, unitVec(0), floatPtr(1), tc.maxDistance)
+			in := laneGroupJudgement{Topic: topic, Vectors: tc.vectors, Texts: []string{tc.text}}
+			cov := EvaluateLaneConstraintCoverage(in, []repository.TopicLaneConstraint{constraint}, cfg)
+			assert.Equal(t, tc.want, cov.Verdict)
+			if tc.want == LaneConstraintSatisfied {
+				assert.Equal(t, []string{tc.term}, cov.Covered)
+			} else {
+				assert.Equal(t, []string{tc.term}, cov.Uncovered)
+			}
+		})
 	}
-	cov := EvaluateLaneConstraintCoverage(constraints, []repository.LaneLabelVector{
-		labelFixture(1, "qwen3-embedding", unitVec(60)),
-	}, cfg)
-	assert.Equal(t, LaneConstraintUndecided, cov.Verdict)
-	assert.False(t, cov.Blocks())
+}
+
+func TestConstraint_NoPeerPerVectorSpace(t *testing.T) {
+	constraints := bilateralConstraints()
+	constraints[1].EmbeddingModel = "foreign"
+	in := laneGroupJudgement{Texts: []string{"以色列空袭加沙", "黎巴嫩停火谈判"}}
+	cov := EvaluateLaneConstraintCoverage(in, constraints, constraintCfg())
+	assert.Equal(t, LaneConstraintSatisfied, cov.Verdict)
+	assert.Equal(t, []string{"以色列", "黎巴嫩"}, cov.Covered)
+
+	// A cross-space vector can make a relative leg undecidable, but cannot
+	// excuse a literal miss on a leg in a different space.
+	in.Texts = in.Texts[:1]
+	in.Vectors = []repository.LaneLabelVector{labelFixture(1, "foreign", unitVec(90)), labelFixture(2, "qwen3-embedding", unitVec(0))}
+	constraints = append(constraints, laneConstraintFixture("加沙", repository.LaneConstraintModeRequired, unitVec(90), nil, nil))
+	cov = EvaluateLaneConstraintCoverage(in, constraints, constraintCfg())
+	assert.Equal(t, LaneConstraintViolated, cov.Verdict)
+	assert.Equal(t, []string{"黎巴嫩"}, cov.Uncovered)
+	assert.Equal(t, []string{"加沙"}, cov.Undecided)
 }
 
 // --- 3.5 preferred 不参与拦截 ----------------------------------------------
@@ -272,9 +285,8 @@ func TestConstraint_PreferredNeverBlocks(t *testing.T) {
 	constraints := []repository.TopicLaneConstraint{
 		laneConstraintFixture("真主党", repository.LaneConstraintModePreferred, []float64{0, 1}, nil, nil),
 	}
-	cov := EvaluateLaneConstraintCoverage(constraints, []repository.LaneLabelVector{
-		labelFixture(1, "qwen3-embedding", unitVec(18)), // 离真主党锤很远
-	}, constraintCfg())
+	in := laneGroupJudgement{Texts: []string{"以色列空袭加沙"}}
+	cov := EvaluateLaneConstraintCoverage(in, constraints, constraintCfg())
 	assert.Equal(t, LaneConstraintSatisfied, cov.Verdict)
 	assert.Equal(t, 0, cov.Required, "preferred 不计入 required 数")
 }
@@ -289,9 +301,10 @@ func TestConstraint_PreferredDoesNotJoinTheReferenceSet(t *testing.T) {
 	withPreferred := append(requiredOnly,
 		laneConstraintFixture("黎巴嫩", repository.LaneConstraintModePreferred, []float64{0, 1}, nil, nil))
 
-	labels := []repository.LaneLabelVector{labelFixture(1, "qwen3-embedding", unitVec(18))}
-	a := EvaluateLaneConstraintCoverage(requiredOnly, labels, constraintCfg())
-	b := EvaluateLaneConstraintCoverage(withPreferred, labels, constraintCfg())
+	in := vectorJudgement(labelFixture(1, "qwen3-embedding", unitVec(18)))
+	in.Texts = []string{"以色列空袭加沙"}
+	a := EvaluateLaneConstraintCoverage(in, requiredOnly, constraintCfg())
+	b := EvaluateLaneConstraintCoverage(in, withPreferred, constraintCfg())
 	assert.Equal(t, a.Verdict, b.Verdict, "adding a preferred constraint SHALL NOT change a required leg's verdict")
 }
 
@@ -299,7 +312,7 @@ func TestConstraint_PreferredDoesNotJoinTheReferenceSet(t *testing.T) {
 
 // TestConstraint_NoLabelsSkipsCheck covers Scenario「无标签 section 跳过约束检查」.
 func TestConstraint_NoLabelsSkipsCheck(t *testing.T) {
-	cov := EvaluateLaneConstraintCoverage(bilateralConstraints(), nil, constraintCfg())
+	cov := EvaluateLaneConstraintCoverage(laneGroupJudgement{}, bilateralConstraints(), constraintCfg())
 	assert.Equal(t, LaneConstraintSatisfied, cov.Verdict)
 	assert.False(t, cov.Blocks())
 }
@@ -307,9 +320,9 @@ func TestConstraint_NoLabelsSkipsCheck(t *testing.T) {
 // --- 3.7 纯函数（无约束 → 满足，零开销） -----------------------------------
 
 func TestConstraint_NoConstraintsIsSatisfied(t *testing.T) {
-	cov := EvaluateLaneConstraintCoverage(nil, []repository.LaneLabelVector{
+	cov := EvaluateLaneConstraintCoverage(vectorJudgement(
 		labelFixture(1, "qwen3-embedding", unitVec(18)),
-	}, constraintCfg())
+	), nil, constraintCfg())
 	assert.Equal(t, LaneConstraintSatisfied, cov.Verdict)
 }
 

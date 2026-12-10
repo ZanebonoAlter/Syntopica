@@ -22,6 +22,7 @@
  * （线程浏览器仍在用），编排态不复用；本文件是编排态的**另建**状态机。
  */
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import type { LaneSubjectTerms } from '~/api/dailyReports'
 import { useDailyReportsApi } from '~/api/dailyReports'
 import type { BoardTopicListItem } from '~/api/dailyReports'
 import { usePersistentTopicsApi } from '~/api/persistentTopics'
@@ -802,7 +803,7 @@ export function useLaneCompose(opts: UseLaneComposeOptions) {
 
   // ── 保存 ─────────────────────────────────────────────────────────────────
   /** 保存：名称空白拒绝并保留成员；成功后走宿主回调（emit saved + close）。 */
-  async function save(name?: string): Promise<boolean> {
+  async function save(name?: string, subjectDraft?: LaneSubjectTerms): Promise<boolean> {
     const label = (name ?? laneName.value).trim()
     nameError.value = null
     if (!label) {
@@ -816,11 +817,14 @@ export function useLaneCompose(opts: UseLaneComposeOptions) {
     saving.value = true
     error.value = null
     try {
-      // 无约束时保持 3 参数调用形态（与引入约束前逐字一致）；有约束才带第 4 个参数。
       const draftConstraints = opts.draftConstraints?.() ?? []
-      const res = draftConstraints.length > 0
-        ? await createManualLane(opts.boardId.value, label, [...selectedIds.value], draftConstraints)
-        : await createManualLane(opts.boardId.value, label, [...selectedIds.value])
+      const subject = subjectDraft
+      const hasSubject = Boolean(subject?.subject_terms.length || subject?.subject_aliases.length)
+      const res = hasSubject
+        ? await createManualLane(opts.boardId.value, label, [...selectedIds.value], draftConstraints, subject)
+        : draftConstraints.length > 0
+          ? await createManualLane(opts.boardId.value, label, [...selectedIds.value], draftConstraints)
+          : await createManualLane(opts.boardId.value, label, [...selectedIds.value])
       if (!res.success) {
         error.value = res.error || '保存失败'
         return false

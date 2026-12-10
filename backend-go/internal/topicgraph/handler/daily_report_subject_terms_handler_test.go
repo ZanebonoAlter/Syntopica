@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
+	tagmodels "syntopica-backend/internal/tagmanagement/models"
 	"syntopica-backend/internal/topicgraph/repository"
 )
 
@@ -238,4 +239,84 @@ func TestPutTopicLaneConstraints_SubjectListsAreIndependentAndAtomic(t *testing.
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, []any{}, data["subject_terms"])
 	assert.Equal(t, []any{"dsh"}, data["subject_aliases"])
+}
+
+func TestCreateManualTopic_SubjectLists(t *testing.T) {
+	r, db := setupAnchorHandlerPGTest(t)
+	boardID := seedAnchorBoard(t, db, "manual-subject-board")
+	reportID := seedAnchorReport(t, db, boardID, time.Now())
+	tagID := seedSubjectTermTag(t, db, "DeepSeek")
+	require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{TopicTagID: tagID, SemanticBoardID: boardID}).Error)
+	require.NoError(t, db.Create(&tagmodels.TopicTagEmbedding{
+		TopicTagID: tagID, EmbeddingType: "semantic", EmbeddingVec: "[1,0,0]", Dimension: 3, Model: "tag-model",
+	}).Error)
+
+	const constraint = `,"constraints":[{"term":"DeepSeek","mode":"required"}]`
+	tooLong := strings.Repeat("长", repository.LaneSubjectTermMaxLen+1)
+	for _, tc := range []struct {
+		name, fields string
+		terms        []string
+		aliases      []string
+		constrained  bool
+		wantStatus   int
+	}{
+		{name: "omitted", terms: []string{}, aliases: []string{}, wantStatus: http.StatusOK},
+		{
+			name:   "constraints and normalized terms",
+			fields: constraint + `,"subject_terms":[" DeepSeek ","deepseek","  "],"subject_aliases":["深度求索"," DSH ","dsh"]`,
+			terms:  []string{"DeepSeek"}, aliases: []string{"深度求索", "DSH"}, constrained: true, wantStatus: http.StatusOK,
+		},
+		{name: "aliases only", fields: `,"subject_aliases":["dsh"]`, terms: []string{}, aliases: []string{"dsh"}, wantStatus: http.StatusOK},
+		{name: "too long", fields: constraint + fmt.Sprintf(`,"subject_terms":[%q]`, tooLong), wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			section := seedAnchorSectionRow(t, db, reportID, tc.name, nil)
+			body := fmt.Sprintf(`{"label":%q,"section_ids":[%d]%s}`, tc.name, section.ID, tc.fields)
+			url := fmt.Sprintf("/api/semantic-boards/%d/persistent-topics/manual", boardID)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			require.Equal(t, tc.wantStatus, w.Code, w.Body.String())
+
+			if tc.wantStatus == http.StatusBadRequest {
+				assert.Contains(t, w.Body.String(), "exceeds 100 characters")
+				var count int64
+				require.NoError(t, db.Model(&repository.BoardPersistentTopic{}).
+					Where("semantic_board_id = ? AND label = ?", boardID, tc.name).Count(&count).Error)
+				assert.Zero(t, count, "invalid subject terms must reject the whole create")
+				return
+			}
+
+			var created struct {
+				Data struct {
+					Topic repository.BoardPersistentTopic `json:"topic"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+			topicID := created.Data.Topic.ID
+			require.NotZero(t, topicID)
+
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/daily-reports/topics/%d/constraints", topicID), nil))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var config struct {
+				Data struct {
+					Constraints    []laneConstraintResponse `json:"constraints"`
+					SubjectTerms   []string                 `json:"subject_terms"`
+					SubjectAliases []string                 `json:"subject_aliases"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &config))
+			assert.Equal(t, tc.terms, config.Data.SubjectTerms)
+			assert.Equal(t, tc.aliases, config.Data.SubjectAliases)
+			if tc.constrained {
+				require.Len(t, config.Data.Constraints, 1)
+				assert.Equal(t, "DeepSeek", config.Data.Constraints[0].Term)
+				assert.Equal(t, topicID, config.Data.Constraints[0].TopicID)
+			} else {
+				assert.Empty(t, config.Data.Constraints)
+			}
+		})
+	}
 }

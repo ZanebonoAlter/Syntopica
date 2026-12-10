@@ -77,10 +77,14 @@ type laneTiebreakRecord struct {
 	PreferredTerms []string `json:"preferred_terms"`
 }
 
+func laneSubjectPattern(text string) string {
+	return strings.ToLower(strings.TrimSpace(text))
+}
+
 func laneSubjectPatterns(topic BoardPersistentTopic) []string {
 	var patterns []string
 	for _, term := range topic.SubjectTerms {
-		if v := strings.ToLower(strings.TrimSpace(term)); v != "" {
+		if v := laneSubjectPattern(term); v != "" {
 			patterns = append(patterns, v)
 		}
 	}
@@ -88,11 +92,32 @@ func laneSubjectPatterns(topic BoardPersistentTopic) []string {
 		return nil
 	}
 	for _, alias := range topic.SubjectAliases {
-		if v := strings.ToLower(strings.TrimSpace(alias)); v != "" {
+		if v := laneSubjectPattern(alias); v != "" {
 			patterns = append(patterns, v)
 		}
 	}
 	return patterns
+}
+
+// LaneTermLiteralPatterns includes the lane's aliases only when term is a subject term.
+func LaneTermLiteralPatterns(topic BoardPersistentTopic, term string) []string {
+	literal := laneSubjectPattern(term)
+	if literal == "" {
+		return nil
+	}
+	for _, subject := range topic.SubjectTerms {
+		if laneSubjectPattern(subject) == literal {
+			return laneSubjectPatterns(BoardPersistentTopic{
+				SubjectTerms: []string{term}, SubjectAliases: topic.SubjectAliases,
+			})
+		}
+	}
+	return []string{literal}
+}
+
+// MatchesLaneTermLiteral checks the label using the lane subject's substring rule.
+func MatchesLaneTermLiteral(text string, patterns []string) bool {
+	return matchesLaneSubject(text, patterns)
 }
 
 func matchesLaneSubject(text string, patterns []string) bool {

@@ -279,6 +279,9 @@ func MergeSimilarSections(
 		}
 
 		primary := sections[primaryIdx]
+		// The merged section keeps every source group's pre-bucketing tags: the
+		// literal constraint track reads them (see prepareLaneFallbacks).
+		sourceTagIDs := append([]uint(nil), primary.LaneSourceTagIDs...)
 
 		// Merge tag IDs
 		tagIDSet := make(map[uint]bool)
@@ -302,6 +305,7 @@ func MergeSimilarSections(
 				continue
 			}
 			sec := sections[idx]
+			sourceTagIDs = append(sourceTagIDs, sec.LaneSourceTagIDs...)
 
 			var secTagIDs []uint
 			_ = json.Unmarshal(sec.ClusterTagIDs, &secTagIDs)
@@ -346,6 +350,7 @@ func MergeSimilarSections(
 		breakdownJSON := buildQualityBreakdownJSON(tags, mergedTagIDs)
 
 		primary.ClusterTagIDs = mergedTagIDsJSON
+		primary.LaneSourceTagIDs = uniqueUintIDs(sourceTagIDs)
 		primary.ArticleCount = totalArticles
 		primary.BestTier = bestTier
 		primary.AvgScore = avgScore

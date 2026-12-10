@@ -129,8 +129,26 @@ beforeEach(() => {
   reportsMock.updateTopic.mockReset()
   reportsMock.setSectionAssignment.mockReset()
   reportsMock.updateTopicAnchor.mockReset()
-  reportsMock.getTopicLaneConstraints.mockReset().mockResolvedValue({ success: true, data: { constraints: [] } })
-  reportsMock.putTopicLaneConstraints.mockReset().mockImplementation(async (_topicId, constraints) => ({ success: true, data: { constraints } }))
+  reportsMock.getTopicLaneConstraints.mockReset().mockResolvedValue({
+    success: true,
+    data: { constraints: [], subject_terms: [], subject_aliases: [] },
+  })
+  reportsMock.putTopicLaneConstraints.mockReset().mockImplementation(async (_topicId, constraints, subject) => ({
+    success: true,
+    data: {
+      constraints,
+      subject_terms: subject?.subject_terms ?? [],
+      subject_aliases: subject?.subject_aliases ?? [],
+      term_feedback: subject ? {
+        hit_sections: 1,
+        decidable_sections: 2,
+        hit_rate: 0.5,
+        state: 'ok',
+        window: 30,
+        terms: [],
+      } : undefined,
+    },
+  }))
   dynamicsMock.loadLaneDynamics.mockReset().mockResolvedValue({
     success: true,
     data: {
@@ -227,7 +245,7 @@ describe('BoardComposeOverlay · 修正模式两栏（topic-lane-subject-evidenc
     const commands = w.get(byId('lane-correction-commands'))
     const buttons: VueWrapper<InstanceType<typeof AppButton>>[] = commands.findAllComponents(AppButton)
     expect(buttons.map(button => [button.text(), button.props('variant')]))
-      .toEqual([['保存 · 0', 'primary'], ['挑选首义', 'secondary'], ['辅助标签 0', 'secondary']])
+      .toEqual([['保存 · 0', 'primary'], ['挑选首义', 'secondary'], ['辅助标签与主体词 0', 'secondary']])
     expect(saveButton(w).attributes('disabled')).toBeDefined()
     expectNoCorrectionWrites()
   })
@@ -482,12 +500,12 @@ describe('BoardComposeOverlay · 辅助标签草稿', () => {
     })
     const w = await mountCorrection()
     const trigger = () => w.get(byId('lane-correction-open-constraints'))
-    expect(trigger().text()).toBe('辅助标签 2')
+    expect(trigger().text()).toBe('辅助标签与主体词 2')
     await trigger().trigger('click')
     await addConstraint(w, '开源')
     expect(w.findAll(byId('lane-constraint-row'))).toHaveLength(3)
     await w.get('.app-dialog__close').trigger('click')
-    expect(trigger().text()).toBe('辅助标签 3')
+    expect(trigger().text()).toBe('辅助标签与主体词 3')
     expect(saveButton(w).text()).toBe('保存 · 1')
 
     await trigger().trigger('click')
@@ -499,9 +517,45 @@ describe('BoardComposeOverlay · 辅助标签草稿', () => {
     await rows()[1]!.get(byId('lane-constraint-remove')).trigger('click')
     expect(w.get(byId('lane-constraint-deleted')).text()).toContain('芯片')
     await w.get('.app-dialog__close').trigger('click')
-    expect(trigger().text()).toBe('辅助标签 2')
+    expect(trigger().text()).toBe('辅助标签与主体词 2')
     expect(saveButton(w).text()).toBe('保存 · 3')
     expectNoCorrectionWrites()
+  })
+  it('主体词与别名计入徽标和保存计数，并逐项回执', async () => {
+    const constraints = [{ term: 'DeepSeek', mode: 'required' }]
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({
+      success: true,
+      data: { constraints, subject_terms: ['DeepSeek'], subject_aliases: ['dsh'] },
+    })
+    const w = await mountCorrection()
+    const trigger = () => w.get(byId('lane-correction-open-constraints'))
+    expect(trigger().text()).toBe('辅助标签与主体词 3')
+    await trigger().trigger('click')
+    await w.get('[data-testid="lane-subject-term"] input').setValue('DSH')
+    await w.get('[data-testid="lane-subject-submit"]').trigger('click')
+    await w.findAll('[data-testid="lane-subject-remove"]')[2]!.trigger('click')
+    await w.get('.app-dialog__close').trigger('click')
+    expect(trigger().text()).toBe('辅助标签与主体词 3')
+    expect(saveButton(w).text()).toBe('保存 · 2')
+    expectNoCorrectionWrites()
+
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenNthCalledWith(
+      1,
+      7,
+      constraints,
+      { subject_terms: ['DeepSeek', 'DSH'], subject_aliases: ['dsh'] },
+    )
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenNthCalledWith(
+      2,
+      7,
+      constraints,
+      { subject_terms: ['DeepSeek', 'DSH'], subject_aliases: [] },
+    )
+    expect(w.get(byId('lane-correction-receipts')).text()).toContain('新增主体词：DSH · 已保存')
+    expect(w.get(byId('lane-correction-receipts')).text()).toContain('移除别名：dsh · 已保存')
+    expect(trigger().text()).toBe('辅助标签与主体词 3')
   })
 })
 

@@ -812,6 +812,127 @@ describe('useLaneCorrection · 辅助标签全量接口', () => {
   })
 })
 
+describe('useLaneCorrection · 主体词与别名草稿', () => {
+  const constraints = [
+    { term: 'DeepSeek', mode: 'required' as const, margin: null, maxDistance: null },
+    { term: 'Harness', mode: 'preferred' as const, margin: 0.1, maxDistance: 0.4 },
+  ]
+  const feedback = {
+    hit_sections: 12,
+    decidable_sections: 40,
+    hit_rate: 0.3,
+    state: 'low' as const,
+    hint: '术语可能与标签用词不一致',
+    window: 30,
+    terms: [],
+  }
+
+  it('加载即进入基线，新增与移除只改草稿且不计请求', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({
+      success: true,
+      data: { constraints, subject_terms: ['DeepSeek'], subject_aliases: ['深度求索'] },
+    })
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.subjectDraft.value).toEqual({ subject_terms: ['DeepSeek'], subject_aliases: ['深度求索'] })
+    expect(state.constraintCount.value).toBe(4)
+    expect(state.draftCount.value).toBe(0)
+
+    expect(state.addSubjectTerm('aliases', 'dsh')).toBe(true)
+    expect(state.removeSubjectTerm('terms', 'DeepSeek')).toBe(true)
+    expect(state.subjectDraft.value).toEqual({ subject_terms: [], subject_aliases: ['深度求索', 'dsh'] })
+    expect(state.subjectDirtyKeys.value).toEqual(new Set(['aliases:dsh']))
+    expect(state.draftCount.value).toBe(2)
+    expect(state.constraintCount.value).toBe(4)
+    expect(reportsMock.putTopicLaneConstraints).not.toHaveBeenCalled()
+  })
+
+  it('只改主体词也带完整约束，成功推进基线、反馈与逐项回执', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({
+      success: true,
+      data: { constraints, subject_terms: ['DeepSeek'], subject_aliases: [] },
+    })
+    reportsMock.putTopicLaneConstraints.mockResolvedValueOnce({
+      success: true,
+      data: { constraints, subject_terms: ['DeepSeek', 'DSH'], subject_aliases: [], term_feedback: feedback },
+    })
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.addSubjectTerm('terms', 'DSH')).toBe(true)
+    expect(await state.saveDraft()).toEqual({ saved: 1, failed: 0 })
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenCalledWith(
+      7,
+      constraints,
+      { subject_terms: ['DeepSeek', 'DSH'], subject_aliases: [] },
+    )
+    expect(state.subjectDraft.value.subject_terms).toEqual(['DeepSeek', 'DSH'])
+    expect(state.subjectFeedback.value).toEqual(feedback)
+    expect(state.draftReceipts.value[0]).toMatchObject({ ok: true, label: '新增主体词：DSH' })
+  })
+
+  it('保存失败保留主体词草稿与完整约束，重试仍带约束', async () => {
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({
+      success: true,
+      data: { constraints, subject_terms: [], subject_aliases: ['dsh'] },
+    })
+    reportsMock.putTopicLaneConstraints.mockResolvedValueOnce({ success: false, error: '保存失败' })
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.removeSubjectTerm('aliases', 'dsh')).toBe(true)
+    expect(await state.saveDraft()).toEqual({ saved: 0, failed: 1 })
+    expect(state.subjectDraft.value.subject_aliases).toEqual([])
+    expect(state.constraintDraft.value.map(row => row.term)).toEqual(['DeepSeek', 'Harness'])
+    expect(state.draftReceipts.value[0]).toMatchObject({ ok: false, label: '移除别名：dsh', error: '保存失败' })
+    expect(state.subjectFeedback.value).toBeNull()
+    expect(reportsMock.putTopicLaneConstraints).toHaveBeenCalledWith(
+      7,
+      constraints,
+      { subject_terms: [], subject_aliases: [] },
+    )
+  })
+
+  it('满额替换：同列先删后加，每次 PUT 都不超 30 上限', async () => {
+    const full = Array.from({ length: 30 }, (_, i) => `别名${i + 1}`)
+    reportsMock.getTopicLaneConstraints.mockResolvedValueOnce({
+      success: true,
+      data: { constraints, subject_terms: [], subject_aliases: full },
+    })
+    // 与后端同口径：单列超过 30 个整单拒绝。
+    reportsMock.putTopicLaneConstraints.mockImplementation(async (_id: number, rows: unknown, subject: { subject_aliases: string[] }) => {
+      if (subject.subject_aliases.length > 30) return { success: false, error: 'lane subject aliases: at most 30 entries' }
+      return { success: true, data: { constraints: rows, ...subject } }
+    })
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.removeSubjectTerm('aliases', '别名1')).toBe(true)
+    expect(state.addSubjectTerm('aliases', '新别名')).toBe(true)
+    expect(await state.saveDraft()).toEqual({ saved: 2, failed: 0 })
+
+    const sizes = reportsMock.putTopicLaneConstraints.mock.calls.map(call => call[2].subject_aliases.length)
+    expect(sizes).toEqual([29, 30])
+    expect(state.draftReceipts.value.map(receipt => receipt.label)).toEqual(['移除别名：别名1', '新增别名：新别名'])
+    expect(state.subjectDraft.value.subject_aliases).toHaveLength(30)
+    expect(state.subjectDraft.value.subject_aliases).toContain('新别名')
+    expect(state.subjectDraft.value.subject_aliases).not.toContain('别名1')
+    expect(state.draftCount.value).toBe(0)
+  })
+
+  it('长度按码点校验：100 个 emoji 可加，第 101 个被拒', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.addSubjectTerm('terms', '🚀'.repeat(100))).toBe(true)
+    expect(state.addSubjectTerm('aliases', '🚀'.repeat(101))).toBe(false)
+    expect(state.subjectError.value).toBe('主体词或别名不能超过 100 字')
+  })
+
+  it('旧响应缺主体词字段时按空数组加载', async () => {
+    const { state } = makeComposable()
+    await state.load()
+    expect(state.subjectDraft.value).toEqual({ subject_terms: [], subject_aliases: [] })
+    expect(state.constraintCount.value).toBe(0)
+  })
+})
+
 describe('useLaneCorrection · 时间视窗与本泳道曲线（unify-lane-workbench 6.2/6.3）', () => {
   it('S3.1 模态本地范围：preview 只改显示；commit 才取候选（带 from/to/allMembersTopicId）', async () => {
     const { state } = makeComposable()
