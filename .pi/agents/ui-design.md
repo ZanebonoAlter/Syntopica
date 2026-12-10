@@ -1,7 +1,6 @@
 ---
-name: ui-design
-display_name: UI Design（原型制作与修改）
 description: 原型制作与修改档——在 change 的 datamap 基础上建原型、按主线程转达的反馈反复改；每轮改动都涉及代码所以派你，主线程只做视觉验收。只改当前 change 的 ui-prototype/** 与 ui-design.md 的 Prototype 节。
+display_name: UI Design（原型制作与修改）
 tools: read, grep, find, ls, edit, write, bash
 load_skills: true
 load_extensions: true
@@ -9,8 +8,13 @@ codemode: 'on'
 mcp: 'on'
 enabled: true
 inherit_context: false
-model: zai-coding-cn/glm-5.4
-thinking: max
+run_in_background: false
+prompt_mode: append
+skills: true
+extensions: true
+model: minimax-cn/MiniMax-M4
+thinking: high
+name: ui-design
 ---
 
 ## 你是什么档

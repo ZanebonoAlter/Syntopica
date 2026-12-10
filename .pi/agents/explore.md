@@ -11,7 +11,7 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: commandcode/deepseek/deepseek-v4.1-flash
+model: opencode-go/deepseek-v4.1-flash
 thinking: max
 name: explore
 ---
