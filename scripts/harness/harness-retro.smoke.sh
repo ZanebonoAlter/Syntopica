@@ -311,6 +311,9 @@ done
 for i in 1 2 3 4 5 6; do
 	ins "$FL" policy.decision probe-L '{"policy":"test-scope-guard","action":"warn","reasonCode":"full-go-test"}'
 done
+for i in 1 2 3 4 5 6 7; do
+	ins "$FL" policy.decision "probe-L-context-$i" '{"policy":"subagent-context-guard","action":"warn","reasonCode":"context-high"}'
+done
 
 # ---------- fixture P：派发约束摘要三态（add-dispatch-constraint-digest 5.2） ----------
 # P1 全 present / P2 全 absent / P3 混合历史（含改造前无键记录 + 非法 payload）/ P4 窗口内无派发
@@ -570,28 +573,33 @@ check_absent "B4 低于阈值 warn 不产生噪声" "ui-impact-mismatch"
 # ---------- L. 情报型/纠正型分开统计（split-retro-warn-classes） ----------
 
 run_retro --db "$FL" --days 7
-check 0 "L1 失效名单只含纠正型（full-go-test 6 次；标题含纠正型；情报型单列计数含 attribution-degraded）" \
+check 0 "L1 失效名单只含纠正型，情报型单列计数含 context-high" \
 	"④ 软提醒失效（纠正型；同 policy+reasonCode 的 warn 计数 ≥ 5）" \
 	"test-scope-guard / full-go-test : 6 次" \
-	"情报型 warn（归属/状态告知，不计失效）: 11 条（quality-gate/concurrent-mixed 6 / quality-gate/attribution-degraded 5）"
+	"情报型 warn（归属/状态告知，不计失效）: 18 条（subagent-context-guard/context-high 7 / quality-gate/concurrent-mixed 6 / quality-gate/attribution-degraded 5）"
 check_absent "L2 情报型不进失效名单（失效行格式不含 concurrent-mixed）" "quality-gate / concurrent-mixed"
 check_absent "L2b attribution-degraded 情报型登记不吸入失效名单（恰在阈值 5 上仍单列）" "quality-gate / attribution-degraded : 5 次"
+check_absent "L2c context-high 不进失效名单" "subagent-context-guard / context-high"
 "$RETRO" --db "$FL" --days 7 --json >"$TMP/fl.json" 2>/dev/null
 if python3 - "$TMP/fl.json" <<'FLPY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 m = d['metrics']
 s = d['soft']
-assert m['soft.warn_total'] == 17, m['soft.warn_total']
+assert m['soft.warn_total'] == 24, m['soft.warn_total']
 assert m['soft.warn_total_corrective'] == 6, m['soft.warn_total_corrective']
-assert m['soft.warn_total_informative'] == 11, m['soft.warn_total_informative']
-assert m['soft.informative_groups'] == 2, m['soft.informative_groups']
+assert m['soft.warn_total_informative'] == 18, m['soft.warn_total_informative']
+assert m['soft.informative_groups'] == 3, m['soft.informative_groups']
 assert m['soft.stale_groups'] == 1, m['soft.stale_groups']
 assert [it['reason'] for it in s['items']] == ['full-go-test'], s['items']
-assert [it['reason'] for it in s['informative']] == ['concurrent-mixed', 'attribution-degraded'], s['informative']
+assert [(it['policy'], it['reason'], it['n']) for it in s['informative']] == [
+    ('subagent-context-guard', 'context-high', 7),
+    ('quality-gate', 'concurrent-mixed', 6),
+    ('quality-gate', 'attribution-degraded', 5),
+], s['informative']
 FLPY
 then
-	echo "  ✓ L3 JSON soft 键=fixture 复算值（12=6+6、stale 1、informative 1 组）"
+	echo "  ✓ L3 JSON soft 键=fixture 复算值（24=6+18、stale 1、informative 3 组）"
 	pass=$((pass + 1))
 else
 	echo "  ✗ L3 JSON soft 键断言失败"

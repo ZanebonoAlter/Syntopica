@@ -62,6 +62,8 @@ npx -y esbuild ../dev-process-guard.ts --bundle --platform=node --format=cjs \
   --outfile=./.dpg.cjs >/dev/null
 npx -y esbuild ../subagent-question-guard.ts --bundle --platform=node --format=cjs \
   --outfile=./.subagent-question-guard.cjs >/dev/null
+npx -y esbuild ../subagent-context-guard.ts --bundle --platform=node --format=cjs \
+  --outfile=./.scg.cjs >/dev/null
 
 rc=0
 node harness-log.smoke.cjs || rc=$?
@@ -92,5 +94,6 @@ node telemetry-dispatch.smoke.cjs || rc=$?
 node intent.smoke.cjs || rc=$?
 node dev-process-guard.smoke.cjs || rc=$?
 node subagent-question-guard.smoke.cjs || rc=$?
-rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.qgate.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.gcmd.cjs ./.stage.cjs ./.subagent-question-guard.cjs
+node subagent-context-guard.smoke.cjs || rc=$?
+rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.qgate.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.gcmd.cjs ./.stage.cjs ./.subagent-question-guard.cjs ./.scg.cjs
 exit $rc

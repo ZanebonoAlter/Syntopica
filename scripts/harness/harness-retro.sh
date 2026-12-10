@@ -52,7 +52,8 @@ HOTSPOT_DEFAULT_THR=5
 # 发现误归类时修白名单，不放宽缺省）。
 # attribution-degraded（add-foreign-gate-steer-attribution）：归因信号缺席/判定异常而保守
 # 回退本会话失败的告知性记账——考古"为何判 mine"用，不构成催修指令。
-INFORMATIVE_REASONS="concurrent-mixed concurrent-dirty-tree foreign-breakage attribution-degraded ui-stage-missing ui-stage-invalid ui-stage-scope-out"
+# context-high：每个子线程会话至多一条；计数是长上下文子线程出现次数，不是提醒被无视的次数。
+INFORMATIVE_REASONS="concurrent-mixed concurrent-dirty-tree foreign-breakage attribution-degraded ui-stage-missing ui-stage-invalid ui-stage-scope-out context-high"
 # SQL IN 字面量（仅含 [a-z0-9-]，无需引号转义）：'concurrent-mixed','…','…'
 INFORMATIVE_SQL_LIST="$(printf "'%s'," $INFORMATIVE_REASONS | sed 's/,$//')"
 

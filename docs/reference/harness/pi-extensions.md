@@ -8,7 +8,7 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 
 ## 扩展与脚本的位置（本仓）
 
-- `.pi/extensions/`：12 个 pi 扩展，另有 `lib/` 下的 19 个共享模块。
+- `.pi/extensions/`：14 个 pi 扩展，另有 `lib/` 下的 19 个共享模块。
 - `scripts/harness/`：44 个 shell 脚本，含各自的 `*.smoke.sh`。
 - `.pi/extensions/tests/`：回归测试，不由 pi 加载；总入口 `run-smoke.sh` 委托 `run-harness-smoke.sh`。
 
@@ -80,12 +80,15 @@ doc-impact-applies: .pi/extensions, .pi/workflows, .pi/constraint-injection.json
 | test-scope-guard | `tool_call` | bash + `ctx_execute`(仅 shell) + `ctx_batch_execute` 命中真·全量 `go test`（判定纯函数：裸 `./...` + 生效 cwd = 仓库根/backend-go；掩蔽引号/#注释/heredoc/`cat` 目标；影响包/子树/单包/写文档放行） | 软提醒（日常只跑影响包；文案列归档与依赖变更两条合法路径） | fail-open | policy.decision（full-go-test：soft=warn / hard=block；归档/依赖变更语境与 `# archive-gate`/`# allow-full-test` 逃生注释放行零记账） |
 | sql-safety-guard | `tool_call` | bash + `ctx_execute`(仅 shell) + `ctx_batch_execute` 命中 psql 入口 ∧ TRUNCATE/DROP（判定基于命令原文、不掩蔽引号，`-f`/`--file` 形态读文件扫两词、不可读保守拦） | 硬 block（`SQL_SAFETY_GUARD` hard 默认 / soft 提醒 / off 关；逃生口：`# allow-truncate-drop` 注释、BEGIN+ROLLBACK 事务包裹、一次性容器放行；仅拦 TRUNCATE/DROP，DELETE/UPDATE/ALTER/INSERT 不拦） | fail-open（判定异常放行） | policy.decision（sql-safety：block/warn、逃生=bypass；off/未命中、事务与容器放行零记录） |
 | subagent-question-guard | `before_agent_start` + `tool_call` | 子线程（`lib/child-session` 判定：session header 带 `parentSession`）调用 `ask_user_question` | 硬 block（子线程问人会把任务挂住：问卷只在子会话里渲染，主会话看不见——2026-12-02 实测卡 7h26m；`before_agent_start` 另做 best-effort 摘工具，ask-user 插件的 reconcile 可能加回来，所以硬保证在 `tool_call` 这一道） | fail-open（判定/记账异常按非子线程放行）；`SUBAGENT_QUESTION_GUARD=off` 关闭 | policy.decision（block `subagent-ask-user-blocked`）；`subagent_question_guard.strip` 只在真摘到工具时记一行（区分「守卫没加载」与「加载了被反注册」） |
+| subagent-context-guard | `turn_end` + `session_shutdown`（释放进程内标记） | 子线程本轮有工具结果，且上下文超过配置值与模型窗口一半中的较小值 | 软 steer，整条会话只提醒一次：倒序查全量历史、进程内按会话 id 先标记再发、三条未确认落盘即熔断（见到落盘归零） | fail-open（异常只告警）；`SUBAGENT_CONTEXT_GUARD=off` 关闭 | 真投递才记一条 `policy.decision`（`warn` / `context-high`，`target=当前 token 数/模型窗口`，复盘按情报型统计） |
 | quant-claim-gate | `session_start` + `tool_call` | design.md 头部 `<!-- quant-claims: … -->` 与 `## 可量化断言` 表合规性（**只校验声明格式，不判断断言真假**） | **软 warn（观察期）** | fail-open（扩展异常放行 + steer） | policy.decision warn（`quant-*` reasonCode） |
 | router-discipline | `tool_call` | 主线程单次 `read` >200 行、同一**源码**文件连续 `edit` ≥3 次（制品路径不计：openspec 制品 md 但 `ui-prototype/` 下除外、docs md、根 AGENTS.md、两个 pi json；路径先归一化——绝对路径剥 cwd、`./`/`..` 回退） | 软 steer（每会话每类信号各一次；`scripts/harness/router-discipline.sh --excuse "<理由>"` 豁免，理由进事实库） | fail-open | policy.decision（`router-edit-streak` warn **只在真正 steer 时记一条**；`router-excused` bypass 每会话一次）；read 提醒不记账（2026-11-29 fix-router-discipline-noise） |
 | tool-output-spill | `tool_result` | 工具输出 >32KB（`.pi/harness.json`） | 落盘替换+有界预览 | fail-open（spill 失败原样通过） | spill.write |
 | dev-process-guard | `session_start`/`turn_end`/`session_shutdown` | 会话结束扫描仓库内泄漏类 dev 进程（go run/pnpm dev/nuxt dev 等且无终端、非 pidfile 白名单）：窗口内自动清；turn_end 只提醒**本会话制造**的泄漏（`kills>0`），纯历史残留静默（slim-harness-ledger D5） | 自动清（仅 session_shutdown，组杀 TERM→2s→KILL）+ 软 steer 提醒（每会话至多一次 + 同 pgid 跨会话至多一次，只覆盖本会话制造） | fail-open（扫描/杀/记账异常逐目标跳过）；非 Linux no-op | policy.decision（orphan-killed / orphan-warn；orphan-warn payload 含 `inWindow` 与 `historicalOnly`（本轮静默的历史残留条数）；健康路径零记录） |
 | （非门禁）browser-leak-guard | 用户级 systemd timer（10 分钟） | `bash scripts/harness/browser-leak-guard.sh --apply --quiet`：回收窗口外无主 agent-browser 栈（跨轮次冻结 × 无客户端 × 年龄 ≥1800s × 组首自证） | 自动回收（优雅 close 优先，失败降级组杀）；手动跑默认 dry-run | fail-open（状态目录不可写/单目标异常 → 只跳过不回收） | journal（不写 events.db，D7） |
 | harness-telemetry | `session_start`/`turn_end`/`tool_call`/`tool_result` | 通用事实采集（不干预）；turn_end 节流写 session.rollup 效能快照（轮次/token/成本/时长/**逐模型 models map**/**子会话 parentSessionId**，每 20 turn 或 token 增量>50%，slim-harness-ledger D3；同 session 取最新一条即终值）；session_start 回填 prev 终值（**自扫 sessions 目录**定位 prev——pi 事件从不携带 previousSessionFile，task-cost-metrics）；tool_result 配对 bash 归档命令成功 → `change.archive`（归档成功锚点，成功侧记账例外之一）；tool_result(Agent) → `subagent.dispatch` **携带 change 归属**（与 session.rollup 快照同源 detectActiveChange 判定，add-review-trace-gate；历史无归属行不回填——事件追加不可变约束）；`status` 为**派发时刻快照**（后台派发恒 `running`，不承诺终态），子线程终态与成本以子会话 `session.rollup` 终值经 `parentSessionId` 归父为准——`subagent.complete` 已于 slim-harness-ledger D4 退役（全库 0 条，锚点从未命中） | — | fail-safe（断链不伪造，jsonl 缺失/坏行零写入；归档提取不到名零记录；change 解析不到记 null 不阻断派发） | session.start / session.rollup / subagent.dispatch / change.archive |；`openspec new change` 成功回执 → 摘当前会话最近 20 条用户原话写 `intent.md` 模板（子线程回读父会话、已存在不覆盖）
+
+**升级 pi 后的复核办法**：临时把 `.pi/harness.json` 的 `subagentContextGuardThresholdTokens` 调低（例如 `20000`），派一个真实子线程跑几轮工具，让它超过阈值后继续工作。检查子线程转录（会话 JSONL），应恰好有一条 `type=custom_message`、`customType=subagent-context-guard` 的条目，且在下一次模型调用前送达；核完恢复原阈值。配置每轮重读，不用重启。
 
 ## 项目布局配置（project-profile，自动，管"项目长什么样"）
 
