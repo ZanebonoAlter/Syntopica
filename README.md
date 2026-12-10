@@ -1,5 +1,6 @@
 <p align="center">
   <img src="img/readme/syntopica.png" width="100%" alt="Syntopica">
+  <img src="img/76679496-c5eb-458d-a058-e70a513620bf.png" width="100%" alt="Syntopica">
 </p>
 
 <h1 align="center">Syntopica</h1>
@@ -12,7 +13,7 @@
   本地优先 · 自选信息源 · 叙事工坊 · 每日脉络 · 关键事件 · 信号研究
 </p>
 
-[Demo 演示地址](http://zanebono.top/)
+[Demo 演示地址 - 尚未恢复](http://zanebono.top/)
 
 Syntopica 是一个面向个人研究的开源信息工作台：把 RSS、RSSHub 和网页里的文章收进来，按你定义的板块归位，形成每日脉络、泳道和关键事件，需要时再写成研究报告。
 
