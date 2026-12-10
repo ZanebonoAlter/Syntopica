@@ -21,7 +21,7 @@ export interface ArticleStatusMenuProps {
   manualTaggingLoading: boolean
   /** 人工标记疑似 AI 的请求进行中 */
   manualDetectionLoading?: boolean
-  /** 「交由模型重新判定」的请求进行中（入队异步作业，不写本地判定字段） */
+  /** 「判定是否AI生成」的请求进行中（交回模型判定，入队异步作业，不写本地判定字段） */
   manualRecheckLoading?: boolean
   /** 手动翻译请求已入队、等待 translation_completed / failed */
   manualTranslationLoading?: boolean
@@ -57,6 +57,7 @@ import {
   getSummaryStatusMeta,
   type StatusTone,
 } from '~/features/articles/composables/useArticleProcessingStatus'
+import { isAiSuspect } from '~/utils/aiDetection'
 
 const props = withDefaults(defineProps<ArticleStatusMenuProps>(), {
   article: null,
@@ -98,6 +99,7 @@ const emit = defineEmits<{
 // ---- 状态图标四态（语义与 reading-list-panel 一致：琥珀时钟/info 旋转/error 警示/淡灰完成） ----
 const pipelineState = computed(() => (props.article ? getArticlePipelineState(props.article) : 'done'))
 const stateMeta = computed(() => getPipelineStateMeta(pipelineState.value))
+const isSuspect = computed(() => isAiSuspect(props.article?.aiDetectionStatus))
 
 // 翻译只在「在途」时算状态信号（否则自动翻译 feed 里每篇都会多出一个图标，违反 A-6：翻译行不进四态聚合）
 const hasStatusSignal = computed(() => {
@@ -256,24 +258,18 @@ const menuItems = computed<StatusMenuItem[]>(() => {
     onSelect: () => emit('manual-translation'),
   })
   if (props.showManualDetectionAction) {
+    const cancelMark = isSuspect.value
     items.push(
       {
         kind: 'action',
-        label: '标记为疑似 AI 生成',
-        icon: 'mdi:robot-outline',
+        label: cancelMark ? '取消疑似 AI 标记' : '标记为疑似 AI 生成',
+        icon: cancelMark ? 'mdi:check-circle-outline' : 'mdi:robot-outline',
         disabled: props.actionBusy || props.manualDetectionLoading,
-        onSelect: () => emit('manual-ai-detection', 'suspect'),
+        onSelect: () => emit('manual-ai-detection', cancelMark ? 'not_ai' : 'suspect'),
       },
       {
         kind: 'action',
-        label: '取消疑似 AI 标记',
-        icon: 'mdi:check-circle-outline',
-        disabled: props.actionBusy || props.manualDetectionLoading,
-        onSelect: () => emit('manual-ai-detection', 'not_ai'),
-      },
-      {
-        kind: 'action',
-        label: '交由模型重新判定',
+        label: '判定是否AI生成',
         icon: 'mdi:refresh',
         disabled: props.actionBusy || props.manualRecheckLoading,
         spinning: props.manualRecheckLoading,

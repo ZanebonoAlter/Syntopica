@@ -127,6 +127,7 @@ function article(over: Partial<Article> = {}): Article {
     category: '',
     firecrawlStatus: 'completed',
     summaryStatus: 'complete',
+    aiDetectionStatus: 'unknown',
     tagCount: 3,
     ...over,
   }
@@ -502,33 +503,55 @@ describe('ArticleStatusMenu', () => {
 
   // ===== 人工标记疑似 AI（add-ai-generated-article-detection）=====
 
-  it('手动操作组含「标记为疑似 AI 生成」与「取消疑似 AI 标记」两项，点击分别发出 suspect / not_ai', async () => {
-    const onDetection = vi.fn()
+  it.each([
+    ['unknown', '标记为疑似 AI 生成', '取消疑似 AI 标记', 'mdi:robot-outline', 'suspect'],
+    ['suspect', '取消疑似 AI 标记', '标记为疑似 AI 生成', 'mdi:check-circle-outline', 'not_ai'],
+    ['not_ai', '标记为疑似 AI 生成', '取消疑似 AI 标记', 'mdi:robot-outline', 'suspect'],
+    [null, '标记为疑似 AI 生成', '取消疑似 AI 标记', 'mdi:robot-outline', 'suspect'],
+  ] as const)('判定状态为 %s 时只显示「%s」', async (status, label, absentLabel, icon, result) => {
     const wrapper = mount(ArticleStatusMenu, {
-      props: baseProps({ showManualDetectionAction: true }),
-      attrs: { onManualAiDetection: onDetection },
+      props: baseProps({
+        article: status === null ? null : article({ aiDetectionStatus: status }),
+        showManualDetectionAction: true,
+      }),
     })
-    await wrapper.find('[aria-label="更多操作"]').trigger('click')
-    const menu = wrapper.find('[role="menu"]')
-    expect(menu.text()).toContain('标记为疑似 AI 生成')
-    expect(menu.text()).toContain('取消疑似 AI 标记')
+    await wrapper.get('[aria-label="更多操作"]').trigger('click')
+    const menu = wrapper.get('[role="menu"]')
+    expect(menu.text()).toContain(label)
+    expect(menu.text()).not.toContain(absentLabel)
 
-    const items = wrapper.findAll('.asm-menu-item')
-    // 菜单尾三顶：标记 / 取消 / 重判（review R-6 新增第三项）
-    const mark = items[items.length - 3]!
-    const unmark = items[items.length - 2]!
-    expect(mark.find('.icon-stub').attributes('data-icon')).toBe('mdi:robot-outline')
-    expect(unmark.find('.icon-stub').attributes('data-icon')).toBe('mdi:check-circle-outline')
+    // 模型判定入口在任何判定状态下都必须同时在（spec 三条状态 Scenario 的「AND」）
+    const recheckItems = menu.findAll('.asm-menu-item').filter(item => item.text() === '判定是否AI生成')
+    expect(recheckItems).toHaveLength(1)
 
-    await mark.trigger('click')
-    expect(onDetection).toHaveBeenCalledTimes(1)
-    expect(onDetection).toHaveBeenCalledWith('suspect')
+    const action = menu.findAll('.asm-menu-item').find(item => item.text() === label)!
+    expect(action.get('.icon-stub').attributes('data-icon')).toBe(icon)
+    await action.trigger('click')
+    expect(wrapper.emitted('manual-ai-detection')).toEqual([[result]])
+    // 人工标记点击不得顺带触发模型重判
+    expect(wrapper.emitted('recheck-ai-detection')).toBeUndefined()
+  })
 
-    await wrapper.find('[aria-label="更多操作"]').trigger('click')
-    const reopenedUnmark = wrapper.findAll('.asm-menu-item').at(-2)!
-    await reopenedUnmark.trigger('click')
-    expect(onDetection).toHaveBeenCalledTimes(2)
-    expect(onDetection).toHaveBeenCalledWith('not_ai')
+  it('同一挂载实例随判定状态写回即时换项（不靠重挂载）', async () => {
+    const wrapper = mount(ArticleStatusMenu, {
+      props: baseProps({ article: article({ aiDetectionStatus: 'unknown' }), showManualDetectionAction: true }),
+    })
+    await wrapper.get('[aria-label="更多操作"]').trigger('click')
+
+    const expectOnly = (present: string, absent: string) => {
+      const menu = wrapper.get('[role="menu"]')
+      expect(menu.text()).toContain(present)
+      expect(menu.text()).not.toContain(absent)
+    }
+
+    expectOnly('标记为疑似 AI 生成', '取消疑似 AI 标记')
+
+    // 人工标记成功 → 宿主把新判定状态写回同一条 article
+    await wrapper.setProps({ article: article({ aiDetectionStatus: 'suspect' }) })
+    expectOnly('取消疑似 AI 标记', '标记为疑似 AI 生成')
+
+    await wrapper.setProps({ article: article({ aiDetectionStatus: 'not_ai' }) })
+    expectOnly('标记为疑似 AI 生成', '取消疑似 AI 标记')
   })
 
   it('人工标记失败走菜单内联错误位（不弹窗、不做整页错误）', async () => {
@@ -549,20 +572,20 @@ describe('ArticleStatusMenu', () => {
 
   // ===== 显式重新判定（review R-6）=====
 
-  it('第三项「交由模型重新判定」：渲染 + 点击发出 recheck 事件（不直接改判定字段）', async () => {
+  it('显示「判定是否AI生成」，点击发出 recheck 事件', async () => {
     const onRecheck = vi.fn()
     const wrapper = mount(ArticleStatusMenu, {
       props: baseProps({ showManualDetectionAction: true }),
       attrs: { onRecheckAiDetection: onRecheck },
     })
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
-    const items = wrapper.findAll('.asm-menu-item')
-    const recheck = items[items.length - 1]!
-    expect(recheck.text()).toBe('交由模型重新判定')
-    expect(recheck.find('.icon-stub').attributes('data-icon')).toBe('mdi:refresh')
+    const recheck = wrapper.findAll('.asm-menu-item').find(item => item.text() === '判定是否AI生成')!
+    expect(recheck.get('.icon-stub').attributes('data-icon')).toBe('mdi:refresh')
 
     await recheck.trigger('click')
     expect(onRecheck).toHaveBeenCalledTimes(1)
+    // 交给模型的入口不得顺带发人工标记事件
+    expect(wrapper.emitted('manual-ai-detection')).toBeUndefined()
   })
 
   it('重判 pending 时按钮置灰（不重复入队）', async () => {
@@ -570,9 +593,7 @@ describe('ArticleStatusMenu', () => {
       props: baseProps({ showManualDetectionAction: true, manualRecheckLoading: true }),
     })
     await wrapper.find('[aria-label="更多操作"]').trigger('click')
-    const items = wrapper.findAll('.asm-menu-item')
-    const recheck = items[items.length - 1]!
-    expect(recheck.text()).toBe('交由模型重新判定')
+    const recheck = wrapper.findAll('.asm-menu-item').find(item => item.text() === '判定是否AI生成')!
     expect((recheck.element as HTMLElement).closest('button')?.disabled).toBe(true)
   })
 })
