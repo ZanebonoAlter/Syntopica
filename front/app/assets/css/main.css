@@ -17,9 +17,10 @@
   --duration-fast: 120ms;
   --duration-base: 200ms;
   --duration-slow: 320ms;
+  --duration-skeleton: 1400ms;
   --default-transition-duration: var(--duration-base);
   --default-transition-timing-function: var(--ease-out);
-  --animate-skeleton: skeleton var(--duration-slow) ease-in-out infinite;
+  --animate-skeleton: skeleton var(--duration-skeleton) ease-in-out infinite;
 }
 
 @keyframes skeleton {
@@ -170,6 +171,10 @@ body {
   --color-bg-active:   rgba(255, 255, 255, 0.6);
   --color-bg-elevated-strong: #e8dfd1; /* ink-100 深色 elevated */
 
+  /* 骨架屏的静止底色和扫描高光 */
+  --color-skeleton-base: var(--raw-stone-200);
+  --color-skeleton-highlight: rgba(255, 255, 255, 0.65);
+
   --color-text-primary:   #1a1a1a;
   --color-text-secondary: #5a5a5a;
   --color-text-muted:     #8a8a8a;
@@ -285,6 +290,10 @@ body {
   --color-bg-hover:    rgba(255, 255, 255, 0.06);
   --color-bg-active:   rgba(255, 255, 255, 0.08);
   --color-bg-elevated-strong: rgba(255, 255, 255, 0.10); /* ink-100 深色 elevated */
+
+  /* 骨架屏的静止底色和扫描高光 */
+  --color-skeleton-base: #22303d;
+  --color-skeleton-highlight: rgba(255, 255, 255, 0.12);
 
   --color-text-primary:   rgba(255, 255, 255, 0.9);
   --color-text-secondary: rgba(255, 255, 255, 0.6);

@@ -17,7 +17,11 @@ const dimensions = computed(() => ({
   width: cssSize(props.width ?? (props.variant === 'circle' ? 40 : '100%')),
   height: props.variant === 'text' ? undefined : cssSize(props.height ?? (props.variant === 'circle' ? 40 : 56)),
 }))
-const lineHeight = computed(() => cssSize(props.height ?? 14))
+/* text 每行默认 14px；rect / circle 不传 height 时可见行填满根容器（否则只是容器里一条 14px 细条） */
+const lineHeight = computed(() => {
+  if (props.variant !== 'text' && props.height == null) return '100%'
+  return cssSize(props.height ?? 14)
+})
 
 const rows = computed(() => Math.max(1, Math.floor(props.lines)))
 
@@ -39,10 +43,12 @@ function cssSize(value: string | number) {
     <span
       v-for="line in rows"
       :key="line"
-      class="app-skeleton__line animate-skeleton"
+      class="app-skeleton__line"
       :style="{ height: lineHeight }"
       aria-hidden="true"
-    />
+    >
+      <span class="app-skeleton__sheen animate-skeleton" />
+    </span>
   </div>
 </template>
 
@@ -54,19 +60,30 @@ function cssSize(value: string | number) {
 }
 
 .app-skeleton__line {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--color-bg-sunken);
-}
-
-.app-skeleton--text .app-skeleton__line,
-.app-skeleton--rect {
   border-radius: var(--radius-sm);
+  background: var(--color-skeleton-base);
 }
 
 .app-skeleton--circle .app-skeleton__line {
   border-radius: 50%;
+}
+
+.app-skeleton__sheen {
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--color-skeleton-highlight), transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-skeleton__sheen {
+    animation: none;
+  }
 }
 </style>

@@ -117,7 +117,7 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 | `AppDropdownMenu` | 锚定菜单（内胆 `UDropdownMenu`；顶栏溢出 / 订阅源更多 / 文章状态「更多操作」） | `open`、`hostZ`、`disabled`；`update:open`；插槽 `default` / `content` / `item` | 手写「更多」菜单、floating-ui 菜单 |
 | `AppTooltip` | 悬浮提示（内胆 `UTooltip`，层级 `toast`） | `content`、`disabled`、`placement`、`delay`（400） | 原生 `title=` 充当可访问名、floating-ui 自绘 tooltip |
 | `AppProgress` | 只读进度条：单段用 `UProgress`，分段及不确定态用 reka-ui `Progress`；减少动态效果时不做过渡 | `label`（可访问名）、`value`（`null` 为不确定态）、`max`、`secondary`（第二段）、`status`（`neutral` / `warning` / `error`）、`valueText`、`size`（`xs` / `sm` / `md`） | 手写 `role="progressbar"`、拼叠多条进度条 |
-| `AppSkeleton` | 骨架屏（统一 shimmer `--animate-skeleton`） | `variant`（`text` / `rect` / `circle`）、`width`、`height`、`lines`、`label`、`dataTestid` | 各自前缀的骨架屏类（`fsq-skeleton` / `obs-skeleton` 等）、纯 spinner 列表加载态 |
+| `AppSkeleton` | 骨架屏（静止底色 + 独立高光层，统一 shimmer `--animate-skeleton`） | `variant`（`text` / `rect` / `circle`）、`width`、`height`、`lines`、`label`、`dataTestid` | 各自前缀的骨架屏类（`fsq-skeleton` / `obs-skeleton` 等）、纯 spinner 列表加载态、单块 `rect` 填满整块内容区 |
 | `AppPagination` | 「第 x / y 页 · 共 z 条」+ 上一页 / 下一页 | `page`、`total`、`perPage`、`ariaLabel`、`dataTestid`；`update:page` / `change` | 逐字重复的分页（`TagQueuePanel` / `EmbeddingQueuePanel` 两套） |
 | `AppSaveStatus` | 显式保存的状态行（规则见「保存反馈与破坏性确认」） | `status`（`idle` / `saving` / `saved` / `error`）、`error`、`dataTestid`；`retry` | 各写各的行内「保存中…/已保存」文案 |
 | `AppSectionHeader` | 区块标题 | `title`、`description`、`icon` / `iconName` | 手写 section 头 |
@@ -131,21 +131,39 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 
 ## 动效 token（单一来源 `main.css` `@theme static`）
 
-时长与缓动 MUST 只定义在 `front/app/assets/css/main.css` 的 `@theme static`，组件样式 MUST 只引用 token、MUST NOT 写死时长数值（法条：`openspec/specs/frontend-motion-contract`；`primitives-contract.test.ts` 守 token 与减动兜底块存在）。Tailwind v4 没有 `--duration-*` 命名空间、这三个 token 不产生工具类：模板写 `duration-(--duration-fast)`，CSS 写 `var(--duration-fast)`。取值以 `main.css` 为准，改 token 必须同步本表。
+时长与缓动 MUST 只定义在 `front/app/assets/css/main.css` 的 `@theme static`，组件样式 MUST 只引用 token、MUST NOT 写死时长数值（法条：`openspec/specs/frontend-motion-contract`；`primitives-contract.test.ts` 守 token 与减动兜底块存在）。Tailwind v4 没有 `--duration-*` 命名空间，这些时长 token 不产生工具类：模板写 `duration-(--duration-fast)`，CSS 写 `var(--duration-fast)`。取值以 `main.css` 为准，改 token 必须同步本表。
 
 | token | 值 | 用途 |
 |---|---|---|
 | `--duration-fast` | 120ms | hover 换色、按压、浮层出场 |
 | `--duration-base` | 200ms | 浮层进场、内嵌展开 / 收起、toast 进出场；`--default-transition-duration` 同值 |
-| `--duration-slow` | 320ms | 骨架屏 shimmer 等长循环动画 |
+| `--duration-slow` | 320ms | 打标队列进度条宽度过渡、设置页边注脉冲的时长基数 |
+| `--duration-skeleton` | 1400ms | 骨架屏高光扫描周期（循环动画专用，不用于过渡） |
 | 缓动 | 进场 `ease-out`、出场 `ease-in`、位移 `ease-in-out`（复用 Tailwind 内置曲线，MUST NOT 新造 `--ease-enter` 之类别名；`--default-transition-timing-function: var(--ease-out)`） | — |
-| `--animate-skeleton` | `skeleton` keyframes + `--duration-slow` + `ease-in-out` infinite | 骨架屏唯一动画（`AppSkeleton`） |
+| `--animate-skeleton` | `skeleton` keyframes + `--duration-skeleton` + `ease-in-out` infinite | 骨架屏唯一动画（`AppSkeleton`） |
 
 - 裸 `transition-colors` 等未显式指定时长的过渡自动落进 base + ease-out（`--default-transition-duration` / `--default-transition-timing-function`）。
 - 按压：实心 / 描边按钮 `active:scale-[.98]` + 颜色加深；ghost / 纯图标只加深；MUST NOT 改变布局尺寸。焦点环：2px `--color-input-focus`、偏移 2px、仅 `:focus-visible`；MUST NOT 出现无替代的 `outline: none`。
 - 浮层进出场 = 透明度 0→1 + 6px 位移，进场 base ease-out、出场 fast ease-in；Esc / 点外部即刻触发关闭、焦点回触发控件。库弹层（Popover / Select / DropdownMenu）经 `app.config.ts` 对应 `content` 槽位换成同一套（`data-[state=open]:animate-in fade-in slide-in-from-top-1.5 duration-(--duration-base) ease-out`，closed 反向 fast + ease-in）。
 - 减动：`@media (prefers-reduced-motion: reduce)` 一条全局兜底（`main.css`：`*`、`*::before`、`*::after` 的 animation / transition 时长压到 0.01ms、迭代 1 次、delay 0），对库弹层与工具类同样生效；MUST NOT 逐组件写 `motion-reduce:` 分支。
 - 动画只用 `transform` / `opacity`，MUST NOT 动画布局属性、MUST NOT `transition-all`、MUST NOT 新写无限循环的脉冲；共享 keyframes 不新写（Tailwind 内置 `spin` / `pulse`、tw-animate-css `animate-in fade-in`）。登记在册的唯一例外：日报 Peel 翻页转场（`composables/usePeelTransition.ts` + `components/PeelTransition.vue`，gsap 时间线，不受 CSS 兜底影响）。
+
+### 骨架屏（同形占位）
+
+1. 底色固定不动；只有独立高光层用 `transform` 扫过。每行裁掉超出边界的高光，不盖住邻近内容。
+2. 用布局容器把多个 `AppSkeleton` 拼成内容轮廓：行数、行高、行距和分栏比例都对齐，换成真实内容时不跳动。不得用单块 `rect` 填满内容区，也不要在调用处自定骨架颜色或动画。全仓 `variant="rect"` + `height="100%"` 的基线为 0，由 `front/app/components/ui/primitives-contract.test.ts` 守住。
+3. 两套主题都要看得清轮廓，深色下底色要比所在表面略亮：
+
+   | token | 浅色（editorial） | 深色（dark） |
+   |---|---|---|
+   | `--color-skeleton-base` | `var(--raw-stone-200)` | `#22303d` |
+   | `--color-skeleton-highlight` | `rgba(255, 255, 255, 0.65)` | `rgba(255, 255, 255, 0.12)` |
+
+4. 高光按 `--duration-skeleton` 每 1400ms 扫一轮。开启「减少动态效果」时高光不扫描，只留静止底色。
+
+注意：浅色底色与 `--color-bg-elevated-strong` 同值，骨架别放在该表面上（会隐形）；第 2 条的守卫只认源码里的静态写法（含单双引号、绑定字面量、`v-bind`、kebab-case 标签、`style` 内联高），运行时拼出来的高度不归它管。
+
+契约见 [ui-primitives「骨架屏与内容同形」](../../../../openspec/specs/ui-primitives/spec.md)与 [frontend-motion-contract「骨架 shimmer 只动高光层」](../../../../openspec/specs/frontend-motion-contract/spec.md)。
 
 ## 保存反馈与破坏性确认
 

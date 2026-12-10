@@ -54,7 +54,7 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 | 态 | MUST 说清 | SHALL NOT 出现 |
 |---|---|---|
 | 空 | 为什么空 + 填满它的那一个动作 | 「暂无数据」+ 装饰插图 |
-| 加载 | 正在加载什么 | 裸 spinner（SPA 首屏/路由加载除外，见上） |
+| 加载 | 正在加载什么 | 裸 spinner（SPA 首屏/路由加载除外，见上）、整块实心矩形顶替整块内容、与最终内容不同形的占位 |
 | 错误 | 什么失败 + 用户能做的下一步 | 「出错了」「系统异常」 |
 | 无权限 | 权限缺失本身 | 与「空」「首次」共用同一句文案 |
 
