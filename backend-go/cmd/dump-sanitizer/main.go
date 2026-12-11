@@ -255,9 +255,16 @@ func exportTable(w *bufio.Writer, db *sql.DB, spec ExportSpec, days int) (int, i
 func buildSelect(spec ExportSpec, days int) string {
 	proj := make([]string, len(spec.Columns))
 	for i, c := range spec.Columns {
-		if spec.VectorColumns[c] {
+		switch {
+		case spec.VectorColumns[c]:
 			proj[i] = fmt.Sprintf("NULL::vector AS %s", c)
-		} else {
+		case spec.NullIfMissing[c] != "":
+			exists := strings.ReplaceAll(spec.NullIfMissing[c], ":days", strconv.Itoa(days))
+			proj[i] = fmt.Sprintf(
+				"CASE WHEN %s.%s IS NULL OR EXISTS (%s) THEN %s.%s ELSE NULL END AS %s",
+				spec.Table, c, exists, spec.Table, c, c,
+			)
+		default:
 			proj[i] = c
 		}
 	}

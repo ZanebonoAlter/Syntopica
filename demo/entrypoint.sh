@@ -67,7 +67,11 @@ BEGIN
     'topic_enrichment_qa',
     'topic_enrichment_review',
     'cross_board_relations',
-    'board_upgrade_suggestions'
+    'board_upgrade_suggestions',
+    'topic_key_event_markers',
+    -- seed 含这两张表的显式 id 数据；旧库原地升级不清场会主键冲突（2026-12-11 止血）。
+    'board_signal_candidate',
+    'board_signal_discovery'
   ] LOOP
     BEGIN
       EXECUTE format('TRUNCATE TABLE %I RESTART IDENTITY CASCADE', t);
