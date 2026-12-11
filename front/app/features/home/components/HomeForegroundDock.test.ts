@@ -133,11 +133,11 @@ vi.mock('@vueuse/core', async (importOriginal) => ({
 // 文本浮层 → dock-tooltip + content 文本；自绘卡片（#content 插槽，如版块卡）→ board-tooltip + 插槽内容
 const tooltipStub = defineComponent({
   name: 'AppTooltip',
-  props: { content: String, delay: Number, multiline: Boolean, tone: String },
+  props: { content: String, delay: Number, multiline: Boolean, tone: String, placement: String },
   setup(props, { slots }) {
     const open = ref(false)
     const rich = Boolean(slots.content)
-    return () => h('span', { 'data-testid': rich ? 'board-tooltip' : 'dock-tooltip', onMouseenter: () => { open.value = true } }, [
+    return () => h('span', { 'data-testid': rich ? 'board-tooltip' : 'dock-tooltip', 'data-placement': props.placement, onMouseenter: () => { open.value = true } }, [
       slots.default?.(),
       open.value ? h('span', { role: 'tooltip' }, rich ? slots.content?.() : props.content) : null,
     ])
@@ -228,6 +228,31 @@ beforeEach(() => {
 })
 
 describe('首页前景坞现代化', () => {
+  it('展开态气泡在按钮上方避开右侧 01 格，四格保持原位', async () => {
+    const { dock } = mountDock()
+    const controls = dock.get('[data-testid="dock-controls"]')
+    const button = controls.get('button[aria-label="折叠前景坞"]')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(tooltipHost(button.element).attributes('data-placement')).toBe('top')
+    expect(await tooltipText(tooltipHost(button.element))).toBe('点击收起')
+    expect(dock.findAll('[data-stage]').map(cell => [cell.attributes('data-stage'), cell.get('h2').text()]))
+      .toEqual(names.map((name, index) => [String(index + 1), name]))
+  })
+
+  it('折叠态悬停折叠竖条提示点击展开，点击后恢复四格', async () => {
+    localStorage.setItem(prefsKey, 'collapsed')
+    const { dock } = mountDock()
+    await flushPromises()
+    const button = dock.get('[data-testid="dock-controls"] button[aria-label="展开前景坞"]')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(tooltipHost(button.element).attributes('data-placement')).toBe('right')
+    expect(await tooltipText(tooltipHost(button.element))).toBe('点击展开')
+    await button.trigger('click')
+    await flushPromises()
+    expect(dock.findAll('[data-stage]').map(cell => cell.get('h2').text())).toEqual(names)
+    expect(localStorage.getItem(prefsKey)).toBe('expanded')
+  })
+
   it('静息态四格只有格头动作与图上数字，没有说明句和大数字', () => {
     const { dock, stage, action } = mountDock()
     expect(dock.findAll('[data-stage]').map(cell => cell.get('h2').text())).toEqual(names)

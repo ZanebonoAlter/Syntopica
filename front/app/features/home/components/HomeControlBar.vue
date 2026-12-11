@@ -1,10 +1,19 @@
+<script lang="ts">
+import type { InjectionKey } from 'vue'
+
+export const HOME_READING_CLOSE: InjectionKey<(close: () => void) => () => void> = Symbol('home-reading-close')
+</script>
+
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import { Icon } from '@iconify/vue'
+import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
 import AppRangeInput from '~/components/ui/AppRangeInput.vue'
 import AppSkeleton from '~/components/ui/AppSkeleton.vue'
 import { Z_INDEX } from '~/components/ui/layout-contract'
 import NotificationBell from '~/components/ui/NotificationBell.vue'
+import ThemeToggle from '~/components/ui/ThemeToggle.vue'
+import { useTheme } from '~/composables/useTheme'
 import type { HomeMapSnapshot } from '~/api'
 import { hasReportStatusInputs, type GlobalStatus, type GlobalStatusAction, type HomeMapDerivation, type HomeStationId } from '../composables/deriveHomeMap'
 import { formatClock } from '../scene/clock'
@@ -22,6 +31,7 @@ const props = defineProps<{
   analysisPaused: boolean
   analysisLoading: boolean
   theme?: 'editorial' | 'dark'
+  readingOpen?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -33,6 +43,7 @@ const emit = defineEmits<{
   'go-now': []
   'toggle-analysis': []
   'open-reading': []
+  'close-reading': []
   'tour-request': []
 }>()
 
@@ -73,11 +84,13 @@ const playLabel = computed(() => {
   if (props.clockMode === 'frozen') return '定格中：点「现在」回到实时'
   return props.playing ? '暂停昼夜循环' : '播放昼夜循环'
 })
+const { isDark } = useTheme()
+const themeLabel = computed(() => isDark.value ? '切换为浅色模式' : '切换为深色模式')
 const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '暂停分析')
 </script>
 
 <template>
-  <header class="home-control-bar" :data-control-theme="theme">
+  <AppGlassSurface as="header" class="home-control-bar" :data-control-theme="theme">
     <div class="home-identity" data-home-target="identity">
       <strong>Syntopica</strong><span> · 脉络地图</span>
     </div>
@@ -170,8 +183,11 @@ const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '�
           <Icon icon="mdi:monitor-dashboard" width="18" aria-hidden="true" />
         </AppButton>
       </AppTooltip>
+      <AppTooltip :content="themeLabel" tone="surface" placement="bottom">
+        <ThemeToggle class="home-icon size-8" size="sm" :title="null" />
+      </AppTooltip>
     </div>
-  </header>
+  </AppGlassSurface>
 </template>
 
 <style scoped>
@@ -180,23 +196,20 @@ const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '�
   --bar-surface: var(--color-bg-elevated);
   --bar-ink: var(--color-text-primary);
   --bar-sky: color-mix(in srgb, var(--color-info) 30%, var(--bar-surface));
-  --bar-line: var(--color-border-medium);
   --bar-focus: var(--color-input-focus);
   --ui-text: var(--bar-ink);
   --ui-text-highlighted: var(--bar-ink);
   --ui-bg-elevated: color-mix(in srgb, var(--bar-ink) 10%, var(--bar-surface));
   display: flex;
   align-items: center;
-  flex-flow: row nowrap;
+  flex-wrap: wrap;
   gap: clamp(6px, 1vw, 10px);
   padding: 6px 10px 6px 14px;
   color: var(--bar-ink);
-  background: var(--bar-surface);
-  border: 1px solid var(--bar-line);
   border-radius: 16px;
-  box-shadow: var(--shadow-strong);
   max-width: 980px;
   margin-inline: auto;
+  font-family: var(--font-sans);
   font-size: 13px;
 }
 
@@ -271,7 +284,7 @@ const analysisLabel = computed(() => props.analysisPaused ? '恢复分析' : '�
   background: var(--bar-ink);
 }
 .home-clock { min-width: 5ch; text-align: center; font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
-.home-actions { flex: none; flex-wrap: nowrap; }
+.home-actions { flex: none; flex-wrap: wrap; max-width: 100%; margin-inline-start: auto; }
 .home-icon,
 .home-actions :deep(.header-btn) { color: var(--bar-ink); }
 .home-icon:active { background: var(--ui-bg-elevated); }

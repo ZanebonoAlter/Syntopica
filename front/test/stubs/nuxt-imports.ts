@@ -42,3 +42,29 @@ export function defineNuxtPlugin<T>(plugin: T): T {
 export function showError(_error: unknown): void {
   // no-op stub
 }
+
+/**
+ * Nuxt `useHead` 的最小实现：只把 `htmlAttrs` / `bodyAttrs` 落到真实 DOM 上。
+ *
+ * 为什么需要：`useTheme` 在 setup 里调 `useHead({ htmlAttrs: { 'data-theme': ... } })`
+ * 设主题属性。挂载链里只要出现 `useTheme`（例如 `ThemeToggle`、`HomeControlBar`），
+ * 没 mock `useHead` 的单测就会报 `(0, useHead) is not a function`。
+ *
+ * 为什么落 DOM 而不是 no-op：主题类断言（如「切到 dark 后 `html[data-theme]` 变了」）
+ * 需要真实落点才能验；其余 head 选项（title / meta / script）本 stub 一律忽略。
+ */
+export function useHead(input: {
+  htmlAttrs?: Record<string, string | null | undefined>
+  bodyAttrs?: Record<string, string | null | undefined>
+}): void {
+  if (typeof document === 'undefined') return
+  const apply = (attrs: Record<string, string | null | undefined> | undefined, el: HTMLElement) => {
+    if (!attrs) return
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value === null || value === undefined) el.removeAttribute(key)
+      else el.setAttribute(key, String(value))
+    }
+  }
+  apply(input.htmlAttrs, document.documentElement)
+  apply(input.bodyAttrs, document.body)
+}

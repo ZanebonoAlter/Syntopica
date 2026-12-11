@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { inject } from 'vue'
+import { inject, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useVirtualList } from '@vueuse/core'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
 import { ArticleCardView as ArticleCard } from '~/features/articles/public'
 import { FEED_LIST_SCROLL_BRIDGE } from './feedListScrollBridge'
@@ -17,6 +18,9 @@ interface Props {
   failed?: boolean
   hasMore?: boolean
   total?: number
+  scopeLabel?: string
+  markAllReadBlock?: string | null
+  markAllReadReasonId?: string
   startDate?: string
   endDate?: string
 }
@@ -35,6 +39,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   refresh: []
+  markAllRead: []
   retry: []
   articleClick: [article: Article]
   articleFavorite: [id: string]
@@ -42,6 +47,17 @@ const emit = defineEmits<{
   dateFilterChange: [startDate: string, endDate: string]
   dateFilterClear: []
 }>()
+
+const markAllReadTooltipOpen = ref(false)
+watch(() => props.markAllReadBlock, () => { markAllReadTooltipOpen.value = false })
+
+function onMarkAllReadClick() {
+  if (props.markAllReadBlock) {
+    markAllReadTooltipOpen.value = true
+    return
+  }
+  emit('markAllRead')
+}
 
 const feedsStore = useFeedsStore()
 
@@ -231,8 +247,8 @@ import '~/components/layout/ArticleListPanel.css'
 <template>
   <AppGlassSurface class="article-list-panel">
     <div class="panel-header">
-      <h2 class="header-title">{{ panelTitle }}</h2>
-      <span v-if="props.articles.length && props.total > 0" class="article-count">{{ props.total }}</span>
+      <h2 class="header-title">{{ scopeLabel ?? panelTitle }}</h2>
+      <span v-if="props.articles.length && props.total > 0" class="article-count" :class="{ 'shrink-0': scopeLabel }">{{ scopeLabel && scopeLabel !== '全部文章' ? `· ${props.total} 篇` : props.total }}</span>
 
       <span v-if="dateFilterActive" class="filter-chip">
         <span class="filter-chip-text">{{ dateFilterLabel }}</span>
@@ -249,6 +265,24 @@ import '~/components/layout/ArticleListPanel.css'
       >
         <Icon icon="mdi:refresh" width="16" height="16" />
       </AppButton>
+
+      <template v-if="embedded">
+        <AppTooltip
+          v-model:open="markAllReadTooltipOpen"
+          :content="markAllReadBlock ? `全部标记已读\n${markAllReadBlock}` : '全部标记已读'"
+          :multiline="Boolean(markAllReadBlock)" tone="surface" placement="top"
+        >
+          <AppButton
+            variant="ghost" size="sm" class="header-icon-btn mark-all-read" aria-label="全部标记已读"
+            :aria-disabled="markAllReadBlock ? 'true' : undefined"
+            :aria-describedby="markAllReadBlock ? markAllReadReasonId : undefined"
+            @click="onMarkAllReadClick"
+          >
+            <Icon icon="mdi:check-all" width="18" height="18" aria-hidden="true" />
+          </AppButton>
+        </AppTooltip>
+        <span v-if="markAllReadBlock" :id="markAllReadReasonId" class="sr-only">{{ markAllReadBlock }}</span>
+      </template>
 
       <AppPopover v-model:open="feedPopOpen" :disabled="!currentFeed">
         <template #default>
@@ -401,6 +435,7 @@ import '~/components/layout/ArticleListPanel.css'
 }
 .panel-header .article-count { color: var(--glass-text-secondary); }
 .panel-header .header-icon-btn { transition: none; }
+.panel-header .mark-all-read:focus-visible { outline: 2px solid var(--color-input-focus); outline-offset: 2px; }
 .list-skeletons {
   display: grid;
   gap: 8px;

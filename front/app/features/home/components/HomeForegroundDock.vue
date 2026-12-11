@@ -135,12 +135,14 @@ function detail(stage: HomeStageId) {
     <div class="dock-scroll scroll-thin">
       <div class="dock-track">
         <div class="dock-controls" data-testid="dock-controls">
-          <AppButton
-            size="sm" variant="ghost" class="size-8" :aria-expanded="!requestedCollapsed"
-            :aria-controls="contentId" :aria-label="requestedCollapsed ? '展开前景坞' : '折叠前景坞'" @click="toggle"
-          >
-            <Icon :icon="requestedCollapsed ? 'mdi:chevron-up' : 'mdi:chevron-down'" class="size-4" aria-hidden="true" />
-          </AppButton>
+          <AppTooltip :content="requestedCollapsed ? '点击展开' : '点击收起'" :placement="requestedCollapsed ? 'right' : 'top'" :delay="400" multiline>
+            <AppButton
+              size="sm" variant="ghost" class="size-8" :aria-expanded="!requestedCollapsed"
+              :aria-controls="contentId" :aria-label="requestedCollapsed ? '展开前景坞' : '折叠前景坞'" @click="toggle"
+            >
+              <Icon :icon="requestedCollapsed ? 'mdi:chevron-up' : 'mdi:chevron-down'" class="size-4" aria-hidden="true" />
+            </AppButton>
+          </AppTooltip>
           <AppButton v-if="failed" size="sm" variant="ghost" class="dock-retry size-8" aria-label="读取失败，重试" @click="emit('retry')">
             <Icon icon="mdi:refresh" class="size-4" aria-hidden="true" />
           </AppButton>

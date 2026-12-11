@@ -138,6 +138,15 @@ function button(wrapper: VueWrapper, label: string) {
   return result
 }
 
+// 分类区（含「未分类」与具名文件夹）按名字定位，不按渲染下标：D3 把「未分类」挪进
+// 「分类」区后，下标会随 IA 变动而漂移。
+function categoryButton(wrapper: VueWrapper, name: string) {
+  const result = wrapper.get('.categories').findAll('button.category-btn')
+    .find(node => node.text().trim().startsWith(name))
+  if (!result) throw new Error(`找不到分类：${name}`)
+  return result
+}
+
 async function open(wrapper: VueWrapper, label = '文章') {
   const trigger = button(wrapper, label)
   trigger.element.focus()
@@ -218,23 +227,39 @@ describe('首页文章阅读层', () => {
     // 1.5：embedded 阅读层保留三项跳转（曾因 embedded 被隐藏）
     expect(wrapper.find('[aria-label="叙事工坊"], [aria-label="发现订阅源"], [aria-label="文章搜索"]').exists()).toBe(true)
     expect(wrapper.get('.app-sidebar').text()).toContain('关注标签')
-    await wrapper.findAll('.category-btn')[0]!.trigger('click')
+    // D3：「未分类」与具名文件夹同住「分类」区，不再单开「文件夹」分区
+    expect(wrapper.get('.categories').text()).toContain('未分类')
+    // 顶部「全部 / 收藏」分段已移除（D2）：收藏入口在「我的关注」里，按 aria-label 定位
+    const favoritesEntry = button(wrapper, '收藏')
+    expect(favoritesEntry.attributes('aria-pressed')).toBe('false')
+    await favoritesEntry.trigger('click')
+    expect(button(wrapper, '收藏').attributes('aria-pressed')).toBe('true')
+    expect(calls.fetchFirstPage).toHaveBeenLastCalledWith({ favorite: true } satisfies ArticleFilters)
+    await categoryButton(wrapper, '海岸').trigger('click')
     // 二级列表只留 feed：三项让位给「‹ 返回 + 文件夹名 + N 个源」
     expect(wrapper.find('[aria-label="叙事工坊"], [aria-label="发现订阅源"], [aria-label="文章搜索"]').exists()).toBe(false)
     expect(wrapper.get('.reading-folder-name strong').text()).toBe('海岸')
     expect(wrapper.get('.reading-folder-name span').text()).toBe('1 个源')
     expect(wrapper.get('.app-sidebar').text()).not.toContain('内陆')
+    // 二级列表只列该文件夹的源（海边通讯在 7，散装通讯无分类）
+    expect(wrapper.findAll('.categories .feed-btn').map(node => node.text())).toEqual(['海边通讯'])
     await button(wrapper, '海边通讯').trigger('click')
-    const favorites = wrapper.findAll('.reading-sidebar-top [role="radio"]')[1]!
-    await favorites.trigger('click')
-    expect(favorites.attributes('aria-checked')).toBe('true')
+    // 收藏与源筛选叠加（嵌入式「只看收藏」开关在钻进文件夹/源后仍生效）
     expect(calls.fetchFirstPage).toHaveBeenLastCalledWith({ favorite: true, feed_id: 41 } satisfies ArticleFilters)
     expect(calls.refreshFeed).not.toHaveBeenCalled()
     await button(wrapper, '返回文件夹').trigger('click')
     expect(wrapper.get('.app-sidebar').text()).toContain('内陆')
-    expect(calls.fetchFirstPage).toHaveBeenLastCalledWith({ favorite: true })
+    expect(calls.fetchFirstPage).toHaveBeenLastCalledWith({ favorite: true } satisfies ArticleFilters)
     await button(wrapper, '刷新文章').trigger('click')
     expect(calls.refreshAllFeeds).toHaveBeenCalledOnce()
+    // 「未分类入口不消失」：进二级列表后标题 / 副标题 / 源列表都指向未归类
+    await categoryButton(wrapper, '未分类').trigger('click')
+    expect(wrapper.get('.reading-folder-name strong').text()).toBe('未分类')
+    expect(wrapper.get('.reading-folder-name span').text()).toBe('1 个源')
+    expect(wrapper.findAll('.categories .feed-btn').map(node => node.text())).toEqual(['散装通讯'])
+    expect(calls.fetchFirstPage).toHaveBeenLastCalledWith({ favorite: true, uncategorized: true } satisfies ArticleFilters)
+    // 文件夹视图下没有顶部收藏分段：二级列表只剩「‹ 返回 + 文件夹名」
+    expect(wrapper.findAll('.reading-sidebar-top [role="radio"]')).toHaveLength(0)
   })
 
   it('控制条随产品主题，与阅读层开关无关；空库指引仍在内容区', async () => {
@@ -243,12 +268,15 @@ describe('首页文章阅读层', () => {
     expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('editorial')
     await open(wrapper)
     expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('editorial')
-    await button(wrapper, '切换为深色模式').trigger('click')
-    expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('dark')
+    // 2026-12-12 改道：阅读层顶栏那行工具栏整行删除。主题切换搬去首页顶栏控制条
+    // （HomeControlBar，本测试把 HomeMap mock 掉了）；返回地图并入左栏顶行的返回控件。
+    expect(wrapper.find('.embedded-list-tools').exists()).toBe(false)
+    const labels = wrapper.findAll('button').map(node => node.attributes('aria-label') ?? '')
+    expect(labels.some(l => l.includes('主题'))).toBe(false)
+    // 返回地图在左栏顶行的返回控件上，不在阅读层顶栏
+    expect(wrapper.find('.app-sidebar button[aria-label="返回地图"]').exists()).toBe(true)
     expect(wrapper.get('[data-overlay]').attributes('style')).toContain('--scene-color: teal')
     expect(wrapper.get('.content-panel').text()).toContain('添加 RSS 源')
-    await button(wrapper, '返回地图').trigger('click')
-    expect(wrapper.get('[data-overlay]').attributes('data-theme')).toBe('dark')
   })
 
   it('375px 降级：打开抽屉，Esc 先关抽屉；正文单栏先退列表', async () => {

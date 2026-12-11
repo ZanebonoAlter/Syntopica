@@ -1,16 +1,27 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
-import { Z_INDEX } from '~/components/ui/layout-contract'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import ThemeToggle from '~/components/ui/ThemeToggle.vue'
+import { useTheme } from '~/composables/useTheme'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import FeedLayoutShell from '~/features/shell/components/FeedLayoutShell.vue'
+import { HOME_READING_CLOSE } from './HomeControlBar.vue'
 
 const props = defineProps<{ target: { feedId?: string; articleId?: string } }>()
 const emit = defineEmits<{ close: [] }>()
+const registerClose = inject(HOME_READING_CLOSE, undefined)
+let unregisterClose: (() => void) | undefined
 const shell = useTemplateRef('shell')
 const layer = useTemplateRef<HTMLElement>('layer')
+const { isDark } = useTheme()
+const themeLabel = computed(() => isDark.value ? '切换为浅色模式' : '切换为深色模式')
 
 function openTarget() {
   void shell.value?.openReading(props.target)
+}
+
+function closeReading() {
+  emit('close')
 }
 
 function onEscape(event: KeyboardEvent) {
@@ -18,16 +29,20 @@ function onEscape(event: KeyboardEvent) {
   if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"]')) return
   const handled = shell.value?.dismissReadingStep()
   event.preventDefault()
-  if (!handled) emit('close')
+  if (!handled) closeReading()
 }
 
 onMounted(() => {
+  unregisterClose = registerClose?.(closeReading)
   openTarget()
   void nextTick(() => layer.value?.focus({ preventScroll: true }))
   document.addEventListener('keydown', onEscape)
 })
 watch(() => props.target, openTarget)
-onBeforeUnmount(() => document.removeEventListener('keydown', onEscape))
+onBeforeUnmount(() => {
+  unregisterClose?.()
+  document.removeEventListener('keydown', onEscape)
+})
 </script>
 
 <template>
@@ -35,10 +50,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onEscape))
     ref="layer" class="home-reading-layer" aria-label="文章阅读" tabindex="-1"
     :style="{ zIndex: Z_INDEX.inplaceFullscreen }"
   >
-    <FeedLayoutShell ref="shell" embedded>
-      <template #embedded-actions>
-        <ThemeToggle size="sm" />
-        <AppButton variant="ghost" size="sm" @click="emit('close')">返回地图</AppButton>
+    <FeedLayoutShell ref="shell" embedded @close-reading="closeReading">
+      <template #narrow-actions>
+        <AppTooltip :content="themeLabel" tone="surface" placement="bottom">
+          <ThemeToggle class="narrow-reading-action" size="sm" :title="null" />
+        </AppTooltip>
       </template>
     </FeedLayoutShell>
   </section>
@@ -59,4 +75,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onEscape))
   overflow: hidden;
   background: transparent;
 }
+
+.narrow-reading-action { width: 40px; height: 40px; }
+.narrow-reading-action:focus-visible { outline: 2px solid var(--color-input-focus); outline-offset: -2px; }
 </style>

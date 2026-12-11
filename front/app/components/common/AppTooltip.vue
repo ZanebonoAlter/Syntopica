@@ -4,6 +4,7 @@ import { Z_INDEX } from '~/components/ui/layout-contract'
 
 interface Props {
   content?: string
+  open?: boolean
   disabled?: boolean
   placement?: 'top' | 'bottom' | 'left' | 'right'
   delay?: number
@@ -14,20 +15,27 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   content: '',
+  open: undefined,
   disabled: false,
-  placement: 'top',
+  // 保留未指定方向时 Nuxt UI 原有的向下弹出行为。
+  placement: 'bottom',
   delay: 400,
   multiline: false,
   tone: 'tooltip',
 })
 
+const emit = defineEmits<{ 'update:open': [open: boolean] }>()
 const slots = useSlots()
 // 有自绘内容插槽时忽略纯文本 content / multiline。
 const hasSlot = computed(() => Boolean(slots.content))
 const textOnly = computed(() => !hasSlot.value)
 
 // Nuxt UI 将 content 原样转发给 Reka TooltipContent；style 未写入其 d.ts。
-const tooltipContent = { sideOffset: 8, style: { zIndex: Z_INDEX.toast } }
+const tooltipContent = computed(() => ({
+  side: props.placement,
+  sideOffset: 8,
+  style: { zIndex: Z_INDEX.toast },
+}))
 const contentUi = computed(() => [
   'h-auto',
   props.tone === 'surface'
@@ -38,12 +46,13 @@ const contentUi = computed(() => [
 
 <template>
   <UTooltip
+    :open="open"
     :text="textOnly && !multiline ? content : undefined"
     :disabled="disabled || (textOnly && !content)"
-    :placement="placement"
     :delay-duration="delay"
     :content="tooltipContent"
     :ui="{ content: contentUi.join(' ') }"
+    @update:open="emit('update:open', $event)"
   >
     <slot />
     <template v-if="hasSlot || multiline" #content>

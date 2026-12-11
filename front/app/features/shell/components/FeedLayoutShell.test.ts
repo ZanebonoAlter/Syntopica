@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { h, nextTick } from 'vue'
 
 import { __mediaQueryClient } from '~/composables/useMediaQuery'
+import { useTheme } from '~/composables/useTheme'
 import type { Article } from '~/types'
 import AppButton from '~/components/ui/AppButton.vue'
+import HomeControlBar from '~/features/home/components/HomeControlBar.vue'
+import HomeReadingLayer from '~/features/home/components/HomeReadingLayer.vue'
 import FeedLayoutShell from './FeedLayoutShell.vue'
 
 /**
@@ -34,6 +37,11 @@ const articlesPublic = vi.hoisted(() => ({
 /** 「全部已读」被拦下时的提示落点：断言「键盘触发只提示、不发全站标记」用（R-15） */
 const notifyStub = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warn: vi.fn() }))
 vi.mock('~/composables/useNotify', () => ({ useNotify: () => notifyStub }))
+vi.mock('~/composables/useTheme', async () => {
+  const { ref } = await import('vue')
+  const isDark = ref(false)
+  return { useTheme: () => ({ isDark, toggleTheme: () => { isDark.value = !isDark.value } }) }
+})
 
 vi.mock('~/features/articles/public', async () => {
   const { defineComponent, h, reactive } = await import('vue')
@@ -96,7 +104,9 @@ vi.mock('~/features/shell/components/AppSidebarView.vue', async () => {
   return {
     default: defineComponent({
       name: 'AppSidebarViewStub',
+      props: { embedded: Boolean },
       emits: [
+        'closeReading',
         'categoryClick',
         'feedClick',
         'favoritesClick',
@@ -107,10 +117,13 @@ vi.mock('~/features/shell/components/AppSidebarView.vue', async () => {
         'watchedTagsClick',
         'watchedTagClick',
         'boardClick',
-        'update:favoritesOnly',
       ],
-      setup(_props, { emit }) {
+      setup(props, { emit }) {
         return () => [
+          props.embedded ? h('button', {
+            'aria-label': '返回地图',
+            'onClick': () => emit('closeReading'),
+          }, '返回地图') : null,
           h(
             'button',
             { 'data-testid': 'drawer-feed-item', onClick: () => emit('feedClick', '1') },
@@ -133,13 +146,13 @@ vi.mock('~/features/shell/components/AppSidebarView.vue', async () => {
           ),
           h(
             'button',
-            { 'data-testid': 'sidebar-favorites-on', onClick: () => emit('update:favoritesOnly', true) },
-            '只看收藏'
+            { 'data-testid': 'sidebar-favorites', onClick: () => emit('favoritesClick') },
+            '收藏'
           ),
           h(
             'button',
-            { 'data-testid': 'sidebar-favorites-off', onClick: () => emit('update:favoritesOnly', false) },
-            '全部'
+            { 'data-testid': 'sidebar-watched-rsi', onClick: () => emit('watchedTagClick', '8') },
+            'RSI'
           ),
           h(
             'button',
@@ -170,12 +183,16 @@ vi.mock('~/features/shell/components/ArticleListPanelShell.vue', async () => {
         'selectedArticle',
         'loading',
         'hasMore',
+        'scopeLabel',
         'total',
         'startDate',
         'endDate',
+        'embedded',
+        'markAllReadBlock',
+        'markAllReadReasonId',
       ],
-      emits: ['articleClick', 'articleFavorite', 'loadMore', 'dateFilterChange', 'dateFilterClear'],
-      setup(props: { articles?: Article[] }, { emit }) {
+      emits: ['articleClick', 'articleFavorite', 'loadMore', 'dateFilterChange', 'dateFilterClear', 'markAllRead'],
+      setup(props: { articles?: Article[]; embedded?: boolean; markAllReadBlock?: string; markAllReadReasonId?: string }, { emit }) {
         const bridge = inject(FEED_LIST_SCROLL_BRIDGE, null)
         onMounted(() => {
           // 与真实 ArticleListPanelView 注册 useVirtualList containerProps.ref 同构
@@ -184,6 +201,15 @@ vi.mock('~/features/shell/components/ArticleListPanelShell.vue', async () => {
         })
         return () =>
           h('div', { class: 'article-list-panel' }, [
+            props.embedded ? h('div', { class: 'panel-header' }, [
+              h('button', {
+                'aria-label': '全部标记已读',
+                'aria-disabled': props.markAllReadBlock ? 'true' : undefined,
+                'aria-describedby': props.markAllReadBlock ? props.markAllReadReasonId : undefined,
+                'onClick': () => emit('markAllRead'),
+              }),
+              props.markAllReadBlock ? h('span', { id: props.markAllReadReasonId, class: 'sr-only' }, props.markAllReadBlock) : null,
+            ]) : null,
             h('div', { 'data-testid': 'virtual-list-container' }),
             h(
               'button',
@@ -227,7 +253,7 @@ vi.mock('~/api/articles', () => ({
 
 vi.mock('~/api/watchedTags', () => ({
   useWatchedTagsApi: () => ({
-    listWatchedTags: vi.fn(async () => ({ success: true, data: [] })),
+    listWatchedTags: vi.fn(async () => ({ success: true, data: [{ id: 8, label: 'RSI' }] })),
   }),
 }))
 
@@ -237,7 +263,9 @@ vi.mock('~/api/semanticBoards', () => ({
   }),
 }))
 
-vi.mock('@iconify/vue', () => ({ Icon: { template: '<span aria-hidden="true" />' } }))
+vi.mock('@iconify/vue', () => ({
+  Icon: { props: ['icon'], template: '<span aria-hidden="true" :data-icon="icon" />' },
+}))
 
 // ── Nuxt 自动导入的全局桩（FeedLayoutShell 以裸标识符消费） ──
 const apiStoreStub = {
@@ -366,6 +394,8 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
 
   beforeEach(() => {
     __mediaQueryClient.value = true
+    const { isDark, toggleTheme } = useTheme()
+    if (isDark.value) toggleTheme()
     stub = createMatchMediaStub()
     window.matchMedia = stub.matchMedia as unknown as typeof window.matchMedia
     vi.stubGlobal('useApiStore', () => apiStoreStub)
@@ -628,7 +658,7 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
     }
 
     function markAllReadButton(wrapper: Awaited<ReturnType<typeof mountEmbedded>>) {
-      return wrapper.findAll('.embedded-list-tools button').find(button => button.text() === '全部已读')!
+      return wrapper.get('.panel-header button[aria-label="全部标记已读"]')
     }
 
     /** 被拦下时不打原生 disabled（键盘能停、悬停能出 tooltip），只打 aria-disabled（R-15） */
@@ -640,6 +670,95 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
       if (blocked) expect(describedBy, '被拦下时 aria-describedby 必须指向说明节点').toMatch(/\S/)
       else expect(describedBy).toBeUndefined()
     }
+
+    it('阅读顶栏与左栏折叠入口不再显示；已读、主题、返回仍可聚焦并操作', async () => {
+      stub.resizeTo(1280)
+      const onClose = vi.fn()
+      const wrapper = mount({
+        setup() {
+          return () => h('div', [
+            h(HomeControlBar, {
+              status: null, loading: false, hour: 12, playing: false, clockMode: 'live',
+              sceneReady: true, analysisPaused: false, analysisLoading: false,
+              readingOpen: true,
+            }),
+            h(HomeReadingLayer, { target: {}, onClose }),
+          ])
+        },
+      }, { attachTo: document.body, global: { components: { AppButton }, stubs: { NotificationBell: true } } })
+      await flushPromises()
+      const reading = wrapper.getComponent(FeedLayoutShell)
+      expect(reading.find('.embedded-list-tools').exists()).toBe(false)
+      expect(reading.find('.narrow-reading-header').exists()).toBe(false)
+      expect(reading.find('button[aria-label="折叠左栏"]').exists()).toBe(false)
+      const markRead = reading.get<HTMLButtonElement>('.panel-header button[aria-label="全部标记已读"]')
+      const controls = wrapper.get('.home-control-bar .home-actions')
+      const theme = controls.get<HTMLButtonElement>('button[aria-label="切换为深色模式"]')
+      const back = reading.get<HTMLButtonElement>('button[aria-label="返回地图"]')
+      expect(controls.find('button[aria-label="返回地图"]').exists()).toBe(false)
+      for (const button of [markRead, theme, back]) {
+        button.element.focus()
+        expect(document.activeElement).toBe(button.element)
+      }
+      await markRead.trigger('click')
+      expect(articlesStoreStub.markAllAsRead).toHaveBeenCalledWith()
+      await theme.trigger('click')
+      expect(theme.attributes('aria-label')).toBe('切换为浅色模式')
+      await back.trigger('click')
+      expect(onClose).toHaveBeenCalledOnce()
+      wrapper.unmount()
+    })
+
+    it('窄屏阅读层顶部只留抽屉与主题，返回地图从抽屉触发', async () => {
+      stub.resizeTo(375)
+      const wrapper = mount(HomeReadingLayer, {
+        props: { target: {} },
+        global: { components: { AppButton } },
+      })
+      await flushPromises()
+      const header = wrapper.get('.narrow-reading-header')
+      expect(header.findAll('button').map(button => button.attributes('aria-label'))).toEqual([
+        '文件夹', '切换为深色模式',
+      ])
+      const theme = header.get('button[aria-label="切换为深色模式"]')
+      expect(theme.attributes('title')).toBeUndefined()
+      await theme.trigger('click')
+      expect(theme.attributes('aria-label')).toBe('切换为浅色模式')
+      await header.get('button[aria-label="文件夹"]').trigger('click')
+      const drawer = document.querySelector('.app-sidebar-drawer.is-open')
+      const back = drawer?.querySelector<HTMLButtonElement>('button[aria-label="返回地图"]')
+      expect(back).toBeTruthy()
+      back!.click()
+      await flushPromises()
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('收藏切换和全部关注都只拉一次对应范围，标题不产生额外请求', async () => {
+      const wrapper = await mountEmbedded()
+      const { fetchFirstPage } = articlesPublic.mocks!
+      const list = wrapper.getComponent({ name: 'ArticleListPanelShellStub' })
+      expect(list.props('scopeLabel')).toBe('全部文章')
+      for (const [entry, filters, label] of [
+        ['sidebar-favorites', { favorite: true }, '收藏'],
+        ['sidebar-category-7', { favorite: true, category_id: 7 }, '收藏 · 分类文章'],
+        ['drawer-feed-item', { favorite: true, feed_id: 1 }, '收藏 · 订阅源文章'],
+        ['sidebar-all-articles', { favorite: true }, '收藏'],
+        ['sidebar-favorites', {}, '全部文章'],
+        ['sidebar-favorites', { favorite: true }, '收藏'],
+        ['sidebar-watched-tags', { watched_tags: true, sort_by: 'relevance' }, '全部关注'],
+        ['sidebar-watched-rsi', { watched_tag_ids: '8', sort_by: 'date' }, '关注 · RSI'],
+        ['sidebar-board-item', { concept_id: 42 }, '版块'],
+        ['sidebar-all-articles', {}, '全部文章'],
+      ] as const) {
+        fetchFirstPage.mockClear()
+        await clickTestId(entry)
+        await flushPromises()
+        expect(fetchFirstPage).toHaveBeenCalledExactlyOnceWith(filters)
+        expect(list.props('scopeLabel')).toBe(label)
+      }
+      wrapper.unmount()
+    })
 
     it('按版块筛选：按钮标 aria-disabled，即使事件到达也不发全站 all=true；版块复位后恢复', async () => {
       const wrapper = await mountEmbedded()
@@ -663,7 +782,7 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
       const reason = '按版块筛选时不能一键已读，先在左栏点回「全部」'
 
       // 未被拦下时不渲染说明节点，也不挂 aria-describedby
-      expect(wrapper.find('.embedded-list-tools .sr-only').exists()).toBe(false)
+      expect(wrapper.find('.panel-header .sr-only').exists()).toBe(false)
       expectMarkAllReadBlocked(wrapper, false)
       await clickTestId('sidebar-board-item')
       await flushPromises()
@@ -695,10 +814,10 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
     it('收藏 / 关注标签 / 日期范围：同样拦下，清掉筛选后才按原作用域发出', async () => {
       const wrapper = await mountEmbedded()
 
-      await clickTestId('sidebar-favorites-on')
+      await clickTestId('sidebar-favorites')
       await flushPromises()
       expectMarkAllReadBlocked(wrapper, true)
-      await clickTestId('sidebar-favorites-off')
+      await clickTestId('sidebar-favorites')
       await flushPromises()
       expectMarkAllReadBlocked(wrapper, false)
 

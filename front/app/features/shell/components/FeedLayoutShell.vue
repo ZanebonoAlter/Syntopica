@@ -6,7 +6,6 @@ import AppSidebarDrawer from '~/components/ui/AppSidebarDrawer.vue'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
 import { useConfirm } from '~/composables/useConfirm'
 import { useNotify } from '~/composables/useNotify'
-import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppSidebarView from '~/features/shell/components/AppSidebarView.vue'
 import { FEED_LIST_SCROLL_BRIDGE, type FeedListScrollBridge } from './feedListScrollBridge'
 import { applyArticleDeepLink } from '../composables/useArticleDeepLink'
@@ -30,6 +29,7 @@ const props = withDefaults(defineProps<{
   /** 首页内嵌阅读：不渲染原顶栏，填满宿主；默认保留独立阅读壳。 */
   embedded?: boolean
 }>(), { embedded: false })
+const emit = defineEmits<{ closeReading: [] }>()
 
 const apiStore = useApiStore()
 const feedsStore = useFeedsStore()
@@ -112,7 +112,6 @@ const favoritesOnly = ref(false)
 const drawerTrigger = ref<{ $el: HTMLElement } | null>(null)
 const drawerClose = ref<{ $el: HTMLElement } | null>(null)
 const backToList = ref<{ $el: HTMLElement } | null>(null)
-const embeddedListTools = ref<HTMLElement | null>(null)
 watch(drawerOpen, (open) => {
   if (!props.embedded) return
   void nextTick(() => (open ? drawerClose : drawerTrigger).value?.$el.focus({ preventScroll: true }))
@@ -162,7 +161,7 @@ function exitReadingMode() {
   void restoreListScroll()
   if (props.embedded) {
     selectedArticle.value = null
-    void nextTick(() => embeddedListTools.value?.focus({ preventScroll: true }))
+    void nextTick(() => drawerTrigger.value?.$el.focus({ preventScroll: true }))
   }
 }
 
@@ -238,6 +237,31 @@ function buildArticleFilters() {
   }
   return filters
 }
+
+const scopeLabel = computed(() => {
+  const filters = buildArticleFilters()
+  const favoriteSuffix = filters.favorite ? ' · 收藏' : ''
+  if (filters.concept_id !== undefined) {
+    const label = boards.value.find(board => board.id === selectedBoard.value)?.label
+    return (label ? `版块 · ${label}` : '版块') + favoriteSuffix
+  }
+  if (filters.watched_tag_ids) {
+    const label = watchedTags.value.find(tag => String(tag.id) === selectedWatchedTagId.value)?.label
+    return (label ? `关注 · ${label}` : '关注标签') + favoriteSuffix
+  }
+  if (filters.watched_tags) return '全部关注' + favoriteSuffix
+
+  let folderOrFeed: string | undefined
+  if (filters.feed_id !== undefined) {
+    folderOrFeed = feedsStore.feeds.find(feed => feed.id === selectedFeed.value)?.title || '订阅源文章'
+  } else if (filters.uncategorized) {
+    folderOrFeed = '未分类文章'
+  } else if (filters.category_id !== undefined) {
+    folderOrFeed = feedsStore.categories.find(category => category.id === selectedCategory.value)?.name || '分类文章'
+  }
+  if (filters.favorite) return folderOrFeed ? `收藏 · ${folderOrFeed}` : '收藏'
+  return folderOrFeed ?? '全部文章'
+})
 
 async function loadArticles() {
   await fetchFirstPage(buildArticleFilters())
@@ -438,8 +462,14 @@ async function handleFeedClick(feedId: string) {
 }
 
 async function handleFavoritesClick() {
+  if (props.embedded && favoritesOnly.value) {
+    favoritesOnly.value = false
+    await loadArticles()
+    return
+  }
   selectedBoard.value = null
-  selectedCategory.value = CAT_FAVORITES
+  favoritesOnly.value = props.embedded
+  selectedCategory.value = props.embedded ? null : CAT_FAVORITES
   selectedFeed.value = null
   selectedWatchedTagId.value = null
   startDate.value = ''
@@ -470,13 +500,8 @@ async function handleAllArticlesClick() {
   await loadArticles()
 }
 
-function setFavoritesOnly(value: boolean) {
-  favoritesOnly.value = value
-  if (!value) selectedBoard.value = null
-  void loadArticles()
-}
-
 async function handleWatchedTagsClick() {
+  favoritesOnly.value = false
   selectedBoard.value = null
   selectedCategory.value = CAT_WATCHED_TAGS
   selectedFeed.value = null
@@ -698,29 +723,17 @@ import '~/components/FeedLayout.css'
 
 <template>
   <div class="feed-layout" :class="{ 'feed-layout--embedded': embedded }">
-    <div v-if="embedded" ref="embeddedListTools" tabindex="-1" class="embedded-list-tools">
+    <div v-if="embedded && isNarrowViewport" class="narrow-reading-header">
       <AppButton
-        v-if="isNarrowViewport" ref="drawerTrigger" variant="ghost" size="sm"
+        ref="drawerTrigger" variant="ghost" size="sm"
         aria-label="文件夹" aria-haspopup="dialog" :aria-expanded="drawerOpen" @click="drawerOpen = true"
       >
-        <Icon icon="mdi:menu" width="18" height="18" />
+        <Icon icon="mdi:menu" width="18" height="18" aria-hidden="true" />
       </AppButton>
-      <AppButton v-else variant="ghost" size="sm" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
-        {{ sidebarCollapsed ? '展开文件夹' : '折叠文件夹' }}
-      </AppButton>
-      <AppTooltip :content="markAllReadBlock ?? ''" :disabled="!markAllReadBlock" placement="bottom">
-        <AppButton
-          :aria-disabled="markAllReadBlock ? 'true' : undefined"
-          :aria-describedby="markAllReadBlock ? markAllReadReasonId : undefined"
-          @click="handleMarkAllRead"
-        >全部已读</AppButton>
-      </AppTooltip>
-      <span v-if="markAllReadBlock" :id="markAllReadReasonId" class="sr-only">{{ markAllReadBlock }}</span>
-      <span class="embedded-list-spacer" />
-      <slot name="embedded-actions" />
+      <slot name="narrow-actions" />
     </div>
     <LayoutAppHeader
-      v-else
+      v-if="!embedded"
       @toggle-sidebar="toggleSidebar"
       @open-drawer="drawerOpen = true"
       @refresh="handleRefresh"
@@ -756,9 +769,8 @@ import '~/components/FeedLayout.css'
         :global-unread-count="globalUnreadCount"
         :watched-tags="watchedTags"
         :selected-watched-tag-id="selectedWatchedTagId"
-        @toggle-sidebar="toggleSidebar"
         @update:sidebar-width="embedded && (sidebarWidth = $event)"
-        @update:favorites-only="setFavoritesOnly"
+        @close-reading="emit('closeReading')"
         @category-click="handleCategoryClick"
         @feed-click="handleFeedClick"
         @favorites-click="handleFavoritesClick"
@@ -780,9 +792,13 @@ import '~/components/FeedLayout.css'
         :loading="loading"
         :failed="Boolean(paginationState.error)"
         :has-more="hasMore"
+        :scope-label="scopeLabel"
         :total="total"
         :start-date="startDate"
         :end-date="endDate"
+        :mark-all-read-block="markAllReadBlock"
+        :mark-all-read-reason-id="markAllReadReasonId"
+        @mark-all-read="handleMarkAllRead"
         @refresh="handleRefresh"
         @retry="loadArticles"
         @article-click="handleArticleClick"
@@ -877,7 +893,7 @@ import '~/components/FeedLayout.css'
         :global-unread-count="globalUnreadCount"
         :watched-tags="watchedTags"
         :selected-watched-tag-id="selectedWatchedTagId"
-        @update:favorites-only="setFavoritesOnly"
+        @close-reading="emit('closeReading')"
         @category-click="handleDrawerCategoryClick"
         @feed-click="handleDrawerFeedClick"
         @favorites-click="handleDrawerFavoritesClick"
@@ -901,15 +917,7 @@ import '~/components/FeedLayout.css'
 <style scoped>
 /* embedded 阅读壳自身不铺底色，玻璃底下透出首页地图（宿主 HomeReadingLayer 同样是透明底） */
 .feed-layout--embedded { height: 100%; background: transparent; }
-.embedded-list-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  padding: 0.25rem 0.5rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-.embedded-list-spacer { flex: 1; }
+.narrow-reading-header { display: flex; flex: none; align-items: center; justify-content: space-between; padding: 4px 12px 0; }
 .main-content {
   min-height: 0;
   gap: 12px;
@@ -922,10 +930,10 @@ import '~/components/FeedLayout.css'
   background: var(--panel-paper);
   backdrop-filter: none;
 }
-.reading-back-bar, .embedded-list-tools, .reading-pane-state, .reading-pane-empty {
+.reading-back-bar, .reading-pane-state, .reading-pane-empty {
   font-family: var(--font-sans);
 }
-.reading-back-bar, .embedded-list-tools { background: var(--panel-paper); }
+.reading-back-bar { background: var(--panel-paper); }
 .reading-pane-empty {
   display: grid;
   align-content: center;

@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import type { HomeMapSnapshot } from '~/api'
+import { ref } from 'vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import { deriveHomeMap, HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
 import HomeControlBar from './HomeControlBar.vue'
@@ -8,6 +9,90 @@ import controlBarSource from './HomeControlBar.vue?raw'
 
 vi.mock('~/components/ui/NotificationBell.vue', () => ({ default: { template: '<button aria-label="通知" />' } }))
 vi.mock('@iconify/vue', () => ({ Icon: { template: '<span />' } }))
+
+vi.mock('~/composables/useTheme', () => ({
+  useTheme: () => ({ isDark, toggleTheme: () => { isDark.value = !isDark.value } }),
+}))
+const isDark = ref(false)
+const tooltipStub = {
+  props: ['content', 'tone'],
+  template: '<span :data-tip="content" :data-tone="tone"><slot /></span>',
+}
+
+function mountThemedBar() {
+  isDark.value = false
+  return mount(HomeControlBar, {
+    props: {
+      status: null, loading: false, hour: 12, playing: false, clockMode: 'live',
+      sceneReady: true, analysisPaused: false, analysisLoading: false, theme: 'editorial',
+    },
+    global: {
+      components: { AppButton, AppTooltip: tooltipStub },
+      stubs: { AppTooltip: tooltipStub },
+    },
+  })
+}
+
+it('控制条用玻璃外壳且不自带底色，显式使用自托管无衬线', () => {
+  const wrapper = mountThemedBar()
+  try {
+    expect(wrapper.element.matches('header.home-control-bar.app-glass-surface')).toBe(true)
+    const rule = controlBarSource.match(/\.home-control-bar\s*\{([^}]+)\}/)?.[1]
+    expect(rule).not.toMatch(/^\s*(?:background(?:-color)?|border|box-shadow):/m)
+    expect(rule).toContain('border-radius: 16px;')
+    expect(rule).toContain('font-family: var(--font-sans);')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('主题始终在顶栏，气泡随可访问名称变化且没有原生 title', async () => {
+  const wrapper = mountThemedBar()
+  try {
+    const actions = wrapper.get('.home-actions')
+    const toggle = actions.get('button[aria-label="切换为深色模式"]')
+    const tip = actions.get('[data-tip="切换为深色模式"]')
+    expect(toggle.text()).toBe('')
+    expect(toggle.attributes('title')).toBeUndefined()
+    expect(tip.attributes('data-tone')).toBe('surface')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-label')).toBe('切换为浅色模式')
+    expect(tip.attributes('data-tip')).toBe('切换为浅色模式')
+    await wrapper.setProps({ readingOpen: true })
+    expect(actions.get('button[aria-label="切换为浅色模式"]').element).toBe(toggle.element)
+    expect(controlBarSource).toMatch(/:focus-visible\) \{ outline: 2px solid var\(--bar-focus\); outline-offset: 2px;/)
+  } finally {
+    wrapper.unmount()
+    isDark.value = false
+  }
+})
+
+it('阅读层打开时首页顶栏也不显示返回地图入口', async () => {
+  const wrapper = mountThemedBar()
+  try {
+    const back = 'button[aria-label="返回地图"]'
+    expect(wrapper.find(back).exists()).toBe(false)
+    await wrapper.setProps({ readingOpen: true })
+    expect(wrapper.find(back).exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('阅读层主题传入后，控制条切换双主题仍用同一玻璃外壳', async () => {
+  const wrapper = mountThemedBar()
+  try {
+    const glass = wrapper.get('header.app-glass-surface')
+    expect(glass.attributes('data-control-theme')).toBe('editorial')
+    await wrapper.setProps({ theme: 'dark' })
+    expect(wrapper.get('header.app-glass-surface').element).toBe(glass.element)
+    expect(glass.attributes('data-control-theme')).toBe('dark')
+    await wrapper.setProps({ theme: 'editorial' })
+    expect(glass.attributes('data-control-theme')).toBe('editorial')
+  } finally {
+    wrapper.unmount()
+  }
+})
 
 it('顶栏全局态与告警互斥，告警逐站循环，缺少日报判据不显示全线正常', async () => {
   const queue = { pending: 0, processing: 0, completedToday: 4, failed: 2 }
@@ -81,7 +166,7 @@ it('顶栏全局态与告警互斥，告警逐站循环，缺少日报判据不�
   }
 })
 
-it('长态势仅省略文字，动作和六个入口仍在同一条不可换行的顶栏', async () => {
+it('长态势可省略文字，入口空间不足时顶栏可换行', async () => {
   const message = '版块有了，还没成过一次稿'.repeat(5)
   const wrapper = mount(HomeControlBar, {
     props: {
@@ -96,7 +181,7 @@ it('长态势仅省略文字，动作和六个入口仍在同一条不可换行�
     const status = bar.get(':scope > .home-status--global')
     const entries = bar.get(':scope > .home-actions')
     expect(entries.findAll('[aria-label]').map(el => el.attributes('aria-label')))
-      .toEqual(['新手指引', '设置', '通知', '暂停分析', '文章', '叙事工坊'])
+      .toEqual(['新手指引', '设置', '通知', '暂停分析', '文章', '叙事工坊', '切换为深色模式'])
     const text = status.get('.home-status-message')
     const action = status.get('button')
     expect(text.text()).toBe(message)
@@ -106,9 +191,9 @@ it('长态势仅省略文字，动作和六个入口仍在同一条不可换行�
     await action.trigger('click')
     expect(wrapper.emitted('status-action')).toEqual([['generate_report']])
 
-    // Happy DOM 不计算真实布局，锁定同排、允许省略和不压缩动作的布局规则。
-    expect(controlBarSource).toMatch(/\.home-control-bar\s*\{[^}]*display: flex;[^}]*flex-flow: row nowrap;/)
-    expect(controlBarSource).toMatch(/\.home-actions\s*\{\s*flex: none;\s*flex-wrap: nowrap;/)
+    // Happy DOM 不计算布局；顶栏和动作组在空间不足时均可换行。
+    expect(controlBarSource).toMatch(/\.home-control-bar\s*\{[^}]*display: flex;[^}]*flex-wrap: wrap;/)
+    expect(controlBarSource).toMatch(/\.home-actions\s*\{\s*flex: none;\s*flex-wrap: wrap;/)
     expect(controlBarSource).toMatch(/\.home-status--global\s*\{[^}]*flex: 0 1 auto;[^}]*min-width: 0;/)
     expect(controlBarSource).toMatch(/\.home-status-message\s*\{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/)
     expect(controlBarSource).toMatch(/\.home-status-action\s*\{\s*flex: none;/)

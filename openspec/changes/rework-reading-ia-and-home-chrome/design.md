@@ -6,9 +6,13 @@
 
 | ID | 决策 | 取舍与理由 | 落点 |
 | --- | --- | --- | --- |
-| D1 | 阅读层顶栏四个动作改 icon 形态（折叠左栏 / 全部标记已读 / 切换深浅主题 / 返回地图） | 文案只出现在气泡与 `aria-label` 里；按钮本体不常驻文字，顶栏因此变窄。行为、口径、拦截规则一字不动 | `FeedLayoutShell.vue` 的 `.embedded-list-tools` + `HomeReadingLayer.vue` 的 `#embedded-actions` |
+| D1 | **三栏阅读顶栏那行工具栏整行删除**（2026-12-12 用户实机验收后改道） | 原方案是「四个动作改 icon 留在顶栏」；实机看下来这行浮在地图上、位置尴尬，而它只有 4 个动作——不如各自回自己的地盘 | `FeedLayoutShell.vue` 的 `.embedded-list-tools`（删除） |
+| D1b | **左栏折叠入口撤除**（2026-12-12 用户实机后二次改道） | 折叠钮独占一行太占地方，用户直接把它藏了。底层 `toggleSidebar` 与 48px 窄条视图**保留**（窄屏等既有调用不受影响），只是左栏顶部不再有这个按钮 | `AppSidebarView.vue` |
+| D1c | 「全部标记已读」移到**列表面板标题行**（与刷新图标、范围指示并列） | 它作用于列表，不属于全局导航；拦截与原因说明（`aria-disabled` + `aria-describedby`）MUST 跟着搬过去 | `ArticleListPanelView.vue` |
+| D1d | 「切换深浅主题」留在**首页顶栏控制条**右端；「返回地图」并入**左栏顶行那一个返回控件** | 2026-12-12 用户二次拍板：顶栏右端那个小地图图标「太隐蔽」。返回控件按**层级**统一：文件夹二级列表 → 返回文件夹；阅读层一级 → 返回地图（关阅读层）。顶栏控制条只留主题切换 | `AppSidebarView.vue` + `HomeControlBar.vue` |
 | D2 | 左栏第一分区 h2「文件夹」→「我的关注」，收藏入口移入，顶部「全部/收藏」分段移除 | 收藏有更明确的位置；分段控件占顶行且与新结构重复。收藏机制（`favoritesOnly` → `favorite=true`）**不动** | `AppSidebarView.vue:220-317` |
-| D3 | 「未分类」从「文件夹」区挪进「分类」区，**合并两份重复实现** | 现状 embedded（`:273-282`）与非 embedded（`:407-413`）各有一份未分类入口，条件还不一致；挪位时 MUST NOT 靠改条件糊过去 | `AppSidebarView.vue` |
+| D2b | 分段控件移除后，其「回到全部」的职能 MUST 由左栏顶行的**返回键**承接 | 分段控件移除后，收藏态就退不出来了（`handleFavoritesClick` 只置 true，不清 `favoritesOnly`）。返回键的显隐扩成「在文件夹 / 关注标签 / 收藏 / 版块 视图下都出现」，点它回到全部文章 | `AppSidebarView.vue:129-139,229` |
+| D3 | 「未分类」从「文件夹」区挪进「分类」区，**合并两份重复实现**；左栏各分区名称**单行省略不换行**（长版块名会把行撑成两行） | 现状 embedded（`:273-282`）与非 embedded（`:407-413`）各有一份未分类入口，条件还不一致；挪位时 MUST NOT 靠改条件糊过去 | `AppSidebarView.vue` |
 | D4 | 移除分段控件后，列表标题行 MUST 常驻显示「当前范围 + 条数」 | 分段控件原来兼任「我在看什么」的指示器，移除后必须补偿，否则用户不知道自己在看收藏还是全部。范围短语在 shell 侧拼好再传下去 | `FeedLayoutShell.vue` → `ArticleListPanelView.vue` 的 `panelTitle` |
 | D5 | 首页控制条改用 `AppGlassSurface`（`as="header"`），**删掉本地 `background`/`border`/`box-shadow`** | `AppGlassSurface` 已支持 `as` prop，无需改组件。两者 scoped 样式同特异性，靠产物顺序决定胜负是红线（`layout.md` 已有同类约束）——所以 MUST NOT 留本地背景样式 | `HomeControlBar.vue:80,178-197` |
 | D6 | 控制条显式声明 `font-family: var(--font-sans)` | 现状未声明，继承的是 Tailwind 默认系统栈 → Windows 上落宋体 | `HomeControlBar.vue` |
@@ -19,14 +23,23 @@
 
 ## 实现要点
 
-### 顶栏 icon 化（D1）
+### 顶栏工具栏删除、四个动作分流（D1 / D1b / D1c / D1d）
 
-- `.embedded-list-tools` **仅 embedded** 渲染（`FeedLayoutShell.vue:701`）；非 embedded 走 `LayoutAppHeader`（`AppHeaderView.vue`），**本 change 不动它**（那里已有现成的图标按钮形态可参考，但不在范围内）。
-- 四个按钮换成 `AppButton variant="ghost" size="sm"` + 图标，各自带 `aria-label`（全名）；气泡用 `AppTooltip`（`tone='surface'`）。
-- 窄屏分支（`FeedLayoutShell.vue:702-707` 的 `mdi:menu`）**不动**。
-- 「全部标记已读」的拦截沿用现有 `markAllReadBlock` / `aria-disabled` / `aria-describedby` 机制（上一轮刚修好：不能用原生 `disabled`，否则气泡与键盘用户拿不到原因）。icon 化后 MUST 保留 `aria-describedby`。
-- 气泡 MUST 在**键盘聚焦**时也出现（不只 hover）；Tab 顺序 = 视觉顺序（折叠 → 全部已读 → 主题 → 返回）。
-- `.embedded-list-tools` 的 CSS（`FeedLayoutShell.vue:904-912`、`:931-932` 的 `--panel-paper` 铺底）两头发起：高度收窄后 MUST 仍与列表面板的纸面接得上。
+2026-12-12 用户实机验收后改道：原方案「四个动作改 icon 留在顶栏」作废，**那行工具栏整行删掉**。
+
+- **删除** `.embedded-list-tools`（`FeedLayoutShell.vue:701` 起的整块）与它的 CSS（`:904-912`、`:931-932`）。窄屏的 `mdi:menu` 抽屉入口（`:702-707`）**保留**——它管的是窄屏侧栏，不是这四件事，且窄屏没有顶栏可用。
+- **左栏折叠入口撤除**（`AppSidebarView.vue`）：左栏顶部**不再有**折叠钮（它独占一行太占地方）。底层 `toggleSidebar`、48px 窄条视图与折叠偏好存储**保留**（窄屏等既有调用继续可用），只是左栏顶部没有这个入口。窄屏阅读层右上角那两颗小按钮里**也不放**折叠钮。
+- **全部标记已读 → 列表面板标题行**（`ArticleListPanelView.vue` 的 `.panel-header`）：与刷新图标、范围指示、条数并列；`aria-label`「全部标记已读」；`markAllReadBlock` / `aria-disabled` / `aria-describedby` / `handleMarkAllRead` 整套拦截机制**原样搬过去**，MUST NOT 退化成原生 `disabled`。图标用 `mdi:check-all`（子集里已有）。
+- **返回地图 → 左栏顶行的返回控件**（`AppSidebarView.vue`）：与「返回文件夹」**同一个控件**，按层级决定目标——
+  - 在文件夹二级列表 → 「返回文件夹」（回一级，既有行为不变）；
+  - 在阅读层一级列表 → 「返回地图」（关闭阅读层回到地图，用 `mdi:map`）。
+  - 非阅读层（独立阅读页）→ 保持既有「返回全部文章」。
+  - 控件的显隐条件 MUST 覆盖这三种状态；`handleReadingBack` 的分支随之扩展。
+  - 顶栏控制条那个小地图图标**移除**（用户嫌隐蔽）。
+- **退出收藏筛选改为「再点一次收藏」**：返回键已被「返回地图」占位，收藏是**筛选**不是层级，退出方式 MUST NOT 依赖返回键——收藏入口做成 toggle（再点一次取消 `favorite=true`），点「全部关注」同样复位。
+- **切换深浅主题 → 首页顶栏控制条右端**（`HomeControlBar.vue`）：用 `ThemeToggle`（状态化 `aria-label`），**始终显示**——它是全局动作，且控制条本身就随产品主题。
+  - 控制条是**首页**的组件，阅读层打开时它仍浮在最上面（实机确认），所以这个按钮在阅读层态下要能用。
+  - 这**推翻了主 spec 的「顶栏不放主题切换」**（原意是主题切换只随阅读层）——本次把主题切换提到全局导航栏，`home-pipeline-map` 的「顶栏控制条与今日态势三态」与「双主题与控制条同色」MUST 一并 MODIFIED，写明新口径与原因。
 
 ### 左栏 IA（D2 / D3）
 
@@ -34,6 +47,7 @@
 - **收藏入口**复用既有 `favoritesClick` emit（`:48`）与 `handleFavoritesClick`（`FeedLayoutShell.vue:440-448`）——embedded 分支目前走 `favoritesOnly` ref（非 embedded 走 `selectedCategory='favorites'`），两条路径都指向 `favorite=true`，MUST NOT 引入第三套状态。
 - 收藏与关注标签 MUST 用**不同图标**区分（`mdi:star` vs `mdi:heart-outline`），MUST NOT 共用一个心形图标。
 - 顶部「全部/收藏」分段（`:220-226`）移除；**`favoritesOnly` 这个 ref MUST NOT 删**——它仍是非 embedded 分段的 modelValue 来源，且 `buildArticleFilters`（`FeedLayoutShell.vue:232`）用它决定 `favorite=true`。
+- **返回键承接「回到全部」**（D2b）：左栏顶行的返回入口显隐条件 MUST 覆盖「在文件夹 / 关注标签 / 收藏 / 版块 视图下」，点它 MUST 回到全部文章（清掉 `favoritesOnly` / `selectedBoard` / `selectedCategory` / 关注标签选择）。没有它，收藏态就退不出。
 - 「未分类」合并成一份：现状 `:273-282`（embedded，条件含 `!activeFolder`）与 `:407-413`（非 embedded，条件含 `activeFolder || (!embedded && uncategorizedFeeds.length > 0)`）是两份重复实现。挪进「分类」区后 MUST 只有一份渲染逻辑，条件覆盖两种模式与 `activeFolder` 两种状态。
 - 「关注标签」小标题（`:283-286`）**两种模式都有**，本次不改它的显隐条件；只是它现在落在「我的关注」分区下。
 
@@ -56,7 +70,7 @@
 
 - `.dock-controls`（`HomeForegroundDock.vue:137-147`）的 chevron 按钮加 `AppTooltip`，文案随 `collapsed` 变：「点击收起」/「点击展开」。
 - 该按钮已有 `aria-expanded` / `aria-label`，保留。
-- 气泡向**右侧**展开，MUST NOT 挤占四格内容；MUST NOT 改 56px 列宽。
+- 气泡 MUST NOT 挤占四格内容：**展开态向上展开、折叠态向右展开**（实机实测：展开态向右会压住 01 格第一排 feed 图标）；MUST NOT 改 56px 列宽。
 - 坞内既有两处 `AppTooltip` 用法（`:153-155`、`:180-190`）用 `:delay="400" multiline`——新气泡照抄形态。
 
 ### 读日报跳转（D8 / D9）

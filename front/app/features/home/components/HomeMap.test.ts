@@ -9,6 +9,7 @@ import AppPopover from '~/components/ui/AppPopover.vue'
 import NotificationBell from '~/components/ui/NotificationBell.vue'
 import { __mediaQueryClient, NARROW_VIEWPORT_QUERY } from '~/composables/useMediaQuery'
 import { usePollBundle } from '~/composables/usePollBundle'
+import { useTheme } from '~/composables/useTheme'
 import Index from '~/pages/index.vue'
 import HomeControlBar from './HomeControlBar.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
@@ -150,6 +151,37 @@ const components = {
   UTooltip: { template: '<span><slot /></span>' },
   NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
 }
+const reportDate = '2026-12-04'
+const push = vi.fn()
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRouter: () => ({ push }),
+}))
+function reportSnapshot(boardId = '12'): HomeMapSnapshot {
+  return {
+    ...initial, ...reportStatusReady, pollReconciled: true,
+    aiHealthRoutes: [{ capability: HOME_AI_CAPABILITY.dataEnrichmentNews, reachable: true, routeName: 'report', primaryModel: 'x', vendor: 'x' }],
+    overview: {
+      date: '2026-12-05',
+      topLanes: null,
+      boards: [{
+        boardId, label: '技术', tagCount: 0, reportDate, reportTitle: '芯片头条',
+        reportArticleCount: null, reportEventCount: null, attention: 18, todayClues: null, last3Clues: null,
+        prev3Clues: null, heatRuleVersion: '', clueDays: null, dataDelayed: true, dataUnavailable: false, lanes: [],
+      }],
+    },
+  }
+}
+
+function mountReportIndex() {
+  const wrapper = mount(Index, {
+    global: { components, stubs: { HomeReadingLayer: true, HomeDailyReportLayer: true } },
+    attachTo: document.body,
+  })
+  cleanup.push(() => wrapper.unmount())
+  return wrapper
+}
+
 const cleanup: (() => void)[] = []
 function mountMap() {
   const wrapper = mount(HomeMap, { attachTo: document.body, global: { components } })
@@ -171,7 +203,7 @@ describe('前景坞接线', () => {
     expect(load).toHaveBeenCalledTimes(1)
   })
 
-  it('跳转型打开首页日报阅读层，不改变相机', async () => {
+  it('没有最近一期日期时留在首页并提示，不猜今天', async () => {
     const queue = { pending: 0, processing: 0, completedToday: 0, failed: 0 }
     snapshot.value = {
       ...initial, ...reportStatusReady, pollReconciled: true,
@@ -185,8 +217,13 @@ describe('前景坞接线', () => {
     }
     const wrapper = mountMap()
     await settleScene()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
     await wrapper.get('[data-home-dock-primary]').trigger('click')
-    expect(wrapper.emitted('open-daily-report')).toEqual([[{}]])
+    expect(notifyError).toHaveBeenCalledExactlyOnceWith('暂时找不到这期日报，请稍后再试。')
+    expect(wrapper.emitted('open-daily-report')).toBeUndefined()
+    expect(wrapper.emitted('navigate-daily-report')).toBeUndefined()
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(focusStation).not.toHaveBeenCalled()
   })
 
@@ -875,26 +912,41 @@ describe('首页脉络地图骨架', () => {
     expect(now.attributes()).toHaveProperty('disabled')
   })
 
-  it('控制条在阅读层打开时仍取产品主题', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 5, 15).getTime())
-    const layerStub = { template: '<div data-testid="layer" />' }
+  it('阅读层打开时顶栏只留主题切换；返回地图已并入左栏顶行的返回控件', async () => {
     const wrapper = mount(Index, {
       attachTo: document.body,
-      global: { components, stubs: { HomeReadingLayer: layerStub, HomeDailyReportLayer: layerStub } },
+      global: {
+        components,
+        stubs: { FeedLayoutShell: { methods: { openReading: vi.fn() }, template: '<div />' } },
+      },
     })
     cleanup.push(() => wrapper.unmount())
-    const barTheme = () => wrapper.get('[data-home-control] [data-control-theme]').attributes('data-control-theme')
-    expect(barTheme()).toBe('editorial')
-    await wrapper.get('button[aria-label="文章"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="layer"]').exists()).toBe(true)
-    expect(barTheme()).toBe('editorial')
+    const { setTheme } = useTheme()
+    const barTheme = () => wrapper.get('[data-home-control] header.app-glass-surface').attributes('data-control-theme')
+    try {
+      expect(barTheme()).toBe('editorial')
+      // 2026-12-12 二次改道：返回地图并入左栏顶行的返回控件，顶栏控制条不再放它
+      expect(wrapper.find('.home-actions button[aria-label="返回地图"]').exists()).toBe(false)
+      const articles = wrapper.get<HTMLButtonElement>('button[aria-label="文章"]')
+      articles.element.focus()
+      await articles.trigger('click')
+      await nextTick()
+      expect(wrapper.find('.home-reading-layer').exists()).toBe(true)
+      expect(barTheme()).toBe('editorial')
+      await wrapper.get('.home-actions button[aria-label="切换为深色模式"]').trigger('click')
+      expect(barTheme()).toBe('dark')
+      // 主题切换留在顶栏：阅读层打开时也可用，且切的是全局主题
+      expect(wrapper.find('.home-actions button[aria-label="切换为浅色模式"]').exists()).toBe(true)
+      expect(barTheme()).toBe('dark')
+    } finally {
+      setTheme('editorial')
+    }
   })
 
   it('减动模式不自动播放；拖动时间轴立即定位并暂停', async () => {
     mockViewport(1440, true)
     const wrapper = mountMap()
-    await flushPromises()
+    await settleScene()
     const play = wrapper.get('button[aria-label="播放昼夜循环"]')
     expect(play.attributes()).not.toHaveProperty('disabled')
     await play.trigger('click')
@@ -907,31 +959,57 @@ describe('首页脉络地图骨架', () => {
     expect(wrapper.get<HTMLInputElement>('input[type="range"]').element.value).toBe('23.99')
   })
 
-  it('日报入口复用快照里的最近一期日期', async () => {
-    snapshot.value = {
-      ...initial, ...reportStatusReady, pollReconciled: true,
-      aiHealthRoutes: [{ capability: HOME_AI_CAPABILITY.dataEnrichmentNews, reachable: true, routeName: 'report', primaryModel: 'x', vendor: 'x' }],
-      overview: {
-        date: '2026-12-05',
-        topLanes: null,
-        boards: [{
-          boardId: '12', label: '技术', tagCount: 0, reportDate: '2026-12-04', reportTitle: '芯片头条',
-          reportArticleCount: null, reportEventCount: null, attention: 18, todayClues: null, last3Clues: null,
-          prev3Clues: null, heatRuleVersion: '', clueDays: null, dataDelayed: true, dataUnavailable: false, lanes: [],
-        }],
-      },
+  it('点「读日报」以最近一期的版块进入独立页，不额外发请求', async () => {
+    const current = reportSnapshot()
+    const overview = current.overview!
+    const [board] = overview.boards
+    snapshot.value = { ...current, overview: {
+      ...overview, boards: [{ ...board!, boardId: '5', reportDate: '2026-12-03' }, board!],
+    } }
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountReportIndex()
+    await settleScene()
+    const action = wrapper.get('[data-stage="4"] .dock-action')
+    expect(action.text()).toBe('读日报')
+    await action.trigger('click')
+    expect(push).toHaveBeenCalledExactlyOnceWith(`/tags/12/${reportDate}`)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('home-daily-report-layer-stub').exists()).toBe(false)
+    expect(focusStation).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('日报快照版块不可用时按日期回落到今日端点（找到日报：%s）', async (found) => {
+    snapshot.value = reportSnapshot('')
+    const fetchMock = vi.fn(async (_url: string) => Response.json({
+      data: { date: reportDate, reports: found ? [{ semantic_board_id: 21 }] : [] },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountReportIndex()
+    await settleScene()
+    await wrapper.get('[data-stage="4"] .dock-action').trigger('click')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const url = new URL(fetchMock.mock.calls[0]![0])
+    expect(url.pathname + url.search).toBe(`/api/daily-reports/today?date=${reportDate}`)
+    if (found) {
+      expect(push).toHaveBeenCalledExactlyOnceWith(`/tags/21/${reportDate}`)
+      expect(notifyError).not.toHaveBeenCalled()
+    } else {
+      expect(push).not.toHaveBeenCalled()
+      expect(notifyError).toHaveBeenCalledExactlyOnceWith('暂时找不到这期日报，请稍后再试。')
+      expect(wrapper.find('home-daily-report-layer-stub').exists()).toBe(false)
     }
+  })
+
+  it('⑩ 日报社仍打开首页日报浮层', async () => {
+    snapshot.value = reportSnapshot()
     const wrapper = mountMap()
     await settleScene()
     await wrapper.get('button[data-home-station="10"]').trigger('click')
-    // 顶栏的「今天还没日报」全局句已移除（该事实由 ⑧ 徽章与坞 ④ 阶段承载），
-    // 坞 ④ 格头的「读日报」与 ⑩ 站体共用最近一期入口。
-    await wrapper.get('[data-stage="4"] .dock-action').trigger('click')
-
-    expect(wrapper.emitted('open-daily-report')).toEqual([
-      [{ date: '2026-12-04' }],
-      [{ date: '2026-12-04' }],
-    ])
+    expect(wrapper.emitted('open-daily-report')).toEqual([[{ date: reportDate }]])
+    expect(wrapper.emitted('navigate-daily-report')).toBeUndefined()
   })
 
   it('其他页面的通知铃铛默认保留数字', () => {

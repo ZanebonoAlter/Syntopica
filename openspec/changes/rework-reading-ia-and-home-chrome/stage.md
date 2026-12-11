@@ -1,4 +1,4 @@
-<!-- stage: design -->
+<!-- stage: verify -->
 <!-- constraint-domains: home-pipeline, reading -->
 
 # Stage：rework-reading-ia-and-home-chrome

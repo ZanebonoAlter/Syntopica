@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useResizeObserver } from '@vueuse/core'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
 import { useTheme } from '~/composables/useTheme'
@@ -14,6 +15,7 @@ const overlayActive = computed(() => readingTarget.value !== null || dailyReport
 const { theme } = useTheme()
 const narrow = useIsNarrowViewport()
 const route = useRoute()
+const router = useRouter()
 const homeMap = useTemplateRef('homeMap')
 const mapRoot = computed<HTMLElement | undefined>(() => homeMap.value?.$el)
 const control = computed(() => narrow.value ? null : mapRoot.value?.querySelector<HTMLElement>('[data-home-control]'))
@@ -65,6 +67,10 @@ function openDailyReport(target: { boardId?: string; date?: string }) {
   }
 }
 
+function navigateDailyReport({ boardId, date }: { boardId: string; date: string }) {
+  void router.push(`/tags/${boardId}/${date}`)
+}
+
 function closeDailyReport() {
   dailyReportTarget.value = null
   restoreTrigger('[data-home-station="10"]')
@@ -94,6 +100,7 @@ watch(narrow, (mobile) => {
     <HomeMap
       ref="homeMap" :overlay-active="overlayActive"
       :control-theme="theme" @open-reading="openReading" @open-daily-report="openDailyReport"
+      @navigate-daily-report="navigateDailyReport"
     >
       <template #reading-layer>
         <HomeReadingLayer v-if="readingTarget" :target="readingTarget" @close="closeReading" />

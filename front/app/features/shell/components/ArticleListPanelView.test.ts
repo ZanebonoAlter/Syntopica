@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick, toRef, type SetupContext, type VNode } from 'vue'
+import { TooltipProvider, TooltipRoot, TooltipTrigger } from 'reka-ui'
 
 function isVNode(value: unknown): value is VNode {
   return !!value && typeof value === 'object' && 'type' in value
@@ -59,17 +60,32 @@ import AppButton from '~/components/ui/AppButton.vue'
 import AppPopover from '~/components/ui/AppPopover.vue'
 import AppDatePicker from '~/components/ui/AppDatePicker.vue'
 import ArticleListPanelView from './ArticleListPanelView.vue'
+import panelSource from './ArticleListPanelView.vue?raw'
 
 vi.stubGlobal('useFeedsStore', () => ({ feeds: [] }))
 vi.stubGlobal('toRef', toRef)
 
+const UTooltip = {
+  components: { TooltipProvider, TooltipRoot, TooltipTrigger },
+  props: { open: { type: Boolean, default: undefined } },
+  emits: ['update:open'],
+  template: `
+    <TooltipProvider>
+      <TooltipRoot :open="open" @update:open="$emit('update:open', $event)" v-slot="state">
+        <TooltipTrigger as-child><slot /></TooltipTrigger>
+        <div v-if="state.open" role="tooltip"><slot name="content" /></div>
+      </TooltipRoot>
+    </TooltipProvider>
+  `,
+}
+
 function mountPanel(props: Record<string, unknown> = {}) {
-  const listeners = { onDateFilterChange: vi.fn(), onDateFilterClear: vi.fn() }
+  const listeners = { onDateFilterChange: vi.fn(), onDateFilterClear: vi.fn(), onMarkAllRead: vi.fn() }
   const wrapper = mount(ArticleListPanelView, {
     attachTo: document.body,
     props: { articles: [], ...props },
     attrs: listeners,
-    global: { components: { AppButton, AppPopover, AppDatePicker } },
+    global: { components: { AppButton, AppPopover, AppDatePicker, UTooltip } },
   })
   return { wrapper, ...listeners }
 }
@@ -112,6 +128,94 @@ it('区分文章列表空态和错误态，失败后可重试且不显示 0', as
   await click('重试读取文章列表')
   expect(wrapper.emitted('retry')).toHaveLength(1)
   wrapper.unmount()
+})
+
+it('全部标记已读在标题行，拦截时可聚焦并在点击后重开原因气泡', async () => {
+  const reason = '按版块筛选时不能一键已读，先在左栏点回「全部」'
+  const { wrapper, onMarkAllRead } = mountPanel({
+    embedded: true, scopeLabel: '版块', markAllReadBlock: reason, markAllReadReasonId: 'mark-reason',
+  })
+  const header = wrapper.get('.panel-header')
+  const button = header.get<HTMLButtonElement>('button[aria-label="全部标记已读"]')
+  expect(header.get('h2').text()).toBe('版块')
+  expect(header.find('button[aria-label="刷新文章"]').exists()).toBe(true)
+  expect(button.attributes('aria-disabled')).toBe('true')
+  expect(button.element.disabled).toBe(false)
+  expect(header.get('#mark-reason.sr-only').text()).toBe(reason)
+  expect(button.attributes('aria-describedby')).toBe('mark-reason')
+  button.element.focus()
+  expect(document.activeElement).toBe(button.element)
+  await nextTick()
+  expect(header.get('[role="tooltip"]').text()).toContain(reason)
+  expect(button.attributes('aria-describedby')).toBe('mark-reason')
+  await button.trigger('pointerdown')
+  expect(header.find('[role="tooltip"]').exists()).toBe(false)
+  await button.trigger('pointerup')
+  await button.trigger('click')
+  expect(header.get('[role="tooltip"]').text()).toContain(reason)
+  expect(onMarkAllRead).not.toHaveBeenCalled()
+  button.element.blur()
+  await nextTick()
+  expect(header.find('[role="tooltip"]').exists()).toBe(false)
+  await button.trigger('click')
+  expect(header.get('[role="tooltip"]').text()).toContain(reason)
+  await wrapper.setProps({ markAllReadBlock: null })
+  expect(header.find('[role="tooltip"]').exists()).toBe(false)
+  expect(button.attributes('aria-disabled')).toBeUndefined()
+  expect(button.attributes('aria-describedby')).toBeUndefined()
+  expect(header.find('#mark-reason').exists()).toBe(false)
+  await button.trigger('click')
+  expect(onMarkAllRead).toHaveBeenCalledOnce()
+  wrapper.unmount()
+})
+
+describe('ArticleListPanelView 当前范围', () => {
+  it('列表标题行的全部标记已读按钮有键盘焦点环', () => {
+    expect(panelSource).toMatch(/\.panel-header\s+\.mark-all-read:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-input-focus\);/)
+  })
+
+  function range(wrapper: ReturnType<typeof mountPanel>['wrapper']) {
+    return [wrapper.get('.header-title').text(), wrapper.get('.article-count').text()].join(' ')
+  }
+
+  it.each([
+    ['收藏', 215, '收藏 · 215 篇'],
+    ['关注 · RSI', 142, '关注 · RSI · 142 篇'],
+    ['全部文章', 2449, '全部文章 2449'],
+    ['版块 · 市场', 30, '版块 · 市场 · 30 篇'],
+  ])('有文章时标题行显示 %s 与分页总数', (scopeLabel, total, text) => {
+    const { wrapper } = mountPanel({ embedded: true, articles: [{ id: '1' }], scopeLabel, total })
+    expect(range(wrapper)).toBe(text)
+    wrapper.unmount()
+  })
+
+  it.each([
+    { scopeLabel: '未分类文章', total: 0 },
+    { scopeLabel: '全部文章', total: 2449, loading: true },
+    { scopeLabel: '收藏', total: 2449, failed: true },
+  ])('没有文章时只显示一遍范围 $scopeLabel，不显示条数', (props) => {
+    const { wrapper } = mountPanel({ embedded: true, ...props })
+    expect(wrapper.findAll('h2').map(title => title.text())).toEqual([props.scopeLabel])
+    expect(wrapper.find('.article-count').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('范围和总数变化只更新标题、不发请求或触发刷新/加载', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    try {
+      const { wrapper } = mountPanel({ embedded: true, articles: [{ id: '1' }], scopeLabel: '全部文章', total: 2449 })
+      expect(range(wrapper)).toBe('全部文章 2449')
+      await wrapper.setProps({ scopeLabel: '关注 · RSI', total: 142 })
+      expect(range(wrapper)).toBe('关注 · RSI · 142 篇')
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(wrapper.emitted('refresh')).toBeUndefined()
+      expect(wrapper.emitted('retry')).toBeUndefined()
+      expect(wrapper.emitted('loadMore')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })
 
 describe('ArticleListPanelView 日期筛选 API', () => {

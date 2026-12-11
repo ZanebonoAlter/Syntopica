@@ -111,6 +111,8 @@ flowchart LR
 15. **首页场景的 4K 帧时间只在 Windows 实机验收；树莓派只验加载完成且可交互，不记帧率**：Windows 默认机位帧时间中位数 ≤16.7 ms，且无持续 >50 ms；树莓派的结果不能代替 Windows 验收。
 16. **首页轮询在分发前必须按请求发出顺序淘汰被较新答复取代的结果**：迟到的失败不能清掉新样本，也不能触发退避；沿用原有请求数。
 
+17. **首页顶栏控制条的表面 MUST 复用统一玻璃外壳，不得自带另一套玻璃 CSS；文字 MUST 显式用 `--font-sans`**（rework-reading-ia-and-home-chrome）：控制条是地图上的 DOM 层，与前景坞 / 站点卡 / 队列抽屉 / 阅读层两栏同源（editorial 冷白 `.78` 档、dark 深玻璃、`blur(24px)`、双线描边、单层软阴影）；本地 `background` / `border` / `box-shadow` 与 `.app-glass-surface` 同特异性，靠产物顺序决胜是红线，MUST NOT 留本地背景样式；MUST NOT 回到米黄 `--color-bg-elevated`；字体 MUST 是自托管 Noto Sans SC，MUST NOT 继承系统栈落到宋体。
+18. **首页「读日报」MUST 跳既有独立日报页并复用既有端点，不得新开路由或端点**（rework-reading-ia-and-home-chrome）：目标页是既有 `/tags/<boardId>/<date>`（全屏独立、无首页导航栏与三栏）；版块 id 与日期取自首屏快照（`overview.boards` 按 `reportDate` 与最近一期配对），**零额外请求**；配对不到才回落既有的「按日期查今日日报」端点；仍解析不出 MUST 留在首页并提示，MUST NOT 跳空白页；MUST NOT 带 `?lane=`（desk 页不消费它）；首页内日报浮层与 ⑧ 站调用方 MUST 保留；独立日报页保持现状（暖纸底 + 衬线 masthead），tags 控制台界面不在本轮范围。
 ## 代码入口
 
 - 页面与舞台：`front/app/pages/index.vue`、`front/app/features/home/components/HomeMap.vue`、`front/app/features/home/scene/`（仅地图模式动态加载 three.js；`scene/routes.ts` 是车流与路面箭头共用折线的唯一真源；`scene/clock.ts` 的 live / demo / frozen 三模式决定场景时刻）。
@@ -132,6 +134,7 @@ flowchart LR
 
 | 日期 | 归档位置 | 说明 |
 | --- | --- | --- |
+| 2026-12-12 | rework-reading-ia-and-home-chrome | 首页顶栏控制条改统一玻璃外壳（`AppGlassSurface`，与前景坞 / 站点卡同源）+ 显式 `--font-sans`（不再米黄 `--color-bg-elevated`、不再系统字体栈）；前景坞最左 56px 折叠竖条补「点击收起 / 点击展开」动态气泡（列宽、坞高、折叠偏好均不变）；04 格「读日报」改跳既有独立日报页 `/tags/<boardId>/<date>`（版块 id + 日期取自首屏快照，零额外请求，不带 `?lane=`；解析不出留首页提示）；独立日报页与 tags 控制台保持现状 |
 | 2026-12-10 | rework-glass-panel-visual | 首页坞 / 建筑 HUD / 队列抽屉表面改玻璃 HUD（统一一档 `--glass-bg` `.78`/`.80` + `blur(24px)` + 双线描边 + 单层软阴影）；坞的信息架构、四格主视觉形态、字号阶梯、状态四态、坞高 200/52 与折叠偏好**不动**；建筑 HUD 重排为「一句结论 + 一个主视觉 + ≤3 组 × ≤3 行」（行高 28–32px、组距 16px），超出部分进 hover 浮层或既有动作（「看队列」/「看调度器」），脚注级动作 MUST NOT 被截断丢在卡外；队列抽屉 480px，7 列表格改三段卡片行（标题 ≤2 行 / 来源·时间 / 状态徽章 + 重试 + 错误摘要截断），行高 72–76px、底部渐隐遮罩、关闭按钮 + Esc；空态下格头徽章 / 三数卡 / 筛选 chip /「重试失败 (N)」不显示读数也不填 0，错误态给端点级原因 + 重试 | [archive/2026-12-11-rework-glass-panel-visual](../../../openspec/changes/archive/2026-12-11-rework-glass-panel-visual) |
 | 2026-12-05 | `openspec/changes/archive/2026-12-05-add-home-pipeline-status-page/` | 首页 `/` 由三栏文章流改为十站脉络地图（本 flow 首版）：三维海岸城市 + 10 站徽章、hover 预览 / 点位完整卡、⑥⑨ 居中弹窗、① 三栏与 ⑩ 日报两个内嵌阅读层、14 步新手指引；新增 `GET /api/feeds/ingest-stats` 与 `articles.created_at` 索引迁移 `20261205_0001`；前端按源定时刷源退役 |
 | 2026-12-06 | `openspec/changes/archive/2026-12-06-fix-home-scene-render-clock-theme/` | 首版遗留四件修正：地面分层改坡带共用采样线 + polygonOffset、道具按面抬升；箭头折线与车流共用 `scene/routes.ts` 并修正朝向；渲染循环拆分主动 / 被动停并补 WebGL 上下文恢复；场景时刻改跟真实时间（live/demo/frozen，演示加速手动开启）；首页 DOM 层接产品主题而 3D 场景仍只随昼夜；相机 near 1→5 |

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import { createQueueApi } from '~/api/createQueueApi'
+import { useDailyReportsApi } from '~/api/dailyReports'
+import { normalizeTodayReports } from '~/api/normalizers/homeMap'
 import AddFeedDialog from '~/components/dialog/AddFeedDialog.vue'
 import AppDrawer from '~/components/ui/AppDrawer.vue'
 import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
@@ -19,7 +21,7 @@ import { getSceneCameraControls } from '../scene/sceneRuntime'
 import { STATION_DEFS, type StationId } from '../scene/stations'
 import { useHomeScene, type SceneDailyReport } from '../scene/useHomeScene'
 import HomeBadgesLayer from './HomeBadgesLayer.vue'
-import HomeControlBar from './HomeControlBar.vue'
+import HomeControlBar, { HOME_READING_CLOSE } from './HomeControlBar.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
 import HomeFunctionDialog from './HomeFunctionDialog.vue'
 import HomeStationPanel from './HomeStationPanel.vue'
@@ -41,9 +43,19 @@ defineSlots<{
 const emit = defineEmits<{
   'open-reading': [payload: { feedId?: string; articleId?: string }]
   'open-daily-report': [payload: { boardId?: string; date?: string }]
+  'navigate-daily-report': [payload: { boardId: string; date: string }]
   'open-function': [which: 'search' | 'discovery']
   'tour-request': []
 }>()
+
+// The page owns the slotted layer; its registration distinguishes reading from other overlays.
+const closeReading = shallowRef<(() => void) | null>(null)
+provide(HOME_READING_CLOSE, (close) => {
+  closeReading.value = close
+  return () => {
+    if (closeReading.value === close) closeReading.value = null
+  }
+})
 
 const map = ref<HTMLElement | null>(null)
 const canvasHost = ref<HTMLElement | null>(null)
@@ -69,6 +81,7 @@ const activeStation = ref<StationId | null>(null)
 const hoveredStation = ref<StationId | null>(null)
 const analysisLoading = ref(false)
 const notify = useNotify()
+const { getTodayReports } = useDailyReportsApi()
 const { setAnalysisPaused } = useSchedulerStatus()
 useAnalysisPauseFavicon()
 
@@ -347,6 +360,33 @@ function openLatestDailyReport() {
   emit('open-daily-report', date ? { date } : {})
 }
 
+async function navigateLatestDailyReport() {
+  const date = derived.value.latestReportDate
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const parsed = new Date(`${date}T00:00:00Z`)
+    if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date) {
+      let boardId = data.snapshot.value.overview?.boards.find(board => board.reportDate === date)?.boardId
+      if (!isReportBoardId(boardId)) {
+        try {
+          const response = await getTodayReports(date)
+          if (response.success && response.data) boardId = normalizeTodayReports(response.data).reports[0]?.boardId
+        } catch {
+          // The snapshot has no usable board ID and the fallback could not resolve it.
+        }
+      }
+      if (isReportBoardId(boardId)) {
+        emit('navigate-daily-report', { boardId, date })
+        return
+      }
+    }
+  }
+  notify.error('暂时找不到这期日报，请稍后再试。')
+}
+
+function isReportBoardId(id: string | undefined): id is string {
+  return !!id && /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))
+}
+
 function runStatusAction(action: GlobalStatusAction) {
   switch (action) {
     case 'add_feed': showAddFeed.value = true; break
@@ -381,11 +421,11 @@ function runStatusAction(action: GlobalStatusAction) {
           <HomeControlBar
             :status="derived.global" :derivation="derived" :snapshot="controlSnapshot" :hour="hour" :playing="playing" :clock-mode="clockMode" :scene-ready="ready"
             :loading="!mounted || data.loading.value"
-            :analysis-paused="analysisPaused" :analysis-loading="analysisLoading" :theme="controlTheme"
+            :analysis-paused="analysisPaused" :analysis-loading="analysisLoading" :theme="controlTheme" :reading-open="closeReading !== null"
             @focus-station="focusAndOpenStation"
             @status-action="runStatusAction" @toggle-play="scene.togglePlay()" @set-hour="scene.setHour($event)"
             @toggle-demo="scene.toggleDemo()" @go-now="scene.goNow()"
-            @toggle-analysis="toggleAnalysis" @open-reading="emit('open-reading', {})" @tour-request="startTour"
+            @toggle-analysis="toggleAnalysis" @open-reading="emit('open-reading', {})" @close-reading="closeReading?.()" @tour-request="startTour"
           />
         </div>
         <HomeBadgesLayer
@@ -446,7 +486,7 @@ function runStatusAction(action: GlobalStatusAction) {
       :loading="!mounted || data.loading.value" :snapshot-failed="data.snapshotReadFailed.value" :retrying="queueRetrying"
       @retry="retrySnapshot" @retry-queue="retryQueue" @open-reading="emit('open-reading', {})"
       @manage-feeds="focusAndOpenStation(1)" @open-queue="openQueue" @navigate="navigateToDestination"
-      @open-boards="openBoards" @open-report="openLatestDailyReport"
+      @open-boards="openBoards" @open-report="navigateLatestDailyReport"
     />
   </div>
 </template>

@@ -10,6 +10,9 @@ defineProps<{
   loading?: boolean
   hasMore?: boolean
   total?: number
+  scopeLabel?: string
+  markAllReadBlock?: string | null
+  markAllReadReasonId?: string
   startDate?: string
   endDate?: string
 }>()
