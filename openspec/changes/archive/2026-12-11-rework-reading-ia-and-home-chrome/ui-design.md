@@ -2,6 +2,8 @@
 
 <!-- ui-impact: major -->
 <!-- ui-approval: approved -->
+<!-- ui-stage: data -->
+<!-- ui-prototype: ui-prototype/index.html -->
 <!-- ui-approved-at: 2026-12-11 -->
 <!-- ui-approval-note: 2026-12-12 用户实机验收后改道（顶栏工具栏整行删除、四个动作分流、主题切换与返回地图进顶栏控制条），改道后的形态由用户当场拍板确认，原型对应部分作废 -->
 <!-- constraint-domains: home-pipeline, reading -->
