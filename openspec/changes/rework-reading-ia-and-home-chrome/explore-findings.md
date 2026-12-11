@@ -1,0 +1,13 @@
+
+## 首页读日报跳转与阅读层顶栏改 icon 的实现定位
+<!-- goal: none -->
+
+1) 读日报跳转：HomeForegroundDock:112 04 格按钮 emit('open-report') 无载荷 → HomeMap:346 openLatestDailyReport() 只取 derived.latestReportDate（date 无 boardId）→ pages/index.vue:66 openDailyReport 转 number 后给 HomeDailyReportLayer。boardId 其实已在 snapshot.overview.boards（RadarBoard: boardId+reportDate，服务端按 attention 降序），只差一根管道；取 `boards.find(b=>b.reportDate===latest)` 与 HomeDailyReportLayer 兜底同口径，零新请求。目标路由 /tags/[boardId]/[date] 已存在并校验参数（非法日期反查最近一期 replace）。
+2) 阅读层顶栏 .embedded-list-tools 是 v-if="embedded" 独占（FeedLayoutShell:701），非 embedded 走 LayoutAppHeader=AppHeaderShell→AppHeaderView（header.app-header，:151-171 有 openDrawer / toggleSidebar 图标按钮）。四个按钮：窄屏 drawer 触发(702-707) / 折叠文件夹文字按钮(708-710) / 全部已读(712-717, markAllReadBlock:570 + reasonId:581) / slot embedded-actions(719-720) 由 HomeReadingLayer:39-42 注入 ThemeToggle+返回地图。折叠 toggleSidebar:666-668，折叠宽度 48px（AppSidebarView:216 内联 style），展开 256（SIDEBAR_DEFAULT_WIDTH，constants.ts:15）。
+3) 列表标题行：ArticleListPanelView:233-244 panelTitle(:112-118 由 selectedCategory/currentFeed 推导) + props.total。范围原料都在 FeedLayoutShell：selectedCategory:66 / selectedBoard:68 + boards:69(HomeBoard.id,label) / selectedFeed:67 / favoritesOnly:111 / selectedWatchedTagId:177 + watchedTags:176(WatchedTag.label) / startDate:49 endDate:50；ArticleListPanelView 目前不接收 selectedBoard/favoritesOnly/watchedTag，需加 props 或在 shell 侧拼短语传下去。
+4) AppGlassSurface 已支持 as（props as?:string 默认 div + <component :is>），既有 as="aside"(AppSidebarView:216)、as="section"(HomeForegroundDock:134)。HomeControlBar 根是 `<header class="home-control-bar">`(:80)，自身写了 background:var(--bar-surface)/border/box-shadow(:178-197) + 未声明 font-family；改成 <AppGlassSurface as="header" class="home-control-bar"> 即可，但本地 background/border/box-shadow 必须删掉（同特异性靠产物顺序不可依赖）。
+5) AppSidebarView h2「文件夹」:272 与其中的「未分类」块 :273-282 都是 embedded+!collapsed+!activeFolder 限定；关注标签小标题 :283-286 两种模式都有（v-if 只判 collapsed/activeFolder）；「分类」h2 :348 两种模式都有；非 embedded 的未分类块 :407-413（条件 `showUncategorized && (activeFolder || (!embedded && uncategorizedFeeds.length>0))`）。非 embedded 左栏是同一组件另一分支（embedded prop 分叉，无「文件夹」h2，用 :244 收藏夹 + :238 全部文章），改名不影响它。
+
+**引用**：front/app/features/home/composables/deriveHomeMap.ts:latestReportDate、front/app/features/home/components/HomeForegroundDock.vue:112、front/app/features/home/components/HomeMap.vue:346、front/app/components/ui/AppGlassSurface.vue、front/app/features/shell/components/FeedLayoutShell.vue:701、front/app/features/shell/components/ArticleListPanelView.vue:112、front/app/features/shell/components/AppSidebarView.vue:272
+
+<!-- pinned 2026-12-11T00:03:23Z -->
