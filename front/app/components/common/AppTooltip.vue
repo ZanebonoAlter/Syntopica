@@ -1,116 +1,65 @@
 <script setup lang="ts">
-import { useFloating } from '@floating-ui/vue'
-import { autoUpdate, offset, shift } from '@floating-ui/dom'
+import { computed, useSlots } from 'vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 
 interface Props {
   content?: string
+  open?: boolean
   disabled?: boolean
   placement?: 'top' | 'bottom' | 'left' | 'right'
   delay?: number
+  multiline?: boolean
+  /** `surface` = 纸色浮层（给自绘卡片，配合 `#content` 插槽）；默认深色 tooltip。 */
+  tone?: 'tooltip' | 'surface'
 }
 
 const props = withDefaults(defineProps<Props>(), {
   content: '',
+  open: undefined,
   disabled: false,
-  placement: 'top',
+  // 保留未指定方向时 Nuxt UI 原有的向下弹出行为。
+  placement: 'bottom',
   delay: 400,
+  multiline: false,
+  tone: 'tooltip',
 })
 
-const triggerRef = ref<HTMLElement>()
-const floatingRef = ref<HTMLElement>()
+const emit = defineEmits<{ 'update:open': [open: boolean] }>()
+const slots = useSlots()
+// 有自绘内容插槽时忽略纯文本 content / multiline。
+const hasSlot = computed(() => Boolean(slots.content))
+const textOnly = computed(() => !hasSlot.value)
 
-const { floatingStyles } = useFloating(triggerRef, floatingRef, {
-  placement: props.placement,
-  middleware: [
-    offset(8),
-    shift(),
-  ],
-  whileElementsMounted: autoUpdate,
-})
-
-const isVisible = ref(false)
-let timeoutId: ReturnType<typeof setTimeout> | null = null
-
-function show() {
-  if (props.disabled || !props.content) return
-  timeoutId = setTimeout(() => {
-    isVisible.value = true
-  }, props.delay)
-}
-
-function hide() {
-  if (timeoutId) {
-    clearTimeout(timeoutId)
-    timeoutId = null
-  }
-  isVisible.value = false
-}
-
-function onTriggerEnter() {
-  show()
-}
-
-function onTriggerLeave() {
-  hide()
-}
-
-function onFloatingEnter() {
-  if (timeoutId) {
-    clearTimeout(timeoutId)
-    timeoutId = null
-  }
-}
-
-function onFloatingLeave() {
-  hide()
-}
+// Nuxt UI 将 content 原样转发给 Reka TooltipContent；style 未写入其 d.ts。
+const tooltipContent = computed(() => ({
+  side: props.placement,
+  sideOffset: 8,
+  style: { zIndex: Z_INDEX.toast },
+}))
+const contentUi = computed(() => [
+  'h-auto',
+  props.tone === 'surface'
+    ? 'max-w-[300px] rounded-xl bg-(--color-bg-elevated) text-(--color-text-primary) ring-1 ring-(--color-border-subtle) shadow-(--shadow-medium)'
+    : `max-w-[280px] ${props.multiline ? 'whitespace-pre-line break-words' : 'truncate'} rounded-md bg-(--color-tooltip-bg) px-2.5 py-1.5 text-[13px] text-(--color-tooltip-text) shadow-lg ring-1 ring-white/10`,
+])
 </script>
 
 <template>
-  <span
-    ref="triggerRef"
-    @mouseenter="onTriggerEnter"
-    @mouseleave="onTriggerLeave"
+  <UTooltip
+    :open="open"
+    :text="textOnly && !multiline ? content : undefined"
+    :disabled="disabled || (textOnly && !content)"
+    :delay-duration="delay"
+    :content="tooltipContent"
+    :ui="{ content: contentUi.join(' ') }"
+    @update:open="emit('update:open', $event)"
   >
     <slot />
-  </span>
-
-  <Teleport to="body">
-    <div
-      v-if="isVisible"
-      ref="floatingRef"
-      class="app-tooltip"
-      :style="floatingStyles"
-      @mouseenter="onFloatingEnter"
-      @mouseleave="onFloatingLeave"
-    >
-      {{ content }}
-    </div>
-  </Teleport>
+    <template v-if="hasSlot || multiline" #content>
+      <!-- text prop 会被 Nuxt UI 内层 data-slot="text" 的 truncate 压成单行；多行 / 自绘内容走 content 插槽 -->
+      <slot name="content">
+        <span class="block whitespace-pre-line break-words">{{ content }}</span>
+      </slot>
+    </template>
+  </UTooltip>
 </template>
-
-<style scoped>
-.app-tooltip {
-  z-index: 9999;
-  background: rgb(15, 23, 42);
-  color: white;
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 400;
-  max-width: 280px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-  pointer-events: auto;
-}
-
-.app-tooltip::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 6px;
-  border: 1px solid rgb(255 255 255 / 0.1);
-}
-</style>

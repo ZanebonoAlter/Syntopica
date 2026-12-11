@@ -15,6 +15,7 @@ import { Icon } from '@iconify/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '~/components/ui/AppButton.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
 import AppSectionHeader from '~/components/ui/AppSectionHeader.vue'
 import { useNotify } from '~/composables/useNotify'
 import type { ModelKind, ThinkingLevel } from '~/types'
@@ -40,7 +41,8 @@ const healthCtx = useRouteHealth()
 const route = useRoute()
 const router = useRouter()
 
-const saving = routesCtx.saving
+const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const saveError = ref('')
 const loadError = computed(() => routesCtx.error.value || modelsCtx.error.value)
 
 // ---- 本地编辑态（初始 = route_models[].thinking_level，保存前所有调档/增删/换位只动这里） ----
@@ -183,6 +185,7 @@ function capabilitiesFor(model: { id: number, kind: ModelKind }): PickerCapabili
 
 // ---- 行操作（调档/增删/换位即时反映到本地编辑态） ----
 function onLevelChange(capability: string, modelId: number, value: ThinkingLevel | null) {
+  saveStatus.value = 'idle'
   const binding = chain(capability).find(b => b.model_id === modelId)
   if (binding) binding.thinking_level = value
 }
@@ -192,6 +195,7 @@ function inChain(capability: string, modelId: number): boolean {
 }
 
 function insertAt(capability: string, modelId: number, targetModelId: number | null, before: boolean) {
+  saveStatus.value = 'idle'
   const current = [...chain(capability)]
   const binding: BindingEdit = { model_id: modelId, thinking_level: null }
   if (targetModelId === null) {
@@ -210,10 +214,12 @@ function addModel(capability: string, modelId: number) {
 }
 
 function removeModel(capability: string, modelId: number) {
+  saveStatus.value = 'idle'
   edits.value[capability] = chain(capability).filter(b => b.model_id !== modelId)
 }
 
 function moveModel(capability: string, modelId: number, direction: -1 | 1) {
+  saveStatus.value = 'idle'
   const current = [...chain(capability)]
   const index = current.findIndex(b => b.model_id === modelId)
   const nextIndex = index + direction
@@ -294,21 +300,29 @@ function onDropIn(capability: string, targetModelId: number | null, before: bool
 
 // ---- 保存：逐能力 PUT bindings（空行也发 bindings:[] 持久化清空；失败 toast 停在失败处） ----
 async function saveRoutes() {
+  saveStatus.value = 'saving'
+  saveError.value = ''
   const hasBindings = capabilityOrder.some(cap => chain(cap).length > 0)
   if (!hasBindings) {
+    saveStatus.value = 'error'
+    saveError.value = '至少为一条能力路由配置一个模型'
     notify.error('至少为一条能力路由配置一个模型')
     return
   }
   for (const cap of capabilityOrder) {
+    saveStatus.value = 'saving'
     const bindings = chain(cap)
     const ok = await routesCtx.saveRoute(cap, {
       bindings: bindings.map(b => ({ model_id: b.model_id, thinking_level: b.thinking_level })),
     })
     if (!ok) {
-      notify.error(routesCtx.error.value || `保存 ${routeLabels[cap] || cap} 路由失败`)
+      saveStatus.value = 'error'
+      saveError.value = routesCtx.error.value || `保存 ${routeLabels[cap] || cap} 路由失败`
+      notify.error(saveError.value)
       return
     }
   }
+  saveStatus.value = 'saved'
   notify.success('能力路由绑定已保存')
   hydrateEdits()
 }
@@ -375,10 +389,10 @@ onBeforeUnmount(() => {
         title="能力路由"
         description="每能力一行泳道：从模型池拖卡或点击添加；行内自左向右 = 降级优先级，红卡/接管徽章 = 24h 降级状态"
         icon-name="mdi:transit-connection-variant" />
-      <AppButton variant="primary" size="sm" :disabled="saving" @click="saveRoutes">
-        <Icon v-if="saving" icon="mdi:loading" width="12" height="12" class="animate-spin" />
-        保存路由
-      </AppButton>
+      <div class="flex items-center gap-3">
+        <AppSaveStatus :status="saveStatus" :error="saveError || undefined" @retry="saveRoutes" />
+        <AppButton variant="primary" size="sm" :loading="saveStatus === 'saving'" @click="saveRoutes">保存路由</AppButton>
+      </div>
     </div>
 
     <!-- loading：泳道骨架 -->
@@ -391,7 +405,7 @@ onBeforeUnmount(() => {
       <div class="error-bar">
         <Icon icon="mdi:alert-circle" width="14" height="14" class="shrink-0" />
         <span class="min-w-0 flex-1">{{ loadError }}</span>
-        <button class="retry-btn" type="button" @click="loadData">重试</button>
+        <AppButton variant="secondary" size="sm" @click="loadData">重试</AppButton>
       </div>
     </div>
 
@@ -484,16 +498,5 @@ onBeforeUnmount(() => {
   background: var(--color-error-subtle);
   color: var(--color-error);
   font-size: 12.5px;
-}
-
-.retry-btn {
-  border: 1px solid currentColor;
-  background: none;
-  border-radius: 6px;
-  padding: 2px 10px;
-  font-size: 12px;
-  color: inherit;
-  cursor: pointer;
-  flex: none;
 }
 </style>

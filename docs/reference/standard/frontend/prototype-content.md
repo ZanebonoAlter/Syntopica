@@ -27,7 +27,7 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 
 **判定依据是「读起来像什么」，不是「字符串长什么样」**：`email@example.com` 与 `johndoe@example.com` 字面只差 local part，但前者是对字段的说明、后者伪装成一个具体的人。
 
-诚实占位的字面白名单是**封闭**的，只有五个：`Your Name`、`email@example.com`、`[REAL DATA]`、`—`、`示例数据`。需要别的写法时先扩充本白名单，SHALL NOT 临时发明。
+诚实占位的字面白名单是**封闭**的，只有七类：`Your Name`、`email@example.com`、`[REAL DATA]`、`—`、`示例数据`、`示例<名词> <序号或字母>`（如 `示例源 01`、`示例版块 A`、`示例供应商`、`示例模型-A`；序号 / 字母只为让同类条目可区分，不构成真实感）、`示例数据 · <短语>`（如 `示例数据 · 读取失败`，用于状态 / 错误 / 说明性短句）。需要别的写法时先扩充本白名单，SHALL NOT 临时发明。
 
 此外 SHALL NOT 出现：无真实对照期的百分比变化（`+12% this week`）、无来源的统计数字、`lorem ipsum`。
 
@@ -54,7 +54,7 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 | 态 | MUST 说清 | SHALL NOT 出现 |
 |---|---|---|
 | 空 | 为什么空 + 填满它的那一个动作 | 「暂无数据」+ 装饰插图 |
-| 加载 | 正在加载什么 | 裸 spinner（SPA 首屏/路由加载除外，见上） |
+| 加载 | 正在加载什么 | 裸 spinner（SPA 首屏/路由加载除外，见上）、整块实心矩形顶替整块内容、与最终内容不同形的占位 |
 | 错误 | 什么失败 + 用户能做的下一步 | 「出错了」「系统异常」 |
 | 无权限 | 权限缺失本身 | 与「空」「首次」共用同一句文案 |
 
@@ -75,11 +75,11 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 | # | 项 | 下限 | 怎么核 |
 |---|---|---|---|
 | V1 | 文字对比度 | 正文 ≥4.5:1；大字（≥24px 或 ≥19px 粗体）≥3:1 | 取原型源文件里的色值计算；结果写进 `ui-verification/report.md` 判定条目 |
-| V2 | 非文字对比 | 图形、边框、焦点环 ≥3:1 | 同上 |
+| V2 | 非文字对比 | 可交互元素边界、焦点环、有语义的图形 ≥3:1；**同类表面分层**（卡片 vs 面板、进度条空轨 vs 卡片）靠阴影与描边区分，不按 3:1 判 | 同上 |
 | V3 | 焦点可见 | Tab 到任何可交互元素必须看得见 focus；SHALL NOT 画成 `outline: none` | 可点 HTML：直接看 CSS；状态图形态：见下方载体分流 |
 | V4 | 键盘可达 | 主链路 Tab / Enter / Esc 走通；画布类 MUST 回答「Esc 做什么」 | 同上 |
 | V5 | 动效 | MUST 响应 `prefers-reduced-motion`；SHALL NOT 无限循环脉冲；>5s 动效 MUST 提供暂停控制 | 同上 |
-| V6 | 剂量与装饰 | glass ≤2 处、glow ≤2 处、同页 radius ≤3 档（按出现的不重复取值数计）、阴影只用于需要脱离页面平面浮起的浮层；SHALL NOT 用装饰性 emoji、无含义彩色左条、无状态含义的装饰点 | 数一遍即可 |
+| V6 | 剂量与装饰 | **每处玻璃 / 发光 MUST 能说出它压着什么背景、模糊的是什么**（答不出 = 滥用，SHALL NOT 只为好看而加）；同页 radius ≤3 档（按出现的不重复取值数计，胶囊 / 圆点的 `999px` 不计档）；`box-shadow` 只允许一层软阴影、SHALL NOT 多层叠加（**描边不算阴影**：内侧高光与外侧勾边 MUST 用 `border` 或伪元素实现）；SHALL NOT 用装饰性 emoji、无含义彩色左条、无状态含义的装饰点 | 逐处写出「压在什么上、模糊什么」，数 radius 档数与 `box-shadow` 层数 |
 
 **载体分流（V3/V4/V5）**：可点 HTML 原型直接核 CSS 与 DOM。**画布类等采用「状态图 + 操作表」形态的原型没有可点 HTML**，此时 V3–V5 MUST 在 `interaction-table.md` 末尾以一节「可访问与动效声明」承接，四行必须齐全：
 
@@ -92,9 +92,47 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 
 缺任一行的，判定 V3–V5 不完整。
 
-**三段式裁决**：颜色取值与间距刻度 → [theming.md](theming.md)；可读性与可操作性下限 → 本节 V1–V6；**发现 token 组合达不到 V1/V2 时，原型 MUST 换用达标 token；token 本身不达标则报 `theming.md` 修订，SHALL NOT 在原型里私自调色绕过。**
+**三段式裁决**：颜色取值与间距刻度 → [theming.md](theming.md)；可读性与可操作性下限 → 本节 V1–V6 + EC-1–EC-4；**发现 token 组合达不到 V1/V2 时，原型 MUST 换用达标 token；token 本身不达标则报 `theming.md` 修订，SHALL NOT 在原型里私自调色绕过。**
 
 > `—` 作为数据占位符属「诚实占位」档，不受任何文案禁令约束。
+
+### Requirement: 原型类别与可操作性下限
+
+原型分**两类**，规则与检查口径不同——混为一谈会让视觉探索被功能开发的规则误伤：
+
+| 类别 | 特征 | 产物形态 | 机械检查 |
+|---|---|---|---|
+| **功能原型** | 状态/交互/组件，用于驱动功能开发 | `index.html` + `skeleton/` + `fixture.json` | 适用（见下方 WC） |
+| **视觉探索原型** | three.js 首页改版、品牌/动效实验 | 多版本实验页、渲染截图、导出资源，产物量天然巨大（现存某 change 顶层 20 个平级 HTML、整目录 504 文件/98M） | **不适用**——状态不闭环、多版本并存是常态 |
+
+类别在 proposal 头部声明：
+
+```html
+<!-- ui-prototype-kind: functional -->                    默认值，可省略
+<!-- ui-prototype-kind: exploratory(理由，大白话) -->      视觉探索，跳过原型机械检查
+```
+
+**未声明按 functional 处理**（失败方向安全：功能原型该被查）。
+
+#### 设计下限（人核）
+
+下列四条是**设计下限**，由设计者与 review 人眼核，**不做机器检查**——静态扫 CSS 只能看「字样在不在」，实测连 `outline: none` 都能过关、而用浏览器默认焦点环的反被判红，属于形式主义：
+
+| 项 | 下限 |
+|---|---|
+| 热区 | 可点元素 ≥ **24×24**（WCAG 2.2 AA；桌面鼠标场景，不照搬移动端 44px） |
+| 焦点 | Tab 到任何可交互元素看得见 focus（同 V3） |
+| 悬停 | 可点元素有 hover 反馈（画布类按载体分流豁免） |
+| 键盘 | 主链路 Tab / Enter / Esc 通（同 V4） |
+
+#### WC 危险操作确认（唯一机器检查项）
+
+**破坏性操作 MUST 有二次确认。** 这是唯一被机器化的项，理由：它不依赖 CSS 解析，是「有没有这个机制」的事实判断。
+
+- 机器判据：`scripts/harness/ui-prototype-check.sh`（`spec-gate` 检查⑨ + archive-readiness ⑨）
+- 破坏性识别（双通道，任一命中）：可点元素文本含 删除/清空/重置/移除/彻底/销毁；或带 `data-destructive`；或 `<input type=submit|button value="删除…">`
+- 确认机制（满足任一）：同一标签有 `data-confirm` 或 `onclick` 含 `confirm(`；文件内有 `<dialog>`；元素邻近 3 行内有「确认」
+- 豁免：`<html>` 或 `<body>` 上 `data-ui-mechanics-skip="<理由>"`——**理由非空才生效**，子元素上的标记无效（否则等于一键全免）
 
 #### Scenario: 原型画成无焦点环
 - **WHEN** 可点 HTML 原型把按钮/链接的 focus 样式写成 `outline: none` 且无替代焦点样式

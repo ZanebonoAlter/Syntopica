@@ -1,8 +1,7 @@
 // dev-process-guard smoke（change: dev-process-guard）：纯函数层（.dps.cjs：D/P/N/K/B 纯函数
 // 部分）+ handler 层（.dpg.cjs 经 createDevProcessGuard 工厂注入桩回放 I 节与 B 节 handler 部分）
 // + B-12 真实进程版（setsid bash trap "" TERM，Linux 本机真跑）。
-// 用例契约：openspec/changes/dev-process-guard/test-cases.md（本冒烟覆盖 §1/§2/§3/§5 共 72 条；
-// §4 SD 系列归 scripts/dev/start-dev.smoke.sh，change 总数 82）。断言失败 exit 1。
+// 原用例契约：openspec/changes/dev-process-guard/test-cases.md；启动脚本另跑 scripts/dev/start-dev.smoke.sh。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -21,11 +20,42 @@ const scenarioKillLogs = [];
 
 /* ================= 纯函数层（.dps.cjs） ================= */
 const scan = loadFresh('./.dps.cjs');
-const { decide, isDevCmdline, joinCmdline, parseStatLine, computeStarttimeSec, parsePidfileContent } = scan;
+const { decide, getDevCmdlinePatterns, joinCmdline, parseStatLine, computeStarttimeSec, parsePidfileContent, readPidfilesDefault } = scan;
+const { getProjectProfile } = loadFresh('./.pprof.cjs');
+const tmps = [];
+function makeRepo() {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-profile-'));
+	tmps.push(root);
+	return root;
+}
+const legacyDevProcess = {
+	patterns: [
+		/go run .*cmd\/server\/main\.go/.source,
+		/\.cache\/go-build\/.*\/main$/.source,
+		/\bsh -c nuxt dev\b/.source,
+		/nuxt\.mjs dev\b/.source,
+		/@nuxt\+cli.*dev\/index\.mjs/.source,
+		/\bpnpm dev\b/.source,
+		/\bagent-browser\b/.source,
+		/--user-data-dir=\/tmp\/agent-browser-chrome-/.source,
+	],
+	pidfiles: { dir: '.pi/run', names: ['backend.pgid', 'front.pgid'] },
+	startCommand: 'bash scripts/dev/start-dev.sh',
+};
+function writeProfile(root, devProcess = legacyDevProcess) {
+	fs.mkdirSync(path.join(root, '.pi'), { recursive: true });
+	fs.writeFileSync(path.join(root, '.pi/project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} }, devProcess }));
+}
+function patternsFor(root) {
+	return getDevCmdlinePatterns(root, getProjectProfile(root).devProcess.patterns);
+}
 
-const REPO = '/home/zanebono/software/Syntopica';
+const REPO = makeRepo();
+writeProfile(REPO);
+const defaultPatterns = patternsFor(REPO);
+const isDevCmdline = (cmdline) => scan.isDevCmdline(cmdline, defaultPatterns);
 const P0 = { pid: 4242, pgid: 4242, cmdline: 'go run cmd/server/main.go', cwd: `${REPO}/backend-go`, ttyNr: 0, starttimeSec: 1010 };
-const ENV = { repoRoot: REPO, window: { start: 1000 }, pidfilePgids: new Set([5555, 6666]), ownPgid: 7777, now: 2000 };
+const ENV = { repoRoot: REPO, window: { start: 1000 }, cmdlinePatterns: defaultPatterns, pidfilePgids: new Set([5555, 6666]), ownPgid: 7777, now: 2000 };
 const pids = (arr) => arr.map((p) => p.pid).sort((a, b) => a - b);
 const eqPids = (arr, want) => JSON.stringify(pids(arr)) === JSON.stringify([...want].sort((a, b) => a - b));
 const runDecide = (procs, patch) => decide(procs, { ...ENV, ...(patch ?? {}) });
@@ -66,13 +96,14 @@ for (const [id, procs, patch, wantKills, wantLeaks] of dCases) {
 }
 
 /* ---------- §2 P/N/K 节：八模式正反例（P-01～09、N-01～16、K-01～03） ---------- */
+const frontendModules = path.join(REPO, 'front', 'node_modules');
 const posCases = [
 	['P-01', 'go run cmd/server/main.go'],
 	['P-02', '/home/z/.cache/go-build/36/3609f1e2…-d/main'],
 	['P-03', 'sh -c nuxt dev --host'],
-	['P-04', 'node /home/z/software/Syntopica/front/node_modules/nuxt/bin/nuxt.mjs dev --host'],
-	['P-05', 'node /home/z/software/Syntopica/front/node_modules/.pnpm/@nuxt+cli@3.32.0/node_modules/nuxi/dist/pages/dev/index.mjs --host'],
-	['P-06', '/home/z/software/Syntopica/front/node_modules/.pnpm/@pnpm+exe@10.15.0/node_modules/pnpm/bin/pnpm dev --host'],
+	['P-04', `node ${frontendModules}/nuxt/bin/nuxt.mjs dev --host`],
+	['P-05', `node ${frontendModules}/.pnpm/@nuxt+cli@3.32.0/node_modules/nuxi/dist/pages/dev/index.mjs --host`],
+	['P-06', `${frontendModules}/.pnpm/@pnpm+exe@10.15.0/node_modules/pnpm/bin/pnpm dev --host`],
 	['P-07', 'go run -tags=embed cmd/server/main.go'],
 	['P-08', '/home/z/.nvm/versions/node/v26.8.2/lib/node_modules/agent-browser/bin/agent-browser-linux-arm64'],
 	['P-09', '/usr/lib/chromium/chromium --headless=new --remote-debugging-port=0 --user-data-dir=/tmp/agent-browser-chrome-03421e1a-5ce2-4303-9dd2-146decaa6db3 --window-size=1280,720'],
@@ -99,11 +130,30 @@ const negCases = [
 ];
 for (const [id, cmd] of negCases) check(`${id} 反例不命中`, isDevCmdline(cmd) === false);
 
-for (const [id, cmd] of [
+const neighborCases = [
 	['K-01', 'pnpm dev:ssg'],
 	['K-02', 'pnpm dev-remote'],
 	['K-03', 'grep -rn nuxt.mjs dev front/app'],
-]) check(`${id} 邻界命中（回归锚点，禁静漂移）`, isDevCmdline(cmd) === true);
+];
+for (const [id, cmd] of neighborCases) check(`${id} 邻界命中（回归锚点，禁静漂移）`, isDevCmdline(cmd) === true);
+
+// 1d939073 中 dev-process-scan.ts 的改造前正则，不能从现行 profile 派生预期值。
+const legacyPatterns = [
+	/go run .*cmd\/server\/main\.go/,
+	/\.cache\/go-build\/.*\/main$/,
+	/\bsh -c nuxt dev\b/,
+	/nuxt\.mjs dev\b/,
+	/@nuxt\+cli.*dev\/index\.mjs/,
+	/\bpnpm dev\b/,
+	/\bagent-browser\b/,
+	/--user-data-dir=\/tmp\/agent-browser-chrome-/,
+];
+const sampleCmdlines = [...posCases, ...negCases, ...neighborCases].map(([, cmdline]) => cmdline);
+legacyPatterns.forEach((legacy, i) => {
+	const actual = defaultPatterns[i];
+	check(`W5 缺省 m${i + 1} 来源、顺序与样本结果等价`, defaultPatterns.length === legacyPatterns.length &&
+		actual?.source === legacy.source && sampleCmdlines.every((cmdline) => actual.test(cmdline) === legacy.test(cmdline)));
+});
 
 /* ---------- §3 B 节纯函数部分 ---------- */
 {
@@ -170,7 +220,7 @@ const leak = (pid, pgid, o = {}) => ({
 async function scenario(opts = {}) {
 	const clk = opts.clk ?? 100;
 	const btime = opts.btime ?? 0;
-	const table = new Map((opts.table ?? []).map((p) => [p.pid, { ttyNr: 0, cwd: `${REPO}/backend-go`, ...p }]));
+	const table = new Map((opts.table ?? []).map((p) => [p.pid, { ttyNr: 0, cwd: `${opts.cwd ?? REPO}/backend-go`, ...p }]));
 	const dead = new Set(); // killGroup 标记死组（模拟 /proc 条目消失，I-08 二次扫描口径）
 	const killCalls = [];
 	const logCalls = [];
@@ -203,7 +253,7 @@ async function scenario(opts = {}) {
 			if (!p || dead.has(p.pgid)) return null;
 			return p.cwd;
 		},
-		readPidfiles: () => new Set(opts.pidfilePgids ?? []),
+		...(opts.pidfilePgids ? { readPidfiles: () => new Set(opts.pidfilePgids) } : {}),
 		killGroup: (pgid, sig) => {
 			killCalls.push({ pgid, sig, ts: Date.now() });
 			if (killThrow.has(pgid)) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
@@ -240,8 +290,109 @@ const duoTable = [
 ];
 
 (async () => {
-	const tmps = [];
 	try {
+		const repo = makeRepo();
+		const example = 'example-dev --serve';
+		const custom = {
+			patterns: ['^example-dev --serve$'],
+			pidfiles: { dir: 'tmp/run', names: ['api.pid'] },
+			startCommand: 'bash tools/dev/run.sh',
+		};
+		writeProfile(repo, custom);
+		const patterns = patternsFor(repo);
+		check('W5 自定义单条模式替代八条缺省',
+			patterns.length === 1 && scan.isDevCmdline(example, patterns) &&
+			sampleCmdlines.every((cmdline) => !scan.isDevCmdline(cmdline, patterns)));
+		const otherRepo = makeRepo();
+		writeProfile(otherRepo);
+		check('W5 同仓同模式复用编译结果，跨仓不复用',
+			patternsFor(repo) === patterns && patternsFor(REPO) === defaultPatterns && patternsFor(otherRepo) !== defaultPatterns);
+
+		fs.mkdirSync(path.join(repo, 'tmp/run'), { recursive: true });
+		fs.writeFileSync(path.join(repo, 'tmp/run/api.pid'), '4243\n');
+		fs.mkdirSync(path.join(repo, '.pi/run'));
+		fs.writeFileSync(path.join(repo, '.pi/run/backend.pgid'), '4242\n');
+		const whitelist = readPidfilesDefault(repo);
+		check('W5 PID 文件只读配置路径，不读缺省路径', whitelist.size === 1 && whitelist.has(4243));
+
+		const s = await scenario({ cwd: repo, table: [
+			leak(4242, 4242, { cmdline: example }), // 命中，只有缺省 PID 文件试图豁免
+			leak(4243, 4243, { cmdline: example }), // 命中，但由自定义 PID 文件豁免
+			leak(4244, 4244, { cmdline: 'pnpm dev' }), // 只命中旧模式
+		] });
+		await s.start('w5-custom', 1000);
+		await s.turnEnd('w5-custom', 2000);
+		await s.shutdown('w5-custom', 2000);
+		check('W5 turn_end 和 shutdown 都使用自定义认领和 PID 白名单',
+			s.steerCalls.length === 1 && s.logCalls[0]?.payload.offenders?.map((p) => p.pid).join() === '4242' &&
+			s.killCalls.length === 1 && s.killCalls[0].pgid === 4242);
+		const message = s.steerCalls[0]?.msg.content ?? '';
+		check('W5 恢复文案采用自定义启动和停止命令',
+			message.includes('bash tools/dev/run.sh stop') && message.includes('新起 dev 服务一律走 bash tools/dev/run.sh') &&
+			!message.includes('start-dev.sh'));
+
+		writeProfile(repo, { ...custom, patterns: ['^worker --watch$', '(', '^watcher$'] });
+		const refreshed = patternsFor(repo);
+		check('W5 改写配置后仅重编译该仓发生变化的模式',
+			refreshed !== patterns && patternsFor(REPO) === defaultPatterns && !scan.isDevCmdline(example, refreshed));
+		check('W5 非法正则被跳过，其余模式保留原顺序',
+			refreshed.map((re) => re.source).join() === '^worker --watch$,^watcher$' &&
+			scan.isDevCmdline('worker --watch', refreshed) && scan.isDevCmdline('watcher', refreshed));
+
+		await s.start('w5-invalid-pattern', 1000);
+		await s.turnEnd('w5-invalid-pattern', 2000);
+		await s.turnEnd('w5-invalid-pattern', 2000);
+		await s.shutdown('w5-invalid-pattern', 2000);
+		const dbFile = path.join(repo, '.pi/harness/events.db');
+		let warnings = 0;
+		if (fs.existsSync(dbFile)) {
+			const { DatabaseSync } = require('node:sqlite');
+			const db = new DatabaseSync(dbFile, { readOnly: true });
+			db.exec('BEGIN;');
+			try {
+				warnings = db.prepare(`
+					SELECT count(*) AS n FROM events
+					WHERE kind = 'policy.decision' AND session_id = 'w5-invalid-pattern'
+						AND json_extract(payload, '$.policy') = 'project-profile'
+						AND json_extract(payload, '$.reasonCode') = 'invalid-dev-process'
+						AND json_extract(payload, '$.target') = 'devProcess.patterns'
+				`).get().n;
+			} finally {
+				db.exec('ROLLBACK;');
+				db.close();
+			}
+		}
+		check('W5 非法正则提示同一会话恰好一次（只查临时账本）', warnings === 1);
+
+		/* ---------- D11 中性缺省与 R-6 文案回归 ---------- */
+		{
+			const neutral = makeRepo();
+			writeProfile(neutral, undefined);
+			fs.writeFileSync(path.join(neutral, '.pi/project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} } }));
+			fs.mkdirSync(path.join(neutral, '.pi/run'), { recursive: true });
+			fs.writeFileSync(path.join(neutral, '.pi/run/backend.pgid'), '4242\n');
+			const neutralPatterns = patternsFor(neutral);
+			check('D11 缺 devProcess：零模式认领、零 pidfile 白名单',
+				neutralPatterns.length === 0 && sampleCmdlines.every((cmdline) => !scan.isDevCmdline(cmdline, neutralPatterns)) &&
+				readPidfilesDefault(neutral).size === 0);
+			const neutralRun = await scenario({ cwd: neutral, table: [leak(4242, 4242)] });
+			await neutralRun.start('d11-neutral', 1000);
+			await neutralRun.turnEnd('d11-neutral', 2000);
+			await neutralRun.shutdown('d11-neutral', 2000);
+			check('D11 缺 devProcess：不提醒、不清理、不记 orphan 事件、不发配置提示',
+				neutralRun.steerCalls.length === 0 && neutralRun.killCalls.length === 0 && neutralRun.logCalls.length === 0 && neutralRun.warnCalls.length === 0);
+		}
+		{
+			const noCommand = makeRepo();
+			writeProfile(noCommand, { patterns: ['^example-dev --serve$'], pidfiles: null, startCommand: null });
+			const run = await scenario({ cwd: noCommand, table: [leak(4242, 4242, { cmdline: 'example-dev --serve' })] });
+			await run.start('d11-no-command', 1000);
+			await run.turnEnd('d11-no-command', 2000);
+			const text = run.steerCalls[0]?.msg.content ?? '';
+			check('D11 startCommand=null：提醒不引用具体启动/停止命令',
+				run.steerCalls.length === 1 && !text.includes('bash scripts/dev/start-dev.sh') && text.includes('新起 dev 服务前先确认本仓的接管与清理方式'));
+		}
+
 		/* ---------- §5 I 节：集成场景 ---------- */
 		{
 			const s = await scenario({ table: duoTable });
@@ -262,7 +413,16 @@ const duoTable = [
 			check('I-02 窗口外遗留：零杀零事件不抛异常', !threw && s.killCalls.length === 0 && s.logCalls.length === 0);
 		}
 		{
-			const s = await scenario({ table: [{ pid: 4242, pgid: 4343, cmdline: 'go run cmd/server/main.go', starttimeSec: 999 }] });
+			// D5：只有本会话窗口内制造的泄漏才提醒。表里两条：4242（starttimeSec 1010 ∈
+			// [窗口 1000, now 2000]，本会话制造）＋ 5151（999 ＜ 1000，历史残留）——提醒列表
+			// 只含 4242，historicalOnly=1。
+			const s = await scenario({
+				table: [
+					{ pid: 4242, pgid: 4343, cmdline: 'go run cmd/server/main.go', starttimeSec: 1010 },
+					{ pid: 5151, pgid: 5151, cmdline: 'go run cmd/server/main.go', starttimeSec: 999 },
+				],
+			});
+			await s.start('s1', 1000);
 			await s.turnEnd('s1', 2000);
 			const st = s.steerCalls[0];
 			const text = st ? String(st.msg.content) : '';
@@ -270,12 +430,66 @@ const duoTable = [
 				s.steerCalls.length === 1 && !!st.options && st.options.deliverAs === 'steer' &&
 				text.includes('4242') && text.includes('4343') && text.includes('go run') &&
 				/\d+[hms]/.test(text) && text.includes('start-dev.sh'));
+			const expectedLegacyMessage = [
+				'[dev-process-guard] 检测到 1 个本会话制造、会话结束将被自动清理的泄漏类 dev 进程（cmdline 命中 dev/agent-browser 特征 + cwd 在仓库内 + 无控制终端 + 非 start-dev.sh pidfile 接管）：',
+				'- pid 4242 ｜ pgid 4343 ｜ 年龄 16m30s ｜ go run cmd/server/main.go',
+				'另有 1 个窗口外历史遗留进程不自动杀、不在本提醒内（跨会话残留由定时回收与人工处置承担）。',
+				'建议：接管栈用 bash scripts/dev/start-dev.sh stop 清理；无主进程先 ps 确认再 kill -- -<pgid>；新起 dev 服务一律走 bash scripts/dev/start-dev.sh（自动接管，会话结束自动清理）。',
+			].join('\n');
+			check('R-6 缺省提醒正文与外置前逐字节一致', text === expectedLegacyMessage);
 			check('I-03 补充：orphan-warn 事件落库（spec 要求，test-cases 未断言）',
 				s.logCalls.length === 1 && s.logCalls[0].kind === 'policy.decision' &&
 				s.logCalls[0].payload.decision === 'orphan-warn' &&
 				s.logCalls[0].payload.offenders.some((p) => p.pid === 4242));
+			check('I-03b 提醒列表只含窗口内、payload 记 inWindow / historicalOnly / deduped（默认 0）',
+				s.logCalls.length === 1 && s.logCalls[0].payload.inWindow === 1 &&
+				s.logCalls[0].payload.historicalOnly === 1 &&
+				s.logCalls[0].payload.deduped === 0 &&
+				s.logCalls[0].payload.offenders.length === 1 &&
+				s.logCalls[0].payload.offenders[0].pgid === 4343 &&
+				!text.includes('5151'));
 			await s.turnEnd('s1', 2000);
 			check('I-04 二次 turn_end 静默（每会话至多一次）', s.steerCalls.length === 1 && s.logCalls.length === 1);
+		}
+		{
+			// D5：纯历史残留（全部 starttimeSec ＜ 窗口起点）→ 零 steer 零记账（spec 场景
+			// 「纯历史残留静默」）。旧版此处会提醒＋落一条 orphan-warn（139/541 噪声源）。
+			const s = await scenario({ table: [{ pid: 4242, pgid: 4343, cmdline: 'go run cmd/server/main.go', starttimeSec: 999 }] });
+			await s.start('s1', 1000);
+			await s.turnEnd('s1', 2000);
+			check('I-04b 仅历史残留：零 steer 零记账',
+				s.steerCalls.length === 0 && s.logCalls.length === 0 && s.killCalls.length === 0);
+		}
+		{
+			// D5：同一 pgid 在两个并发会话中只提醒一次（先到者提醒，后者静默）。
+			const s = await scenario({ table: [leak(4242, 4242)] });
+			await s.start('s1', 1000);
+			await s.start('s2', 1000);
+			await s.turnEnd('s1', 2000);
+			await s.turnEnd('s2', 2000);
+			check('I-04c 同进程组跨会话只提醒一次（s2 静默）',
+				s.steerCalls.length === 1 && s.logCalls.length === 1 &&
+				s.logCalls[0].sessionId === 's1');
+		}
+		{
+			// R-7：pgid 复用——去重键含 starttime，同一 pgid 的不同进程代次各提醒一次。
+			// 两个代次分属两个会话窗口：s1 窗口 [1000,1100] 只含 1010 代次，s2 窗口
+			// [1500,1700] 只含 1610 代次。裸 pgid 作键会让 s2 被误判「已提醒过」而沉默。
+			const s = await scenario({
+				table: [
+					{ pid: 4242, pgid: 4343, cmdline: 'go run cmd/server/main.go', starttimeSec: 1010 },
+					{ pid: 4243, pgid: 4343, cmdline: 'go run cmd/server/main.go', starttimeSec: 1610 },
+				],
+			});
+			await s.start('s1', 1000);
+			await s.turnEnd('s1', 1100);
+			await s.start('s2', 1500);
+			await s.turnEnd('s2', 1700);
+			check('I-04d 同 pgid 不同 starttime 各提醒一次（去重键 pgid:starttime）',
+				s.steerCalls.length === 2 && s.logCalls.length === 2 &&
+				s.logCalls[0].sessionId === 's1' && s.logCalls[1].sessionId === 's2' &&
+				s.logCalls[0].payload.offenders[0].pid === 4242 &&
+				s.logCalls[1].payload.offenders[0].pid === 4243);
 		}
 		{
 			const s = await scenario({ table: [] });
@@ -361,10 +575,13 @@ const duoTable = [
 			const s = await scenario({ table: [leak(4242, 4242)], noBtime: true });
 			let threw = false;
 			try { await s.start('s1', 1000); await s.shutdown('s1', 2000); await s.turnEnd('s1', 2000); } catch { threw = true; }
-			check('B-05 无 btime：无法归因保守不杀，leaks/turn_end 提醒照常',
+			// D5（slim-harness-ledger）后：无 btime → starttimeSec=NaN → 无法归因到本会话窗口
+			// （kills=∅），因此不构成「本会话制造」，turn_end 零 steer 零 warn 记账。
+			check('B-05 无 btime：无法归因保守不杀，turn_end 也不提醒（非本会话制造）',
 				!threw && s.killCalls.length === 0 &&
 				s.logCalls.filter((l) => l.payload.decision === 'orphan-killed').length === 0 &&
-				s.steerCalls.length === 1);
+				s.steerCalls.length === 0 &&
+				s.logCalls.filter((l) => l.payload.decision === 'orphan-warn').length === 0);
 		}
 		{
 			const s = await scenario({ table: [leak(4242, 4242)] }); // 默认存活谓词「TERM 后即死」
@@ -431,6 +648,7 @@ const duoTable = [
 		const b12Real = async () => {
 			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-real-'));
 			tmps.push(tmp);
+			writeProfile(tmp);
 			const scriptDir = path.join(tmp, '.cache', 'go-build', 'smoke');
 			fs.mkdirSync(scriptDir, { recursive: true });
 			const script = path.join(scriptDir, 'main'); // 路径命中 m2（$ 锚定串尾）

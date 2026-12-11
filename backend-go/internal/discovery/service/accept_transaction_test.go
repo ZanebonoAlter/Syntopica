@@ -186,7 +186,7 @@ func TestAcceptRSSHubNonRSSBodyRejected(t *testing.T) {
 	_, err := svc.AcceptRecommendation(context.Background(), rec.ID, nil, map[string]string{"uid": "1"})
 	require.Error(t, err)
 	require.ErrorIs(t, err, readersvc.ErrFeedVerification)
-	require.ErrorContains(t, err, "not a parseable RSS/Atom")
+	require.ErrorContains(t, err, "不是 RSS 或 Atom 订阅源")
 	require.Equal(t, int64(0), acceptTestFeedCount(t, db))
 	require.Equal(t, "pending", reloadRecommendation(t, db, rec.ID).Status)
 }

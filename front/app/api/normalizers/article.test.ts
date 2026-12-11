@@ -68,4 +68,31 @@ describe('normalizeArticle', () => {
     expect(missing.aiDetectionSource).toBeUndefined()
     expect(missing.aiDetectionAt).toBeUndefined()
   })
+
+  it('翻译字段映射：snake_case → camelCase，非法状态收敛为未翻译', () => {
+    const article = normalizeArticle(payload({
+      translated_title: '中文标题',
+      translated_content: '# 中文正文',
+      translation_status: 'complete',
+      translation_error: null,
+      translated_at: '2026-12-09T10:00:00+08:00',
+    }))
+
+    expect(article.translatedTitle).toBe('中文标题')
+    expect(article.translatedContent).toBe('# 中文正文')
+    expect(article.translationStatus).toBe('complete')
+    expect(article.translationError).toBeNull()
+    expect(article.translatedAt).toBe('2026-12-09T10:00:00+08:00')
+    expect(normalizeArticle(payload({ translation_status: 'weird' })).translationStatus).toBe('incomplete')
+  })
+
+  it('列表 / PUT 窄响应缺翻译键时不制造字段，避免合并时覆盖本地译文', () => {
+    const article = normalizeArticle(payload())
+
+    expect(Object.prototype.hasOwnProperty.call(article, 'translatedTitle')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(article, 'translatedContent')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(article, 'translationStatus')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(article, 'translationError')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(article, 'translatedAt')).toBe(false)
+  })
 })

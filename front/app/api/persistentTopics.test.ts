@@ -330,6 +330,40 @@ describe('usePersistentTopicsApi — 手动建泳道编排态（切片③）', (
       expect(res.message).toContain('跳过')
     })
 
+    it('只在主体词或别名非空时带对应字段', async () => {
+      postMock.mockResolvedValue({
+        success: true,
+        data: { topic: { id: 22, label: 'DeepSeek', status: 'active', source: 'manual' } },
+      })
+      const api = usePersistentTopicsApi()
+      await api.createManualLane(
+        1974,
+        'DeepSeek',
+        ['101'],
+        [{ term: 'DeepSeek', mode: 'required' }],
+        { subject_terms: ['DeepSeek'], subject_aliases: [] },
+      )
+      expect(postMock).toHaveBeenLastCalledWith(
+        '/semantic-boards/1974/persistent-topics/manual',
+        {
+          label: 'DeepSeek',
+          section_ids: [101],
+          constraints: [{ term: 'DeepSeek', mode: 'required' }],
+          subject_terms: ['DeepSeek'],
+        },
+      )
+      await api.createManualLane(1974, 'DSH', ['102'], [], { subject_terms: [], subject_aliases: ['dsh'] })
+      expect(postMock).toHaveBeenLastCalledWith(
+        '/semantic-boards/1974/persistent-topics/manual',
+        { label: 'DSH', section_ids: [102], subject_aliases: ['dsh'] },
+      )
+      await api.createManualLane(1974, '空主体词', ['103'], [], { subject_terms: [], subject_aliases: [] })
+      expect(postMock).toHaveBeenLastCalledWith(
+        '/semantic-boards/1974/persistent-topics/manual',
+        { label: '空主体词', section_ids: [103] },
+      )
+    })
+
     it('defaults skipped to [] when absent', async () => {
       postMock.mockResolvedValue({
         success: true,

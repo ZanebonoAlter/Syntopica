@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -55,6 +56,31 @@ func TestLogCleanupJobRetention(t *testing.T) {
 		require.NoError(t, db.Create(&tagSeed[i]).Error)
 	}
 
+	// ── translation_jobs：与 tag_jobs 同口径 ──
+	// translation_jobs 现在带 fk_translation_jobs_article（add-feed-auto-translate
+	// 的迁移 20261210_0001），article_id 必须落在真实文章行上——先建 1 个 feed
+	// 和 id=1..5 的 5 篇文章。(feed_id, link) 有唯一索引，link 逐篇区分。
+	translationFeed := models.Feed{Title: "log-cleanup-translation-feed", URL: "https://example.com/log-cleanup-translation-feed"}
+	require.NoError(t, db.Create(&translationFeed).Error)
+	for articleID := uint(1); articleID <= 5; articleID++ {
+		require.NoError(t, db.Create(&models.Article{
+			ID:     articleID,
+			FeedID: translationFeed.ID,
+			Title:  fmt.Sprintf("log-cleanup-translation-article-%d", articleID),
+			Link:   fmt.Sprintf("https://example.com/log-cleanup-translation-article-%d", articleID),
+		}).Error)
+	}
+	translationSeed := []models.TranslationJob{
+		{ArticleID: 1, FeedID: 1, Status: "completed", AvailableAt: over24h, CreatedAt: over24h},   // → deleted
+		{ArticleID: 2, FeedID: 1, Status: "completed", AvailableAt: under24h, CreatedAt: under24h}, // → kept
+		{ArticleID: 3, FeedID: 1, Status: "failed", AvailableAt: over30d, CreatedAt: over30d},      // → deleted
+		{ArticleID: 4, FeedID: 1, Status: "failed", AvailableAt: under30d, CreatedAt: under30d},    // → kept
+		{ArticleID: 5, FeedID: 1, Status: "pending", AvailableAt: over24h, CreatedAt: over24h},     // active → kept
+	}
+	for i := range translationSeed {
+		require.NoError(t, db.Create(&translationSeed[i]).Error)
+	}
+
 	// ── firecrawl_jobs：同口径 ──
 	firecrawlSeed := []models.FirecrawlJob{
 		{ArticleID: 1, Status: "completed", AvailableAt: over24h, CreatedAt: over24h},   // → deleted
@@ -91,6 +117,11 @@ func TestLogCleanupJobRetention(t *testing.T) {
 	require.NoError(t, db.Model(&models.TagJob{}).Order("article_id").Pluck("article_id", &tagJobArticles).Error)
 	require.Equal(t, []int64{2, 4, 5}, tagJobArticles)
 
+	// translation_jobs：fresh completed (2)、fresh failed (4)、active pending (5)
+	var translationJobArticles []int64
+	require.NoError(t, db.Model(&models.TranslationJob{}).Order("article_id").Pluck("article_id", &translationJobArticles).Error)
+	require.Equal(t, []int64{2, 4, 5}, translationJobArticles)
+
 	// firecrawl_jobs：同口径
 	var firecrawlArticles []int64
 	require.NoError(t, db.Model(&models.FirecrawlJob{}).Order("article_id").Pluck("article_id", &firecrawlArticles).Error)
@@ -104,14 +135,16 @@ func TestLogCleanupJobRetention(t *testing.T) {
 	data := result.Data
 	require.Equal(t, int64(1), data["last_embedding_queue_deleted"])
 	require.Equal(t, int64(2), data["last_tag_jobs_deleted"])
+	require.Equal(t, int64(2), data["last_translation_jobs_deleted"])
 	require.Equal(t, int64(2), data["last_firecrawl_jobs_deleted"])
-	require.Equal(t, int64(3), data["last_queue_completed_deleted"])
-	require.Equal(t, int64(3), data["last_queue_failed_deleted"])
+	require.Equal(t, int64(4), data["last_queue_completed_deleted"])
+	require.Equal(t, int64(4), data["last_queue_failed_deleted"])
 
 	// ── 幂等：第二次运行删除 0 行且不报错（白盒 C 空跑） ──
 	result2, err := LogCleanupJob(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, int64(0), result2.Data["last_tag_jobs_deleted"])
+	require.Equal(t, int64(0), result2.Data["last_translation_jobs_deleted"])
 	require.Equal(t, int64(0), result2.Data["last_firecrawl_jobs_deleted"])
 	require.Equal(t, int64(0), result2.Data["last_embedding_queue_deleted"])
 

@@ -26,16 +26,15 @@
   gap: 0.625rem;
 }
 
-.menu-btn {
-  padding: 0.625rem;
-  border-radius: 0.5rem;
-  transition: all 0.2s ease;
+.menu-btn,
+.header-btn {
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  /* 图标按钮靠 CSS 类定尺寸（不是 size-* 工具类），外壳的 inline-flex 不会像原生
+     button 那样自动居中内容，必须显式声明，否则图标贴着左边缘（2026-12-03 实机） */
+  justify-content: center;
   color: var(--color-text-secondary);
-}
-
-.menu-btn:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
 }
 
 .logo {
@@ -59,89 +58,9 @@
   letter-spacing: -0.01em;
 }
 
-.header-btn {
-  padding: 0.625rem;
-  border-radius: 0.5rem;
-  transition: all 0.2s ease;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text-secondary);
-}
-
-.header-btn:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
-}
-
 .header-divider {
   width: 1px;
   height: 1.5rem;
   background: var(--color-border-medium);
   margin: 0 0.25rem;
-}
-
-/* Refresh Toast - 刷新提示 */
-.refresh-toast {
-  position: fixed;
-  top: 5rem;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 50;
-  max-width: 28rem;
-}
-
-.toast-content {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.875rem 1.125rem;
-  background: var(--color-bg-elevated);
-  backdrop-filter: blur(12px);
-  border-radius: 0.5rem;
-  box-shadow: var(--shadow-strong);
-  border: 1px solid var(--color-border-subtle);
-}
-
-.toast-content.toast-success {
-  border-left: 3px solid var(--color-success);
-}
-
-.toast-content.toast-error {
-  border-left: 3px solid var(--color-error);
-}
-
-.toast-content.toast-info {
-  border-left: 3px solid var(--color-info);
-}
-
-.toast-content .icon-success {
-  color: var(--color-success);
-}
-
-.toast-content .icon-error {
-  color: var(--color-error);
-}
-
-.toast-content .icon-info {
-  color: var(--color-info);
-}
-
-.toast-message {
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--color-text-primary);
-  flex: 1;
-}
-
-.toast-close {
-  padding: 0.25rem;
-  border-radius: 0.375rem;
-  transition: all 0.2s ease;
-  color: var(--color-text-muted);
-}
-
-.toast-close:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-secondary);
 }

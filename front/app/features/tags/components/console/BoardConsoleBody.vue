@@ -36,6 +36,9 @@ defineProps<{
   refreshing: boolean
   activeView: ConsoleView
   isNarrow: boolean
+  /** 当前选中日期（矩阵/事件视图列头或日格），用于顶栏「重生成选中日」入口。 */
+  selectedDate: string | null
+  regenerateBlockedReason?: string
   stage: BoardConsoleStageProps
   rail: RailBinding
 }>()
@@ -125,6 +128,8 @@ defineExpose({ getStageElement })
     :report-meta-stale="reportMetaStale"
     :refreshing="refreshing"
     :is-narrow="isNarrow"
+    :selected-date="selectedDate"
+    :regenerate-blocked-reason="regenerateBlockedReason"
     @set-view="view => emit('setView', view)"
     @open-report="emit('openLatestReport')"
     @refresh="emit('refresh')"
@@ -132,6 +137,7 @@ defineExpose({ getStageElement })
     @manage="kind => emit('manage', kind)"
     @new-lane="emit('newLane')"
     @open-context="emit('openContext')"
+    @generate="emit('generate')"
   />
 
   <div class="console-main">

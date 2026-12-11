@@ -368,6 +368,7 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 					UsedFallback: idx > 0,
 					AttemptCount: idx + 1,
 					Usage:        chatResp.Usage,
+					FinishReason: chatResp.FinishReason,
 				}, nil
 			}
 		}

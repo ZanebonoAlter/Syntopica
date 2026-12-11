@@ -26,6 +26,7 @@ package httpclient
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -44,10 +45,8 @@ var proxyFailoverWindow = 60 * time.Second
 // proxy while a breaker watches proxy health; it is the package-level
 // transport those clients share.
 type failoverTransport struct {
-	// proxy dials through the currently configured proxy URL. Its Proxy
-	// function is a pure routing decision; breaker state transitions live
-	// in RoundTrip (single writer, see tryAcquireProxy).
-	proxy *http.Transport
+	proxy        *http.Transport
+	boundedProxy *http.Transport // leaves time for validated direct fallback
 	// direct dials without the configured proxy. It keeps the standard
 	// ProxyFromEnvironment so the unconfigured behaviour (HTTP_PROXY /
 	// HTTPS_PROXY env fallback, loopback never proxied) is preserved, both
@@ -56,6 +55,27 @@ type failoverTransport struct {
 
 	breaker proxyBreaker
 }
+
+// ProxyUnreachableError means proxy dialing failed (or the breaker skipped it)
+// and the direct fallback also failed.
+type ProxyUnreachableError struct{ Err error }
+
+func (e *ProxyUnreachableError) Error() string {
+	return "outbound proxy unreachable and direct fallback failed"
+}
+func (e *ProxyUnreachableError) Unwrap() error { return e.Err }
+
+type directFallbackBody struct{ io.ReadCloser }
+
+func (b directFallbackBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = &ProxyUnreachableError{Err: err}
+	}
+	return n, err
+}
+
+type proxySnapshotKey struct{}
 
 // newFailoverTransport clones the default transport settings so both routes
 // keep the stdlib TLS/idle defaults; the proxy route's dialer tags failures
@@ -67,11 +87,11 @@ func newFailoverTransport() *failoverTransport {
 		// target so the construction below cannot nil-panic.
 		base = &http.Transport{}
 	}
-	proxy := base.Clone()
-	proxy.Proxy = proxyRouteFunc
-	proxy.DialContext = proxyDialContext((&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext)
-	direct := base.Clone() // keeps ProxyFromEnvironment and the default dialer
-	return &failoverTransport{proxy: proxy, direct: direct}
+	return &failoverTransport{
+		proxy:        newProxyTransport(base, 30*time.Second),
+		boundedProxy: newProxyTransport(base, 2*time.Second),
+		direct:       base.Clone(),
+	}
 }
 
 var (
@@ -87,19 +107,26 @@ func packageTransport() *failoverTransport {
 	return sharedTransport
 }
 
-// proxyRouteFunc is the Proxy function of the proxy route: loopback targets
-// are never proxied (local model servers must not be intercepted, see
-// isLoopbackHost); otherwise the currently configured proxy URL wins. The
-// ProxyFromEnvironment fallback only applies when no proxy is configured,
-// mirroring the previous DefaultTransport behaviour.
-func proxyRouteFunc(req *http.Request) (*url.URL, error) {
-	if isLoopbackHost(req.URL.Hostname()) {
-		return nil, nil
+func newProxyTransport(base *http.Transport, timeout time.Duration) *http.Transport {
+	t := base.Clone()
+	t.Proxy = func(req *http.Request) (*url.URL, error) {
+		proxy, _ := req.Context().Value(proxySnapshotKey{}).(*url.URL)
+		if proxy == nil {
+			return nil, errors.New("missing outbound proxy snapshot")
+		}
+		return proxy, nil
 	}
-	if u := currentProxyURL(); u != nil {
-		return u, nil
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			if proxy, ok := ctx.Value(proxySnapshotKey{}).(*url.URL); ok && dialAddrMatchesProxy(addr, proxy) {
+				return conn, &proxyDialError{addr: addr, err: err}
+			}
+		}
+		return conn, err
 	}
-	return http.ProxyFromEnvironment(req)
+	return t
 }
 
 // RoundTrip implements http.RoundTripper with the breaker state machine:
@@ -113,26 +140,37 @@ func proxyRouteFunc(req *http.Request) (*url.URL, error) {
 // target timeout) never open the breaker: such targets may need the proxy,
 // and a direct retry would not do better.
 func (f *failoverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL == nil {
-		return f.direct.RoundTrip(req)
+	return f.roundTrip(req, f.proxy, f.direct, false)
+}
+
+func (f *failoverTransport) roundTrip(req *http.Request, proxy, direct http.RoundTripper, reportFallback bool) (*http.Response, error) {
+	if req.URL == nil || isLoopbackHost(req.URL.Hostname()) {
+		return direct.RoundTrip(req)
 	}
-	proxyURL := currentProxyURL()
-	if proxyURL == nil || isLoopbackHost(req.URL.Hostname()) || !f.breaker.tryAcquireProxy() {
-		return f.direct.RoundTrip(req)
+	proxyURL, acquired := f.breaker.tryAcquireProxy()
+	if proxyURL == nil {
+		return direct.RoundTrip(req)
 	}
-	resp, err := f.proxy.RoundTrip(req)
-	if err == nil {
-		f.breaker.proxyAlive()
-		return resp, nil
+	if acquired {
+		proxyReq := req.WithContext(context.WithValue(req.Context(), proxySnapshotKey{}, proxyURL))
+		resp, err := proxy.RoundTrip(proxyReq)
+		dialFailed := isProxyDialFailure(err)
+		f.breaker.finish(proxyURL, dialFailed)
+		if !dialFailed {
+			return resp, err
+		}
 	}
-	if isProxyDialFailure(err) {
-		f.breaker.proxyDown()
-		// Dial-level failure: the request never left, so a direct retry is
-		// safe for every method. The retry result is the final result.
-		return f.direct.RoundTrip(req)
+	// The proxy wasn't dialed, or dialing it failed before a request was sent.
+	resp, err := direct.RoundTrip(req)
+	if reportFallback {
+		if err != nil {
+			return nil, &ProxyUnreachableError{Err: err}
+		}
+		if resp != nil && resp.Body != nil {
+			// The direct fallback can still fail after receiving headers.
+			resp.Body = directFallbackBody{resp.Body}
+		}
 	}
-	// Reachable proxy, target-side failure: the proxy path is alive.
-	f.breaker.proxyAlive()
 	return resp, err
 }
 
@@ -148,46 +186,42 @@ type proxyBreaker struct {
 // healthy state every attempt may. In the open state none may. In the
 // expired state exactly one attempt becomes the prober (single-flight):
 // concurrent requests go direct instead of stampeding the dead proxy.
-func (b *proxyBreaker) tryAcquireProxy() bool {
+func (b *proxyBreaker) tryAcquireProxy() (*url.URL, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	proxy := currentProxyURL()
+	if proxy == nil {
+		return nil, false
+	}
 	if b.downUntil.IsZero() {
-		return true
+		return proxy, true
 	}
-	if time.Now().Before(b.downUntil) {
-		return false
-	}
-	if b.probing {
-		return false
+	if time.Now().Before(b.downUntil) || b.probing {
+		return proxy, false
 	}
 	b.probing = true
-	return true
+	return proxy, true
 }
 
-// proxyDown records a dial-to-proxy failure: the breaker opens (or extends)
-// for a full window and the probe slot is released. In-flight probes that
-// raced a concurrent reset may leave probing set until their own result
-// arrives; both result handlers clear it, so no state can stick.
-func (b *proxyBreaker) proxyDown() {
+func (b *proxyBreaker) finish(proxy *url.URL, dialFailed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.downUntil = time.Now().Add(proxyFailoverWindow)
+	if currentProxyURL() != proxy {
+		return // An in-flight result must not change the new proxy's health.
+	}
+	b.downUntil = time.Time{}
+	if dialFailed {
+		b.downUntil = time.Now().Add(proxyFailoverWindow)
+	}
 	b.probing = false
 }
 
-// proxyAlive records evidence that the proxy path is reachable (any dial to
-// the proxy succeeded): the breaker closes.
-func (b *proxyBreaker) proxyAlive() {
+func (b *proxyBreaker) setProxy(proxy *url.URL) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	proxyURLValue.Store(proxy)
 	b.downUntil = time.Time{}
 	b.probing = false
-}
-
-// reset re-arms the breaker to healthy, used when the proxy configuration
-// changes: a new address is treated as healthy.
-func (b *proxyBreaker) reset() {
-	b.proxyAlive()
 }
 
 // proxyDialError marks a failed dial whose target address was the proxy
@@ -203,20 +237,6 @@ type proxyDialError struct {
 func (e *proxyDialError) Error() string { return "proxy dial " + e.addr + ": " + e.err.Error() }
 func (e *proxyDialError) Unwrap() error { return e.err }
 
-// proxyDialContext wraps a dialer so failures whose dial target is the
-// currently configured proxy are tagged with proxyDialError.
-func proxyDialContext(next func(ctx context.Context, network, addr string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := next(ctx, network, addr)
-		if err != nil {
-			if pu := currentProxyURL(); pu != nil && dialAddrMatchesProxy(addr, pu) {
-				return conn, &proxyDialError{addr: addr, err: err}
-			}
-		}
-		return conn, err
-	}
-}
-
 // isProxyDialFailure reports whether err is a network-layer dial failure
 // whose target was the proxy address itself (connection refused, dial
 // timeout). Failures past the dial — CONNECT refusals, target errors, TLS
@@ -227,15 +247,9 @@ func isProxyDialFailure(err error) bool {
 	return errors.As(err, &pde)
 }
 
-// dialAddrMatchesProxy compares the pre-resolution dial address against the
-// proxy URL (host case-insensitive, port with scheme defaults applied for
-// URLs given without an explicit port).
 func dialAddrMatchesProxy(addr string, proxy *url.URL) bool {
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(host, proxy.Hostname()) && port == defaultProxyPort(proxy)
+	return err == nil && strings.EqualFold(host, proxy.Hostname()) && port == defaultProxyPort(proxy)
 }
 
 func defaultProxyPort(proxy *url.URL) string {

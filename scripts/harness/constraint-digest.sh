@@ -32,21 +32,33 @@
 #   > 目标路径与本清单冲突时以 `--paths <你的目标>` 输出为准
 #   不带 --brief 时输出人读形态（每域一个「### <域>（源 …）」块 + 命中来源 / 未命中说明）。
 #
+# 域文档和规范目录由消费方指定；红线节名默认「业务约束与不变量」。
+# 可在其他参数前传 --flow-dir <dir> / --standard-dir <dir>；既有 env 覆盖优先。
 # 退出码：0 成功；2 参数错误 / 未知域名 / 无输入；1 取数失败（bundle 失败等）
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root)"
+cd "$REPO_ROOT" || exit 1
 
-FLOW_DIR="docs/reference/flow"
-STD_DIR="docs/reference/standard"
+while [[ "${1:-}" = --flow-dir || "${1:-}" = --standard-dir ]]; do
+	[ "$#" -ge 2 ] && [ -n "$2" ] || { echo "$1 需要一个目录参数" >&2; exit 2; }
+	if [ "$1" = --flow-dir ]; then flow_arg="$2"; else standard_arg="$2"; fi
+	shift 2
+done
+FLOW_DIR="${flow_arg:-$(cfg_domain_dir "$REPO_ROOT")}"
+STD_DIR="${standard_arg:-$(cfg_repo_dir "$(cfg_value .pi/project.json harness.docs.standardDir '')")}"
 # 测试夹具接缝（仅 smoke 用）：把两个文档根指向临时目录，便于在仓库外验证 design D3 的
 # 两个边界（标签在 15 行外不命中 / 一文档仅首条标签生效）。默认走仓库真实路径。
 if [ -n "${CONSTRAINT_DIGEST_DOC_ROOT:-}" ]; then
 	FLOW_DIR="$CONSTRAINT_DIGEST_DOC_ROOT/flow"
 	STD_DIR="$CONSTRAINT_DIGEST_DOC_ROOT/standard"
 fi
-SECTION_NAME="业务约束与不变量"
+FLOW_DIR="${FLOW_DIR%/}"
+STD_DIR="${STD_DIR%/}"
+SECTION_NAME="$(cfg_value .pi/constraint-injection.json redlineSection '业务约束与不变量')"
+SECTION_NAME="${SECTION_NAME:-业务约束与不变量}"
 MAX_REDLINES=8          # 单域红线最多输出行数（超出截断 + 附总条数）
 TAG_HEAD_LINES=15       # doc-impact-applies 标签只读文档头部 15 行
 
@@ -64,7 +76,7 @@ constraint-digest.sh — 派发前取业务域红线摘要（add-dispatch-constr
   bash scripts/harness/constraint-digest.sh --help
 
 三条输入：
-  --domains  业务域清单（逗号分隔）。域名 = docs/reference/flow/*.md 的 basename，
+  --domains  业务域清单（逗号分隔）。域名 = 已配置域文档目录下 .md 文件的 basename，
              业务域**唯一真相源**（与 constraint-injection.ts 的 listFlowDomains 同源）。
              未知域名 → 非零退出并列出可用域名。
   --paths    目标路径清单（逗号分隔）。按文档头部 doc-impact-applies 标签反查：
@@ -72,21 +84,21 @@ constraint-digest.sh — 派发前取业务域红线摘要（add-dispatch-constr
              （path.includes(signal)，非路径前缀 / glob），命中 flow 文档即导出该域。
   --brief    输出 brief 形态（派发任务文本「## 约束」段的契约形态，见 design D6）：
              单个「## 约束（红线，源 <源路径1>, <源路径2>）」标题行（多域源路径逗号分隔，
-             顺序与域输出顺序一致）+ 每域一个「### <域>（源 docs/reference/flow/<域>.md）」
+             顺序与域输出顺序一致）+ 每域一个「### <域>（源 <域文档路径>）」
              子标题与该域红线行 + 段末固定一行
              「> 目标路径与本清单冲突时以 `--paths <你的目标>` 输出为准」。
              可与 --domains / --paths 组合；不带 --brief 时输出人读形态（保持不变）。
 
 输出契约（每域）：
-  ### <域>（源 docs/reference/flow/<域>.md）
+  ### <域>（源 <域文档路径>）
   1. **红线句**
   ...
-  细节层：read `docs/reference/flow/<域>.md`「业务约束与不变量」
+  细节层：read `<域文档路径>`「业务约束与不变量」
   单域红线最多 8 行（超出截断并附「…（共 N 条，见细节层）」）。
 
 未命中三态（显式输出，禁止静默空）：
   ① 路径不匹配任何标签 → 「未命中任何 doc-impact-applies 标签」+ 回退指引
-     （按任务词查 docs/reference/constraints-index.md 域表后改用 --domains）
+     （按项目约束索引查域表后改用 --domains）
   ② 命中文档但非业务域 → 「命中 <doc>，该文档不属业务域」+ 列出可用域
   ③ 命中 flow 文档但红线层为空 / 低于阈值 → 「该域无结构化红线（…）」+ 细节层 read 指引
 
@@ -95,13 +107,13 @@ constraint-digest.sh — 派发前取业务域红线摘要（add-dispatch-constr
   **不读** proposal.md 的 `constraint-domains` 注释，也**不读** tasks.md 的 `doc-impact` 注释
   （那两套注释分别是运行时注入域声明 / 归档门禁文档域声明，与本脚本无关）。
 
-红线提取：唯一实现 = .pi/extensions/lib/constraint-redlines.ts（extension 与本脚本双引）。
+红线提取：唯一实现 = 本仓 .pi/extensions/lib/constraint-redlines.ts（extension 与本脚本双引）。
   esbuild bundle 失败即非零退出（提示「无法加载红线提取实现」），**不回退**脚本自带正则。
   bundle **惰性构建**：--paths 的标签扫描与未命中三态判定不依赖 esbuild；只有确定要输出
   域红线块时才 bundle，失败则该域块降级为「该域红线不可用（bundle 失败：…）」+ 细节层
   read 指引，末尾非零退出（1），未命中说明照常打印。
 
-域清单口径：业务域唯一真相源 = docs/reference/flow/*.md basename（数量随仓库演进，
+域清单口径：从已配置域文档目录枚举 .md 文件 basename，可由项目域白名单过滤（数量随仓库演进，
   实时清单见 --domains 报错输出）；
   scripts/harness/doc-impact.sh menu 的 8 个是**文档目录轴**（哪类文档要更新），
   不是业务域轴，禁止混用。
@@ -113,23 +125,13 @@ EOF
 # ---------------------------------------------------------------------------
 # 业务域清单（唯一真相源 = docs/reference/flow/*.md basename，排除 README）
 # ---------------------------------------------------------------------------
-flow_domains() {
-	local f b
-	for f in "$FLOW_DIR"/*.md; do
-		[ -e "$f" ] || continue
-		b="${f##*/}"
-		[ "$b" = "README.md" ] && continue
-		printf '%s\n' "${b%.md}"
-	done | LC_ALL=C sort
-}
-
 domains_csv() {
 	local first=1 d
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
 		if [ "$first" -eq 1 ]; then first=0; else printf ','; fi
 		printf '%s' "$d"
-	done < <(flow_domains)
+	done <<< "$FLOW_DOMAINS"
 	printf '\n'
 }
 
@@ -187,7 +189,9 @@ parse_tag_value() {
 # standard/x/y/z.md，与 find -maxdepth 一一对应）
 doc_files() {
 	find "$FLOW_DIR" -maxdepth 2 -name '*.md' ! -name 'README.md' 2>/dev/null | LC_ALL=C sort
-	find "$STD_DIR" -maxdepth 3 -name '*.md' ! -name 'README.md' 2>/dev/null | LC_ALL=C sort
+	if [ -n "$STD_DIR" ]; then
+		find "$STD_DIR" -maxdepth 3 -name '*.md' ! -name 'README.md' 2>/dev/null | LC_ALL=C sort
+	fi
 }
 
 # 每行输出：<rel>\t<信号>（每个信号一行；同一文档的信号连续出现）
@@ -270,9 +274,10 @@ build_redlines_bundle() {
 	if [ -n "$BUNDLE" ]; then return 0; fi
 	if [ -n "$DEGRADE_ERR" ]; then return 1; fi
 	resolve_esbuild
-	if ! "${ESBUILD_ARGS[@]}" .pi/extensions/lib/constraint-redlines.ts --bundle --platform=node \
+	local redlines_rel=".pi/extensions/lib/constraint-redlines.ts"
+	if ! "${ESBUILD_ARGS[@]}" "$SCRIPT_DIR/../../$redlines_rel" --bundle --platform=node \
 		--format=cjs --outfile="$TMP/redlines.cjs" >"$TMP/esbuild.log" 2>&1; then
-		DEGRADE_ERR="bundle 失败：esbuild bundle .pi/extensions/lib/constraint-redlines.ts 失败（$(head -n 1 "$TMP/esbuild.log" 2>/dev/null | tr -d '\r\n')）"
+		DEGRADE_ERR="bundle 失败：esbuild bundle $redlines_rel 失败（$(head -n 1 "$TMP/esbuild.log" 2>/dev/null | tr -d '\r\n')）"
 		echo "无法加载红线提取实现（$DEGRADE_ERR）：" >&2
 		sed -n '1,20p' "$TMP/esbuild.log" >&2
 		echo "→ 禁止回退脚本自带正则（会造成两套口径漂移）；请先修复红线提取实现。" >&2
@@ -416,7 +421,7 @@ run_paths() { # $1=逗号分隔路径
 		fi
 
 		if [ "${#hit_docs[@]}" -eq 0 ]; then
-			NOTE_LINES+=("- $path：未命中任何 doc-impact-applies 标签 → 回退指引：按任务词查 docs/reference/constraints-index.md 域表后改用 --domains")
+			NOTE_LINES+=("- $path：未命中任何 doc-impact-applies 标签 → 回退指引：按项目约束索引查域表后改用 --domains")
 			continue
 		fi
 		for ((i = 0; i < ${#hit_docs[@]}; i++)); do
@@ -427,7 +432,11 @@ run_paths() { # $1=逗号分隔路径
 				"$FLOW_DIR"/*.md)
 					domain="${doc#"$FLOW_DIR"/}"
 					domain="${domain%.md}"
-					MATCHED_DOMAINS+=("$domain")
+					if [[ $'\n'"$FLOW_DOMAINS"$'\n' == *$'\n'"$domain"$'\n'* ]]; then
+						MATCHED_DOMAINS+=("$domain")
+					else
+						NOTE_LINES+=("- $path：命中 $doc，该文档不属业务域 → 可用业务域：$(domains_csv)")
+					fi
 					;;
 				*)
 					# 三态②：命中文档但非业务域
@@ -477,7 +486,15 @@ fi
 
 command -v node >/dev/null 2>&1 || { echo "缺少 node（红线提取实现需 node 运行）" >&2; exit 1; }
 
-# 域名白名单校验（业务域唯一真相源 = flow basename）
+if [ -z "$FLOW_DIR" ] || ! FLOW_DOMAINS="$(cfg_consumer_domains "$FLOW_DIR" "$REPO_ROOT")"; then
+	echo '✗ 无法读取业务域文档；请配置 .pi/project.json 的 harness.docs.root 或指定 --flow-dir <dir>。' >&2
+	exit 1
+fi
+if [ "$HAVE_PATHS" -eq 1 ] && [ ! -d "$STD_DIR" ]; then
+	echo '⚠ 跳过规范目录扫描：请配置 .pi/project.json 的 harness.docs.standardDir 或指定 --standard-dir <dir>。' >&2
+fi
+
+# 域名白名单校验（业务域文档 basename，可由项目配置限定范围）
 REQUESTED_DOMAINS=""
 if [ "$HAVE_DOMAINS" -eq 1 ]; then
 	AVAILABLE="$(domains_csv)"
@@ -492,10 +509,10 @@ if [ "$HAVE_DOMAINS" -eq 1 ]; then
 				ok=1
 				break
 			fi
-		done < <(flow_domains)
+		done <<< "$FLOW_DOMAINS"
 		if [ "$ok" -ne 1 ]; then
 			echo "未知业务域：$d" >&2
-			echo "可用业务域（docs/reference/flow/*.md basename，唯一真相源）：$AVAILABLE" >&2
+			echo "可用业务域（$FLOW_DIR/*.md basename）：$AVAILABLE" >&2
 			exit 2
 		fi
 		REQUESTED_DOMAINS="${REQUESTED_DOMAINS:+$REQUESTED_DOMAINS,}$d"

@@ -72,7 +72,7 @@ describe('SettingsSectionDatasourcesNetwork（复合 section 子 tab）', () => 
   it('切到出站代理：router.replace 携带 tab=proxy，面板切换', async () => {
     const wrapper = mountSection()
     const proxyTab = wrapper.findAll('[role="tab"]').find(t => t.text() === '出站代理')!
-    await proxyTab.trigger('click')
+    await proxyTab.trigger('mousedown')
 
     expect(replaceMock).toHaveBeenCalledWith({ query: { section: 'datasources-network', tab: 'proxy' } })
     expect(routeQuery.tab).toBe('proxy')
@@ -131,6 +131,6 @@ describe('SettingsSectionDatasourcesNetwork（复合 section 子 tab）', () => 
   it('tab 条 sticky 贴顶且横向滚动（形态断言：role=tablist 容器类存在）', () => {
     const wrapper = mountSection()
     expect(wrapper.find('.settings-tabs-nav').exists()).toBe(true)
-    expect(wrapper.find('.settings-tabs-nav__track[role="tablist"]').exists()).toBe(true)
+    expect(wrapper.find('.settings-tabs-nav [role="tablist"]').exists()).toBe(true)
   })
 })

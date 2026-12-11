@@ -19,10 +19,10 @@ defineEmits<{
     <Icon icon="mdi:rss" width="40" height="40" class="feed-empty-guide__icon" />
     <p class="feed-empty-guide__title">添加你的第一个 RSS 源</p>
     <p class="feed-empty-guide__desc">订阅博客、新闻或任意 RSS 地址，文章会自动抓取并归类。</p>
-    <button type="button" class="feed-empty-guide__btn" @click="$emit('add')">
+    <AppButton class="feed-empty-guide__btn" variant="secondary" @click="$emit('add')">
       <Icon icon="mdi:plus" width="16" height="16" />
       添加 RSS 源
-    </button>
+    </AppButton>
   </div>
 </template>
 
@@ -52,23 +52,7 @@ defineEmits<{
   line-height: 1.5;
 }
 .feed-empty-guide__btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
   margin-top: 0.5rem;
-  padding: 0.45rem 0.9rem;
-  border: 1px solid var(--color-border-medium);
-  border-radius: 999px;
-  background: var(--color-accent-subtle, transparent);
-  color: var(--color-accent);
-  font-size: 0.8rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.12s ease;
-}
-.feed-empty-guide__btn:hover {
-  background: var(--color-bg-hover);
-  border-color: var(--color-accent);
 }
 
 /* 窄屏（<768px）：按钮全宽、收紧内边距（mobile-viewport-stage1 任务 4.1） */
@@ -79,7 +63,6 @@ defineEmits<{
 
   .feed-empty-guide__btn {
     width: 100%;
-    justify-content: center;
   }
 }
 </style>

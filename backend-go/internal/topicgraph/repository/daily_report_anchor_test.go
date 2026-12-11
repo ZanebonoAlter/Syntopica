@@ -70,11 +70,12 @@ func seedAnchorSection(t *testing.T, db *gorm.DB, reportID uint, label string, e
 	return sec
 }
 
-// TestSetTopicAnchorFromSections_WritesEmbeddingAppendsOverrideSetsPending is
-// the happy path (spec「选定节点范围重设首义」): one transaction writes the new
-// 首义, appends one audit row and flags the topic for a forced recompute —
-// without touching the centroid.
-func TestSetTopicAnchorFromSections_WritesEmbeddingAppendsOverrideSetsPending(t *testing.T) {
+// TestSetTopicAnchorFromSections_WritesEmbeddingRecalculatesCentroid covers
+// the happy path (spec「选定节点范围重设首义」+「写入后质心立即生效」): one
+// transaction writes the new 首义 and appends one audit row, then the centroid
+// is recomputed right after the commit and the pending flag is cleared —
+// the very next lane judgement already uses the new anchor.
+func TestSetTopicAnchorFromSections_WritesEmbeddingRecalculatesCentroid(t *testing.T) {
 	repo := setupManualTopicTestDB(t)
 	boardID := seedTestBoard(t, repo.db)
 	reportID := seedTestReport(t, repo.db, boardID, time.Now())
@@ -83,8 +84,7 @@ func TestSetTopicAnchorFromSections_WritesEmbeddingAppendsOverrideSetsPending(t 
 	s1 := seedAnchorSection(t, repo.db, reportID, "s1", []float64{1, 0, 0}, &topic.ID)
 	s2 := seedAnchorSection(t, repo.db, reportID, "s2", []float64{0, 1, 0}, &topic.ID)
 
-	// Pre-existing centroid — the rewrite must NOT touch it (D1: the centroid
-	// belongs to the next daily-report refresh round).
+	// 旧质心（由旧首义算出）—— 提交后它必须被新首义拉走。
 	require.NoError(t, repo.db.Model(&BoardPersistentTopic{}).Where("id = ?", topic.ID).
 		Update("centroid", FloatsToPgVector([]float64{0, 0, 1})).Error)
 
@@ -95,17 +95,16 @@ func TestSetTopicAnchorFromSections_WritesEmbeddingAppendsOverrideSetsPending(t 
 	assert.Equal(t, TopicAnchorSourceSelectedSections, result.Source)
 	assert.Equal(t, []uint{s1.ID, s2.ID}, result.SectionIDs)
 	assert.Equal(t, 1, result.OverrideCount)
-	assert.Equal(t, AnchorEffectiveFromNextReport, result.EffectiveFrom)
+	assert.Equal(t, AnchorEffectiveFromImmediate, result.EffectiveFrom)
 
 	var reloaded BoardPersistentTopic
 	require.NoError(t, repo.db.First(&reloaded, topic.ID).Error)
 	// New 首义 = mean pooling of the two chosen nodes.
 	expected := FloatsToPgVector([]float64{0.5, 0.5, 0})
 	assertVecEqual(t, expected, reloaded.Embedding)
-	// Pending flag set.
-	assert.True(t, reloaded.CentroidPendingRecompute)
-	// Centroid untouched.
-	assertVecEqual(t, FloatsToPgVector([]float64{0, 0, 1}), reloaded.Centroid)
+	// 提交后立即重算：待重算标记被清、质心不再是旧值。
+	assert.False(t, reloaded.CentroidPendingRecompute, "立即重算成功后必须清掉待重算标记")
+	assertVecEqual(t, expected, reloaded.Centroid)
 
 	// Audit trail: exactly one appended row carrying before/after + input.
 	var overrides []TopicAnchorOverride
@@ -118,6 +117,33 @@ func TestSetTopicAnchorFromSections_WritesEmbeddingAppendsOverrideSetsPending(t 
 	assert.Equal(t, fmt.Sprintf("[%d,%d]", s1.ID, s2.ID), overrides[0].InputSummary)
 	assert.Equal(t, AnchorOperatorUser, overrides[0].Operator)
 	assert.False(t, overrides[0].CreatedAt.IsZero())
+}
+
+// TestSetTopicAnchorFromSections_NewAnchorMovesCentroidImmediately pins the
+// 时序 fix behind the 12-01 case: the centroid must follow the new 首义 **in the
+// same request**, otherwise「改首义 → 重生成这一天」仍用旧质心判定、修正白做。
+func TestSetTopicAnchorFromSections_NewAnchorMovesCentroidImmediately(t *testing.T) {
+	repo := setupManualTopicTestDB(t)
+	boardID := seedTestBoard(t, repo.db)
+	reportID := seedTestReport(t, repo.db, boardID, time.Now())
+
+	topic := seedAnchorTopic(t, repo.db, boardID, "lane A", TopicStatusActive, []float64{0, 0, 1})
+	// 滚动窗口均值 = [1,0,0]，与旧首义正交 → 旧质心是新首义的混合、新质心会跟着走。
+	s1 := seedAnchorSection(t, repo.db, reportID, "s1", []float64{1, 0, 0}, &topic.ID)
+	s2 := seedAnchorSection(t, repo.db, reportID, "s2", []float64{1, 0, 0}, &topic.ID)
+
+	alpha := LoadPersistentTopicConfig(repo.db).CentroidAnchorWeight
+	require.NoError(t, repo.db.Model(&BoardPersistentTopic{}).Where("id = ?", topic.ID).
+		Update("centroid", FloatsToPgVector([]float64{1 - alpha, 0, alpha})).Error)
+
+	_, err := repo.SetTopicAnchorFromSections(topic.ID, []uint{s1.ID, s2.ID}, AnchorOperatorUser)
+	require.NoError(t, err)
+
+	var reloaded BoardPersistentTopic
+	require.NoError(t, repo.db.First(&reloaded, topic.ID).Error)
+	// 首义与滚动均值重合 → 质心收敛到 [1,0,0]，不再残留 [1-α,0,α] 的旧分量。
+	assertVecEqual(t, FloatsToPgVector([]float64{1, 0, 0}), reloaded.Centroid)
+	assert.False(t, reloaded.CentroidPendingRecompute)
 }
 
 // TestSetTopicAnchorFromSections_AggregationMatchesManualTopicMean pins the
@@ -183,10 +209,7 @@ func TestSetTopicAnchorFromSections_DeduplicatesSelection(t *testing.T) {
 	assert.Equal(t, int64(1), count)
 }
 
-// TestSetTopicAnchorFromSections_RejectsInvalidSelection covers task 2.3: a
-// chosen node that breaks any rule rejects the WHOLE write (no partial
-// result, no silent skip).
-func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
+func TestAnchorSelection_ResetRejectsInvalidSelection(t *testing.T) {
 	repo := setupManualTopicTestDB(t)
 	boardID := seedTestBoard(t, repo.db)
 	reportID := seedTestReport(t, repo.db, boardID, time.Now())
@@ -197,7 +220,6 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 	otherTopic := seedAnchorTopic(t, repo.db, otherBoardID, "lane B", TopicStatusActive, []float64{0, 0, 1})
 
 	good := seedAnchorSection(t, repo.db, reportID, "good", []float64{1, 0, 0}, &topic.ID)
-	crossTopic := seedAnchorSection(t, repo.db, reportID, "cross-topic", []float64{1, 0, 0}, &otherTopic.ID)
 	crossBoard := seedAnchorSection(t, repo.db, otherReportID, "cross-board", []float64{1, 0, 0}, &otherTopic.ID)
 	noVector := seedAnchorSection(t, repo.db, reportID, "no-vector", nil, &topic.ID)
 	dimMismatch := seedAnchorSection(t, repo.db, reportID, "dim", []float64{1, 0}, &topic.ID)
@@ -207,11 +229,9 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 		sectionIDs []uint
 		reason     string
 	}{
-		{"cross topic", []uint{good.ID, crossTopic.ID}, "not_in_topic"},
-		{"cross board", []uint{good.ID, crossBoard.ID}, "other_board"},
+		{"cross board", []uint{good.ID, crossBoard.ID, 999999}, "other_board"},
 		{"no vector", []uint{good.ID, noVector.ID}, "no_embedding"},
 		{"dimension mismatch", []uint{good.ID, dimMismatch.ID}, "dim_mismatch"},
-		{"unknown section", []uint{good.ID, 999999}, "section_not_found"},
 	}
 
 	for _, tc := range cases {
@@ -222,6 +242,18 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 			var selErr *AnchorSelectionError
 			require.ErrorAs(t, err, &selErr)
 			assert.Equal(t, tc.reason, selErr.Reason)
+			assert.Equal(t, tc.sectionIDs[1], selErr.SectionID)
+
+			if tc.reason == "other_board" {
+				created, _, createErr := repo.CreateManualTopic(boardID, "invalid", tc.sectionIDs)
+				require.Nil(t, created)
+				var createSelectionErr *AnchorSelectionError
+				require.ErrorAs(t, createErr, &createSelectionErr)
+				assert.Equal(t, selErr, createSelectionErr)
+				var topics int64
+				require.NoError(t, repo.db.Model(&BoardPersistentTopic{}).Where("semantic_board_id = ?", boardID).Count(&topics).Error)
+				assert.EqualValues(t, 1, topics)
+			}
 
 			// Nothing was written: 首义 unchanged, no audit row, no flag.
 			var reloaded BoardPersistentTopic
@@ -234,6 +266,43 @@ func TestSetTopicAnchorFromSections_RejectsInvalidSelection(t *testing.T) {
 			assert.Zero(t, count)
 		})
 	}
+}
+
+func TestAnchorSelection_CreateAndResetAcceptSameBoardMembersAndNonMembers(t *testing.T) {
+	repo := setupManualTopicTestDB(t)
+	boardID := seedTestBoard(t, repo.db)
+	reportID := seedTestReport(t, repo.db, boardID, time.Now())
+	target := seedAnchorTopic(t, repo.db, boardID, "target", TopicStatusActive, []float64{0, 0, 1})
+	other := seedAnchorTopic(t, repo.db, boardID, "other", TopicStatusActive, []float64{0, 1, 0})
+	member := seedAnchorSection(t, repo.db, reportID, "member", []float64{1, 0, 0}, &target.ID)
+	otherMember := seedAnchorSection(t, repo.db, reportID, "other member", []float64{0, 1, 0}, &other.ID)
+	unassigned := seedAnchorSection(t, repo.db, reportID, "unassigned", []float64{0, 0, 1}, nil)
+	selection := []uint{member.ID, otherMember.ID, unassigned.ID}
+
+	result, err := repo.SetTopicAnchorFromSections(target.ID, selection, AnchorOperatorUser)
+	require.NoError(t, err)
+	assert.Equal(t, selection, result.SectionIDs)
+	var refreshed []DailyReportSection
+	require.NoError(t, repo.db.Where("id IN ?", selection).Order("id ASC").Find(&refreshed).Error)
+	require.Len(t, refreshed, 3)
+	assert.Equal(t, &target.ID, refreshed[0].PersistentTopicID)
+	assert.Equal(t, &other.ID, refreshed[1].PersistentTopicID)
+	assert.Nil(t, refreshed[2].PersistentTopicID)
+
+	noVector := seedAnchorSection(t, repo.db, reportID, "no vector", nil, nil)
+	wrongDim := seedAnchorSection(t, repo.db, reportID, "wrong dimension", []float64{0, 1}, nil)
+	created, skipped, err := repo.CreateManualTopic(boardID, "created", append(selection, 999999, noVector.ID, wrongDim.ID))
+	require.NoError(t, err)
+	assert.Equal(t, []uint{999999, noVector.ID, wrongDim.ID}, skipped)
+	missing, _, err := repo.CreateManualTopic(boardID, "invalid", []uint{999999})
+	require.ErrorContains(t, err, "所选节点已随日报重跑失效")
+	assert.Nil(t, missing)
+	var reset BoardPersistentTopic
+	require.NoError(t, repo.db.First(&reset, target.ID).Error)
+	assertVecEqual(t, created.Embedding, reset.Embedding)
+	state, err := repo.GetTopicAnchorState(created.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, result.SectionIDs, state.SectionIDs)
 }
 
 // TestSetTopicAnchorFromSections_RejectsUnknownAndArchivedTopic covers the

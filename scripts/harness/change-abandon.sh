@@ -21,15 +21,14 @@
 # 他人库拒绝写入；全新库登记魔数后建表；写 PRAGMA 在校验通过之后。
 #
 # 环境变量（smoke 注入用）：
-#   CHANGE_ABANDON_ROOT  仓库根（缺省脚本定位的仓库根；openspec 树与账本都相对它解析）
+#   CHANGE_ABANDON_ROOT  仓库根（缺省从调用目录定位；openspec 树与账本都相对它解析）
 #   CHANGE_ABANDON_DB    账本路径（缺省 <root>/.pi/harness/events.db）
 #   PI_SESSION_ID        记账 session_id（缺省 change-abandon.sh）
 #
 # 退出码：0 登记成功；1 参数/状态校验失败（零记录）；2 环境错误（库不可写等，零记录）。
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ROOT="${CHANGE_ABANDON_ROOT:-$REPO_ROOT}"
+ROOT="${CHANGE_ABANDON_ROOT:-${HARNESS_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
 DB_PATH="${CHANGE_ABANDON_DB:-$ROOT/.pi/harness/events.db}"
 SESSION_ID="${PI_SESSION_ID:-change-abandon.sh}"
 APP_ID=1398361684 # 0x53594E54 = ASCII "SYNT" 小端打包（harness-log.ts 同值）

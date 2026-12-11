@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import AppSegmentedControl from '~/components/ui/AppSegmentedControl.vue'
 import FeedIcon from '~/components/feed/FeedIcon.vue'
 import FeedSourceQualityPill from './FeedSourceQualityPill.vue'
 import type { FeedBoardHitStats, RssFeed } from '~/types'
@@ -48,7 +51,7 @@ const filteredByCategory = computed(() => {
     let filtered = q
       ? feeds.filter(f => f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q))
       : [...feeds]
-    // 「只看低命中」：窗口内 ≥5 篇 且 率 <30% 且打标开启；筛选后空分类自动隐藏
+    // 「只看低命中」：窗口内 ≥5 篇 且 率 <30% 且打标开启
     if (lowHitOnly.value) {
       filtered = filtered.filter(f => isLowHitNoise(props.statsByFeed?.[String(f.id)]))
     }
@@ -57,7 +60,11 @@ const filteredByCategory = computed(() => {
     filtered.sort((a, b) =>
       compareFeedsBySortMode(a, b, statsOf(a), statsOf(b), sortMode.value),
     )
-    if (filtered.length > 0) result[cat] = filtered
+    // 空组去留（fix-feed-create-untitled-empty-category D2）：搜索无匹配的分类照旧隐藏
+    // （搜索是「找源」语义）；「只看低命中」筛空的分类隐藏（B6-12）；二者都关闭时真空分类
+    // 保留，由模板渲染占位行。
+    if (filtered.length === 0 && (q || lowHitOnly.value)) continue
+    result[cat] = filtered
   }
   return result
 })
@@ -66,13 +73,18 @@ const totalFeeds = computed(() =>
   Object.values(props.feedsByCategory).reduce((sum, feeds) => sum + feeds.length, 0)
 )
 
+/** 完全为空（既无订阅源也无分类）才显示整体空态；有分类无订阅源时渲染空分组（D2） */
+const isEmptyState = computed(() =>
+  totalFeeds.value === 0 && Object.keys(props.feedsByCategory).length === 0
+)
+
 const totalFiltered = computed(() =>
   Object.values(filteredByCategory.value).reduce((sum, feeds) => sum + feeds.length, 0)
 )
 
 /** 筛选无结果（区别于搜索无结果）：提示 + 复位入口（spec Scenario：筛选无结果可复位） */
 const filterEmpty = computed(() =>
-  lowHitOnly.value && totalFeeds.value > 0 && totalFiltered.value === 0
+  lowHitOnly.value && !isEmptyState.value && totalFiltered.value === 0
 )
 
 function resetFilter() {
@@ -85,6 +97,9 @@ const sortModeLabels: Record<FeedSortMode, string> = {
   articles_desc: '分类内 · 篇数 ↓',
   noise_desc: '分类内 · 杂音量 ↓',
 }
+
+const sortModeItems = FEED_SORT_MODES.map(mode => ({ label: sortModeLabels[mode], value: mode }))
+const windowItems = STATS_WINDOWS.map(w => ({ label: `${w} 天`, value: String(w) }))
 
 
 function formatStatus(feed: RssFeed): string {
@@ -133,31 +148,25 @@ function formatWindowMeta(feed: RssFeed): string | null {
 
     <!-- 来源质量工具栏：窗口分段 / 排序 / 只看低命中（窄栏 flex-wrap 自动换行，不横向溢出） -->
     <div class="feed-master__toolbar" data-testid="feed-source-toolbar">
-      <div class="feed-master__seg" role="group" aria-label="统计窗口">
-        <button
-          v-for="w in STATS_WINDOWS"
-          :key="w"
-          type="button"
-          class="feed-master__seg-btn"
-          :class="{ 'feed-master__seg-btn--on': (windowDays ?? 7) === w }"
-          :data-window="w"
-          @click="emit('setWindow', w)"
-        >
-          {{ w }} 天
-        </button>
-      </div>
-      <select
+      <AppSegmentedControl
+        class="feed-master__seg"
+        :model-value="String(windowDays ?? 7)"
+        :items="windowItems"
+        size="sm"
+        aria-label="统计窗口"
+        @update:model-value="emit('setWindow', Number($event) as 7 | 30 | 90)"
+      />
+      <AppSelect
         v-model="sortMode"
         class="feed-master__sort"
         data-testid="feed-sort-select"
+        :items="sortModeItems"
+        size="sm"
         aria-label="列表排序"
-      >
-        <option v-for="mode in FEED_SORT_MODES" :key="mode" :value="mode">
-          {{ sortModeLabels[mode] }}
-        </option>
-      </select>
-      <button
-        type="button"
+      />
+      <AppButton
+        variant="ghost"
+        size="sm"
         class="feed-master__filter-chip"
         :class="{ 'feed-master__filter-chip--on': lowHitOnly }"
         data-testid="feed-low-hit-filter"
@@ -165,19 +174,20 @@ function formatWindowMeta(feed: RssFeed): string | null {
         @click="lowHitOnly = !lowHitOnly"
       >
         只看低命中 <30%
-      </button>
+      </AppButton>
     </div>
 
     <!-- Feed list -->
     <div class="feed-master__list">
-      <div v-if="totalFeeds === 0" class="feed-master__empty">
+      <div v-if="isEmptyState" class="feed-master__empty" data-testid="feed-empty-state">
         <Icon icon="mdi:rss-off" width="32" height="32" style="color: var(--color-text-muted)" />
         <p style="color: var(--color-text-muted)">还没有订阅源</p>
       </div>
 
       <template v-for="(feeds, categoryName) in filteredByCategory" :key="categoryName">
         <!-- Category header -->
-        <button
+        <AppButton
+          variant="ghost"
           class="feed-master__category"
           @click="emit('toggleCollapse', categoryName)"
         >
@@ -189,13 +199,14 @@ function formatWindowMeta(feed: RssFeed): string | null {
           <Icon icon="mdi:folder" width="14" height="14" />
           <span class="feed-master__category-name">{{ categoryName }}</span>
           <span class="feed-master__category-count">{{ feeds.length }}</span>
-        </button>
+        </AppButton>
 
         <!-- Feed items -->
         <div v-show="!collapsedCategories[categoryName]">
-          <button
+          <AppButton
             v-for="feed in feeds"
             :key="feed.id"
+            variant="ghost"
             class="feed-master__item"
             :class="{ 'feed-master__item--active': selectedFeedId === feed.id }"
             @click="selectedFeedId = feed.id; emit('select', feed.id)"
@@ -228,14 +239,18 @@ function formatWindowMeta(feed: RssFeed): string | null {
               :tagging-enabled="statsOf(feed)?.tagging_enabled"
               :loading="statsLoading ?? false"
             />
-          </button>
+          </AppButton>
+          <!-- 空分类占位行（fix-feed-create-untitled-empty-category）：随分组头一同折叠/展开 -->
+          <p v-if="feeds.length === 0" class="feed-master__category-empty" data-testid="feed-category-empty">
+            该分类下还没有订阅源
+          </p>
         </div>
       </template>
 
       <div v-if="filterEmpty" class="feed-master__empty feed-master__empty--filter" data-testid="feed-filter-empty">
         <Icon icon="mdi:filter-remove-outline" width="32" height="32" style="color: var(--color-text-muted)" />
         <p style="color: var(--color-text-muted)">没有符合筛选条件的订阅源</p>
-        <button type="button" class="feed-master__reset-btn" data-testid="feed-filter-reset" @click="resetFilter">复位筛选</button>
+        <AppButton variant="secondary" size="sm" class="feed-master__reset-btn" data-testid="feed-filter-reset" @click="resetFilter">复位筛选</AppButton>
       </div>
       <div v-else-if="Object.keys(filteredByCategory).length === 0 && totalFeeds > 0" class="feed-master__empty">
         <Icon icon="mdi:magnify-close" width="32" height="32" style="color: var(--color-text-muted)" />
@@ -347,7 +362,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
   background: none;
   color: var(--color-text-secondary);
   white-space: nowrap;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
+  transition: color var(--duration-fast), border-color var(--duration-fast), background var(--duration-fast);
 }
 
 .feed-master__filter-chip--on {
@@ -400,7 +415,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
   font-weight: 600;
   cursor: pointer;
   text-align: left;
-  transition: background 0.15s;
+  transition: background var(--duration-fast);
 }
 
 .feed-master__category:hover {
@@ -421,6 +436,14 @@ function formatWindowMeta(feed: RssFeed): string | null {
   color: var(--color-text-muted);
 }
 
+/* 空分类占位行：沿用列表项的缩进，muted 文案，不可点、无 hover 态 */
+.feed-master__category-empty {
+  margin: 0;
+  padding: 8px 12px 8px 28px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
 .feed-master__item {
   display: flex;
   align-items: center;
@@ -431,7 +454,7 @@ function formatWindowMeta(feed: RssFeed): string | null {
   background: transparent;
   cursor: pointer;
   text-align: left;
-  transition: background 0.15s;
+  transition: background var(--duration-fast);
   border-left: 2px solid transparent;
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -360,7 +361,7 @@ func clusterLaneToTier(lane string) string {
 // (topic-lane-auxiliary-label-constraint). Callers that pass nothing (and every
 // test written before the change) get the exact legacy behaviour: no
 // constraints ⇒ no gate ⇒ zero extra LLM calls.
-func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []repository.BoardPersistentTopic, tagEmbeddings map[uint][]float64, briefs map[uint][]repository.TopicRecentBrief, cfg repository.PersistentTopicConfig, opts ...LaneConstraintOption) ([]repository.ClusterGroup, error) {
+func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []repository.BoardPersistentTopic, tagEmbeddings map[uint][]float64, briefs map[uint][]repository.TopicRecentBrief, cfg repository.PersistentTopicConfig, opts ...LaneOption) ([]repository.ClusterGroup, error) {
 	ctx, span := tracing.Tracer(tracing.ServiceName).Start(ctx, "workflow.daily_report.cluster_tags_lane")
 	defer span.End()
 
@@ -372,44 +373,70 @@ func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []r
 	for _, t := range topics {
 		topicByID[t.ID] = t
 	}
+	tagByID := make(map[uint]repository.TagInput, len(tags))
+	for _, tag := range tags {
+		tagByID[tag.ID] = tag
+	}
 
 	buckets := BucketTagsByCentroid(tags, topics, tagEmbeddings, cfg)
 	l1 := buckets.L1
 	l2 := buckets.L2
-	l3pool := buckets.L3
+	laneOpts := laneConstraintOption(opts)
+	var l3pool []repository.TagInput
+	var laneOnlyGroups []repository.ClusterGroup
+	rejections := make(map[uint]repository.LaneRejection)
+	routeNew := func(tag repository.TagInput, topicID uint, reason string) {
+		if wasLaneRecalled(tag, laneOpts) || reason == laneConstraintRejected {
+			if topicID == 0 {
+				topicID = tag.LaneRecallTopicID
+			}
+			rejections[tag.ID] = repository.LaneRejection{TopicID: topicID, Reason: reason}
+			if !tagHasBoardChannel(tag, laneOpts) {
+				// No board group to return to. Keep the tag for section evidence
+				// and candidate assignment without enlarging the board L3 prompt.
+				laneOnlyGroups = append(laneOnlyGroups, repository.ClusterGroup{GroupName: tag.Label, TagIDs: []uint{tag.ID}, Lane: "l3"})
+				return
+			}
+		}
+		l3pool = append(l3pool, tag)
+	}
+	for _, tag := range buckets.L3 {
+		routeNew(tag, 0, "outside_lane_range")
+	}
 
-	// Fallback: too few ambiguous tags to justify any LLM call. L1 still
-	// aggregates per-topic; each L2 tag anchors to its nearest candidate
-	// (keep); each L3 tag forms its own group. Zero LLM calls.
+	var l2dec []l2Decision
 	if len(l2)+len(l3pool) <= 2 {
-		l2dec := make([]l2Decision, len(l2))
+		l2dec = make([]l2Decision, len(l2))
 		for i, a := range l2 {
 			l2dec[i] = l2Decision{tagID: a.Tag.ID, decision: "keep", targetTopicID: a.TopicID}
 		}
-		l3groups := make([]repository.ClusterGroup, 0, len(l3pool))
-		for _, t := range l3pool {
-			l3groups = append(l3groups, repository.ClusterGroup{GroupName: t.Label, TagIDs: []uint{t.ID}, Lane: "l3"})
+	} else {
+		system, user := buildL2Prompt(l2, topicByID, briefs, laneOpts.ConstraintsByTopic)
+		content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.decide_l2_tags")
+		if err != nil {
+			return nil, fmt.Errorf("l2 decide AI call failed: %w", err)
 		}
-		groups := assembleLaneGroups(l1, l2dec, l3groups)
-		groups = ApplyLaneConstraintGate(ctx, groups, tags, topics, briefs, cfg, laneConstraintOption(opts))
-		logging.Infof("daily-report: lane cluster (fallback, no LLM) %d tags → l1=%d l2=%d l3=%d groups=%d",
-			len(tags), len(l1), len(l2), len(l3pool), len(groups))
-		return groups, nil
+		l2dec = parseL2Response(content, l2)
 	}
 
-	// Normal path: L2 LLM adjudication over each tag's candidate set.
-	system, user := buildL2Prompt(l2, topicByID, briefs)
-	content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.decide_l2_tags")
-	if err != nil {
-		return nil, fmt.Errorf("l2 decide AI call failed: %w", err)
-	}
-	l2dec := parseL2Response(content, l2)
-
-	// Route L2 "new" decisions (incl. off-shortlist downgrades) into the L3 pool.
 	for i, d := range l2dec {
-		if d.decision == "new" && i < len(l2) {
-			l3pool = append(l3pool, l2[i].Tag)
+		if d.decision == "new" {
+			routeNew(l2[i].Tag, l2[i].TopicID, "l2_new")
 		}
+	}
+
+	groups := ApplyLaneConstraintGate(ctx, assembleLaneGroups(l1, l2dec, nil), tags, topics, briefs, cfg, laneOpts)
+	kept := groups[:0]
+	for _, group := range groups {
+		if group.Lane == "l3" && groupWasLaneRecalled(group, tagByID, laneOpts) && len(group.LaneRejections) > 0 {
+			// Restore the board-backed tags to the actual board L3 input, not
+			// a copy of the rejected lane group. Lane-only tags stay separate.
+			for _, id := range group.TagIDs {
+				routeNew(tagByID[id], group.LaneRejections[0].TopicID, laneConstraintRejected)
+			}
+			continue
+		}
+		kept = append(kept, group)
 	}
 
 	// L3 new-narrative grouping.
@@ -440,8 +467,8 @@ func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []r
 		}
 	}
 
-	groups := assembleLaneGroups(l1, l2dec, l3groups)
-	groups = ApplyLaneConstraintGate(ctx, groups, tags, topics, briefs, cfg, laneConstraintOption(opts))
+	groups = append(append(kept, l3groups...), laneOnlyGroups...)
+	markLaneRejections(groups, rejections)
 	logging.Infof("daily-report: lane cluster %d tags → l1=%d l2=%d l3=%d groups=%d",
 		len(tags), len(l1), len(l2), len(l3pool), len(groups))
 	return groups, nil
@@ -451,7 +478,7 @@ func ClusterTagsLane(ctx context.Context, tags []repository.TagInput, topics []r
 // tag is rendered with its top-K candidate topics (label, status, distance) and
 // each candidate's recent section/thread content (when briefs are available) so
 // the LLM judges attribution by narrative substance, not label surface.
-func buildL2Prompt(l2 []LaneTagAssign, topicByID map[uint]repository.BoardPersistentTopic, briefs map[uint][]repository.TopicRecentBrief) (system, user string) {
+func buildL2Prompt(l2 []LaneTagAssign, topicByID map[uint]repository.BoardPersistentTopic, briefs map[uint][]repository.TopicRecentBrief, constraintsByTopic ...map[uint][]repository.TopicLaneConstraint) (system, user string) {
 	system = `你是一名专业的新闻叙事分析师。下面给出若干"待定"标签，每个标签附带其最近的若干已有话题候选（含近期内容）。请判断每个标签的归属：
 - keep：标签应归入其最近候选话题（语义最贴近的现有框架），target_topic_id 填该最近候选
 - switch：标签应归入候选集内的另一个话题（而非最近候选），target_topic_id 填该话题
@@ -483,6 +510,11 @@ func buildL2Prompt(l2 []LaneTagAssign, topicByID map[uint]repository.BoardPersis
 			}
 			fmt.Fprintf(&sb, "- [topic:%d] %s（状态:%s，最近命中:%s，累计%d天，距离%.3f）\n",
 				t.ID, t.Label, statusLabel, t.LastSeenDate.Format("2006-01-02"), t.HitCount, c.Distance)
+			if len(constraintsByTopic) > 0 {
+				if preferred := laneConstraintPreferredTerms(constraintsByTopic[0][t.ID]); preferred != "" {
+					fmt.Fprintf(&sb, "  偏好: %s（仅提示不拦截）\n", preferred)
+				}
+			}
 			if items := briefs[t.ID]; len(items) > 0 {
 				var frame strings.Builder
 				for _, item := range items {
@@ -551,31 +583,80 @@ func l3GroupsSchema() *airouter.JSONSchema {
 
 // ── 辅助标签约束闸门（topic-lane-auxiliary-label-constraint tasks 4.2~4.5）──────
 
-// LaneConstraintOption carries the auxiliary-label constraint context into the
-// lane pipeline. It is optional on purpose: a caller that passes nothing (and
-// every topic without constraint rows) skips the gate entirely — the spec's
+// LaneOption carries the optional lane-pipeline context into ClusterTagsLane:
+// the auxiliary-label constraint gate and the lane-first-recall admission
+// marker. It is optional on purpose: a caller that passes nothing (and every
+// topic without constraint rows) skips the gate entirely — the spec's
 // 「无约束话题行为不变，SHALL NOT 产生额外 LLM 调用」is structurally true, not a
 // branch that could regress.
-type LaneConstraintOption struct {
+type LaneOption struct {
 	// ConstraintsByTopic holds the constraint rows per topic. Empty map = no
 	// gate (存量话题零开销).
 	ConstraintsByTopic map[uint][]repository.TopicLaneConstraint
 	// LabelVectors holds the day's tag vectors + their embedding model, resolved
-	// through article_topic_tags (NOT cluster_tag_ids — 92.8% dangling). Tags
-	// absent from the map cannot be judged and are skipped.
+	// through article_topic_tags. Tags absent from the map still contribute
+	// their text to literal judgement, but not to relative preference.
 	LabelVectors map[uint]repository.LaneLabelVector
+	// LaneRecalled marks tags admitted or rescued by lane recall. A rejected
+	// anchor still needs a landing; the marker is not proof of a board match.
+	LaneRecalled map[uint]bool
+	// A read error is not evidence that an alternate lane has no constraints.
+	ConstraintLoadFailed bool
+	// At the gate the report isn't persisted yet; use the generation date in logs.
+	reportDate string
 }
+
+// LaneConstraintOption is the historical name of LaneOption (introduced by
+// topic-lane-auxiliary-label-constraint). Kept as an alias so existing callers
+// keep compiling.
+type LaneConstraintOption = LaneOption
 
 // WithLaneConstraints builds the gate option from the loaded constraint rows.
-func WithLaneConstraints(constraints map[uint][]repository.TopicLaneConstraint, labelVectors map[uint]repository.LaneLabelVector) LaneConstraintOption {
-	return LaneConstraintOption{ConstraintsByTopic: constraints, LabelVectors: labelVectors}
+func WithLaneConstraints(constraints map[uint][]repository.TopicLaneConstraint, labelVectors map[uint]repository.LaneLabelVector) LaneOption {
+	return LaneOption{ConstraintsByTopic: constraints, LabelVectors: labelVectors}
 }
 
-func laneConstraintOption(opts []LaneConstraintOption) LaneConstraintOption {
-	if len(opts) == 0 {
-		return LaneConstraintOption{}
+// WithLaneRecalledTags carries the lane-recall admission marker into the lane
+// pipeline (lane-first-recall D4).
+func WithLaneRecalledTags(laneRecalled map[uint]bool) LaneOption {
+	return LaneOption{LaneRecalled: laneRecalled}
+}
+
+// laneConstraintOption merges the variadic options into one context. Merging
+// (instead of taking opts[0]) keeps constraint gating and lane recall
+// composable — the two call sites pass separate options.
+func laneConstraintOption(opts []LaneOption) LaneOption {
+	var out LaneOption
+	for _, opt := range opts {
+		if opt.ConstraintsByTopic != nil {
+			out.ConstraintsByTopic = opt.ConstraintsByTopic
+		}
+		if opt.LabelVectors != nil {
+			out.LabelVectors = opt.LabelVectors
+		}
+		if opt.LaneRecalled != nil {
+			out.LaneRecalled = opt.LaneRecalled
+		}
+		out.ConstraintLoadFailed = out.ConstraintLoadFailed || opt.ConstraintLoadFailed
+		if opt.reportDate != "" {
+			out.reportDate = opt.reportDate
+		}
 	}
-	return opts[0]
+	return out
+}
+
+func wasLaneRecalled(tag repository.TagInput, opt LaneOption) bool {
+	return tag.MatchReason == laneRecallTagReason || tag.LaneRecallTopicID != 0 || opt.LaneRecalled[tag.ID]
+}
+
+func markLaneRejections(groups []repository.ClusterGroup, byTag map[uint]repository.LaneRejection) {
+	for i := range groups {
+		for _, id := range groups[i].TagIDs {
+			if rejection, ok := byTag[id]; ok {
+				groups[i].LaneRejections = append(groups[i].LaneRejections, rejection)
+			}
+		}
+	}
 }
 
 // laneGroupLabelVectors projects a lane group's tag ids onto the judgeable
@@ -590,15 +671,34 @@ func laneGroupLabelVectors(tagIDs []uint, labelVectors map[uint]repository.LaneL
 	return out
 }
 
-// laneGroupConstraintCoverage judges one lane group against one topic's
-// constraints. hasConstraints=false means the topic is unconstrained and the
-// group must be left untouched.
-func laneGroupConstraintCoverage(tagIDs []uint, topicID uint, opt LaneConstraintOption, cfg repository.PersistentTopicConfig) (LaneConstraintCoverage, bool) {
-	constraints := opt.ConstraintsByTopic[topicID]
-	if len(constraints) == 0 {
-		return LaneConstraintCoverage{Verdict: LaneConstraintSatisfied}, false
+func laneGroupLabelTexts(tagIDs []uint, tagByID map[uint]repository.TagInput) []string {
+	texts := make([]string, 0, len(tagIDs))
+	for _, id := range tagIDs {
+		if tag, ok := tagByID[id]; ok && strings.TrimSpace(tag.Label) != "" {
+			texts = append(texts, tag.Label)
+		}
 	}
-	return EvaluateLaneConstraintCoverage(constraints, laneGroupLabelVectors(tagIDs, opt.LabelVectors), cfg), true
+	return texts
+}
+
+// laneGroupConstraintCoverage marks a failed text track before judging: tags
+// whose labels cannot be resolved make literal anchors undecided (never
+// violated) and leave the vector track untouched.
+func laneGroupConstraintCoverage(in laneGroupJudgement, tagCount int, constraints []repository.TopicLaneConstraint, cfg repository.PersistentTopicConfig) LaneConstraintCoverage {
+	in.LabelsMissing = tagCount > 0 && len(in.Texts) == 0
+	return EvaluateLaneConstraintCoverage(in, constraints, cfg)
+}
+
+func logLaneConstraintLiteralMisses(ctx context.Context, in laneGroupJudgement, cov LaneConstraintCoverage, date string, tagCount int) {
+	if len(cov.literalMisses) == 0 {
+		return
+	}
+	sample := truncateRunesMax(strings.Join(in.Texts, " / "), 200)
+	for _, term := range cov.literalMisses {
+		slog.InfoContext(ctx, "daily_report_lane_constraint_literal_miss",
+			"board_id", in.Topic.SemanticBoardID, "report_date", date, "topic_id", in.Topic.ID,
+			"term", term, "tag_count", tagCount, "label_text_sample", sample)
+	}
 }
 
 // ApplyLaneConstraintGate enforces the auxiliary-label constraints on the lane
@@ -618,57 +718,72 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 		return groups
 	}
 
-	violating := make([]int, 0, len(groups))
-	for i := range groups {
-		if groups[i].MatchedTopicID == nil {
-			continue
-		}
-		cov, hasConstraints := laneGroupConstraintCoverage(groups[i].TagIDs, *groups[i].MatchedTopicID, opt, cfg)
-		if !hasConstraints || !cov.Blocks() {
-			continue
-		}
-		logging.Infof("daily-report: lane group (tags=%v) violates topic %d constraints (uncovered=%v) → L2 rework",
-			groups[i].TagIDs, *groups[i].MatchedTopicID, cov.Uncovered)
-		violating = append(violating, i)
-	}
-	if len(violating) == 0 {
-		return groups
-	}
-
 	topicByID := make(map[uint]repository.BoardPersistentTopic, len(topics))
-	topicVecs := make(map[uint][]float64, len(topics))
 	for _, t := range topics {
 		topicByID[t.ID] = t
-		if v := topicAnchorVec(t); len(v) > 0 {
-			topicVecs[t.ID] = v
-		}
 	}
 	tagByID := make(map[uint]repository.TagInput, len(tags))
 	for _, t := range tags {
 		tagByID[t.ID] = t
 	}
 
+	violating := make([]int, 0, len(groups))
+	groupInputs := make([]laneGroupJudgement, 0, len(groups))
+	for i, group := range groups {
+		if group.MatchedTopicID == nil {
+			continue
+		}
+		topicID := *group.MatchedTopicID
+		constraints := opt.ConstraintsByTopic[topicID]
+		if len(constraints) == 0 {
+			continue
+		}
+		in := laneGroupJudgement{
+			Topic: topicByID[topicID], Vectors: laneGroupLabelVectors(group.TagIDs, opt.LabelVectors),
+			Texts: laneGroupLabelTexts(group.TagIDs, tagByID),
+		}
+		if len(group.TagIDs) > 0 && len(in.Texts) == 0 {
+			slog.WarnContext(ctx, "daily_report_lane_constraint_labels_missing",
+				"board_id", in.Topic.SemanticBoardID, "report_date", opt.reportDate, "topic_id", topicID,
+				"tag_count", len(group.TagIDs))
+		}
+		cov := laneGroupConstraintCoverage(in, len(group.TagIDs), constraints, cfg)
+		if !cov.Blocks() {
+			continue
+		}
+		logLaneConstraintLiteralMisses(ctx, in, cov, opt.reportDate, len(group.TagIDs))
+		logging.Infof("daily-report: lane group (tags=%v) violates topic %d constraints (uncovered=%v) → L2 rework",
+			group.TagIDs, topicID, cov.Uncovered)
+		violating = append(violating, i)
+		groupInputs = append(groupInputs, in)
+	}
+	if len(violating) == 0 {
+		return groups
+	}
+
+	topicVecs := make(map[uint][]float64, len(topics))
+	for _, t := range topics {
+		if v := topicAnchorVec(t); len(v) > 0 {
+			topicVecs[t.ID] = v
+		}
+	}
 	assigns := make([]LaneTagAssign, 0, len(violating))
-	groupTagIDs := make([][]uint, 0, len(violating))
 	for _, idx := range violating {
 		assigns = append(assigns, buildLaneConstraintAssign(groups[idx], tagByID, opt.LabelVectors, topicVecs, cfg))
-		groupTagIDs = append(groupTagIDs, groups[idx].TagIDs)
 	}
 
 	system, user := buildL2Prompt(assigns, topicByID, briefs)
 	system += "\n注意：下面部分候选话题绑定了 required 辅助标签约束，其约束未被覆盖的话题不可归属——这些话题请判 new。"
-	user += buildLaneConstraintStatusBlock(assigns, groupTagIDs, opt, cfg)
+	user += buildLaneConstraintStatusBlock(assigns, groupInputs, topicByID, opt, cfg)
 
 	content, err := clusterChatFn(ctx, system, user, l2DecisionSchema(), "daily_report.constraint_l2_rework")
 	if err != nil {
 		logging.Warnf("daily-report: constraint rework AI call failed (%v) — %d violating lane group(s) degrade to new (SHALL NOT anchor a violating topic)", err, len(violating))
-		for _, idx := range violating {
-			groups[idx] = downgradeLaneGroupToNew(groups[idx], tagByID)
-		}
-		return groups
+		return downgradeLaneGroupsToNew(groups, violating, tagByID)
 	}
 	decisions := parseL2Response(content, assigns)
 
+	toNew := make([]int, 0, len(violating))
 	for k, idx := range violating {
 		dec := decisions[k]
 		target := dec.targetTopicID
@@ -678,14 +793,20 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 		if target != 0 {
 			// 裁决结果必须再过一遍约束闸门（tasks 4.4/4.5）：LLM 仍选中一个约束
 			// 未覆盖的话题时降级 new，而不是「LLM 说了算」。
-			if cov, hasConstraints := laneGroupConstraintCoverage(groups[idx].TagIDs, target, opt, cfg); hasConstraints && cov.Blocks() {
+			in := groupInputs[k]
+			in.Topic = topicByID[target]
+			tagCount := len(groups[idx].TagIDs)
+			if cov := laneGroupConstraintCoverage(in, tagCount, opt.ConstraintsByTopic[target], cfg); cov.Blocks() {
+				if target != *groups[idx].MatchedTopicID {
+					logLaneConstraintLiteralMisses(ctx, in, cov, opt.reportDate, tagCount)
+				}
 				logging.Infof("daily-report: constraint rework picked topic %d whose constraints are still uncovered (uncovered=%v) → new narrative",
 					target, cov.Uncovered)
 				target = 0
 			}
 		}
-		if target == 0 {
-			groups[idx] = downgradeLaneGroupToNew(groups[idx], tagByID)
+		if target == 0 || (groupWasLaneRecalled(groups[idx], tagByID, opt) && groupHasBoardChannel(groups[idx].TagIDs, tagByID, opt)) {
+			toNew = append(toNew, idx)
 			continue
 		}
 		topicID := target
@@ -693,7 +814,29 @@ func ApplyLaneConstraintGate(ctx context.Context, groups []repository.ClusterGro
 		// 违例 group 的最终 lane_tier 仍是 l2_llm（spec：违例的 L1 直挂降级进 L2 band）。
 		groups[idx].Lane = "l2"
 	}
-	return groups
+	return downgradeLaneGroupsToNew(groups, toNew, tagByID)
+}
+
+func groupWasLaneRecalled(group repository.ClusterGroup, tags map[uint]repository.TagInput, opt LaneOption) bool {
+	for _, id := range group.TagIDs {
+		if wasLaneRecalled(tags[id], opt) {
+			return true
+		}
+	}
+	return false
+}
+
+func tagHasBoardChannel(tag repository.TagInput, opt LaneOption) bool {
+	return tag.MatchReason != laneRecallTagReason && (tag.MatchReason != "" || !wasLaneRecalled(tag, opt))
+}
+
+func groupHasBoardChannel(ids []uint, tags map[uint]repository.TagInput, opt LaneOption) bool {
+	for _, id := range ids {
+		if tag, ok := tags[id]; ok && tagHasBoardChannel(tag, opt) {
+			return true
+		}
+	}
+	return false
 }
 
 // buildLaneConstraintAssign renders one violating lane group as a single L2
@@ -767,20 +910,14 @@ func buildLaneConstraintAssign(group repository.ClusterGroup, tagByID map[uint]r
 	return LaneTagAssign{Tag: tag, TopicID: nearestID, Distance: nearestDist, Candidates: out}
 }
 
-// buildLaneConstraintStatusBlock renders, for every reworked group, each
-// candidate topic's constraint coverage state (tasks 4.3「候选含各话题的约束
-// 状态」）. Only required legs are listed — preferred constraints never block.
-// groupTagIDs is parallel to assigns (each entry = that group's real tag ids).
-func buildLaneConstraintStatusBlock(assigns []LaneTagAssign, groupTagIDs [][]uint, opt LaneConstraintOption, cfg repository.PersistentTopicConfig) string {
+// buildLaneConstraintStatusBlock uses the full group's labels, not the shortened
+// labels in the L2 prompt. Preferred terms remain a static, non-blocking hint.
+func buildLaneConstraintStatusBlock(assigns []LaneTagAssign, groupInputs []laneGroupJudgement, topicByID map[uint]repository.BoardPersistentTopic, opt LaneConstraintOption, cfg repository.PersistentTopicConfig) string {
 	var sb strings.Builder
 	sb.WriteString("\n## 约束准入（required 辅助标签）\n\n")
 	sb.WriteString("约束未被完整覆盖的话题不可归属，请判 new：\n")
 	for i, a := range assigns {
-		var tagIDs []uint
-		if i < len(groupTagIDs) {
-			tagIDs = groupTagIDs[i]
-		}
-		labels := laneGroupLabelVectors(tagIDs, opt.LabelVectors)
+		in := groupInputs[i]
 		fmt.Fprintf(&sb, "\n标签 [ID:%d] %s\n", a.Tag.ID, a.Tag.Label)
 		for _, c := range a.Candidates {
 			constraints := opt.ConstraintsByTopic[c.TopicID]
@@ -788,7 +925,8 @@ func buildLaneConstraintStatusBlock(assigns []LaneTagAssign, groupTagIDs [][]uin
 				fmt.Fprintf(&sb, "- [topic:%d] 无约束\n", c.TopicID)
 				continue
 			}
-			cov := EvaluateLaneConstraintCoverage(constraints, labels, cfg)
+			in.Topic = topicByID[c.TopicID]
+			cov := EvaluateLaneConstraintCoverage(in, constraints, cfg)
 			preferred := laneConstraintPreferredTerms(constraints)
 			if preferred != "" {
 				fmt.Fprintf(&sb, "- [topic:%d] 要求:%s（偏好:%s，仅提示不拦截） → %s\n",
@@ -849,14 +987,23 @@ func laneConstraintCoverageLabel(cov LaneConstraintCoverage) string {
 	}
 }
 
-// downgradeLaneGroupToNew turns a group into an L3 new-narrative group (no
-// topic anchor). The group name is filled from the first tag label so the
-// section still renders a readable title.
+func downgradeLaneGroupsToNew(groups []repository.ClusterGroup, indexes []int, tagByID map[uint]repository.TagInput) []repository.ClusterGroup {
+	for _, idx := range indexes {
+		groups[idx] = downgradeLaneGroupToNew(groups[idx], tagByID)
+	}
+	return groups
+}
+
+const laneConstraintRejected = "required_constraint_uncovered"
+
 func downgradeLaneGroupToNew(group repository.ClusterGroup, tagByID map[uint]repository.TagInput) repository.ClusterGroup {
+	if group.MatchedTopicID != nil {
+		group.LaneRejections = append(group.LaneRejections, repository.LaneRejection{
+			TopicID: *group.MatchedTopicID, Reason: laneConstraintRejected,
+		})
+	}
 	if group.GroupName == "" && len(group.TagIDs) > 0 {
-		if t, ok := tagByID[group.TagIDs[0]]; ok {
-			group.GroupName = t.Label
-		}
+		group.GroupName = tagByID[group.TagIDs[0]].Label
 	}
 	group.MatchedTopicID = nil
 	group.Lane = "l3"

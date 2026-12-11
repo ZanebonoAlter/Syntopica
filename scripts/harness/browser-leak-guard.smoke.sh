@@ -26,7 +26,7 @@
 #      （--json 的 stdout 只留一行 JSON，人读行改走 stderr）
 #   ⑫ 非法参数 / 非法注入口 → 退出码 2
 #   ⑬ 无泄漏 → 零输出退出码 0
-#   ⑭ unit 静态断言（ExecStart 含 --apply --quiet、周期 10 分钟、%h 路径、不写死 node 版本）
+#   ⑭ 脚本静态断言（unit 资产属消费方，不随包验证）
 #      + 脚本静态断言（failed 走 say_always、MIN_AGE 默认 1800、flock -n）
 #
 # 用法：bash scripts/harness/browser-leak-guard.smoke.sh  （约 60s，全程不碰真实进程）
@@ -34,8 +34,6 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="$SCRIPT_DIR/browser-leak-guard.sh"
-UNIT_SERVICE_FILE="$SCRIPT_DIR/systemd/syntopica-browser-leak-guard.service"
-UNIT_TIMER_FILE="$SCRIPT_DIR/systemd/syntopica-browser-leak-guard.timer"
 BASH_BIN="$(command -v bash)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/blg-smoke.XXXXXX")" || {
 	echo "mktemp 失败，无法建立 fixture 目录" >&2
@@ -198,7 +196,7 @@ new_case() { # $1 = 用例目录名
 	CASE_DAEMON_PATTERN="$CASE_DIR/agent-browser/bin/agent-browser-"
 	CASE_PROFILE_PREFIX="$CASE_DIR/agent-browser-chrome-"
 	# 跨轮次状态文件 / flock 锁都落在本用例的运行时目录，绝不碰用户真实状态
-	CASE_STATE="$CASE_RUNTIME/syntopica-browser-leak-guard/state"
+	CASE_STATE="$CASE_RUNTIME/browser-leak-guard/state"
 	: >"$CLOSE_LOG"
 	rm -f "$CLOSE_PGIDS".*
 	GUARD_MIN_AGE=0
@@ -480,7 +478,7 @@ check "⑤ 首轮 profile 仍在" here "$(present_str "$STACK_PROFILE")"
 check "⑤ 状态文件已落盘该 session" 1 "$(count_in "$CASE_STATE" "$S5")"
 check "⑤ 状态文件行格式 session/starttime/ticks/epoch（4 列全数字）" "$S5" \
 	"$(awk -F'\t' -v s="$S5" '$1==s && NF==4 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {print $1}' "$CASE_STATE" 2>/dev/null)"
-check "⑤ 状态文件权限之外无临时文件残留" "" "$(ls "$CASE_RUNTIME/syntopica-browser-leak-guard/" 2>/dev/null | grep -v '^state$' | grep -v '^lock$' | tr '\n' ' ')"
+check "⑤ 状态文件权限之外无临时文件残留" "" "$(ls "$CASE_RUNTIME/browser-leak-guard/" 2>/dev/null | grep -v '^state$' | grep -v '^lock$' | tr '\n' ' ')"
 GUARD_CLOSE_CMD="$STUB_OK" guard_run --apply
 check "⑤ 次轮退出码 0" 0 "$GUARD_RC"
 check_contains "⑤ 次轮 reaped" "$GUARD_OUT" "reaped session=$S5"
@@ -689,26 +687,46 @@ check "⑬ --quiet 零输出" "" "$GUARD_OUT"
 check "⑬ stderr 干净" "" "$GUARD_ERR"
 
 # ---------------------------------------------------------------------------
-# ⑭ unit 静态断言 + 脚本静态断言（failed 路径无法用非 root fixture 造出不可杀进程，改静态兜底）
+# ⑭ 脚本静态断言（unit 资产属消费方，不随包验证）
 # ---------------------------------------------------------------------------
-printf '\n⑭ unit / 脚本静态断言\n'
-SERVICE_TXT="$(cat "$UNIT_SERVICE_FILE" 2>/dev/null)"
-TIMER_TXT="$(cat "$UNIT_TIMER_FILE" 2>/dev/null)"
-SERVICE_EXEC="$(grep -E '^ExecStart=' "$UNIT_SERVICE_FILE" 2>/dev/null)"
-SERVICE_ENV="$(grep -E '^Environment=PATH=' "$UNIT_SERVICE_FILE" 2>/dev/null)"
-check_contains "⑭ ExecStart 带 --apply" "$SERVICE_EXEC" "--apply"
-check_contains "⑭ ExecStart 带 --quiet" "$SERVICE_EXEC" "--quiet"
-check_contains "⑭ ExecStart 用 %h 路径" "$SERVICE_EXEC" "%h/software/Syntopica"
-check_contains "⑭ TimeoutStartSec=10min" "$SERVICE_TXT" "TimeoutStartSec=10min"
-check_absent "⑭ Environment=PATH 不再写死 nvm node 版本" "$SERVICE_ENV" ".nvm"
-check_contains "⑭ timer OnBootSec=5min" "$TIMER_TXT" "OnBootSec=5min"
-check_contains "⑭ timer OnUnitActiveSec=10min" "$TIMER_TXT" "OnUnitActiveSec=10min"
-check_contains "⑭ timer Unit 指向 service" "$TIMER_TXT" "Unit=syntopica-browser-leak-guard.service"
-check_contains "⑭ timer WantedBy=timers.target" "$TIMER_TXT" "WantedBy=timers.target"
+printf '\n⑭ 脚本静态断言（消费方 unit 资产不随包）\n'
 check_contains "⑭ 脚本 MIN_AGE 默认 1800" "$(grep -n 'MIN_AGE="\${BLG_MIN_AGE' "$GUARD")" "1800"
 check_contains "⑭ 脚本回收失败走 say_always（--quiet 不吞）" "$(grep -n 'say_always "failed' "$GUARD")" 'say_always "failed'
 check_contains "⑭ 脚本用 flock -n 单实例" "$(grep -n 'flock -n' "$GUARD")" "flock -n"
 check_contains "⑭ 脚本把组杀限制在组首自证集合" "$(grep -n 'NOGROUP_PGIDS+=' "$GUARD")" "NOGROUP_PGIDS"
+
+# 测试安装逻辑只使用临时 HOME 和假 systemctl，不碰用户级守护进程。
+printf '\n⑮ systemd 单元识别\n'
+unit_repo="$TMP/unit-repo"
+unit_dir="$unit_repo/scripts/harness/systemd"
+mkdir -p "$unit_dir" "$TMP/unit-bin" "$TMP/unit-home"
+cat > "$TMP/unit-bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SYSTEMCTL_LOG"
+EOF
+chmod +x "$TMP/unit-bin/systemctl"
+run_units() {
+	local stem="$1"; shift
+	(
+		unset BLG_UNIT_NAME
+		[ -z "$stem" ] || export BLG_UNIT_NAME="$stem"
+		PATH="$TMP/unit-bin:$PATH" HOME="$TMP/unit-home" SYSTEMCTL_LOG="$TMP/systemctl.log" \
+			HARNESS_REPO_ROOT="$unit_repo" bash "$GUARD" "$@"
+	) > "$TMP/unit.out" 2>&1
+}
+: > "$unit_dir/acme-cleaner.service"
+: > "$unit_dir/acme-cleaner.timer"
+run_units '' --install; check '⑮ 唯一同名单元自动安装' 0 "$?"
+check_contains '⑮ 启用识别到的 timer' "$(<"$TMP/systemctl.log")" 'enable --now acme-cleaner.timer'
+: > "$unit_dir/other.service"
+before="$(<"$TMP/systemctl.log")"
+run_units '' --uninstall; check '⑮ 多个 service 不猜测' 2 "$?"
+check '⑮ 歧义时不调用 systemctl' "$before" "$(<"$TMP/systemctl.log")"
+check_contains '⑮ 歧义要求显式指定' "$(<"$TMP/unit.out")" 'BLG_UNIT_NAME'
+run_units acme-cleaner --uninstall; check '⑮ 显式指定后卸载配对' 0 "$?"
+check_contains '⑮ 卸载识别到的 service' "$(<"$TMP/systemctl.log")" 'stop acme-cleaner.service'
+rm "$unit_dir/acme-cleaner.service"
+run_units '' --install; check '⑮ 唯一但不同名的配对不安装' 2 "$?"
 
 # ---------------------------------------------------------------------------
 printf '\n结果: %d 通过 / %d 失败\n' "$PASS" "$FAIL"

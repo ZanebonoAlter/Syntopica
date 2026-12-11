@@ -112,18 +112,18 @@ func TestFetchRedirectToLinkLocalMetadataBlocked(t *testing.T) {
 	require.True(t, errors.As(err, &pae))
 	require.Equal(t, "169.254.169.254", pae.IP.String())
 
-	// 脱敏：错误信息只含被拒 IP，不含完整原 URL 的 path/query。
-	require.Contains(t, err.Error(), "169.254.169.254")
+	// 被拒 IP 仅在内部的 typed error 字段可见。
+	require.NotContains(t, err.Error(), "169.254.169.254")
 	require.NotContains(t, err.Error(), "meta-data")
 	require.NotContains(t, err.Error(), srv.URL+"/public/feed")
 	require.Equal(t, 1, redirectCount, "first hop must have been allowed and fetched")
 }
 
 func TestFetchPrivateURLErrorSanitized(t *testing.T) {
-	// 直接访问未授权私网地址：错误可识别且脱敏（含 IP，不含 path/query）。
+	// 直接访问未授权私网地址：错误可识别且不回显 IP 或 path/query。
 	_, err := Fetch(context.Background(), "http://10.0.0.7/internal/feed?token=abc123", Options{})
 	require.ErrorIs(t, err, ErrPrivateAddress)
-	require.Contains(t, err.Error(), "10.0.0.7")
+	require.NotContains(t, err.Error(), "10.0.0.7")
 	require.NotContains(t, err.Error(), "token=abc123")
 	require.NotContains(t, err.Error(), "/internal/feed")
 }
@@ -222,7 +222,7 @@ func TestFetchUnsupportedScheme(t *testing.T) {
 }
 
 func TestFetchHTTPS(t *testing.T) {
-	// 拨号目标是校验过的 IP，但 TLS SNI/证书校验仍锚定原 hostname：
+	// TLS SNI/证书校验仍锚定请求地址：
 	// httptest TLS 证书签给 127.0.0.1，信任它后握手必须成功。
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/atom+xml")

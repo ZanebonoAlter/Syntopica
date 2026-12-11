@@ -1,0 +1,14 @@
+# SD 卡 IO 巡检（用户级 oneshot，由同名 .timer 触发）。
+# 装：bash scripts/harness/sd-card-io-guard.sh --install
+# 查：journalctl --user -u syntopica-sd-card-io-guard.service -n 50
+# 卸：bash scripts/harness/sd-card-io-guard.sh --uninstall
+[Unit]
+Description=Syntopica SD 卡 IO 巡检
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/software/Syntopica
+TimeoutStartSec=60s
+# 不加 --force-running；--quiet 仍保留每轮摘要与告警。
+ExecStart=/bin/bash %h/software/Syntopica/scripts/harness/sd-card-io-guard.sh --apply --quiet
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

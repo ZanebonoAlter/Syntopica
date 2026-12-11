@@ -33,8 +33,7 @@ const (
 	// uncovered; the section SHALL NOT anchor the topic.
 	LaneConstraintViolated LaneConstraintVerdict = "violated"
 	// LaneConstraintUndecided — nothing violated, but at least one required
-	// constraint could not be judged (cross-space tags / degenerate single
-	// constraint without an absolute ceiling). Passes the gate.
+	// constraint could not be judged. Passes the gate.
 	LaneConstraintUndecided LaneConstraintVerdict = "undecided"
 )
 
@@ -47,30 +46,46 @@ type LaneConstraintCoverage struct {
 	Required int
 	// Covered / Uncovered / Undecided carry the terms of the required
 	// constraints, partitioned by outcome.
-	Covered   []string
-	Uncovered []string
-	Undecided []string
+	Covered       []string
+	Uncovered     []string
+	Undecided     []string
+	literalMisses []string
 }
 
 // Blocks reports whether the coverage forbids anchoring the topic.
 func (c LaneConstraintCoverage) Blocks() bool { return c.Verdict == LaneConstraintViolated }
 
-// laneConstraintAnchor is a constraint normalised for judgement: the anchor
-// vector plus its *effective* margin / max_distance (row override, else the
-// ai_settings global default — design D4).
-type laneConstraintAnchor struct {
-	term        string
-	vec         []float64
-	model       string
-	margin      float64
-	maxDistance float64
-	// hasMaxDistance false = no absolute ceiling in play; a single-constraint
-	// topic then degenerates to "无法判定"（task 3.4）.
-	hasMaxDistance bool
+// laneGroupJudgement keeps text-only labels out of the relative-preference track.
+type laneGroupJudgement struct {
+	Topic   repository.BoardPersistentTopic
+	Vectors []repository.LaneLabelVector
+	Texts   []string
+	// LabelsMissing marks an unavailable text track: the group has tags but
+	// none of their labels resolved. Literal anchors are then undecided
+	// instead of violated; the vector track judges on as usual.
+	LabelsMissing bool
 }
 
-// laneConstraintAnchorText builds the anchor text for a user-supplied short
-// term: `term + " " + "event"`（design D3）.
+// laneConstraintAnchor carries the inputs for both judgement tracks.
+type laneConstraintAnchor struct {
+	term           string
+	vec            []float64
+	model          string
+	margin         float64
+	maxDistance    float64
+	hasMaxDistance bool
+	literal        []string
+}
+
+const (
+	LaneConstraintAnchorSourceTag  = "tag"
+	LaneConstraintAnchorSourceTerm = "term"
+	laneConstraintAnchorTermHint   = "该词没有对应的已打标签，命中可能偏移；建议改用标签里真实出现的词"
+)
+
+// laneConstraintAnchorText builds the fallback anchor text for a user-supplied
+// short term: `term + " " + "event"`（design D3）. It is used only when no
+// usable semantic vector exists on a matching board tag.
 //
 // 为什么拼 `event`：锤与**被测对象**同构——被测的是 section 的 event 类标签，
 // 而 tag 向量文本是 buildTagEmbeddingText 的 `label . description aliases
@@ -211,11 +226,8 @@ func laneConstraintEffectiveMargin(margin *float64, cfg repository.PersistentTop
 	return repository.DefaultPersistentTopicConfig().ConstraintMarginDefault
 }
 
-// laneConstraintEffectiveMaxDistance resolves the absolute ceiling. The bool
-// is false when neither the row nor the global default supplies one (a
-// non-positive ceiling is meaningless: the condition is a strict "<" — so it
-// means "no ceiling", which is what makes a single-constraint topic
-// undecidable per task 3.4).
+// laneConstraintEffectiveMaxDistance resolves the relative-preference ceiling.
+// A non-positive value means no ceiling.
 func laneConstraintEffectiveMaxDistance(maxDistance *float64, cfg repository.PersistentTopicConfig) (float64, bool) {
 	if maxDistance != nil {
 		if *maxDistance > 0 {
@@ -233,7 +245,12 @@ func laneConstraintEffectiveMaxDistance(maxDistance *float64, cfg repository.Per
 // judgement anchors, dropping the ones with an unusable anchor vector (an empty
 // / unparseable vector cannot judge anything — the row is only reachable if the
 // write path bypassed validation).
-func laneConstraintAnchors(constraints []repository.TopicLaneConstraint, cfg repository.PersistentTopicConfig) []laneConstraintAnchor {
+func laneConstraintAnchors(topic repository.BoardPersistentTopic, constraints []repository.TopicLaneConstraint, cfg repository.PersistentTopicConfig) []laneConstraintAnchor {
+	return laneConstraintAnchorsWhere(topic, constraints, cfg, func(mode string) bool { return mode == repository.LaneConstraintModeRequired })
+}
+
+// laneConstraintAnchorsWhere drops unusable anchors before determining peers.
+func laneConstraintAnchorsWhere(topic repository.BoardPersistentTopic, constraints []repository.TopicLaneConstraint, cfg repository.PersistentTopicConfig, keep func(mode string) bool) []laneConstraintAnchor {
 	anchors := make([]laneConstraintAnchor, 0, len(constraints))
 	for _, c := range constraints {
 		mode := c.Mode
@@ -242,7 +259,7 @@ func laneConstraintAnchors(constraints []repository.TopicLaneConstraint, cfg rep
 		}
 		// preferred 约束 SHALL NOT 参与拦截判定（spec）：它既不拦截也不参与
 		// 「相对偏好」的参照集——否则软约束会悄悄把硬门的判定口径收紧。
-		if mode != repository.LaneConstraintModeRequired {
+		if !keep(mode) {
 			continue
 		}
 		vec, err := parsePgVector(c.TermEmbedding)
@@ -258,6 +275,7 @@ func laneConstraintAnchors(constraints []repository.TopicLaneConstraint, cfg rep
 			margin:         margin,
 			maxDistance:    maxDistance,
 			hasMaxDistance: hasMax,
+			literal:        repository.LaneTermLiteralPatterns(topic, c.Term),
 		})
 	}
 	return anchors
@@ -278,21 +296,11 @@ func hasRequiredConstraints(constraints []repository.TopicLaneConstraint) bool {
 	return false
 }
 
-// EvaluateLaneConstraintCoverage judges whether a tag set covers every
-// required constraint of one topic. Pure — no DB, no clock, no network
-// （task 3.7）.
-//
-// 判定语义（spec「约束覆盖判定语义」，design D2）：
-//   - 约束 i 被覆盖 ⟺ 存在 tag t 使 d(t,A_i) + margin_i < d(t,A_j)（∀ 其它
-//     required 约束 j）；max_distance 生效时还要求 d(t,A_i) < max_distance_i；
-//   - 多条 required SHALL 全部被覆盖（AND），且不同约束可由**不同 tag** 分腿
-//     满足；
-//   - 一个 tag 无法独自满足两条 required（它的距离向量只在一个锤上占优）；
-//   - 跨向量空间的 tag 跳过（既不判满足也不判违反，design D7）；
-//   - 无标签的 section 跳过检查（不判违反）；
-//   - 单约束退化（无其它 required 锤可比）只看 max_distance，无上限则无法判定。
-func EvaluateLaneConstraintCoverage(constraints []repository.TopicLaneConstraint, labels []repository.LaneLabelVector, cfg repository.PersistentTopicConfig) LaneConstraintCoverage {
-	anchors := laneConstraintAnchors(constraints, cfg)
+// EvaluateLaneConstraintCoverage judges all required anchors independently.
+// An anchor with comparable peers uses relative preference; otherwise only
+// the group's label text can cover it. Preferred anchors never gate coverage.
+func EvaluateLaneConstraintCoverage(in laneGroupJudgement, constraints []repository.TopicLaneConstraint, cfg repository.PersistentTopicConfig) LaneConstraintCoverage {
+	anchors := laneConstraintAnchors(in.Topic, constraints, cfg)
 	out := LaneConstraintCoverage{
 		Verdict:  LaneConstraintSatisfied,
 		Required: len(anchors),
@@ -305,114 +313,161 @@ func EvaluateLaneConstraintCoverage(constraints []repository.TopicLaneConstraint
 		}
 		return out
 	}
-	if len(labels) == 0 {
+	if len(in.Vectors) == 0 && len(in.Texts) == 0 && !in.LabelsMissing {
 		return out // 无标签 section → 跳过检查
 	}
 
-	anyUndecided := false
+	var vectorMisses []string
+	skippedCrossSpace := false
 	for i := range anchors {
-		anchor := anchors[i]
 		// Comparable peers: the *other required* anchors in the same vector
 		// space (different model / dimension cannot be compared at all).
-		peers := make([]int, 0, len(anchors))
+		peers := make([]laneConstraintAnchor, 0, len(anchors))
 		for j := range anchors {
-			if j == i {
+			if j == i || anchors[j].model != anchors[i].model || len(anchors[j].vec) != len(anchors[i].vec) {
 				continue
 			}
-			if anchors[j].model != anchor.model || len(anchors[j].vec) != len(anchor.vec) {
-				continue
-			}
-			peers = append(peers, j)
+			peers = append(peers, anchors[j])
 		}
-		// Candidate tags: same vector space as this anchor, usable vector.
-		type candidate struct {
-			toAnchor   float64
-			toPeerBest []float64
-		}
-		cands := make([]candidate, 0, len(labels))
-		for _, label := range labels {
-			if label.Model == "" || label.Model != anchor.model || len(label.Vector) != len(anchor.vec) {
-				continue // 跨向量空间 → 跳过（不判满足也不判违反）
-			}
-			d := cosineFloats(label.Vector, anchor.vec)
-			if !isFiniteDistance(d) {
-				continue
-			}
-			peersD := make([]float64, len(peers))
-			usable := true
-			for k, j := range peers {
-				pd := cosineFloats(label.Vector, anchors[j].vec)
-				if !isFiniteDistance(pd) {
-					usable = false
-					break
-				}
-				peersD[k] = pd
-			}
-			if !usable {
-				continue
-			}
-			cands = append(cands, candidate{toAnchor: d, toPeerBest: peersD})
-		}
-		if len(cands) == 0 {
-			// 这个锤在场上找不到可比 tag（跨空间 / 空向量）：无法判定，不拦截。
-			out.Undecided = append(out.Undecided, anchor.term)
-			anyUndecided = true
-			continue
-		}
-		if len(peers) == 0 {
-			// 单约束退化（task 3.4）：相对偏好无参照，只看绝对上限。
-			if !anchor.hasMaxDistance {
-				out.Undecided = append(out.Undecided, anchor.term)
-				anyUndecided = true
-				continue
-			}
-			covered := false
-			for _, c := range cands {
-				if c.toAnchor < anchor.maxDistance {
-					covered = true
-					break
-				}
-			}
-			if covered {
-				out.Covered = append(out.Covered, anchor.term)
+		coverage, skipped := judgeLaneConstraintAnchor(anchors[i], peers, in)
+		skippedCrossSpace = skippedCrossSpace || skipped
+		switch coverage {
+		case anchorCovered:
+			out.Covered = append(out.Covered, anchors[i].term)
+		case anchorUndecided:
+			out.Undecided = append(out.Undecided, anchors[i].term)
+		default:
+			out.Uncovered = append(out.Uncovered, anchors[i].term)
+			if len(peers) == 0 {
+				out.literalMisses = append(out.literalMisses, anchors[i].term)
 			} else {
-				out.Uncovered = append(out.Uncovered, anchor.term)
-				out.Verdict = LaneConstraintViolated
+				vectorMisses = append(vectorMisses, anchors[i].term)
 			}
-			continue
-		}
-		covered := false
-		for _, c := range cands {
-			if anchor.hasMaxDistance && c.toAnchor >= anchor.maxDistance {
-				continue // 绝对上限：离锤太远，相对偏好的优势不具判别意义
-			}
-			better := true
-			for _, pd := range c.toPeerBest {
-				// 严格不等式：恰好等于 margin 不算覆盖（task 3.1 的边界不含）。
-				if !(c.toAnchor+anchor.margin < pd) {
-					better = false
-					break
-				}
-			}
-			if better {
-				covered = true
-				break
-			}
-		}
-		if covered {
-			out.Covered = append(out.Covered, anchor.term)
-		} else {
-			out.Uncovered = append(out.Uncovered, anchor.term)
-			out.Verdict = LaneConstraintViolated
 		}
 	}
-	if out.Verdict == LaneConstraintViolated {
-		return out
+	if skippedCrossSpace && len(vectorMisses) > 0 {
+		// 跨空间缺的是向量证据，不影响已看完全部标签文字的字面判定。
+		out.Undecided = append(out.Undecided, vectorMisses...)
+		out.Uncovered = out.literalMisses
 	}
-	if anyUndecided {
+	if len(out.Uncovered) > 0 {
+		out.Verdict = LaneConstraintViolated
+	} else if len(out.Undecided) > 0 {
 		out.Verdict = LaneConstraintUndecided
 	}
 	return out
+}
+
+// anchorCoverage is the three-state judgement of one constraint anchor against a
+// label set.
+type anchorCoverage int
+
+const (
+	anchorUncovered anchorCoverage = iota
+	anchorCovered
+	anchorUndecided
+)
+
+// judgeLaneConstraintAnchor applies the relative-preference rule to one anchor
+// (spec「约束覆盖判定语义」): the anchor is covered ⟺ some label t has
+// d(t,A)+margin < d(t,P) for every peer P (strict — equality is not coverage)
+// and d(t,A) < max_distance when a ceiling is in play. Without peers, only
+// literal label text matters. Both required and preferred use this rule.
+func judgeLaneConstraintAnchor(anchor laneConstraintAnchor, peers []laneConstraintAnchor, in laneGroupJudgement) (anchorCoverage, bool) {
+	if len(peers) == 0 {
+		if in.LabelsMissing {
+			// 标签文字读不出来是字面轨缺证据，不是「没命中」：不可判，不判违反。
+			return anchorUndecided, false
+		}
+		for _, text := range in.Texts {
+			if repository.MatchesLaneTermLiteral(text, anchor.literal) {
+				return anchorCovered, false
+			}
+		}
+		return anchorUncovered, false
+	}
+
+	labels := in.Vectors
+	type candidate struct {
+		toAnchor   float64
+		toPeerBest []float64
+	}
+	cands := make([]candidate, 0, len(labels))
+	skippedCrossSpace := false
+	for _, label := range labels {
+		if label.Model == "" || label.Model != anchor.model || len(label.Vector) != len(anchor.vec) {
+			skippedCrossSpace = true
+			continue // 跨向量空间 → 跳过（不判满足也不判违反）
+		}
+		d := cosineFloats(label.Vector, anchor.vec)
+		if !isFiniteDistance(d) {
+			continue
+		}
+		peersD := make([]float64, len(peers))
+		usable := true
+		for k := range peers {
+			pd := cosineFloats(label.Vector, peers[k].vec)
+			if !isFiniteDistance(pd) {
+				usable = false
+				break
+			}
+			peersD[k] = pd
+		}
+		if !usable {
+			continue
+		}
+		cands = append(cands, candidate{toAnchor: d, toPeerBest: peersD})
+	}
+	if len(cands) == 0 {
+		// 场上找不到可比 tag（跨空间 / 空向量）：无法判定。
+		return anchorUndecided, skippedCrossSpace
+	}
+	for _, c := range cands {
+		if anchor.hasMaxDistance && c.toAnchor >= anchor.maxDistance {
+			continue // 绝对上限：离锤太远，相对偏好的优势不具判别意义
+		}
+		better := true
+		for _, pd := range c.toPeerBest {
+			if !(c.toAnchor+anchor.margin < pd) {
+				better = false
+				break
+			}
+		}
+		if better {
+			return anchorCovered, skippedCrossSpace
+		}
+	}
+	return anchorUncovered, skippedCrossSpace
+}
+
+// LanePreferredHit reports whether a label set hits a topic's preferred
+// constraints, and which preferred terms were hit. It is the input of the
+// 同距仲裁 (spec topic-lane-constraint / design D7) and nothing else: preferred
+// constraints never block, never count as required and are never used as a
+// reference for the required gate. Here the reference set is every *other*
+// constraint of the topic (required or preferred) in the same vector space —
+// the relative-preference rule reads the same way for both modes; an anchor
+// without comparable peers matches literal label text.
+func LanePreferredHit(in laneGroupJudgement, constraints []repository.TopicLaneConstraint, cfg repository.PersistentTopicConfig) (hit bool, terms []string) {
+	preferred := laneConstraintAnchorsWhere(in.Topic, constraints, cfg, func(mode string) bool { return mode == repository.LaneConstraintModePreferred })
+	if len(preferred) == 0 || (len(in.Vectors) == 0 && len(in.Texts) == 0) {
+		return false, nil
+	}
+	all := laneConstraintAnchorsWhere(in.Topic, constraints, cfg, func(string) bool { return true })
+	for _, p := range preferred {
+		peers := make([]laneConstraintAnchor, 0, len(all))
+		for _, a := range all {
+			if a.term == p.term || a.model != p.model || len(a.vec) != len(p.vec) {
+				continue
+			}
+			peers = append(peers, a)
+		}
+		if coverage, _ := judgeLaneConstraintAnchor(p, peers, in); coverage == anchorCovered {
+			hit = true
+			terms = append(terms, p.term)
+		}
+	}
+	return hit, terms
 }
 
 // isFiniteDistance guards against the MaxFloat64 sentinel cosineFloats returns
@@ -431,15 +486,55 @@ type LaneConstraintRequest struct {
 	MaxDistance *float64 `json:"max_distance"`
 }
 
+// LaneSubjectTermsRequest is the optional subject-term part of the lane
+// configuration PUT body. A nil request leaves the lane's subject columns
+// untouched; a present (even empty) one replaces them.
+type LaneSubjectTermsRequest struct {
+	Terms   []string `json:"subject_terms"`
+	Aliases []string `json:"subject_aliases"`
+}
+
+// LaneConfigurationResult is the outcome of a lane configuration write.
+type LaneConfigurationResult struct {
+	Constraints    []repository.TopicLaneConstraint
+	SubjectTerms   []string
+	SubjectAliases []string
+	// Feedback is the literal hit-rate feedback over the lane's rolling window
+	// (task 4.2). Never nil.
+	Feedback *repository.LaneSubjectTermsFeedback
+}
+
 // ReplaceTopicLaneConstraints performs the full-replacement PUT workflow:
 // normalise + validate the payload (400 on any invalid entry, no partial
 // write), reuse stored anchors for unchanged terms, compute anchors for new
 // terms with the current embedding route (5xx on failure, nothing written),
 // then commit the whole set in one transaction.
 func ReplaceTopicLaneConstraints(ctx context.Context, topicID uint, reqs []LaneConstraintRequest) ([]repository.TopicLaneConstraint, error) {
+	result, err := ReplaceTopicLaneConfiguration(ctx, topicID, reqs, nil)
+	if err != nil {
+		return nil, err
+	}
+	return result.Constraints, nil
+}
+
+// ReplaceTopicLaneConfiguration is ReplaceTopicLaneConstraints plus the
+// lane's subject terms / aliases, written in the same transaction, and the
+// 主体术语命中率反馈 the endpoint returns (spec「主体术语配置的命中率反馈」):
+// hit / decidable section counts over the current candidate window for every
+// subject term, alias and constraint short term, a hint when the rate is low,
+// 「无法评估」 when nothing is decidable. The feedback is advisory — a low rate
+// never rejects the write (spec: SHALL NOT 静默接受 ≠ 拒绝).
+func ReplaceTopicLaneConfiguration(ctx context.Context, topicID uint, reqs []LaneConstraintRequest, subject *LaneSubjectTermsRequest) (*LaneConfigurationResult, error) {
 	inputs, err := laneConstraintInputsFromRequests(reqs)
 	if err != nil {
 		return nil, err
+	}
+	var subjectInput *repository.LaneSubjectTermsInput
+	if subject != nil {
+		subjectInput = &repository.LaneSubjectTermsInput{Terms: append([]string(nil), subject.Terms...), Aliases: append([]string(nil), subject.Aliases...)}
+		if err := repository.ValidateLaneSubjectTermsInput(subjectInput); err != nil {
+			return nil, laneConstraintBadRequest("%s", err.Error())
+		}
 	}
 	existing, err := repository.Repo.ListTopicLaneConstraints(topicID)
 	if err != nil {
@@ -450,49 +545,177 @@ func ReplaceTopicLaneConstraints(ctx context.Context, topicID uint, reqs []LaneC
 		stored[row.Term] = row
 	}
 
-	for i := range inputs {
-		in := &inputs[i]
-		if row, ok := stored[in.Term]; ok && row.TermEmbedding != "" {
-			// 短词未变 → 复用已落库的锤。锤是短词的纯函数，复用让「同一请求重提」
-			// 幂等且不依赖 embedding 可用性，同时保住既有向量的空间一致性（远程
-			// 降级到本地算出的锤不能与既有 tag 向量比对，必须人工重算才换空间）。
-			in.TermEmbedding = row.TermEmbedding
-			in.EmbeddingModel = row.EmbeddingModel
-			continue
-		}
-		vec, model, aErr := ComputeLaneConstraintAnchor(ctx, in.Term)
-		if aErr != nil {
-			return nil, aErr
-		}
-		expectedDim, dErr := repository.Repo.SampleLiveTagEmbeddingDimension(model)
-		if dErr != nil {
-			logging.Warnf("daily-report: sample tag embedding dimension for %q failed (skipping dimension check): %v", model, dErr)
-		} else if expectedDim > 0 && expectedDim != len(vec) {
-			return nil, &LaneConstraintAnchorError{
-				Term:   in.Term,
-				Reason: fmt.Sprintf(laneConstraintReasonDimensionSpace, len(vec), model, expectedDim),
-			}
-		}
-		in.TermEmbedding = repository.FloatsToPgVector(vec)
-		in.EmbeddingModel = model
-	}
-
-	if err := repository.Repo.ReplaceTopicLaneConstraints(topicID, inputs); err != nil {
+	topic, err := repository.Repo.GetTopic(topicID)
+	if err != nil {
 		return nil, err
 	}
-	return repository.Repo.ListTopicLaneConstraints(topicID)
+	for i := range inputs {
+		in := &inputs[i]
+		if err := resolveLaneConstraintAnchor(ctx, topic.SemanticBoardID, in, stored[in.Term]); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := repository.Repo.ReplaceTopicLaneConfiguration(topicID, inputs, subjectInput); err != nil {
+		return nil, err
+	}
+	rows, err := repository.Repo.ListTopicLaneConstraints(topicID)
+	if err != nil {
+		return nil, err
+	}
+	// Echo what is persisted (the normalised lists when they were written, the
+	// stored ones when the request left them untouched).
+	topic, err = repository.Repo.GetTopic(topicID)
+	if err != nil {
+		return nil, err
+	}
+	result := &LaneConfigurationResult{
+		Constraints: rows, SubjectTerms: stringOrEmpty(topic.SubjectTerms), SubjectAliases: stringOrEmpty(topic.SubjectAliases),
+	}
+	// 命中率是读侧统计：算不出来不应把已经落库的写答成失败，降级为「无法评估」
+	// 并记日志。
+	probes := laneTermProbes(result.SubjectTerms, result.SubjectAliases, rows)
+	feedback, fErr := repository.Repo.ComputeLaneTermHitFeedback(topicID, probes)
+	if fErr != nil {
+		logging.Warnf("daily-report: subject term hit feedback for topic %d unavailable: %v", topicID, fErr)
+		feedback = &repository.LaneSubjectTermsFeedback{
+			State: repository.LaneTermFeedbackUndecidable, Hint: repository.LaneTermFeedbackUndecidableHint,
+			Terms: make([]repository.LaneTermHitFeedback, 0, len(probes)),
+		}
+		for _, probe := range probes {
+			feedback.Terms = append(feedback.Terms, repository.LaneTermHitFeedback{
+				Term: probe.Term, Source: probe.Source, State: repository.LaneTermFeedbackUndecidable, Hint: repository.LaneTermFeedbackUndecidableHint,
+			})
+		}
+	}
+	result.Feedback = feedback
+	return result, nil
 }
 
-// PrepareManualLaneConstraints resolves the constraints of a manual lane creation
-// request **before** the create transaction.
-//
-// 三个要点（design D12）：
-//  1. 校验复用 `laneConstraintInputsFromRequests`（与 PUT 端点同一真相源，规则不漂移）；
-//  2. 锚向量在这里（事务外）算——embedding 是网络调用，不能进 DB 事务；
-//  3. 维度按当前标签向量空间校对一次，与 PUT 端点同口径（换空间时不静默落库）。
-//
-// 无约束时返回 nil（存量调用零变化）。
-func PrepareManualLaneConstraints(ctx context.Context, reqs []LaneConstraintRequest) ([]repository.ManualTopicConstraint, error) {
+func stringOrEmpty(items []string) []string {
+	if items == nil {
+		return []string{}
+	}
+	return items
+}
+
+// laneTermProbes lists every term the feedback measures: subject terms, their
+// aliases and the constraint short terms (spec「泳道主体词（含约束短词）」).
+func laneTermProbes(terms, aliases []string, constraints []repository.TopicLaneConstraint) []repository.LaneTermProbe {
+	probes := make([]repository.LaneTermProbe, 0, len(terms)+len(aliases)+len(constraints))
+	for _, term := range terms {
+		probes = append(probes, repository.LaneTermProbe{Term: term, Source: repository.LaneTermSourceSubject})
+	}
+	for _, alias := range aliases {
+		probes = append(probes, repository.LaneTermProbe{Term: alias, Source: repository.LaneTermSourceAlias})
+	}
+	for _, c := range constraints {
+		probes = append(probes, repository.LaneTermProbe{Term: c.Term, Source: repository.LaneTermSourceConstraint})
+	}
+	return probes
+}
+
+// resolveLaneConstraintAnchor prefers a matching board tag's semantic vector.
+// A saved term with no matching tag keeps its stored anchor; a tag match with
+// no usable semantic vector falls back to the bare-term approximation.
+func resolveLaneConstraintAnchor(ctx context.Context, boardID uint, in *repository.LaneConstraintInput, stored repository.TopicLaneConstraint) error {
+	candidates, err := repository.Repo.FindLaneTagAnchorCandidates(boardID, in.Term)
+	if err != nil {
+		return err
+	}
+	if len(candidates) == 0 && stored.TermEmbedding != "" {
+		in.TermEmbedding = stored.TermEmbedding
+		in.EmbeddingModel = stored.EmbeddingModel
+		in.AnchorSource = stored.AnchorSource
+		if in.AnchorSource == "" {
+			in.AnchorSource = LaneConstraintAnchorSourceTerm
+		}
+		in.AnchorHint = stored.AnchorHint
+		return nil
+	}
+	if embedding, model, ok := usableLaneTagAnchor(candidates, in.Term); ok {
+		in.TermEmbedding = embedding
+		in.EmbeddingModel = model
+		in.AnchorSource = LaneConstraintAnchorSourceTag
+		in.AnchorHint = nil
+		return nil
+	}
+	if len(candidates) > 0 {
+		logging.Warnf("daily-report: constraint %q matches board tags but none has a usable semantic vector; falling back to bare term", in.Term)
+	}
+	vec, model, err := ComputeLaneConstraintAnchor(ctx, in.Term)
+	if err != nil {
+		return err
+	}
+	if err := validateLaneConstraintDimension(in.Term, model, len(vec)); err != nil {
+		return err
+	}
+	in.TermEmbedding = repository.FloatsToPgVector(vec)
+	in.EmbeddingModel = model
+	in.AnchorSource = LaneConstraintAnchorSourceTerm
+	hint := laneConstraintAnchorTermHint
+	in.AnchorHint = &hint
+	return nil
+}
+
+func usableLaneTagAnchor(candidates []repository.LaneTagAnchorCandidate, term string) (string, string, bool) {
+	liveModel, liveDim, spaceErr := repository.Repo.SampleLiveTagEmbeddingSpace()
+	if spaceErr != nil {
+		logging.Warnf("daily-report: sample live tag embedding space failed (skipping model check): %v", spaceErr)
+	}
+	for _, candidate := range candidates {
+		if candidate.Embedding == nil || strings.TrimSpace(*candidate.Embedding) == "" || strings.TrimSpace(candidate.Model) == "" {
+			logging.Warnf("daily-report: constraint %q matched tag %d (%q) without a semantic vector; trying next candidate", term, candidate.TagID, candidate.Label)
+			continue
+		}
+		vec, err := parsePgVector(*candidate.Embedding)
+		if err != nil || len(vec) == 0 {
+			logging.Warnf("daily-report: constraint %q matched tag %d with invalid semantic vector: %v", term, candidate.TagID, err)
+			continue
+		}
+		valid := true
+		for _, v := range vec {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				valid = false
+				break
+			}
+		}
+		if !valid || (candidate.Dimension > 0 && candidate.Dimension != len(vec)) {
+			logging.Warnf("daily-report: constraint %q matched tag %d with invalid semantic vector values/dimension; trying next candidate", term, candidate.TagID)
+			continue
+		}
+		if spaceErr == nil && liveModel != "" && (candidate.Model != liveModel || (liveDim > 0 && liveDim != len(vec))) {
+			logging.Warnf("daily-report: constraint %q matched tag %d in an incompatible vector space (tag=%s/%d, live=%s/%d); trying next candidate", term, candidate.TagID, candidate.Model, len(vec), liveModel, liveDim)
+			continue
+		}
+		return *candidate.Embedding, candidate.Model, true
+	}
+	return "", "", false
+}
+
+func validateLaneConstraintDimension(term, model string, dimension int) error {
+	expectedDim, err := repository.Repo.SampleLiveTagEmbeddingDimension(model)
+	if err != nil {
+		logging.Warnf("daily-report: sample tag embedding dimension for %q failed (skipping dimension check): %v", model, err)
+		return nil
+	}
+	if expectedDim > 0 && expectedDim != dimension {
+		return &LaneConstraintAnchorError{
+			Term:   term,
+			Reason: fmt.Sprintf(laneConstraintReasonDimensionSpace, dimension, model, expectedDim),
+		}
+	}
+	return nil
+}
+
+// PrepareManualLaneConstraints validates the optional subject lists in place
+// before resolving any constraint anchors or opening the create transaction.
+func PrepareManualLaneConstraints(ctx context.Context, boardID uint, reqs []LaneConstraintRequest, subject *repository.LaneSubjectTermsInput) ([]repository.ManualTopicConstraint, error) {
+	if subject != nil {
+		if err := repository.ValidateLaneSubjectTermsInput(subject); err != nil {
+			return nil, laneConstraintBadRequest("%s", err.Error())
+		}
+	}
 	if len(reqs) == 0 {
 		return nil, nil
 	}
@@ -502,26 +725,18 @@ func PrepareManualLaneConstraints(ctx context.Context, reqs []LaneConstraintRequ
 	}
 	out := make([]repository.ManualTopicConstraint, 0, len(inputs))
 	for _, in := range inputs {
-		vec, model, aErr := ComputeLaneConstraintAnchor(ctx, in.Term)
-		if aErr != nil {
-			return nil, aErr
-		}
-		expectedDim, dErr := repository.Repo.SampleLiveTagEmbeddingDimension(model)
-		if dErr != nil {
-			logging.Warnf("daily-report: sample tag embedding dimension for %q failed (skipping dimension check): %v", model, dErr)
-		} else if expectedDim > 0 && expectedDim != len(vec) {
-			return nil, &LaneConstraintAnchorError{
-				Term:   in.Term,
-				Reason: fmt.Sprintf(laneConstraintReasonDimensionSpace, len(vec), model, expectedDim),
-			}
+		if err := resolveLaneConstraintAnchor(ctx, boardID, &in, repository.TopicLaneConstraint{}); err != nil {
+			return nil, err
 		}
 		out = append(out, repository.ManualTopicConstraint{
-			Term:        in.Term,
-			Mode:        in.Mode,
-			Anchor:      repository.FloatsToPgVector(vec),
-			Model:       model,
-			Margin:      in.Margin,
-			MaxDistance: in.MaxDistance,
+			Term:         in.Term,
+			Mode:         in.Mode,
+			Anchor:       in.TermEmbedding,
+			Model:        in.EmbeddingModel,
+			Margin:       in.Margin,
+			MaxDistance:  in.MaxDistance,
+			AnchorSource: in.AnchorSource,
+			AnchorHint:   in.AnchorHint,
 		})
 	}
 	return out, nil
@@ -559,10 +774,22 @@ func laneConstraintInputsFromRequests(reqs []LaneConstraintRequest) ([]repositor
 // their embedding model, resolved through article_topic_tags — NOT
 // cluster_tag_ids, which is 92.8% dangling on historical sections).
 //
-// 任何一步失败都降级为「无约束」并记日志：约束不可读时回落到引入约束前的行为
-// （不是「拦下全部」），因为读不到约束就等于不知道该拦什么；这与存量话题零约束
-// 的路径完全一致，行为可预期。
+// 两条轨各自降级，互不拖累：约束行不可读时降级为「无约束」并记日志——回落到引入
+// 约束前的行为（不是「拦下全部」），因为读不到约束就等于不知道该拦什么；这与存量
+// 话题零约束的路径完全一致。标签向量不可读时约束照常生效：有可比锚的约束全部
+// 判「不可判」放行，只有字面轨（无参照锚的单条约束）继续给出明确结论。
+// laneConstraintSource is the read side the gate context needs; the package
+// global Repo satisfies it and tests substitute a failing source.
+type laneConstraintSource interface {
+	ListTopicLaneConstraintsByTopicIDs(topicIDs []uint) (map[uint][]repository.TopicLaneConstraint, error)
+	ListLaneConstraintLabelVectors(tagIDs []uint) (map[uint]repository.LaneLabelVector, error)
+}
+
 func LoadLaneConstraintOption(topics []repository.BoardPersistentTopic, tagIDs []uint) LaneConstraintOption {
+	return loadLaneConstraintOption(topics, tagIDs, repository.Repo)
+}
+
+func loadLaneConstraintOption(topics []repository.BoardPersistentTopic, tagIDs []uint, repo laneConstraintSource) LaneConstraintOption {
 	if len(topics) == 0 || len(tagIDs) == 0 {
 		return LaneConstraintOption{}
 	}
@@ -570,18 +797,18 @@ func LoadLaneConstraintOption(topics []repository.BoardPersistentTopic, tagIDs [
 	for _, t := range topics {
 		topicIDs = append(topicIDs, t.ID)
 	}
-	constraints, err := repository.Repo.ListTopicLaneConstraintsByTopicIDs(topicIDs)
+	constraints, err := repo.ListTopicLaneConstraintsByTopicIDs(topicIDs)
 	if err != nil {
 		logging.Warnf("daily-report: load lane constraints failed (gate disabled this run): %v", err)
-		return LaneConstraintOption{}
+		return LaneConstraintOption{ConstraintLoadFailed: true}
 	}
 	if len(constraints) == 0 {
 		return LaneConstraintOption{}
 	}
-	vectors, vErr := repository.Repo.ListLaneConstraintLabelVectors(tagIDs)
+	vectors, vErr := repo.ListLaneConstraintLabelVectors(tagIDs)
 	if vErr != nil {
-		logging.Warnf("daily-report: load lane constraint label vectors failed (gate disabled this run): %v", vErr)
-		return LaneConstraintOption{}
+		logging.Warnf("daily-report: load lane constraint label vectors failed (vector track undecided this run, literal track active): %v", vErr)
+		return WithLaneConstraints(constraints, nil)
 	}
 	return WithLaneConstraints(constraints, vectors)
 }

@@ -11,7 +11,7 @@
 | 双主题 / 设计系统 / Token 架构 | `frontend/theming.md` |
 | 页面布局模式 / 弹窗尺寸档 / 双视口验收 | `frontend/layout.md` |
 | 交互友好性 / 可观测性展示分层（状态标记左对齐、状态说明不伪装动作） | `frontend/interaction-conventions.md` |
-| 交互模式选择判据（7 模式词表 + P1–P5）/ 界面文字三职责 / 原型预算与数据血缘 / 画布状态图形态 | `frontend/interaction.md` |
+| 交互模式选择判据（8 模式词表 + P1–P6）/ 界面文字三职责 / 原型预算与数据血缘 / 画布状态图形态 | `frontend/interaction.md` |
 | 原型内容质量（占位 vs 伪造 / 四态文案 / 视觉与动效最低否决项 V1–V6） | `frontend/prototype-content.md` |
 | SPA 加载体验（首屏模板/字体自托管/路由进度条/错误兑底） | `frontend/loading-experience.md` |
 | Lint 工具配置（ESLint / golangci-lint） | `frontend/lint.md` / `backend/lint.md` |

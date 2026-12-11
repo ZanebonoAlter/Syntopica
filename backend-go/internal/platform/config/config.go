@@ -72,9 +72,28 @@ type LogFileConfig struct {
 type ServerConfig struct {
 	Port string
 	Mode string // debug, release, test
+	// ListenAddr 是完整监听地址（host:port），经 env SERVER_LISTEN_ADDR 注入。
+	// 非空时优先于 Port（`:0` 表示由系统分配随机端口，实际端口经 stdout 事件报告）。
+	ListenAddr string
 }
 
+// ResolveListenAddr 返回实际监听地址：显式 ListenAddr 优先（支持 host:port 与 :0 随机端口），
+// 否则回退 ":"+Port（未设置时的既有行为）。
+func (c ServerConfig) ResolveListenAddr() string {
+	if c.ListenAddr != "" {
+		return c.ListenAddr
+	}
+	return ":" + c.Port
+}
+
+const (
+	DatabaseAuto     = "auto"
+	DatabaseEmbedded = "embedded"
+	DatabaseExternal = "external"
+)
+
 type DatabaseConfig struct {
+	Mode     string
 	Driver   string
 	DSN      string
 	Postgres PostgresConfig
@@ -148,6 +167,7 @@ func LoadConfig(configPath string) error {
 	// Set defaults
 	viper.SetDefault("server.port", "5100")
 	viper.SetDefault("server.mode", "debug")
+	viper.SetDefault("database.mode", DatabaseAuto)
 	viper.SetDefault("database.driver", "postgres")
 	viper.SetDefault("database.dsn", "host=127.0.0.1 user=postgres password=postgres dbname=syntopica port=5432 sslmode=disable TimeZone=Asia/Shanghai")
 	// 与 configs/config.yaml 保持一致（fix-radar-overview-false-zero）：雷达总览等聚合端点
@@ -203,7 +223,6 @@ func LoadConfig(configPath string) error {
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return err
 		}
-		fmt.Println("Config file not found, using defaults")
 	}
 
 	AppConfig = &Config{}
@@ -214,6 +233,13 @@ func LoadConfig(configPath string) error {
 
 	applyEnvOverrides(AppConfig)
 
+	switch AppConfig.Database.Mode {
+	case "", DatabaseAuto:
+		AppConfig.Database.Mode = DatabaseAuto
+	case DatabaseEmbedded, DatabaseExternal:
+	default:
+		return fmt.Errorf("database.mode must be auto, embedded or external")
+	}
 	return nil
 }
 
@@ -226,8 +252,18 @@ func applyEnvOverrides(cfg *Config) {
 		cfg.Server.Port = value
 	}
 
+	// SERVER_LISTEN_ADDR 是完整监听地址（host:port），优先于 SERVER_PORT。
+	// 桌面壳传 127.0.0.1:0 请求系统分配随机端口。
+	if value := strings.TrimSpace(os.Getenv("SERVER_LISTEN_ADDR")); value != "" {
+		cfg.Server.ListenAddr = value
+	}
+
 	if value := strings.TrimSpace(os.Getenv("SERVER_MODE")); value != "" {
 		cfg.Server.Mode = value
+	}
+
+	if value := strings.TrimSpace(os.Getenv("DATABASE_MODE")); value != "" {
+		cfg.Database.Mode = value
 	}
 
 	if value := strings.TrimSpace(os.Getenv("DATABASE_DRIVER")); value != "" {

@@ -26,9 +26,13 @@
  *    hard 阻断 → block（reasonCode 均为 full-go-test）；off/未命中/豁免零记账。
  *
  * 配置：TEST_SCOPE_GUARD=soft|hard|off（默认 soft，非法/缺省值回退 soft）。
+ * 适配器：`.pi/project.json` 的 `testScopeGuard.adapter`（externalize-toolchain-commands D7）：`off` 入口放行
+ * （不分类、不记账、不提示）；缺省 / `go-test` / 非法值（loader 归一为 go-test 并提示）走现分类器。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { logPolicyDecision, type PolicyDecisionInput } from "./lib/policy-decision";
+import { getProjectProfile, type ProjectProfile } from "./lib/project-profile";
+import { renderCommand } from "./lib/hook-scripts";
 
 type GuardMode = "soft" | "hard" | "off";
 
@@ -56,10 +60,12 @@ const SOFT_NOTICE =
 	`${GUARD_PREFIX} 全量 go test 属两条合法场景之一：归档/pre-push 门禁，或 go.mod/go.sum 依赖变更后的全量验证；` +
 	"日常请只跑影响包（AGENTS.md 测试范围规则）。确属上述场景请在命令尾部加 `# archive-gate` 或 `# allow-full-test` 注释。";
 /** 放行语境命中时的记账指引（test-debt-patrol：撞见非本 change 红 → 登记台账；归档与依赖变更同分支） */
-const EXEMPT_DEBT_NOTICE =
-	`${GUARD_PREFIX} 全量验证撞见非本 change 引起的红测试（本 change 影响包之外）→ ` +
-	"用 `bash scripts/harness/test-patrol.sh --register <test_id> --context <change名>` 登记台账后继续（本 change 自身的红仍须修复）；" +
-	"台账汇总看 `bash scripts/harness/test-patrol.sh --report`。";
+function exemptDebtNotice(profile: ProjectProfile): string {
+	const register = renderCommand(profile, "test-patrol-register", { test_id: "<test_id>", change: "<change名>" });
+	const report = renderCommand(profile, "test-patrol-report");
+	return `${GUARD_PREFIX} 全量验证撞见非本 change 引起的红测试（本 change 影响包之外）→ ` +
+		`用 \`${register}\` 登记台账后继续（本 change 自身的红仍须修复）；台账汇总看 \`${report}\`。`;
+}
 
 /** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查，见 quota-gate GateCtx） */
 type GuardCtx = {
@@ -92,9 +98,15 @@ export default function (pi: ExtensionAPI) {
 
 		const cwd = typeof ctx.cwd === "string" ? ctx.cwd : "";
 		const repoRoot = cwd ? await resolveRepoRoot(pi, cwd) : null;
+		// 读项目布局时带会话 id（externalize-project-profile 2.9）：缺省回落 / 非法取值的一次性提示落本会话账本
+		const sessionId = ctx.sessionManager?.getSessionId?.();
+		// 守卫适配器（externalize-toolchain-commands D7）：`off` 入口放行——不分类、不记账、不提示；
+		// 缺省 / go-test / 非法值（loader 已归一为 go-test 并提示）走现行为。非 git 目录以 cwd 读配置。
+		const profile = getProjectProfile(repoRoot ?? cwd, sessionId);
+		if (profile.testScopeGuardAdapter === "off") return;
 		let hit: string | null = null;
 		for (const c of candidates) {
-			if (classifyTestRun(c, cwd, repoRoot ?? "") === "full") {
+			if (classifyTestRun(c, cwd, repoRoot ?? "", sessionId) === "full") {
 				hit = c;
 				break;
 			}
@@ -110,7 +122,7 @@ export default function (pi: ExtensionAPI) {
 		) {
 			console.log(`${GUARD_PREFIX} 放行语境命中（归档/pre-push 或依赖变更全量），放行`);
 			try {
-				ctx.ui.notify(EXEMPT_DEBT_NOTICE, "info");
+				ctx.ui.notify(exemptDebtNotice(profile), "info");
 			} catch {
 				// UI 不可用时静默降级，不影响放行
 			}
@@ -173,27 +185,44 @@ export function extractCommands(toolName: string, input: Record<string, unknown>
 
 export type TestRunVerdict = "full" | "scoped" | "none";
 
-/** 判定命令是否真·全量后端测试：裸 `./...`/`...` + 生效 cwd === <repoRoot>/backend-go。
- *  纯函数、无 IO、无事件依赖；任何解析失败一律 `none`（宁漏报不误伤）。 */
-export function classifyTestRun(command: string, sessionCwd: string, repoRoot: string): TestRunVerdict {
+/** 判定命令是否真·全量后端测试：裸 `./...`/`...` + 生效 cwd === <repoRoot>/<stack.backend.root>。
+ *  无事件依赖、不起外部进程；仅读一次项目布局配置（loader 内 mtime 缓存）；
+ *  任何解析失败一律 `none`（宁漏报不误伤）。sessionId 可选（向后兼容）：传则 loader 的一次性提示落账。 */
+export function classifyTestRun(
+	command: string,
+	sessionCwd: string,
+	repoRoot: string,
+	sessionId?: string,
+): TestRunVerdict {
 	if (!command || !sessionCwd || !repoRoot) return "none";
 	try {
-		return classifyLevel(command, sessionCwd, repoRoot, 0);
+		return classifyLevel(command, sessionCwd, repoRoot, 0, sessionId);
 	} catch {
 		return "none";
 	}
 }
 
 /** 单层判定：① -c 原文抽取递归 → ② 掩蔽 → ③④ 切段扫描（cd 追踪 + 候选段判定） */
-function classifyLevel(text: string, baseCwd: string, repoRoot: string, depth: number): TestRunVerdict {
+function classifyLevel(
+	text: string,
+	baseCwd: string,
+	repoRoot: string,
+	depth: number,
+	sessionId?: string,
+): TestRunVerdict {
 	if (depth > CLASSIFY_DEPTH_LIMIT) return "none";
 	for (const { payload, index } of extractDashC(text)) {
 		// `-c` 调用点之前的文本段解析继承 cwd；解析失败保守放行
-		const prefixScan = scanSegments(maskShellText(text.slice(0, index)), baseCwd, repoRoot);
+		const prefixScan = scanSegments(
+			maskShellText(text.slice(0, index)),
+			baseCwd,
+			repoRoot,
+			sessionId,
+		);
 		if (prefixScan.cwdBroken) return "none";
-		if (classifyLevel(payload, prefixScan.cwd, repoRoot, depth + 1) === "full") return "full";
+		if (classifyLevel(payload, prefixScan.cwd, repoRoot, depth + 1, sessionId) === "full") return "full";
 	}
-	return scanSegments(maskShellText(text), baseCwd, repoRoot).verdict;
+	return scanSegments(maskShellText(text), baseCwd, repoRoot, sessionId).verdict;
 }
 
 // ---------- ① `-c` 结构抽取（原始文本，先于掩蔽） ----------
@@ -300,9 +329,19 @@ const DURATION_RE = /^\d+(\.\d+)?[smhd]?$/;
 type ScanResult = { verdict: TestRunVerdict; cwd: string; cwdBroken: boolean };
 
 /** 线性扫描掩蔽产物：追踪最后一个字面 `cd` 更新生效 cwd；候选段（go test + 裸 ./...）
- *  按 cwd 是否等于 <repoRoot>/backend-go 判 full/scoped；cd 解析失败 → cwdBroken（保守 none） */
-function scanSegments(masked: string, sessionCwd: string, repoRoot: string): ScanResult {
-	const backendRoot = normalizePath(repoRoot + "/backend-go");
+ *  按 cwd 是否等于 <repoRoot>/<stack.backend.root> 判 full/scoped；cd 解析失败 → cwdBroken（保守 none） */
+function scanSegments(
+	masked: string,
+	sessionCwd: string,
+	repoRoot: string,
+	sessionId?: string,
+): ScanResult {
+	// 后端根读项目布局（externalize-project-profile D3 / externalize-harness-hooks D7）：
+	// 无后端侧时不猜目录，也不可能把任何 cwd 判成后端全量测试；其余 go test 仍按 scoped 处理。
+	const configuredBackendRoot = getProjectProfile(repoRoot, sessionId).backendRoot;
+	const backendRoot = configuredBackendRoot === null
+		? null
+		: normalizePath(`${repoRoot}/${configuredBackendRoot}`);
 	let cwd = normalizePath(sessionCwd);
 	let cwdBroken = false;
 	let verdict: TestRunVerdict = "none";
@@ -323,7 +362,7 @@ function scanSegments(masked: string, sessionCwd: string, repoRoot: string): Sca
 		}
 		if (stripped[0] === "go" && stripped[1] === "test") {
 			if (hasBarePattern(stripped.slice(2))) {
-				if (!cwdBroken && normalizePath(cwd) === backendRoot) verdict = "full";
+				if (backendRoot !== null && !cwdBroken && normalizePath(cwd) === backendRoot) verdict = "full";
 				else if (verdict !== "full") verdict = "scoped";
 			} else if (verdict === "none") {
 				verdict = "scoped"; // 无包参数（等同当前目录单包）或子树/单包 → 非全量

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppButton from '~/components/ui/AppButton.vue'
 import { Icon } from '@iconify/vue'
 import dayjs from 'dayjs'
 import { computed, ref } from 'vue'
@@ -117,7 +118,7 @@ const showSuspectChip = computed(() => isAiSuspect(props.article?.aiDetectionSta
         <Icon icon="mdi:loading" width="14" height="14" class="animate-spin" />
         正在生成标签...
       </span>
-      <button
+      <AppButton variant="ghost" size="sm"
         v-else-if="aiEnabled"
         class="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--color-border-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-medium)] hover:text-[var(--color-text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
         style="background: var(--color-bg-elevated)"
@@ -126,7 +127,7 @@ const showSuspectChip = computed(() => isAiSuspect(props.article?.aiDetectionSta
       >
         <Icon icon="mdi:tag-plus-outline" width="14" height="14" />
         {{ manualTaggingLabel }}
-      </button>
+      </AppButton>
     </div>
 
     <div v-if="taggingError" class="mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">

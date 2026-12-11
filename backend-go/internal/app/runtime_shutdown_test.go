@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +54,35 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+func TestShutdownCancelsStartupBeforeWalkingSteps(t *testing.T) {
+	f := newShutdownTestFixture(t)
+	ctx := StartupContext()
+	done := make(chan struct{})
+	go func() {
+		RequestShutdown("test")
+		close(done)
+	}()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("startup was not canceled before initDone")
+	}
+	select {
+	case <-done:
+		t.Fatal("shutdown ran without the initialized targets")
+	default:
+	}
+	SetLocalDatabaseShutdown(func() { logging.Infoln("local database stopped") })
+	shutdown.initOnce.Do(func() { close(shutdown.initDone) })
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not finish")
+	}
+	require.Contains(t, f.log.String(), "local database stopped")
+	require.Contains(t, f.log.String(), "pg=")
+}
+
 // shutdownTestFixture 收敛用例间共享的可变全局状态（日志 writer + 4 个注入缝 + 3 个上限），
 // 由 t.Cleanup 机械还原（INV-8 测试独立性）。
 type shutdownTestFixture struct {
@@ -84,6 +114,9 @@ func newShutdownTestFixture(t *testing.T) *shutdownTestFixture {
 	}
 
 	logging.SetWriters(f.log, f.log)
+	// 关停控制器的 once/done 是进程级幂等态（信号、端点共用），用例间必须复位，
+	// 否则第二个触发 RequestShutdown 的用例会被 once 吞掉。
+	resetShutdownForTest()
 	// 三个上限统一收敛到 200ms：单文件总时长目标 <15s（test-cases.md 禁项 3）。
 	httpShutdownTimeout = 200 * time.Millisecond
 	registryShutdownTimeout = 200 * time.Millisecond
@@ -1127,6 +1160,9 @@ func TestSetupGracefulShutdown_SignalPath(t *testing.T) {
 // 不得触发第二次关停序列（workers 恰一次）。禁 t.Parallel（signal.Notify 进程级），
 // t.Cleanup signal.Reset 还原默认处置。
 func TestSetupGracefulShutdown_RealSignalDoubleFire(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持向进程发送 SIGTERM")
+	}
 	f := newShutdownTestFixture(t)
 
 	ts := startTestHTTPServer(t, okHandler)
@@ -1136,8 +1172,11 @@ func TestSetupGracefulShutdown_RealSignalDoubleFire(t *testing.T) {
 	done := SetupGracefulShutdown(nil, ts.srv)
 	t.Cleanup(func() { signal.Reset(syscall.SIGINT, syscall.SIGTERM) })
 
-	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
-	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	self, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+	defer func() { _ = self.Release() }()
+	require.NoError(t, self.Signal(syscall.SIGTERM))
+	require.NoError(t, self.Signal(syscall.SIGTERM))
 
 	limit := httpShutdownTimeout + registryShutdownTimeout + workersShutdownTimeout + time.Second
 	select {
@@ -1171,19 +1210,18 @@ func TestShutdownSourceHasNoOsExit(t *testing.T) {
 
 // ── main.go 行为兼容源码契约（TC-18 附注 + 行为兼容清单） ──
 
-// main.go 保留 Fatalf 启动失败分支（端口占用行为不变）、不再用 r.Run(addr)、不引入 os.Exit，
-// 并接上 SetupGracefulShutdown/RunServer 与 5s tracer 超时。
+// main.go waits for run's defers before any nonzero exit, and keeps the normal shutdown path.
 func TestShutdownMainSourceContract(t *testing.T) {
 	src, err := os.ReadFile("../../cmd/server/main.go")
 	require.NoError(t, err)
 	mainSrc := string(src)
 
-	require.Contains(t, mainSrc, `logging.Fatalf("Failed to start server: %v", err)`,
-		"端口占用仍须 Fatalf（错误日志 + 非 0 退出码行为不变）")
+	require.Contains(t, mainSrc, "if code := run(); code != 0 {", "only startup failure exits nonzero")
+	require.Equal(t, 1, strings.Count(mainSrc, "os.Exit("), "the exit must come after run's defers")
 	require.Contains(t, mainSrc, "appbootstrap.SetupGracefulShutdown(runtime, srv)")
 	require.Contains(t, mainSrc, "appbootstrap.RunServer(srv, done)")
 	require.Contains(t, mainSrc, "context.WithTimeout(context.Background(), 5*time.Second)",
 		"tracer flush 必须有界（替换 context.Background()）")
 	require.NotContains(t, mainSrc, "r.Run(addr)", "启动须显式持有 *http.Server")
-	require.NotContains(t, mainSrc, "os.Exit", "main 正常 return，不得 os.Exit")
+	require.NotContains(t, mainSrc, "logging.Fatalf", "启动失败也不能绕过数据库清理")
 }

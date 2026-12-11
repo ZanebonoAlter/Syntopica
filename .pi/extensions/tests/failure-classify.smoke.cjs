@@ -68,10 +68,10 @@ const check = (name, ok) => checks.push([name, ok]);
 	check('truncateDiag 空文本 → 空串', truncateDiag('') === '');
 
 	// truncateDiagGate（harness-observability-fixes D2）：gate.check 记账专用，失败特征行优先
-	const gateLint = truncateDiagGate('0 issues.\n# syntopica-backend/internal/topicgraph/service\n./foo.go:12:5: undefined: Foo');
-	check('gate diag 跳过 "0 issues." 噪声命中编译错误锚点行', gateLint === '# syntopica-backend/internal/topicgraph/service');
-	const gateTest = truncateDiagGate('? syntopica-backend/internal/topicgraph [no test files]\nFAIL syntopica-backend/internal/topicgraph [build failed]');
-	check('gate diag 不丢 FAIL 行（go test）', gateTest === 'FAIL syntopica-backend/internal/topicgraph [build failed]');
+	const gateLint = truncateDiagGate('0 issues.\n# fixture-backend/internal/topicgraph/service\n./foo.go:12:5: undefined: Foo');
+	check('gate diag 跳过 "0 issues." 噪声命中编译错误锚点行', gateLint === '# fixture-backend/internal/topicgraph/service');
+	const gateTest = truncateDiagGate('? fixture-backend/internal/topicgraph [no test files]\nFAIL fixture-backend/internal/topicgraph [build failed]');
+	check('gate diag 不丢 FAIL 行（go test）', gateTest === 'FAIL fixture-backend/internal/topicgraph [build failed]');
 	check('gate diag 无关键词回退首行', truncateDiagGate('一切正常输出\n没有任何问题') === '一切正常输出');
 	check('gate diag 确定性（同输入同输出）', truncateDiagGate('a\nFAIL x') === truncateDiagGate('a\nFAIL x'));
 	check('gate diag 复用截断规范（≤512B 单行）', truncateDiagGate('FAIL ' + '错'.repeat(400)).length <= 512 && Buffer.byteLength(truncateDiagGate('FAIL ' + '错'.repeat(400)), 'utf8') <= 512);
@@ -96,16 +96,20 @@ const check = (name, ok) => checks.push([name, ok]);
 	check('I8 null/undefined 输入安全返回 false', isInteropFailure(null) === false && isInteropFailure(undefined) === false);
 }
 
-/* ---------- 段一·II：isToolNotFound（harden-gate-native-toolchain，native 工具链缺失特征） ---------- */
+/* ---------- 段一·II：isToolNotFound（进程启动失败特征） ---------- */
 {
 	// 真实样本（events.db 2026-09-17 事故实测形态）必中：bash: line 1: <exe>: command not found
 	check('T1 go 缺失样本命中', isToolNotFound('bash: line 1: go: command not found') === true);
 	check('T1b golangci-lint 缺失样本命中', isToolNotFound('bash: line 1: golangci-lint: command not found') === true);
+	check('T1c coreutils env 诊断接受弯引号、直引号及无引号', ['‘audit-tool’', "'audit-tool'", '"audit-tool"', 'audit-tool']
+		.every((tool) => isToolNotFound(`checking tools\nenv: ${tool}: No such file or directory\n`)));
+	check('T1d 代码缺文件的诊断没有 env 行首，不算工具缺失', ['No such file or directory', 'compile.go:1: error: x.go: No such file or directory', 'compiler: env: x.go: No such file or directory']
+		.every((diag) => !isToolNotFound(diag)));
 	// 多行输出：特征行出现在中间（命令 stderr 前有正常 stdout）仍命中
 	check('T2 多行输出中间命中', isToolNotFound('running gate...\nbash: line 1: go: command not found\ndone') === true);
 	// 反例：真实代码失败不命中（保持既有粘性/分级语义）
 	check('T3 lint 发现不命中', isToolNotFound('internal/reader/handler/opml.go:51:1: commentFormatting: put a space between `//` and comment text (gocritic)') === false);
-	check('T4 测试失败不命中', isToolNotFound('FAIL syntopica-backend/internal/admin [build failed]') === false);
+	check('T4 测试失败不命中', isToolNotFound('FAIL fixture-backend/internal/admin [build failed]') === false);
 	check('T5 编译错误不命中', isToolNotFound('./foo.go:12:5: undefined: Foo') === false);
 	check('T6 空输出不命中', isToolNotFound('') === false);
 	// 边界：null/undefined 输入不抛异常（防 defensive，对齐 I8）
@@ -120,10 +124,16 @@ const check = (name, ok) => checks.push([name, ok]);
 	check('B1 正斜杠文件锚点提取', JSON.stringify(extractFailurePaths('internal/tagmanagement/service/sourcestats/sourcestats.go:63:1: unused')) === JSON.stringify(['internal/tagmanagement/service/sourcestats/sourcestats.go']));
 	// B2 Windows 反斜杠形态（实测存在）→ 归一化为 /
 	check('B2 反斜杠形态归一为 /', JSON.stringify(extractFailurePaths('internal\\admin\\wire.go:97:1: File is not properly formatted (gofmt)')) === JSON.stringify(['internal/admin/wire.go']));
-	// B3 go vet 包锚点 → 目录前缀（module 名 syntopica-backend 映射 backend-go/）
-	check('B3 go vet 包锚点转目录前缀', JSON.stringify(extractFailurePaths('# syntopica-backend/internal/topicgraph/service')) === JSON.stringify(['backend-go/internal/topicgraph/service/']));
+	// B3/B4 包锚点映射由 fixture 的 stack + go.mod 推导，不依赖消费仓。
+	const mappingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fcls-map-'));
+	fs.mkdirSync(path.join(mappingRoot, '.pi'), { recursive: true });
+	fs.mkdirSync(path.join(mappingRoot, 'backend-go'));
+	fs.writeFileSync(path.join(mappingRoot, '.pi/project.json'), JSON.stringify({ stack: { backend: { root: 'backend-go' } } }));
+	fs.writeFileSync(path.join(mappingRoot, 'backend-go/go.mod'), 'module fixture-backend\n');
+	const mapPackageFailure = (text) => extractFailurePaths(text, { repoRoot: mappingRoot });
+	check('B3 go vet 包锚点转目录前缀', JSON.stringify(mapPackageFailure('# fixture-backend/internal/topicgraph/service')) === JSON.stringify(['backend-go/internal/topicgraph/service/']));
 	// B4 go test FAIL 包锚点
-	check('B4 go test FAIL 包锚点转目录前缀', JSON.stringify(extractFailurePaths('FAIL syntopica-backend/internal/admin/service [build failed]')) === JSON.stringify(['backend-go/internal/admin/service/']));
+	check('B4 go test FAIL 包锚点转目录前缀', JSON.stringify(mapPackageFailure('FAIL fixture-backend/internal/admin/service [build failed]')) === JSON.stringify(['backend-go/internal/admin/service/']));
 	// B5 eslint 绝对/相对双形态
 	check('B5 eslint 绝对/相对双形态', JSON.stringify(extractFailurePaths('/home/u/repo/front/app/x.vue\nfront/app/y.vue')) === JSON.stringify(['/home/u/repo/front/app/x.vue', 'front/app/y.vue']));
 	// B6 无路径可提取 → []（调用方保守处理）
@@ -142,6 +152,7 @@ const check = (name, ok) => checks.push([name, ok]);
 	check('B9 vet: 前缀文件锚点直并（形态三）', JSON.stringify(extractFailurePaths('vet: internal/dataenrichment/handler/x_test.go:3:1: undefined: Foo')) === JSON.stringify(['internal/dataenrichment/handler/x_test.go']));
 	check('B10 无 / 的包锚点（command-line-arguments）映射 null 不并入（保守）', extractFailurePaths('FAIL command-line-arguments [build failed]').length === 0);
 	check('B11 未登记 module 的包锚点映射 null 不并入（保守）', extractFailurePaths('# other-module/internal/x').length === 0);
+	fs.rmSync(mappingRoot, { recursive: true, force: true });
 }
 
 /* ---------- 段一·IV：isForeignFailure（attribute-concurrent-gate-noise，真值表 C1-C8） ---------- */
@@ -204,38 +215,6 @@ const check = (name, ok) => checks.push([name, ok]);
 			details: { tokens: '37.4k', durationMs: 12345, status: 'background', agentId: '7d1245e1-35ca-45a' },
 		});
 
-		// 完成回填（harness-observability-fixes D3）：真实样本回放（session JSONL 考古 2026-08-24）
-		const doneText = 'Agent: 7d1245e1-35ca-45a\nType: Agent | Status: completed | Tool uses: 79 | 2.0M token | Context: 54% | Duration: 3944.8s\n\nDescription: Luna 真实 UI 验收\n\n验收报告正文……';
-		await emit('tool_result', {
-			toolName: 'get_subagent_result', toolCallId: 'tc3', isError: false,
-			input: { agent_id: '7d1245e1-35ca-45a', wait: true },
-			content: [{ type: 'text', text: doneText }],
-		});
-		// 同一 agent 取两次结果 → 幂等（至多一条 complete）
-		await emit('tool_result', {
-			toolName: 'get_subagent_result', toolCallId: 'tc4', isError: false,
-			input: { agent_id: '7d1245e1-35ca-45a' },
-			content: [{ type: 'text', text: doneText }],
-		});
-		// 取消样本：status=cancelled 透传且 isError=false
-		await emit('tool_result', {
-			toolName: 'get_subagent_result', toolCallId: 'tc5', isError: false,
-			input: { agent_id: 'aaa-bbb-ccc' },
-			content: [{ type: 'text', text: 'Agent: aaa-bbb-ccc\nType: Agent | Status: cancelled | Duration: 10.5s\n\n（用户取消）' }],
-		});
-		// 断链/清理形态：不伪造完成事件
-		await emit('tool_result', {
-			toolName: 'get_subagent_result', toolCallId: 'tc6', isError: false,
-			input: { agent_id: 'c8e0d181-ba74-4ce' },
-			content: [{ type: 'text', text: 'Agent not found: "c8e0d181-ba74-4ce". It may have been cleaned up.' }],
-		});
-		// running 非终态：不算完成
-		await emit('tool_result', {
-			toolName: 'get_subagent_result', toolCallId: 'tc7', isError: false,
-			input: { agent_id: 'ddd-eee-fff' },
-			content: [{ type: 'text', text: 'Agent: ddd-eee-fff\nType: Agent | Status: running' }],
-		});
-
 		const rows = queryBySession(tmp, 'tel-s1', ['subagent.dispatch']);
 		check('telemetry 落库 subagent.dispatch 2 条', rows.length === 2);
 		const fail = rows[0] && JSON.parse(rows[0].payload);
@@ -246,18 +225,13 @@ const check = (name, ok) => checks.push([name, ok]);
 		check('成功派发无 failure 对象', ok && ok.failure === undefined);
 		check('成功派发 tokens 规范化（37.4k→37400）', ok && ok.tokens === 37400);
 
-		// subagent.complete 断言（D3）
-		const comps = queryBySession(tmp, 'tel-s1', ['subagent.complete']);
-		check('完成回填幂等（两次取结果仅一条 complete）', comps.length === 2); // completed + cancelled 各一
-		const done = comps.find((r) => JSON.parse(r.payload).agentId === '7d1245e1-35ca-45a');
-		const doneP = done && JSON.parse(done.payload);
-		check('complete 解析真实样本（status/toolUses/tokens/ms）', doneP && doneP.status === 'completed' && doneP.toolUses === 79 && doneP.tokens === 2000000 && doneP.ms === 3944800);
-		check('complete 复用派发时 change 绑定（tmp 无 change → null）', doneP && done.change === null);
-		const cancelled = comps.find((r) => JSON.parse(r.payload).agentId === 'aaa-bbb-ccc');
-		const cancelledP = cancelled && JSON.parse(cancelled.payload);
-		check('cancelled 透传且 isError=false', cancelledP && cancelledP.status === 'cancelled' && cancelledP.isError === false);
-		check('断链（not found/cleaned up）不伪造 complete', !comps.some((r) => JSON.parse(r.payload).agentId === 'c8e0d181-ba74-4ce'));
-		check('running 非终态不记 complete', !comps.some((r) => JSON.parse(r.payload).agentId === 'ddd-eee-fff'));
+		// subagent.complete 已退役（slim-harness-ledger D4）：get_subagent_result 不再回填任何事件。
+		// 该 kind 已不在 HarnessEventKind 联合内，故用裸 SQL 计数（同 telemetry-dispatch.smoke.cjs:207）。
+		const { DatabaseSync } = require('node:sqlite');
+		const evDb = new DatabaseSync(path.join(tmp, '.pi', 'harness', 'events.db'));
+		const comps = evDb.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='subagent.complete'").get();
+		evDb.close();
+		check('不再产生 subagent.complete 事件', comps.n === 0);
 		check('session.start 落库', queryBySession(tmp, 'tel-s1', ['session.start']).length === 1);
 
 		fs.rmSync(tmp, { recursive: true, force: true });

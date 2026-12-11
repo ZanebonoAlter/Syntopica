@@ -177,6 +177,7 @@ describe('BoardComposeOverlay — 编排态入口与三栏（S1 / V16）', () =>
     expect(w.find('[data-testid="lane-compose-candidates"]').exists()).toBe(true)
     expect(w.find('[data-testid="lane-compose-canvas"]').exists()).toBe(true)
     expect(w.find('[data-testid="lane-compose-inspector"]').exists()).toBe(true)
+    expect(w.find('[data-testid="lane-correction-commands"]').exists()).toBe(false)
     // 已有 active 泳道默认隐藏（点不画）
     expect(w.find('[data-testid="lane-node-5"]').exists()).toBe(false)
     // 无默认勾选
@@ -695,6 +696,57 @@ describe('BoardComposeOverlay — 保存与命名（S7）', () => {
     expect(persistentMock.createManualLane).toHaveBeenCalledWith(1974, '新泳道', ['1', '2', '3'])
     expect(w.emitted('saved')?.[0]?.[0]).toMatchObject({ id: '300', label: '新泳道' })
     expect(w.emitted('close')).toHaveLength(1)
+  })
+
+  it('新建面板的主体词与别名随建泳道一次提交', async () => {
+    const w = await mountOverlay()
+    await w.find('[data-testid="lane-title-1984:1"]').trigger('click')
+    await w.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+    await w.find('#lane-subject-term').setValue('DeepSeek')
+    await w.find('[data-testid="lane-subject-submit"]').trigger('click')
+    await w.find('[data-testid="lane-subject-kind-aliases"]').trigger('click')
+    await w.find('#lane-subject-term').setValue('dsh')
+    await w.find('[data-testid="lane-subject-submit"]').trigger('click')
+    expect(w.findAll('[data-testid="lane-subject-row"]')).toHaveLength(2)
+    const scope = w.findComponent({ name: 'LaneConstraintScope' })
+    expect(scope.emitted('update:draftSubjectTerms')?.at(-1)).toEqual([
+      { subject_terms: ['DeepSeek'], subject_aliases: ['dsh'] },
+    ])
+    await w.find('[data-testid="compose-save"]').trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="lane-subject-row"]')).toHaveLength(2)
+    await w.find('[data-testid="compose-name-input"] input').setValue('新泳道')
+    await w.find('[data-testid="compose-name-confirm"]').trigger('click')
+    await flushPromises()
+    expect(persistentMock.createManualLane).toHaveBeenCalledExactlyOnceWith(
+      1974,
+      '新泳道',
+      ['1', '2', '3'],
+      [],
+      { subject_terms: ['DeepSeek'], subject_aliases: ['dsh'] },
+    )
+  })
+
+  it('主体词随新建失败时保留面板、草稿并内联提示', async () => {
+    persistentMock.createManualLane.mockResolvedValueOnce({ success: false, error: '主体词不合法' })
+    const w = await mountOverlay()
+    await w.find('[data-testid="lane-title-1984:1"]').trigger('click')
+    await w.find('[data-testid="lane-constraint-toggle"]').trigger('click')
+    await flushPromises()
+    await w.find('#lane-subject-term').setValue('DeepSeek')
+    await w.find('[data-testid="lane-subject-submit"]').trigger('click')
+    await w.find('[data-testid="compose-save"]').trigger('click')
+    await flushPromises()
+    await w.find('[data-testid="compose-name-input"] input').setValue('新泳道')
+    await w.find('[data-testid="compose-name-confirm"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="compose-save-error"]').text()).toBe('主体词不合法')
+    expect(w.emitted('saved')).toBeUndefined()
+    await w.find('[data-testid="compose-name-close"]').trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="lane-subject-row"]')).toHaveLength(1)
+    expect(w.find('[data-testid="lane-subject-row"]').text()).toContain('DeepSeek')
   })
 
   it('保存失败：后端可读原因在命名弹窗内可见，成员不丢', async () => {

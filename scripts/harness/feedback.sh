@@ -21,12 +21,12 @@
 #
 # 详见 openspec/changes/add-change-lifecycle-retro/design.md D7/D8。
 # 退出码：0 成功/通过；1 词表外值/未处置条目/change 不存在/已归档拒绝；2 用法错误。
-# 测试缝：FEEDBACK_ROOT 指向仓库根（默认脚本自定位；smoke 注入临时 fixture）。
+# 测试缝：FEEDBACK_ROOT 指向仓库根（默认从调用目录定位；smoke 注入临时 fixture）。
 # POSIX bash（Linux / macOS / WSL）可跑。
 
 set -u
 
-REPO_ROOT="${FEEDBACK_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+REPO_ROOT="${FEEDBACK_ROOT:-${HARNESS_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
 CHANGES_DIR="$REPO_ROOT/openspec/changes"
 ARCHIVE_DIR="$CHANGES_DIR/archive"
 

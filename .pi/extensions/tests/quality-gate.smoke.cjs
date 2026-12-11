@@ -2,6 +2,10 @@
 // + 增量路由判定（残留不触发 / 编辑触发 / 删除不触发 / 粘性路由）。
 // 由 run-harness-smoke.sh 调用（先 esbuild 产出 .tgset.cjs）。断言失败 exit 1。
 const { computeTriggerSet } = require('./.tgset.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { initGateOkState, stepGateOk, isCompileFailure, GATE_OK_SAMPLE_EVERY } = require('./.gsamp.cjs');
 const { sessionIdFromSessionFile, parentSessionIdFromForkFile, parentSessionId, isChildSession } = require('./.childsess.cjs');
 
@@ -105,7 +109,7 @@ const check = (name, ok) => checks.push([name, ok]);
 /* ---------- isCompileFailure 短路哨兵（D2） ---------- */
 {
 	check('typechecking error 命中短路', isCompileFailure('level=error msg="[linters_context] typechecking error: : # pkg\nmain.go:1:1: expected declaration"') === true);
-	check('[build failed] 命中短路', isCompileFailure('FAIL syntopica-backend/internal/x [build failed]') === true);
+	check('[build failed] 命中短路', isCompileFailure('FAIL fixture-backend/internal/x [build failed]') === true);
 	check('unused 等 lint 规则错误不短路', isCompileFailure('internal\\service\\evidence.go:43:6: func sanitizeEvidenceChain is unused (unused)') === false);
 	check('gofmt 错误不短路', isCompileFailure('internal\\dataenrichment\\repository\\models.go:194:1: File is not properly formatted (gofmt)') === false);
 	check('空输出不短路', isCompileFailure('') === false);
@@ -217,6 +221,21 @@ const check = (name, ok) => checks.push([name, ok]);
 		const before = lastPaths(t1, 'foo');
 		syncEditMap(t1, 's2', []);
 		check('Q4b 空 trigger 落库为原快照（幂等无害）', JSON.stringify(lastPaths(t1, 'foo')) === JSON.stringify(before));
+
+		// Q-D2 未变化不落库（slim-harness-ledger D2：merged 与 base 全等时零写入）：
+		// 新开临时库 + 新 change 名（避免模块内 editMapBound 缓存串味），逐条验证返回值与行数增量。
+		const t2 = mktmp(); tmps.push(t2);
+		logEvent(t2, { kind: 'stage.set', sessionId: 's1', change: 'd2-change', payload: { stage: 'implement', stageFamily: 'implementation', boundChange: 'd2-change', source: 'command' } });
+		const d2Rows = () => queryByChange(t2, 'd2-change', ['edit.map']).length;
+		const d2First = syncEditMap(t2, 's1', ['a.go', 'b.go']);
+		check('Q-D2 首次 sync 返回 true 且落库一条（a.go,b.go）',
+			d2First === true && d2Rows() === 1 && JSON.stringify(lastPaths(t2, 'd2-change')) === JSON.stringify(['a.go', 'b.go']));
+		const d2Same = syncEditMap(t2, 's1', ['a.go']); // 子集、并集未变化
+		check('Q-D2 集合未变化返回 false 且不落库（行数仍 1）——未变化不落库（slim-harness-ledger D2）',
+			d2Same === false && d2Rows() === 1);
+		const d2Grow = syncEditMap(t2, 's1', ['c.go']);
+		check('Q-D2 集合变化返回 true 且行数 +1（并集 {a,b,c}）',
+			d2Grow === true && d2Rows() === 2 && JSON.stringify(lastPaths(t2, 'd2-change')) === JSON.stringify(['a.go', 'b.go', 'c.go']));
 	} finally {
 		for (const t of tmps) fs.rmSync(t, { recursive: true, force: true });
 	}
@@ -250,25 +269,35 @@ const check = (name, ok) => checks.push([name, ok]);
 	// F3d 构建/部署产物剔除（fix-editmap-deploy-artifact-pollution）：
 	// deploy-frontend.sh 写静态托管目录与 .frontend-before-* 备份，混入归属集会让
 	// doc-impact 对每个 change 误报 api/database/architecture/standard「疑似遗漏」。
-	check('F3d 部署产物剔除', isToolManagedPath('backend-go/frontend/index.html') === true
-		&& isToolManagedPath('backend-go/.frontend-before-matrix-copy.KtDRQM/_nuxt/a.js') === true
-		&& isToolManagedPath('front/.output/public/index.html') === true
-		&& isToolManagedPath('front/.nuxt/tsconfig.json') === true
-		&& isToolManagedPath('front/dist/x.js') === true);
+	const f3root = fs.mkdtempSync(path.join(os.tmpdir(), 'qg-f3-'));
+	fs.mkdirSync(path.join(f3root, '.pi'));
+	fs.writeFileSync(path.join(f3root, '.pi/project.json'), JSON.stringify({ ignorePaths: ['backend-go/.frontend-before-', 'front/dist'] }));
+	fs.writeFileSync(path.join(f3root, '.gitignore'), 'dist/\nbackend-go/frontend/\nfront/.output/\nfront/.nuxt/\n');
+	execFileSync('git', ['init', '-q'], { cwd: f3root });
+	check('F3d 部署产物剔除', isToolManagedPath('backend-go/frontend/index.html', f3root) === true
+		&& isToolManagedPath('backend-go/.frontend-before-matrix-copy.KtDRQM/_nuxt/a.js', f3root) === true
+		&& isToolManagedPath('front/.output/public/index.html', f3root) === true
+		&& isToolManagedPath('front/.nuxt/tsconfig.json', f3root) === true
+		&& isToolManagedPath('front/dist/x.js', f3root) === true);
 	check('F3e 部署产物边界：frontend 只认 backend-go 下的', isToolManagedPath('front/app/features/frontend/a.vue') === false
 		&& isToolManagedPath('backend-go/frontendx/a.go') === false);
 	// F3f 非路径 token 剔除：CLI 开关曾被当成路径写进归属集（实测裸 `--full-page`）
 	check('F3f 非路径 token 剔除', isNonPathToken('--full-page') === true && isNonPathToken('-f') === true
 		&& isNonPathToken('front/app/a.vue') === false && isNonPathToken('-') === false);
-	check('F3g 统一过滤点 isExcludedPath 汇总两档', isExcludedPath('--full-page') === true
-		&& isExcludedPath('backend-go/frontend/index.html') === true
-		&& isExcludedPath('backend-go/internal/a.go') === false);
+	check('F3g 统一过滤点 isExcludedPath 汇总两档', isExcludedPath('--full-page', f3root) === true
+		&& isExcludedPath('backend-go/frontend/index.html', f3root) === true
+		&& isExcludedPath('backend-go/internal/a.go', f3root) === false);
+	fs.rmSync(f3root, { recursive: true, force: true });
 
 	const tmps = [];
 	resetEditMapState(); // 隔离 Q 系残留的模块状态（同 bundle 实例跨块共享）
 	try {
 		// F4 全工具自管 trigger：零事件（不落库，不产生污染快照）
 		const t1 = mktmp(); tmps.push(t1);
+		require('node:child_process').execFileSync('git', ['init', '-q'], { cwd: t1 });
+		fs.writeFileSync(path.join(t1, '.gitignore'), 'backend-go/frontend/\n');
+		fs.mkdirSync(path.join(t1, '.pi'), { recursive: true });
+		fs.writeFileSync(path.join(t1, '.pi/project.json'), '{"ignorePaths":["backend-go/.frontend-before-"]}');
 		logEvent(t1, { kind: 'stage.set', sessionId: 's1', change: 'foo', payload: { stage: 'implement', stageFamily: 'implementation', boundChange: 'foo', source: 'command' } });
 		syncEditMap(t1, 's1', ['openspec/changes/archive/2026-09-05-x/.openspec.yaml', 'openspec/changes/foo/.openspec.yaml']);
 		check('F4 全工具自管 trigger 零事件', lastPaths(t1, 'foo') === null);
@@ -295,10 +324,13 @@ const check = (name, ok) => checks.push([name, ok]);
 }
 
 /* ---------- B2 系：门禁命令形态（tune-quality-gate-concurrency D2：限核） ----------
- * 事件形状回放（behavior smoke 同模式的最小 mock）：native/windows 两轮 turn_end 捕获
- * pi.exec 调用，断言 GOMAXPROCS=2 前缀两形态 / lint --concurrency=2 / vet-build 串行 / eslint 不变。
+ * 事件形状回放（behavior smoke 同模式的最小 mock）：native 回合 turn_end 捕获
+ * pi.exec 调用，断言 GOMAXPROCS=2 两形态 / lint --concurrency=2 / vet-build 串行 / eslint 不变。
  * B2-4 串行判定：vet 分支经 setImmediate 异步结算后置 vetSettled；build 分支若在 vet
  * 结算前发起（Promise.all 并发窗口）则记违规——同步 mock 分不出并发窗口，必须异步间隔。
+ * 形状（migrate-gate-to-config design D7 / D8）：fixture 写 FixtureProject 的 qualityGate，
+ * 后端命令为 `env GOMAXPROCS=2 <argv0> …` 直接参数（限核经侧级 env），前端为 `pnpm exec eslint …` 直接参数；
+ * cmd.exe 封装的 windows 轮（旧 B2-2）随内置命令集退役删除。
  * 本段异步（await turn_end），包 IIFE；汇总段同步先跑，B2 断言异常/失败均置 exitCode=1。 */
 (async () => {
 	const fs = require('fs');
@@ -306,8 +338,6 @@ const check = (name, ok) => checks.push([name, ok]);
 	const path = require('path');
 	const qualityGate = require('./.qgateb.cjs').default;
 
-	const fakeWin = fs.mkdtempSync(path.join(os.tmpdir(), 'b2fakewin-'));
-	fs.writeFileSync(path.join(fakeWin, 'cmd.exe'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 	const fakeNative = fs.mkdtempSync(path.join(os.tmpdir(), 'b2nat-'));
 	for (const exe of ['go', 'golangci-lint', 'pnpm']) {
 		fs.writeFileSync(path.join(fakeNative, exe), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -320,16 +350,35 @@ const check = (name, ok) => checks.push([name, ok]);
 		fs.mkdirSync(path.join(repo, 'front', 'app'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'backend-go', 'a.go'), 'package x\n');
 		fs.writeFileSync(path.join(repo, 'front', 'app', 'x.ts'), 'export {}\n');
+		fs.mkdirSync(path.join(repo, 'scripts/harness'), { recursive: true });
+		fs.writeFileSync(path.join(repo, 'scripts/harness/change-scope.sh'), '');
 		return repo;
 	};
 	const mkctx = (sid) => ({ signal: undefined, sessionManager: { getSessionId: () => sid } });
 	const EDIT_TURN = { toolResults: [{ toolName: 'edit' }] };
+	/** FixtureProject 配置化门禁 fixture（design D7 对照表；与 behavior smoke 的 GATE_CFG 同形） */
+	const GATE_CFG = {
+		stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+		qualityGate: { sides: {
+			backend: { requires: ['go', 'golangci-lint'], trigger: { includeSuffixes: ['.go'] }, env: { GOMAXPROCS: '2' }, commands: [
+				{ id: 'lint', kind: 'lint', label: 'golangci-lint', argv: ['golangci-lint', 'run', '--allow-parallel-runners', '--concurrency=2', './...'],
+					shortCircuit: { onOutputIncludes: ['typechecking error', '[build failed]'], scope: 'rest-of-side' } },
+				{ id: 'vet', kind: 'vet', label: 'go vet', argv: ['go', 'vet', './...'] },
+				{ id: 'build', kind: 'build', label: 'go build', argv: ['go', 'build', './...'] },
+				{ id: 'domain-test', kind: 'test', selector: { adapter: 'json-script', script: 'scripts/harness/change-scope.sh', args: ['--json'], tier: 'domain' } },
+			] },
+			frontend: { requires: ['pnpm'], trigger: { excludeSuffixes: ['.md'] }, commands: [
+				{ id: 'lint', kind: 'lint', label: 'pnpm lint', argv: ['pnpm', 'exec', 'eslint', '.', '--cache', '--cache-location', 'node_modules/.cache/eslint/.eslintcache'] },
+			] },
+		} },
+	};
 
-	/** 跑一轮 turn_end（session_start 空基线 → files 触发 → EDIT_TURN），返回 execCalls */
-	const runGateTurn = async (platform, triggerFiles, routerExtra) => {
-		process.env.PATH =
-			platform === 'windows' ? `${fakeWin}${path.delimiter}${REAL_PATH}` : fakeNative;
+	/** 跑一轮 turn_end（session_start 空基线 → files 触发 → EDIT_TURN），返回 execCalls；fixture 恒写 qualityGate */
+	const runGateTurn = async (triggerFiles, routerExtra) => {
+		process.env.PATH = fakeNative;
 		const repo = mkrepo();
+		fs.mkdirSync(path.join(repo, '.pi'), { recursive: true });
+		fs.writeFileSync(path.join(repo, '.pi', 'project.json'), JSON.stringify(GATE_CFG));
 		const handlers = {};
 		const execCalls = [];
 		let files = ''; // 基线阶段空，turn_end 前才放触发文件（否则进基线不触发）
@@ -353,14 +402,14 @@ const check = (name, ok) => checks.push([name, ok]);
 		return execCalls;
 	};
 
-	// ---- B2-1/B2-3/B2-4：native 命令形态与串行 ----
+	// ---- B2-1/B2-3/B2-4：native 命令形态与串行（配置化直接参数：env GOMAXPROCS=2 <argv0> …） ----
 	{
 		let vetSettled = false;
 		let buildRacedVet = false;
-		const calls = await runGateTurn('native', 'backend-go/a.go', (cmd, args) => {
-			const cl = args.join(' ');
-			if (cmd === 'bash' && cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-			if (cmd === 'bash') {
+		const calls = await runGateTurn('backend-go/a.go', (cmd, args) => {
+			if (cmd === 'bash') return { code: 0, stdout: '{"targets":[]}', stderr: '' }; // selector 脚本
+			if (cmd === 'env') { // 去掉 env 前缀后的命令行
+				const cl = args.slice(1).join(' ');
 				if (/\bvet\b/.test(cl)) {
 					return (async () => {
 						await new Promise((r) => setImmediate(r)); // 异步结算窗口（见头部说明）
@@ -374,44 +423,30 @@ const check = (name, ok) => checks.push([name, ok]);
 				}
 				return { code: 0, stdout: '0 issues.', stderr: '' }; // lint
 			}
-			throw new Error(`unexpected: ${cmd} ${cl}`);
+			throw new Error(`unexpected: ${cmd} ${args.join(' ')}`);
 		});
-		const backendCls = calls.filter((c) => c.cmd === 'bash' && !c.cl.includes('change-scope')).map((c) => c.args[1]);
+		const backendCalls = calls.filter((c) => c.cmd === 'env');
+		const backendCls = backendCalls.map((c) => c.args.slice(1).join(' '));
 		const goCls = backendCls.filter((cl) => /golangci-lint|\bgo (vet|build)\b|\bgo test\b/.test(cl));
-		check('B2-1 native 模式 go 类门禁命令统一 GOMAXPROCS=2 前缀（bash -c 语境）',
-			goCls.length >= 3 && goCls.every((cl) => cl.startsWith('GOMAXPROCS=2 ')));
+		check('B2-1 native 模式 go 类门禁命令统一经侧级 env 施加 GOMAXPROCS=2（配置化直接参数：file=env，args[0]=GOMAXPROCS=2）',
+			goCls.length >= 3 && backendCalls.every((c) => c.args[0] === 'GOMAXPROCS=2'));
 		check('B2-3 golangci-lint 同时含 --concurrency=2 与 --allow-parallel-runners',
 			backendCls.some((cl) => cl.includes('golangci-lint') && cl.includes('--concurrency=2') && cl.includes('--allow-parallel-runners')));
 		check('B2-4 vet 与 build 串行（build 发起不早于 vet 结算）', !buildRacedVet);
 	}
 
-	// ---- B2-2：windows cmd.exe 形态 ----
+	// ---- B2-5：前端 eslint 命令零改动（配置化直接参数：file=pnpm，cache 参数原样） ----
 	{
-		const calls = await runGateTurn('windows', 'backend-go/a.go', (cmd, args) => {
-			const cl = args.join(' ');
-			if (cmd === 'cmd.exe' && cl.includes('echo ok')) return { code: 0, stdout: 'ok', stderr: '' };
-			if (cmd === 'cmd.exe') return { code: 0, stdout: '0 issues.', stderr: '' };
-			if (cmd === 'bash') return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-			throw new Error(`unexpected: ${cmd} ${cl}`);
+		const calls = await runGateTurn('front/app/x.ts', (cmd, args) => {
+			if (cmd === 'bash') return { code: 0, stdout: '{"targets":[]}', stderr: '' }; // selector 脚本
+			if (cmd === 'pnpm' && args.join(' ').includes('eslint')) return { code: 0, stdout: '', stderr: '' };
+			throw new Error(`unexpected: ${cmd} ${args.join(' ')}`);
 		});
-		const gateCmds = calls.filter((c) => c.cmd === 'cmd.exe' && !c.cl.includes('echo ok'));
-		check('B2-2 windows 模式 set GOMAXPROCS=2 && 形态且 cd /d 链路不破坏',
-			gateCmds.length >= 3
-				&& gateCmds.every((c) => /cd \/d \S+\/backend-go && set GOMAXPROCS=2 && /.test(c.args[1] ?? '')));
-	}
-
-	// ---- B2-5：前端 eslint 命令零改动 ----
-	{
-		const calls = await runGateTurn('native', 'front/app/x.ts', (cmd, args) => {
-			const cl = args.join(' ');
-			if (cmd === 'bash' && cl.includes('change-scope')) return { code: 0, stdout: '{"testTargets":[]}', stderr: '' };
-			if (cmd === 'bash' && cl.includes('eslint')) return { code: 0, stdout: '', stderr: '' };
-			throw new Error(`unexpected: ${cmd} ${cl}`);
-		});
-		const eslintCls = calls.filter((c) => c.cmd === 'bash' && c.cl.includes('eslint')).map((c) => c.args[1]);
-		check('B2-5 前端 eslint 命令零改动（无 GOMAXPROCS，--cache 参数原样）',
-			eslintCls.length === 1 && !eslintCls[0].includes('GOMAXPROCS')
-				&& eslintCls[0].includes('--cache --cache-location node_modules/.cache/eslint/.eslintcache'));
+		const eslintCalls = calls.filter((c) => c.cmd === 'pnpm' && c.args.join(' ').includes('eslint'));
+		check('B2-5 前端 eslint 命令零改动（pnpm 直接参数：无 GOMAXPROCS，--cache 参数原样）',
+			eslintCalls.length === 1 && eslintCalls[0].args.join(' ').includes('exec eslint .')
+				&& !eslintCalls[0].args.join(' ').includes('GOMAXPROCS')
+				&& eslintCalls[0].args.join(' ').includes('--cache --cache-location node_modules/.cache/eslint/.eslintcache'));
 	}
 
 	process.env.PATH = REAL_PATH;

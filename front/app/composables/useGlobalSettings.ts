@@ -2,11 +2,15 @@ import { computed, onMounted, ref } from 'vue'
 import { useGlobalAutoRefresh } from '~/features/feeds/public'
 import { useApiStore } from '~/stores/api'
 import { useFeedsStore } from '~/stores/feeds'
+import { useConfirm } from '~/composables/useConfirm'
+import { useNotify } from '~/composables/useNotify'
 import type { RssFeed } from '~/types'
 
 export function useGlobalSettings() {
   const apiStore = useApiStore()
   const feedsStore = useFeedsStore()
+  const notify = useNotify()
+  const { confirm } = useConfirm()
 
   // ---- Dialog state ----
   const activeTab = ref<'feeds' | 'general' | 'queues' | 'firecrawl' | 'schedulers'>('feeds')
@@ -14,17 +18,24 @@ export function useGlobalSettings() {
   const loading = ref(false)
   const error = ref<string | null>(null)
   const success = ref<string | null>(null)
+  const feedSaveError = ref<string | null>(null)
 
   // ---- Computed ----
-  const feedsByCategory = computed(() => {
+  // 分类优先建组（fix-feed-create-untitled-empty-category D1）：先按分类列表顺序给每个分类
+  // 建空数组键（空分类在设置页左栏才有位置），再把订阅源按 category id 查表归组；
+  // 无分类的订阅源落「未分类」（按需创建、排在全部分类之后）。
+  const feedsByCategory = computed<Record<string, RssFeed[]>>(() => {
     const grouped: Record<string, RssFeed[]> = {}
-    apiStore.feeds.forEach((feed: RssFeed) => {
+    for (const category of feedsStore.categories) {
+      grouped[category.name] = []
+    }
+    for (const feed of apiStore.feeds) {
       const categoryName = feedsStore.categories.find(c => c.id === feed.category)?.name || '未分类'
       if (!grouped[categoryName]) {
         grouped[categoryName] = []
       }
       grouped[categoryName].push(feed)
-    })
+    }
     return grouped
   })
 
@@ -51,12 +62,13 @@ export function useGlobalSettings() {
   // ---- Feed operations ----
   async function updateFeedSetting(
     feedId: string,
-    setting: 'refresh_interval' | 'max_articles' | 'tagging_enabled' | 'firecrawl_enabled' | 'completion_on_refresh' | 'article_summary_enabled' | 'ai_detection_enabled' | 'max_completion_retries' | 'category_id' | 'url',
+    setting: 'refresh_interval' | 'max_articles' | 'tagging_enabled' | 'firecrawl_enabled' | 'completion_on_refresh' | 'article_summary_enabled' | 'ai_detection_enabled' | 'auto_translate' | 'max_completion_retries' | 'category_id' | 'url',
     value: number | boolean | string | null
   ) {
     loading.value = true
     error.value = null
     success.value = null
+    feedSaveError.value = null
 
     const response = await apiStore.updateFeed(feedId, {
       [setting]: value,
@@ -66,16 +78,14 @@ export function useGlobalSettings() {
 
     if (response.success) {
       await apiStore.fetchFeeds({ per_page: 10000 })
-      success.value = '设置已更新'
 
       if (setting === 'refresh_interval') {
         const autoRefresh = useGlobalAutoRefresh()
         autoRefresh.updateFeedRefresh(feedId, value as number)
       }
-
-      setTimeout(() => { success.value = null }, 2000)
     } else {
-      error.value = response.error || '更新失败'
+      feedSaveError.value = response.error || '更新失败'
+      notify.error(feedSaveError.value)
     }
   }
 
@@ -106,7 +116,11 @@ export function useGlobalSettings() {
   }
 
   async function deleteFeed(feedId: string, title: string, articleCount: number): Promise<boolean> {
-    const ok = window.confirm(`确定删除「${title}」？将同时删除其下 ${articleCount} 篇文章，此操作不可撤销。`)
+    const ok = await confirm({
+      title: '删除订阅源',
+      message: `确定删除「${title}」？将同时删除其下 ${articleCount} 篇文章，此操作不可撤销。`,
+      danger: true,
+    })
     if (!ok) return false
     loading.value = true
     error.value = null
@@ -145,7 +159,7 @@ export function useGlobalSettings() {
 
   return {
     // State
-    activeTab, collapsedCategories, loading, error, success,
+    activeTab, collapsedCategories, loading, error, success, feedSaveError,
 
     // Computed
     feedsByCategory, categories: feedsStore.categories,

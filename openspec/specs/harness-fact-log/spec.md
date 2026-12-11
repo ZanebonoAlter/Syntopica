@@ -29,17 +29,17 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 ### Requirement: 事件类型词汇与保留期
 
-事实库 SHALL 支持十七类事件：`session.start`（90 天）、`session.rollup`（90 天）、`constraint.inject`（30 天）、`constraint.read`（30 天）、`pin.write`（永久）、`pin.read`（30 天）、`gate.check`（30 天）、`subagent.dispatch`（30 天）、`subagent.complete`（30 天）、`stage.set`（30 天）、`spill.write`（30 天）、`policy.decision`（30 天）、`edit.map`（30 天）、`change.archive`（30 天）、`change.abandon`（30 天）、`mode.set`（legacy 已停写，30 天保留期自然消退）、`patrol.check`（30 天，测试欠账巡检）。每条事件 MUST 携带单调递增 id、ISO 8601 UTC 时间戳、session_id、kind，change 列可空。开库时 MUST 按 kind 分保留期清扫过期行；库文件超过 100MB 时 MUST 触发删最老一半的保险丝。除 TTL 清扫与保险丝外 MUST NOT 修改或删除既有事件（完成回填以追加新事件表达，MUST NOT 改写既有 dispatch 行）。
+事实库 SHALL 支持十七类事件：`session.start`（90 天）、`session.rollup`（90 天）、`constraint.inject`（30 天）、`constraint.read`（30 天）、`pin.write`（永久）、`pin.read`（30 天）、`intent.read`（30 天）、`gate.check`（30 天）、`subagent.dispatch`（30 天）、`stage.set`（30 天）、`spill.write`（30 天）、`policy.decision`（30 天）、`edit.map`（30 天）、`change.archive`（30 天）、`change.abandon`（30 天）、`mode.set`（legacy 已停写，30 天保留期自然消退）、`patrol.check`（30 天，测试欠账巡检）。每条事件 MUST 携带单调递增 id、ISO 8601 UTC 时间戳、session_id、kind，change 列可空。开库时 MUST 按 kind 分保留期清扫过期行；库文件超过 100MB 时 MUST 触发删最老一半的保险丝。除 TTL 清扫与保险丝外 MUST NOT 修改或删除既有事件。
 
 `stage.set` 事件取代原 `mode.set` 事件（档位机制退役，见 `constraint-injection` capability 的 REMOVED Requirements）。payload 含 `stage`（`explore` / `propose` / `design` / `implement` / `verify` / `archive`）、`stageFamily`（`planning` / `implementation`，派生值）、`boundChange`（可空）与 `source`（归因来源，与原 `mode.set` 同枚举：`command` / `skill` / `edit-dir` / `recover` / `inherit` / `fallback`）。既有 `mode.set` 行 MUST NOT 改写或删除——读方 SHALL 在过渡期双读（先查 `stage.set`，无结果时查 `mode.set` 并按 `requirements`→`planning`、`implementation`→`implementation` 映射回族），30 天保留期自然消退后双读可移除。
 
 `constraint.read` 事件由 constraint-injection 在 agent `read` 工具**成功完成**（tool_execution_end 且非 error）且命中约束文档路径时追加：change 列为读取时刻会话绑定的 change（可空），payload 含被读文档的仓库根相对路径与 boundChange；失败/未回执的读取不记。该事件是归档对账（`constraint-read-trace.sh`）的单一事实源——对账 MUST NOT 依赖其他信号推断「读过没读过」。
 
-`edit.map` 事件由 quality-gate 在 turn_end 聚合追加：change 列为会话绑定的 change，payload 含该 change 累计编辑路径集合；聚合语义（冲突标记、无绑定会话不计入）见 `concurrent-change-coordination` capability。
+`edit.map` 事件由 quality-gate 在 turn_end 聚合追加：change 列为会话绑定的 change，payload 含该 change 累计编辑路径集合；合并后集合与该 change 已有快照逐项全等时 MUST NOT 追加新快照（未变化不落库）。聚合语义（冲突标记、无绑定会话不计入）见 `concurrent-change-coordination` capability。
 
 `session.rollup` 事件由 harness-telemetry 追加快照：change 列为快照写入时刻会话绑定的 change（可空）；查询侧对同一 session_id MUST 取最新一条作为终值（中间快照不参与聚合），语义对齐 `edit.map` 的快照覆盖取终值约定。
 
-`subagent.dispatch` 事件由 harness-telemetry 追加：change 列为派发落账时刻的活跃 change（与 session.rollup 快照同源的 detectActiveChange 判定；解析不到为 null）。后台派发的 agentId→change 绑定快照与 subagent.complete 回填共用同一判定结果（agentChangeBindings）；dispatch 与 complete 两侧 change 值以各自落账时刻为准，不做跨时刻一致性承诺（会话中途切阶段属正常）。既有无 change 归属的历史 dispatch 行不改写，归属统计自改造落地后有效。
+`subagent.dispatch` 事件由 harness-telemetry 追加：change 列为派发落账时刻的活跃 change（与 session.rollup 快照同源的 detectActiveChange 判定；解析不到为 null）。`status` 字段 SHALL 表示**派发时刻**的快照（前台派发多为终态、后台派发恒为 `running`），MUST NOT 被读方当作终态；子线程终态与成本以该子会话自身的 `session.rollup` 终值为准（经 `parentSessionId` 归父）。既有无 change 归属的历史 dispatch 行不改写，归属统计自改造落地后有效。
 
 #### Scenario: TTL 分级清扫
 
@@ -56,11 +56,6 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 - **WHEN** spill 扩展成功 spill 一次工具结果
 - **THEN** events.db 新增一条 kind 为 `spill.write` 的事件行，payload 含工具名与字节数；31 天后被 TTL 清扫（无 DB schema 迁移，kind 为 TEXT 列）
 
-#### Scenario: subagent.complete 随词汇扩展落库
-
-- **WHEN** 后台子线程完成，harness-telemetry 追加完成事件
-- **THEN** events.db 新增一条 kind 为 `subagent.complete` 的事件行（既有 `subagent.dispatch` 行内容不变）；31 天后被 TTL 清扫
-
 #### Scenario: policy.decision 随词汇扩展落库
 
 - **WHEN** 任一纳管策略扩展产生显著裁决
@@ -68,8 +63,8 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 #### Scenario: edit.map 随词汇扩展落库
 
-- **WHEN** 绑定 change 的会话在 turn_end 检出新增/变化编辑路径
-- **THEN** events.db 新增一条 kind 为 `edit.map` 的事件行（change 列为绑定 change，payload 含累计路径集合）；31 天后被 TTL 清扫，既有数据库无需 schema 迁移
+- **WHEN** 绑定 change 的会话在 turn_end 检出**新的**编辑路径（合并后集合相对已有快照发生变化）
+- **THEN** events.db 新增一条 kind 为 `edit.map` 的事件行（change 列为绑定 change，payload 含累计路径集合）；路径集合未变化时零写入；31 天后被 TTL 清扫，既有数据库无需 schema 迁移
 
 #### Scenario: session.rollup 随词汇扩展落库
 
@@ -85,6 +80,16 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 
 - **WHEN** detectActiveChange 解析出活跃 change（openspec/changes/ 下存在非 archive change 目录）时派发 Agent 子线程
 - **THEN** events.db 新增一条 kind 为 `subagent.dispatch` 的事件行，change 列为该 change 名，payload 契约不变（仅新增归属列值）
+
+#### Scenario: subagent.complete 随词汇扩展落库
+
+- **WHEN** 旧版本曾写入 `subagent.complete` 行（历史账本），或读方在账本中查到该 kind
+- **THEN** 该 kind 保持**只读可解析**（新版本 MUST NOT 再写入该事件），历史行 31 天后被 TTL 清扫
+
+#### Scenario: 后台派发的 status 不承诺终态
+
+- **WHEN** 后台派发一个子线程后该子线程完成
+- **THEN** 既有 `subagent.dispatch` 行 MUST NOT 被改写（status 仍为 `running`）；子线程的终态与成本由该子会话的 `session.rollup` 终值提供
 
 #### Scenario: 无活跃 change 时 dispatch 归属可空
 
@@ -106,14 +111,24 @@ harness 层事实账本：以 `.pi/harness/events.db`（单表 append-only SQLit
 - **WHEN** agent 成功读取 `docs/reference/flow/daily-report.md`（read 成功回执）
 - **THEN** 事实库追加一条 `constraint.read`，payload 含该路径，change 列为会话绑定的 change（可空）；发起但失败的读取不追加
 
+#### Scenario: intent.read 随词汇扩展落库
+
+- **WHEN** 当前绑定 change 的用户意图块实际送达，事实库已有旧事件
+- **THEN** 可追加并查询 `intent.read`；31 天后该行按保留期清扫，既有数据库无需 schema 迁移
+
 ### Requirement: session 效能汇总记账（session.rollup）
 
-harness-telemetry SHALL 从 pi 的 session jsonl 提取单会话效能汇总并写入 `session.rollup` 快照事件：payload MUST 含 `turns`（user 轮数）、`steps`（assistant 消息数）、`toolCalls`（工具结果数）、`tokens`（input/output/cacheRead/cacheWrite/total 五值）、`cost`（元，可空）、`durationSec`、`model`、`final`（布尔，终值标记）；SHALL 含 `models`（逐模型聚合 map：`{[modelId]: {tokens 五值, cost}}`，按 assistant 消息自身携带的 model 字段归属，无 model 字段的消息计入 `unknown` 桶）；子会话 SHALL 含 `parentSessionId`（从自身 jsonl session 头的 `parentSession` 提取的父会话 id；主会话无此头时省略该字段）。写入路径有二：① turn_end 节流快照（节流条件实现自定义，但 MUST 保证会话最后一条快照与终值偏差有界）；② session_start 时回填 prev session 终值——prev jsonl 的定位 SHALL 由 telemetry 自行扫描 sessions 目录（当前会话文件所在目录下、mtime 最新且文件名会话 id 非本会话的 `*.jsonl`；pi 的 session_start 事件 payload 从不携带 previousSessionFile，MUST NOT 依赖之），该 jsonl 仍存在且账本中该 session 无 `final=true` 快照时，补写一条 `final=true` 终值。jsonl 缺失、损坏或解析失败 MUST 零写入并 fail-open（不阻断任何扩展钩子），仅旁路告警。
+harness-telemetry SHALL 从 pi 的 session jsonl 提取单会话效能汇总并写入 `session.rollup` 快照事件：payload MUST 含 `turns`（user 轮数）、`steps`（assistant 消息数）、`toolCalls`（工具结果数）、`tokens`（input/output/cacheRead/cacheWrite/total 五值）、`cost`（元，可空）、`durationSec`、`model`、`final`（布尔，终值标记）；SHALL 含 `models`（逐模型聚合 map：`{[modelId]: {tokens 五值, cost}}`，按 assistant 消息自身携带的 model 字段归属，无 model 字段的消息计入 `unknown` 桶）；子会话 SHALL 含 `parentSessionId`（从自身 jsonl session 头的 `parentSession` 提取的父会话 id；主会话无此头时省略该字段）。写入路径有二：① turn_end 节流快照（节流条件实现自定义，SHALL 为「每 20 回合或 token 增量超过 50%」量级，且 MUST 保证会话最后一条快照与终值偏差有界）；② session_start 时回填 prev session 终值——prev jsonl 的定位 SHALL 由 telemetry 自行扫描 sessions 目录（当前会话文件所在目录下、mtime 最新且文件名会话 id 非本会话的 `*.jsonl`；pi 的 session_start 事件 payload 从不携带 previousSessionFile，MUST NOT 依赖之），该 jsonl 仍存在且账本中该 session 无 `final=true` 快照时，补写一条 `final=true` 终值。jsonl 缺失、损坏或解析失败 MUST 零写入并 fail-open（不阻断任何扩展钩子），仅旁路告警。
 
 #### Scenario: turn_end 节流快照落库
 
-- **WHEN** 会话内 turn_end 多次触发且满足节流条件
+- **WHEN** 会话内 turn_end 多次触发且满足节流条件（第 20 的整数倍回合，或 token 增量超过 50%）
 - **THEN** 每次命中节流条件追加一条快照（`final=false`），payload 数值随会话推进单调不减（tokens 累计口径）
+
+#### Scenario: 未达阈值不写
+
+- **WHEN** 会话仅完成 19 个 turn 且 token 增量未超过 50%
+- **THEN** 不追加中间快照；会话结束时仍由 `final=true` 终值快照落库
 
 #### Scenario: 同 session 取最新一条即终值
 
@@ -155,64 +170,6 @@ harness-telemetry SHALL 从 pi 的 session jsonl 提取单会话效能汇总并�
 - **WHEN** 子线程会话（jsonl session 头含 parentSession 指向父会话文件）turn_end 满足节流条件
 - **THEN** 其 rollup payload 含 parentSessionId（父会话 id）；父会话自身的 rollup 无该字段
 
-### Requirement: 策略显著裁决统一记账
-
-spec-gate、quota-gate、test-scope-guard SHALL 将显著裁决追加为 `policy.decision` 事件；quality-gate 的 interop 探测短路与**归因降级** SHALL 作为其 policy.decision 场景追加（前者 action=fail-open，reasonCode=interop-down；后者 action=warn，reasonCode 为表达「归属信号缺席/判定异常而保守回退」语义的稳定 kebab-case 词汇，具体值由设计阶段定义并登记词汇表）；ui-design-gate 的**用户审批通过与放行** SHALL 作为放行侧高价值锚点追加（action=pass，reasonCode 表达放行语义，具体词汇由设计阶段定义；与 change.archive 的「低频高价值成功锚点」同族例外）。payload MUST 含 `policy`、`action`、`reasonCode`：`policy` 限定为稳定扩展标识，`action` 限定为 `block | warn | bypass | fail-open | pass`，`reasonCode` MUST 是稳定、非空、kebab-case 的有界代码；按需附加的 `target` MUST 是不含密钥、完整命令和远端响应正文的有界摘要，`durationMs` 若存在 MUST 为非负数。事件的 change 列 SHALL 优先绑定裁决明确指向的 change，否则使用当前可检测的活跃 change，无法确定时为 null。
-
-dev-process-guard 的孤儿 dev 进程治理事件是上述 payload 形状的**唯一显式豁免**：其 `policy.decision` payload SHALL 为 `decision`（`orphan-killed | orphan-warn`）键 + 进程摘要（`cmd`/`offenders` 等有界字段），MUST NOT 含 `action` 键，且豁免场景**不要求** `policy`/`reasonCode` 键（豁免的是整个键形状而非仅 action→decision 替换；白名单语义为「对用户操作的裁决」，不适用于对进程组的处置；且避免 harness-retro ③段 fail-open 分桶与④段软提醒聚类、催修时距误吸本扩展事件）。该豁免 MUST 登记于事件词汇表文档；除豁免场景外，任何扩展写入 `policy.decision` MUST 遵守 `policy`/`action`/`reasonCode` 形状，词汇表文档与实现 SHALL 保持一致。
-
-普通成功放行 MUST NOT 写 `policy.decision`，**唯一例外**是 ui-design-gate 的用户审批通过（用户在对话中明确批准原型，低频高价值锚点，与 change.archive 同族）；quality-gate 其余裁决与 entry-gate 继续使用 `gate.check`，同一裁决 MUST NOT 双写（interop 短路记 policy.decision 后，被跳过的门禁命令 MUST NOT 再逐条记 gate.check；归因降级记账 MUST NOT 与 gate.check 的失败事实构成双写）。记账失败 MUST NOT 改变原策略的放行、提醒、阻断或 fail-open 结果。
-
-#### Scenario: spec-gate 阻断归档被记录
-
-- **WHEN** spec-gate 因归档前检查失败阻断 `openspec archive <change>`
-- **THEN** 追加一条 policy=spec-gate、action=block 的 policy.decision，reasonCode 表示归档检查失败且 change 绑定被归档 change
-
-#### Scenario: spec-gate 显式豁免被记录
-
-- **WHEN** 归档命令通过 `--force` 或 `SPEC_GATE_BYPASS=1` 绕过检查
-- **THEN** 追加一条 policy=spec-gate、action=bypass 的 policy.decision；放行行为保持不变
-
-#### Scenario: quota-gate 阻断与 fail-open 被区分
-
-- **WHEN** quota-gate 分别因额度不足阻断一次派发、因额度查询失败放行一次派发
-- **THEN** 分别追加 action=block 与 action=fail-open 的 policy.decision，target 仅含 provider 等安全摘要，不含 API key 或响应正文
-
-#### Scenario: test-scope 软硬模式被记录
-
-- **WHEN** test-scope-guard 在 soft 模式提醒一次、在 hard 模式阻断一次非归档语境的全量测试
-- **THEN** 分别追加 action=warn 与 action=block、reasonCode=full-go-test 的 policy.decision
-
-#### Scenario: dev-process-guard 孤儿治理事件按豁免形状记账
-
-- **WHEN** dev-process-guard 在会话结束清理中杀死或警告孤儿 dev 进程组
-- **THEN** 追加 payload 含 `decision`（orphan-killed 或 orphan-warn）与进程摘要的 policy.decision，MUST NOT 含 `action` 键；harness-retro 的③段（fail-open）、④段（warn 聚类）与催修时距计算 MUST NOT 吸入该事件
-
-#### Scenario: interop 探测短路被记账且不双写
-
-- **WHEN** quality-gate 的 interop 健康探测失败导致本轮 cmd 链路门禁整体短路
-- **THEN** 追加一条 policy=quality-gate、action=fail-open、reasonCode=interop-down 的 policy.decision，且本轮被跳过的门禁命令不再产生任何 gate.check 事件
-
-#### Scenario: 归因降级被记账且不双写失败事实
-
-- **WHEN** 某门禁命令失败，归属判定因基线快照失败或信号缺席保守回退本会话失败
-- **THEN** gate.check 记失败事实（diag + ownership=attribution-degraded）一条，policy.decision 记归因降级原因一条，两者各司其职不构成同事实双写
-
-#### Scenario: UI 审批通过与放行被记录
-
-- **WHEN** 某 ui-impact: major 的 change 原型经用户在对话中明确批准，ui-design-gate 将 ui-approval 从 pending 置为 approved 并放行后续制品
-- **THEN** 追加一条 policy=ui-design-gate、action=pass 的 policy.decision（change 绑定该 change）；补齐 ui-design 文档后从 block 到放行的路径同理解除并记 pass
-
-#### Scenario: 正常放行零记录
-
-- **WHEN** spec-gate 的归档检查全部通过、quota-gate 判定额度充足、命令未命中 test-scope-guard，或 interop 探测健康后门禁正常执行；或 ui-design-gate 对 ui-impact: none/minor 的 change 不要求审批而直接放行
-- **THEN** 不产生 policy.decision 事件（探测健康本身零记录；非审批性放行不构成高价值锚点）
-
-#### Scenario: 记账故障不改变裁决
-
-- **WHEN** events.db 不可写且策略本应阻断、提醒、豁免或 fail-open
-- **THEN** 策略仍执行原裁决，记账仅走既有 fail-loud/fail-safe 错误路径
-
 ### Requirement: 注入与 pin 记账（constraint-injection 自报）
 
 constraint-injection SHALL 在实现档注入 explore-findings.md 时，按 `## `（二级标题）解析 pin 标题并自报 `pin.read` 事件（payload 含 title、change、doc 路径、是否 digest 模式）；同一会话内同一标题 MUST 只记一次（会话内去重，session_start 重置）。pin_finding 成功写入 md 后 SHALL 自报 `pin.write`（payload 含 title、topic/change、落盘路径；失败调用不记账）。research 语境（无激活档位）写盘时 MUST 在标题行后追加 `<!-- pin:<8hex> -->` 锚点作为持久身份。
@@ -246,11 +203,11 @@ constraint-injection SHALL 在实现档注入 explore-findings.md 时，按 `## 
 
 ### Requirement: 门禁记账（gate.check）
 
-quality-gate SHALL 对每条实际执行的门禁命令（golangci-lint / go vet / go build / change-scope 判定的 domain go test / pnpm lint）各记一条 `gate.check` 事件，payload 含 cmd、phase、ok、ms；ok=false 时附带截断摘要 diag（≤512B、单行）与**归属判定结果 `ownership`**（`mine | foreign | mixed`；归属信号缺席或判定异常时记 `attribution-degraded`）。
+quality-gate SHALL 对每条实际执行的门禁命令各记一条 `gate.check` 事件，payload 含 cmd、phase、ok、ms，其中 `$.cmd` 为命令的 `label`，选择器 target 为 `cmd` 原文；ok=false 时附带截断摘要 diag（≤512B、单行）与**归属判定结果 `ownership`**（`mine | foreign | mixed`；归属信号缺席或判定异常时记 `attribution-degraded`）。环境故障是这一条的例外：输出含 WSL interop 故障特征、`spawn … ENOENT` / `command not found` 的失败仍记 `gate.check`（ok=false、diag 含特征），但 MUST NOT 赋 `ownership`（不进入归因判定，也不粘性重跑）；`requires` 探测不可达导致整侧未执行时不产出任何 `gate.check`，只由 `policy.decision` 的 `toolchain-down` 表达。消费侧 MUST NOT 把「无 `ownership`」一律读成存量旧数据：判读时结合 `diag` 与同一会话的 `policy.decision`（`toolchain-down` 等）区分环境失败与存量事件。
 
 ok=true 事件 SHALL 采样记账（成功运行诊断价值趋零，全量记账造成写放大）：以（session, cmd）为粒度维护连续成功计数——**会话内该命令的首个成功**及失败转绿后的首个成功 MUST 记账（翻转锚点，payload 附翻转标记），其后每 N 次连续成功记 1 条（N 可配置，缺省 5），payload 附采样标记与 N；连续成功段被失败打断后重新起算。ok=false MUST 全量记账，不采样。失败率统计 SHALL 以「失败条数 + 记到的成功条数按锚点 1、采样条 N 加权还原」为分母口径。
 
-同根因短路：golangci-lint 输出含编译失败特征（typechecking error 族）时，quality-gate MAY 跳过本轮必然失败的 go vet 与 domain go test（跳过即未执行）；被跳过的命令 MUST NOT 记 gate.check（未执行零记账，与「纯文档回合零记录」同族语义）。
+同根因短路：声明了 `shortCircuit` 的命令非零退出且输出命中模式时，quality-gate SHALL 跳过本轮同侧其后命令及选择器 target（契约见 `gate-command-config`）；被跳过的命令 MUST NOT 记 gate.check（未执行零记账，与「纯文档回合零记录」同族语义）。
 
 事件 MUST 绑定 `detectActiveChange` 检测到的活跃 change（无则 null），该检测 MUST 与 constraint-injection 共享同一实现。纯文档/纯对话回合（未触发门禁命令）MUST 零记录。修复回合不单独记账——失败→通过由相邻 gate.check 的 ok 翻转表达。
 
@@ -295,8 +252,8 @@ diag 提取 SHALL 失败特征优先：从命令输出（stdout+stderr 拼接）
 
 #### Scenario: 同根因短路未执行不记账
 
-- **WHEN** 某回合 golangci-lint exit 1 且输出含 typechecking error，quality-gate 据此跳过 go vet 与 domain go test
-- **THEN** 该回合仅产生 1 条 gate.check（golangci-lint，ok=false 含 diag 与 ownership）；go vet / go test 无事件（未执行零记账）
+- **WHEN** 某回合一条声明 `shortCircuit` 的命令非零退出且输出命中模式，quality-gate 据此跳过同侧后续命令和目标
+- **THEN** 触发短路的命令记一条 `gate.check`（`$.cmd` 为该命令的 `label`，ok=false，含 diag 与 ownership）；所有被跳过的命令和目标均无事件（未执行零记账）
 
 #### Scenario: 未运行不记账
 
@@ -377,30 +334,6 @@ constraint-injection SHALL 在**阶段或绑定变化的全部路径**自报 `st
 - **WHEN** 事实库写入异常（库锁/磁盘），档位命令命中
 - **THEN** 档位照常激活、注入照常执行，console 报记账失败，会话不中断
 
-### Requirement: 子线程完成回填（subagent.complete）
-
-harness-telemetry SHALL 在后台派发的子线程真实结束时追加一条 `subagent.complete` 事件，payload 至少含 agentId、status、ms、tokens、toolUses、turnCount、isError，经 agentId 与派发时的 `subagent.dispatch` 事件关联。同一 agentId 的完成事件至多一条（重复完成信号幂等去重）。既有 `subagent.dispatch` 事件 MUST NOT 改写（append-only）。完成信号涵盖成功 / 失败 / 用户取消；取消 SHALL 记 status=cancelled。未观察到完成信号（如进程退出断链）MUST NOT 伪造完成事件——断链本身可经「有 dispatch 无 complete」的查询发现。记账失败 MUST 不影响子线程结果装配（fail-safe）。change 归属 SHALL 复用派发时的绑定（完成回填不重检测）。
-
-#### Scenario: 后台完成回填
-
-- **WHEN** 后台子线程（派发时记 status=background 的 dispatch 事件）成功结束
-- **THEN** 追加一条 subagent.complete（payload 含 agentId、ms、tokens、toolUses），原 dispatch 行不变，两事件经 agentId 可关联审计
-
-#### Scenario: 取消记 cancelled
-
-- **WHEN** 用户在后台子线程结束前取消派发
-- **THEN** 追加一条 subagent.complete，status=cancelled，isError=false
-
-#### Scenario: 断链不伪造
-
-- **WHEN** 子线程派发后进程退出，完成信号缺失
-- **THEN** 不产生 subagent.complete 事件；查询侧按 agentId 无 complete 对应可发现断链，不阻塞不报错
-
-#### Scenario: edit.map 随词汇扩展落库
-
-- **WHEN** 绑定 change 的会话在 turn_end 检出新增/变化编辑路径
-- **THEN** events.db 新增一条 kind 为 `edit.map` 的事件行（change 列为绑定 change，payload 含累计路径集合）；31 天后被 TTL 清扫，既有数据库无需 schema 迁移
-
 ### Requirement: 巡检事件记账（patrol.check）
 
 巡检脚本每执行一个分片 SHALL 向事实库追加一条 `patrol.check` 事件：`shard`（分片名）、`ok`（布尔）、`ms`（耗时）、`fails`（失败测试标识数组，成功为空数组）。事件归因 change 列为空（巡检是仓库级活动，不归属单个 change）。保留期按既有 gate.check 同级（30 天）；台账自身持久化欠账，事件仅作巡检流水。
@@ -459,3 +392,124 @@ change 的**放弃/关闭终态** SHALL 记为 `change.abandon` 事件（与 `ch
 
 - **WHEN** 终态登记脚本收到的 change 名不存在于 openspec/changes/（或参数为空）
 - **THEN** 不记 change.abandon（fail-open 零伪造），脚本以非零退出提示
+
+### Requirement: 策略裁决的统一记账
+
+spec-gate、quota-gate、test-scope-guard SHALL 将显著裁决追加为 `policy.decision` 事件；quality-gate 的**归因降级** SHALL 作为其 policy.decision 场景追加（action=warn，reasonCode 为表达「归属信号缺席/判定异常而保守回退」语义的稳定 kebab-case 词汇，具体值由设计阶段定义并登记词汇表）；ui-design-gate 的**用户审批通过与放行** SHALL 作为放行侧高价值锚点追加（action=pass，reasonCode 表达放行语义，具体词汇由设计阶段定义；与 change.archive 的「低频高价值成功锚点」同族例外）。payload MUST 含 `policy`、`action`、`reasonCode`：`policy` 限定为稳定扩展标识，`action` 限定为 `block | warn | bypass | fail-open | pass`，`reasonCode` MUST 是稳定、非空、kebab-case 的有界代码；按需附加的 `target` MUST 是不含密钥、完整命令和远端响应正文的有界摘要，`durationMs` 若存在 MUST 为非负数。事件的 change 列 SHALL 优先绑定裁决明确指向的 change，否则使用当前可检测的活跃 change，无法确定时为 null。
+
+dev-process-guard 的孤儿 dev 进程治理事件是上述 payload 形状的**唯一显式豁免**：其 `policy.decision` payload SHALL 为 `decision`（`orphan-killed | orphan-warn`）键 + 进程摘要（`cmd`/`offenders` 等有界字段），MUST NOT 含 `action` 键，且豁免场景**不要求** `policy`/`reasonCode` 键（豁免的是整个键形状而非仅 action→decision 替换；白名单语义为「对用户操作的裁决」，不适用于对进程组的处置；且避免 harness-retro ③段 fail-open 分桶与④段软提醒聚类、催修时距误吸本扩展事件）。该豁免 MUST 登记于事件词汇表文档；除豁免场景外，任何扩展写入 `policy.decision` MUST 遵守 `policy`/`action`/`reasonCode` 形状，词汇表文档与实现 SHALL 保持一致。
+
+普通成功放行 MUST NOT 写 `policy.decision`，**唯一例外**是 ui-design-gate 的用户审批通过（用户在对话中明确批准原型，低频高价值锚点，与 change.archive 同族）。三层口径 SHALL 分开，不得用一条宽表述互相吞掉：
+
+- **执行事实**（一条命令真的跑了、成功还是失败）只走 `gate.check`，不由 `policy.decision` 重发；
+- **归属判定**（`ownership`）是 `gate.check` 的字段，不是独立事件；环境故障——WSL interop 输出特征、`spawn … ENOENT`、`command not found`、`requires` 探测不可达——MUST NOT 赋 `ownership`（不进入归因判定），否则消费侧会把环境问题读成代码责任；
+- **显著裁决**仍各自记 `policy.decision`：`quality-gate` 的工具链短路（`toolchain-down`，action=fail-open，target=侧名）、抢不到门禁锁（`gate-lock-held`）、子线程降载（`child-session`，action=bypass），以及运行期拒绝类告警（`policy=gate-command-config`）；这些裁决对应的被跳过命令 MUST NOT 记 `gate.check`；
+
+同一裁决 MUST NOT 双写（归因降级记账 MUST NOT 与 gate.check 的失败事实构成双写；环境故障的提示与 `gate.check` 也不是同一事实的两份）。本 change 已删除的 `interop-down` 记账 MUST NOT 恢复：interop 故障只作为环境失败落 `gate.check`（无 `ownership`）并发环境提示。记账失败 MUST NOT 改变原策略的放行、提醒、阻断或 fail-open 结果。
+
+#### Scenario: spec-gate 阻断归档被记录
+
+- **WHEN** spec-gate 因归档前检查失败阻断 `openspec archive <change>`
+- **THEN** 追加一条 policy=spec-gate、action=block 的 policy.decision，reasonCode 表示归档检查失败且 change 绑定被归档 change
+
+#### Scenario: spec-gate 显式豁免被记录
+
+- **WHEN** 归档命令通过 `--force` 或 `SPEC_GATE_BYPASS=1` 绕过检查
+- **THEN** 追加一条 policy=spec-gate、action=bypass 的 policy.decision；放行行为保持不变
+
+#### Scenario: quota-gate 阻断与 fail-open 被区分
+
+- **WHEN** quota-gate 分别因额度不足阻断一次派发、因额度查询失败放行一次派发
+- **THEN** 分别追加 action=block 与 action=fail-open 的 policy.decision，target 仅含 provider 等安全摘要，不含 API key 或响应正文
+
+#### Scenario: test-scope 软硬模式被记录
+
+- **WHEN** test-scope-guard 在 soft 模式提醒一次、在 hard 模式阻断一次非归档语境的全量测试
+- **THEN** 分别追加 action=warn 与 action=block、reasonCode=full-go-test 的 policy.decision
+
+#### Scenario: dev-process-guard 孤儿治理事件按豁免形状记账
+
+- **WHEN** dev-process-guard 在会话结束清理中杀死或警告孤儿 dev 进程组
+- **THEN** 追加 payload 含 `decision`（orphan-killed 或 orphan-warn）与进程摘要的 policy.decision，MUST NOT 含 `action` 键；harness-retro 的③段（fail-open）、④段（warn 聚类）与催修时距计算 MUST NOT 吸入该事件
+
+#### Scenario: 归因降级被记账且不双写失败事实
+
+- **WHEN** 某门禁命令失败，归属判定因基线快照失败或信号缺席保守回退本会话失败
+- **THEN** gate.check 记失败事实（diag + ownership=attribution-degraded）一条，policy.decision 记归因降级原因一条，两者各司其职不构成同事实双写
+
+#### Scenario: 环境故障走 gate.check 且不带 ownership
+
+- **WHEN** 配置化命令输出含 WSL interop 故障特征（interop 模式），或 native 下含 `command not found` / `spawn … ENOENT`
+- **THEN** 仍记一条 `gate.check`（ok=false、diag 含特征以便考古），但 payload MUST NOT 含 `ownership`；不计粘性、不按 [回归]/[中间态] 分级，只发环境问题提示
+
+#### Scenario: 显著裁决按各自契约记 policy
+
+- **WHEN** 本回合门禁因另一会话持有门禁锁而整体跳过，或本会话是子线程（降载）
+- **THEN** 分别记 `policy.decision(action=fail-open, reasonCode=gate-lock-held)` 与 `policy.decision(action=bypass, reasonCode=child-session)`；被跳过的命令零 `gate.check`；同一回合 MUST NOT 另记 `interop-down`
+
+#### Scenario: UI 审批通过与放行被记录
+
+- **WHEN** 某 ui-impact: major 的 change 原型经用户在对话中明确批准，ui-design-gate 将 ui-approval 从 pending 置为 approved 并放行后续制品
+- **THEN** 追加一条 policy=ui-design-gate、action=pass 的 policy.decision（change 绑定该 change）；补齐 ui-design 文档后从 block 到放行的路径同理解除并记 pass
+
+#### Scenario: 正常放行零记录
+
+- **WHEN** spec-gate 的归档检查全部通过、quota-gate 判定额度充足、命令未命中 test-scope-guard，或 ui-design-gate 对 ui-impact: none/minor 的 change 不要求审批而直接放行
+- **THEN** 不产生 policy.decision 事件（非审批性放行不构成高价值锚点）
+
+#### Scenario: 记账故障不改变裁决
+
+- **WHEN** events.db 不可写且策略本应阻断、提醒、豁免或 fail-open
+- **THEN** 策略仍执行原裁决，记账仅走既有 fail-loud/fail-safe 错误路径
+
+### Requirement: 用户意图送达记账
+
+constraint-injection SHALL 在用户意图块实际送达模型后追加 `intent.read`。change 列 SHALL 为被送达意图所属的绑定 change；payload SHALL 含该 change 的 `intent.md` 仓库根相对路径 `path`、实际送达的目标条数 `goalCount` 和不做条数 `nonGoalCount`。原话、摘要正文和来源 MUST NOT 入账。与 `pin.read` 同口径，同一会话的同一 change 路径只记首次送达，不为读盘、仅产出计划、指引占位或同会话重送记账。
+
+#### Scenario: 只记看到的内容和条数
+
+- **WHEN** 文件被读入但尚未投递，随后两条目标与一条不做实际送达，下一回合块仍常驻
+- **THEN** 只追加一条 `intent.read`，含路径和 `goalCount=2`、`nonGoalCount=1`，不含原话或目标内容
+
+### Requirement: 意图检查裁决记账
+
+四道检查的正式调用方 SHALL 用 `policy.decision` 记录显著裁决，`policy=intent-gate`；拦截用 `action=block`，legacy 提醒用 `action=warn`。`reasonCode` SHALL 取 `intent-missing`、`intent-marker-missing`、`intent-quote-missing`、`intent-goal-unanchored`、`intent-verify-not-user-side`、`intent-goal-missing`、`intent-orphan-task`、`intent-chain-unlinked`、`intent-unmet` 或 `intent-legacy`。正常通过不记，脚本无法判定不伪装成意图违规；手动自查仅输出判定，不写账。事件 SHALL 归受检 change，同会话同 `(change, reasonCode)` 至多一条；`target` 仅放短摘要，不含原话、命令或密钥。记账失败不改变裁决；不再为同一裁决重复写通用归档失败事件。
+
+#### Scenario: 重查同一个缺项不重复记账
+
+- **WHEN** 某新 change 在 apply 与归档复查均因同一原因被拦，另一个 change 后来也有相同缺项
+- **THEN** 各对应一条 `intent-gate` block 记录；重复检查仍报告缺项，不因记账去重而变成通过
+
+#### Scenario: legacy 提醒及账本故障不影响检查
+
+- **WHEN** 同一旧 change 在①④均需降级，或账本不可写
+- **THEN** 可写时至多一条 `intent-legacy` warn；不能写时仍按原判定提醒或拦截
+
+### Requirement: 约束文档读取记账的幂等与补记
+
+同一（会话, change, 文档）的 `constraint.read` 记账 SHALL 保持幂等去重：命中既有行时 MUST NOT 追加重复行（避免事实库按回合膨胀）。
+
+**窗外补记**：当既有记账行的 ts 早于该 change 的实现期窗起点时，再次成功 `read` 同一文档 SHALL **追加**一条新的 `constraint.read` 事件，使「按门禁提示重读」成为可生效的补救动作。既有行 MUST NOT 被修改（ts 不刷新）或删除——事实库除 TTL 清扫与保险丝外不改既有事件的约束仍然成立。
+
+补记判据 SHALL 与归档对账的窗口起点**同口径**（同一实例边界、同一精确阶段枚举、同一 `implement` 档收窄条件），MUST NOT 出现「写侧补记了、读侧仍判窗外」的错位。该 change 无 `implement` 档记录、或读取未绑定 change（change 列为空）时，MUST NOT 触发补记（无窗口概念，维持原幂等）。
+
+#### Scenario: 同会话同文档同 change 只记一条
+
+- **WHEN** 某会话对同一 change 的同一 flow 文档连续成功 `read` 两次，且既有行的 ts 落在实现期窗内
+- **THEN** 事实库该（会话, change, 文档）仍只有一条 `constraint.read` 事件
+
+#### Scenario: 窗外重读追加新行且不改既有行
+
+- **WHEN** 某 change 存在 stage 值为 `implement` 的 `stage.set` 记录，某会话曾成功 `read` 某 flow 文档（既有行 ts 早于该 change 的实现期窗起点），随后再次成功 `read` 同一文档
+- **THEN** 事实库追加一条新的 `constraint.read` 事件（新行 ts 为追加时刻）
+- **AND** 既有行的 ts 与 payload MUST NOT 被改写，既有行 MUST NOT 被删除
+
+#### Scenario: 未绑定 change 或无 implement 档标记时不补记
+
+- **WHEN** 某次 `read` 的 boundChange 为空，或该 change 没有任何 stage 值为 `implement` 的 `stage.set` 记录（只有 `verify`/`archive` 或没有 implementation 族记录），且同（会话, change, 文档）已有记账行
+- **THEN** 事实库不新增该文档的 `constraint.read` 事件（维持原幂等）
+
+#### Scenario: 同名 change 复用时按本实例判断补记
+
+- **WHEN** 某 change 名有归档记录，归档后同名 change 重新开工；本会话在本实例内曾 `read` 某 flow 文档，既有行 ts 早于本实例的实现期窗起点
+- **THEN** 再次 `read` 同一文档时事实库追加一条新行；旧实例的阶段标记 MUST NOT 参与起点判定

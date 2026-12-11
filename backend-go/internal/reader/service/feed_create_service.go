@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/httpclient"
 	"syntopica-backend/internal/platform/safefetch"
 )
 
@@ -31,6 +32,11 @@ const (
 	// SubscriptionURLMaxRunes 是订阅地址总长上限（rune 计数，与 feeds.url
 	// varchar(500) 兼容，不按字节截断中文）。
 	SubscriptionURLMaxRunes = 500
+
+	// feedTitleMaxRunes 是回填探测标题时的长度上限，对应 models.Feed.Title 的
+	// gorm:"size:200"（Postgres 下 varchar(200)）。探测标题是外部 feed 数据、长度
+	// 不可控，超长会让建源 INSERT 报错变 500；按 rune 计数，不切出半个汉字。
+	feedTitleMaxRunes = 200
 
 	feedCreateDefaultTitle           = "Untitled Feed"
 	feedCreateDefaultIcon            = "mdi:rss"
@@ -92,6 +98,7 @@ type FeedCreateOptions struct {
 	MaxCompletionRetries  int
 	FirecrawlEnabled      bool
 	TaggingEnabled        bool
+	AutoTranslate         bool
 }
 
 // FeedCreateService 是共享建源服务。
@@ -108,9 +115,20 @@ func NewFeedCreateService(db *gorm.DB) *FeedCreateService {
 // 规范化 URL 去重/建源。created=false 表示地址已存在（复用既有 Feed，不重复建）。
 // 验证在事务外完成，网络调用绝不持有数据库事务。
 func (s *FeedCreateService) CreateFeedWithVerification(ctx context.Context, rawURL string, opts FeedCreateOptions) (*models.Feed, bool, error) {
-	normalized, err := s.VerifySubscriptionURL(ctx, rawURL)
+	normalized, parsed, err := s.VerifySubscriptionURLWithOptions(ctx, rawURL, safefetch.Options{})
 	if err != nil {
 		return nil, false, err
+	}
+	// 验证阶段已经解析过 feed：调用方未显式给的 title/description 用探测值回填，仍为空才
+	// 由 buildFeedFromOptions 落默认值（fix-feed-create-untitled-empty-category D3）。opts
+	// 按值传递，就地改写不影响调用方。图标不在这里回填（D5）：交给首刷的既有图标管线。
+	// 只截回填的探测标题（外部数据，长度不可控）；用户显式传的 title 原样写入。
+	// description 是 text 列，不截。
+	if opts.Title == "" {
+		opts.Title = truncateRunes(parsed.Title, feedTitleMaxRunes)
+	}
+	if opts.Description == "" {
+		opts.Description = parsed.Description
 	}
 	var (
 		feed    *models.Feed
@@ -130,36 +148,59 @@ func (s *FeedCreateService) CreateFeedWithVerification(ctx context.Context, rawU
 	return feed, created, nil
 }
 
+// truncateRunes 把 s 截到最多 maxRunes 个 rune：UTF-8 安全（按 rune 而非字节切，
+// 不会切出半个汉字），不加省略号（截断值要直接落库，不能混入展示用修饰）。
+// 未超限时原样返回，不额外分配。maxRunes 非正时返回空串。
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	return string([]rune(s)[:maxRunes])
+}
+
 // VerifySubscriptionURL 校验一个订阅地址：规范化（≤ SubscriptionURLMaxRunes 个
 // rune）→ safefetch 有界抓取 → HTTP 2xx 且响应体可解析为 RSS/Atom。成功返回可落
 // Feed.URL 的规范化地址；失败返回分类错误（ErrInvalidFeedURL / ErrFeedVerification），
-// 且错误信息不携带完整订阅地址（私网/越界场景不回显内网 URL）。
+// 且错误信息不携带完整订阅地址（私网/越界场景不回显内网 URL）。只需要地址、不关心
+// 解析结果的调用方用本方法；需要探测元数据的用 VerifySubscriptionURLWithOptions。
 func (s *FeedCreateService) VerifySubscriptionURL(ctx context.Context, rawURL string) (string, error) {
-	return s.VerifySubscriptionURLWithOptions(ctx, rawURL, safefetch.Options{})
+	normalized, _, err := s.VerifySubscriptionURLWithOptions(ctx, rawURL, safefetch.Options{})
+	return normalized, err
 }
 
 // VerifySubscriptionURLWithOptions 是 VerifySubscriptionURL 的可注入 safefetch 选项版：
 // 候选 access_scope=private_allowed（用户已确认授权）时由调用方传入仅含该候选端点
 // 解析 IP 的 AllowedIPs（design D9：按来源放行指定 host，不是全局关闭 SSRF）。
-func (s *FeedCreateService) VerifySubscriptionURLWithOptions(ctx context.Context, rawURL string, opts safefetch.Options) (string, error) {
+// 成功时额外返回解析出的 feed（Title/Description 等），供建源在调用方未显式给值时
+// 回填（D3）——验证已经付过一次抓取 + 解析的成本，不该丢掉结果再抓一次。
+func (s *FeedCreateService) VerifySubscriptionURLWithOptions(ctx context.Context, rawURL string, opts safefetch.Options) (string, *ParsedFeed, error) {
+	return verifySubscriptionURL(ctx, rawURL, opts)
+}
+
+func verifySubscriptionURL(ctx context.Context, rawURL string, opts safefetch.Options) (string, *ParsedFeed, error) {
 	normalized, err := NormalizeSubscriptionURL(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalidFeedURL, err)
+		return "", nil, &FeedFetchError{feedTargetUnreachable, "订阅地址无效，请使用不含登录凭据的 HTTP 或 HTTPS 地址。", ErrInvalidFeedURL}
 	}
+	if opts.Channel == nil {
+		opts.Channel = httpclient.CrawlRoundTrip
+	}
+	proxyConfigured := httpclient.ProxyConfigured()
 	res, err := currentSubscriptionFetcher()(ctx, normalized, opts)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrFeedVerification, sanitizeFetchError(err))
+		return "", nil, classifySubscriptionFetchError(err, proxyConfigured)
 	}
-	if res == nil {
-		return "", fmt.Errorf("%w: empty fetch result", ErrFeedVerification)
+	if res == nil || res.StatusCode < 200 || res.StatusCode >= 300 {
+		return "", nil, targetUnreachableError()
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("%w: endpoint returned HTTP %d", ErrFeedVerification, res.StatusCode)
+	parsed, err := ParseFeedBody(res.Body)
+	if err != nil {
+		return "", nil, &FeedFetchError{feedNotAFeed, "返回内容不是 RSS 或 Atom 订阅源，请填写订阅源链接而不是网页地址。", ErrFeedVerification}
 	}
-	if _, err := ParseFeedBody(res.Body); err != nil {
-		return "", fmt.Errorf("%w: response is not a parseable RSS/Atom feed", ErrFeedVerification)
-	}
-	return normalized, nil
+	return normalized, parsed, nil
 }
 
 // CreateOrReuseFeed 在给定事务句柄内按规范化 URL 查重：已存在 → 返回既有 Feed 且
@@ -198,6 +239,7 @@ func buildFeedFromOptions(normalizedURL string, opts FeedCreateOptions) models.F
 		MaxCompletionRetries:  opts.MaxCompletionRetries,
 		FirecrawlEnabled:      opts.FirecrawlEnabled,
 		TaggingEnabled:        opts.TaggingEnabled,
+		AutoTranslate:         opts.AutoTranslate,
 		LastUpdated:           &now,
 	}
 	if feed.Title == "" {
@@ -270,32 +312,6 @@ func NormalizeSubscriptionURL(raw string) (string, error) {
 	u.Fragment = ""
 	u.RawFragment = ""
 	return u.String(), nil
-}
-
-// sanitizeFetchError 保证返回的错误不携带完整订阅 URL：私网拒绝/重定向越界/超时/
-// 体积超限等类型化错误原样透传（其文案只含已解析 IP 或固定短语），未分类错误剥离
-// 可能内嵌完整 URL 的 *url.Error 外壳，只保留底层原因（design D7「无权探测返回脱敏
-// 错误」）。
-func sanitizeFetchError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var privateErr *safefetch.PrivateAddressError
-	switch {
-	case errors.As(err, &privateErr):
-		return privateErr
-	case errors.Is(err, safefetch.ErrPrivateAddress),
-		errors.Is(err, safefetch.ErrTooManyRedirects),
-		errors.Is(err, safefetch.ErrTimeout),
-		errors.Is(err, safefetch.ErrUnsupportedScheme),
-		errors.Is(err, safefetch.ErrBodyTooLarge):
-		return err
-	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && urlErr.Err != nil {
-		return fmt.Errorf("request failed: %w", urlErr.Err)
-	}
-	return err
 }
 
 // classifyURLParseError 把 url.Parse 错误归类为固定短语（Medium 10）：*url.Error 的

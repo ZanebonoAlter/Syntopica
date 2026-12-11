@@ -25,13 +25,17 @@ import {
 } from './daily-report/dailyReportMagazine'
 import { useDailyReportReader } from '~/features/tags/composables/useDailyReportReader'
 import { todayInShanghai } from '~/features/tags/composables/useBoardConsole'
+import { useConfirm } from '~/composables/useConfirm'
+import { useDailyReportProgress } from '~/composables/useDailyReportProgress'
+import { rebuildWindowFloorKey, toPeriodDateKey } from '~/utils/rebuildWindow'
 import { useNotify } from '~/composables/useNotify'
 import { useLaneTrendData } from '~/features/tags/composables/useLaneTrendData'
 import type { PeelDirection } from '~/composables/usePeelTransition'
 import { useTopicWatchesApi, type TopicWatchHit } from '~/api/topicWatches'
 import { useDailyReportsApi } from '~/api/dailyReports'
-import type { ActiveWatchSummary, DailyReportWatchHit } from '~/api/dailyReports'
+import type { ActiveWatchSummary, DailyReport, DailyReportWatchHit } from '~/api/dailyReports'
 import type { ArticleOpenTarget } from '~/utils/threadRelation'
+import { useBackNavigation } from '~/composables/useBackNavigation'
 
 /** 版块切换条所需的最小版块信息（结构兼容 SemanticBoard）。 */
 interface BoardOption {
@@ -61,6 +65,7 @@ const props = withDefaults(defineProps<{
   initialLegacyStory?: boolean
   /** desk=路由页内静态四区；overlay=旧列表浮层（阶段④前兼容）。 */
   mode?: 'overlay' | 'desk'
+  embedded?: boolean
   /** 阅读台今日（Asia/Shanghai 本地日期），用于演进带「今」标记。 */
   today?: string
 }>(), {
@@ -78,6 +83,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   /** 关闭阅读层（overlay）或返回矩阵（desk，由路由页处理）。 */
   close: []
+  dismiss: []
   /** 数字 = 普通文章行；对象 = 线索 chip 点击（带相关度上下文，review R-1）。 */
   openArticle: [target: ArticleOpenTarget]
   selectBoard: [boardId: number]
@@ -97,7 +103,9 @@ const reader = useDailyReportReader(toRef(props, 'boardId'), {
   // 阅读台右栏固定 14 天；旧浮层保持 7 天，沿用「加载更早」增量。
   initialDays: props.mode === 'desk' ? 14 : 7,
 })
-const { generateDailyReport, getTodayReports } = useDailyReportsApi()
+// 阅读台返回键：有来源回上一处，无来源回本版块矩阵（1.6）。
+const { href: backHref, goBack } = useBackNavigation(`/tags/${props.boardId}`)
+const { generateDailyReport, getTodayReports, getDailyReportGaps, getDailyReportDetail } = useDailyReportsApi()
 const notify = useNotify()
 // 泳道趋势区取数（lane-trend-overview §D4）：板块级 lane-dynamics 页面级缓存（首个泳道展开触发、
 // 翻期不重拉）+ contexts 月/年按需缓存；均为只读，不随阅读报告日期变化（趋势=现在）。
@@ -322,6 +330,9 @@ async function openCitedArticle(articleId: number) {
 
 onMounted(() => { void loadTodayBoards() })
 
+// 重建窗口下界取服务端真值（D4）：只作入口可点性与文案，提交仍由后端守卫兜底。
+onMounted(() => { void loadRebuildWindow() })
+
 onMounted(async () => {
   // 深链：报告 id 优先；其次按日期（/tags/:boardId/:date）；最后自动选最近一期。
   if (props.initialAnnotationId != null) pendingFocusNoteId.value = props.initialAnnotationId
@@ -524,6 +535,168 @@ async function openLatestReport(): Promise<void> {
   if (reader.reports.value.length > 0) await selectReportPeel(0)
 }
 
+// ── 重新生成这一天（add-daily-report-regenerate-entry D2/D3/D4） ─────────────
+//
+// 空态的「生成这一天」和这里的重生成是两件事：前者是「这一天还没有日报」，
+// 后者是「覆盖已有日报」——后者的日期取**当前渲染的报告**（period_date），
+// 不能取 props.initialDate||今天（翻期后取错日期）。所以不复用 generateForDesk()。
+
+const { confirm } = useConfirm()
+
+/** 重生成进行中：按钮 disabled + 文案换掉，防重复点击。 */
+const regenerating = ref(false)
+/** 本次重生成的 job id：进度事件只能认它自己的（定时任务会同时广播）。 */
+const regenerateJobId = ref<string | null>(null)
+const regenerateJob = useDailyReportProgress({ jobId: regenerateJobId })
+/** 重建窗口天数（服务端真值）；取不到时为 null → 不做前端预判，交给后端守卫。 */
+const rebuildWindowDays = ref<number | null>(null)
+
+// WS 静默 60s 则降级为 5s 轮询；单次轮询间隔与总尝试次数封顶，不让按钮永久 pending。
+const REGENERATE_WS_GRACE_MS = 60_000
+const REGENERATE_POLL_MS = 5_000
+const REGENERATE_POLL_LIMIT = 60
+
+let regenerateTimer: ReturnType<typeof setTimeout> | null = null
+let regeneratePollTimer: ReturnType<typeof setInterval> | null = null
+let regeneratePollAttempts = 0
+let regeneratePollReportId = 0
+/** 重生成前的简报指纹：轮询靠它判定「确实换了一版」（status 一直 completed，不能当信号）。 */
+let regenerateBaseline = ''
+
+async function loadRebuildWindow(): Promise<void> {
+  const response = await getDailyReportGaps()
+  const days = response?.success && response.data ? response.data.retention_days : null
+  rebuildWindowDays.value = typeof days === 'number' && days > 0 ? days : null
+}
+
+/** 当前展示日是否已跃出重建窗口；空串 = 没跃。 */
+const regenerateBlockedReason = computed(() => {
+  const detail = reader.selectedDetail.value
+  const days = rebuildWindowDays.value
+  if (!detail || days == null) return ''
+  const date = toPeriodDateKey(detail.period_date)
+  if (!date) return ''
+  const floor = rebuildWindowFloorKey(days, new Date(`${props.today || todayInShanghai()}T12:00:00`))
+  return date < floor ? `该日期早于标签边保留窗口（${days} 天），无法重建` : ''
+})
+
+/** 简报指纹：updated_at 优先，回退到 section id 集合 + 标题（旧响应无 updated_at）。 */
+function reportFingerprint(report: DailyReport | null): string {
+  if (!report) return ''
+  const updatedAt = report.updated_at ?? ''
+  const sectionIds = report.sections.map(section => section.id).join(',')
+  return `${updatedAt}|${report.title}|${sectionIds}`
+}
+
+function clearRegenerateTimers(): void {
+  if (regenerateTimer) clearTimeout(regenerateTimer)
+  if (regeneratePollTimer) clearInterval(regeneratePollTimer)
+  regenerateTimer = null
+  regeneratePollTimer = null
+}
+
+/** WS 每来一条自己的事件就重置计时：60s 一条都没有才算断流。 */
+function scheduleRegenerateWatchdog(): void {
+  if (regenerateTimer) clearTimeout(regenerateTimer)
+  regenerateTimer = setTimeout(() => {
+    regenerateTimer = null
+    startRegeneratePolling()
+  }, REGENERATE_WS_GRACE_MS)
+}
+
+function startRegeneratePolling(): void {
+  if (!regenerating.value || regeneratePollTimer) return
+  regeneratePollAttempts = 0
+  notify.warn('未收到生成进度，改为每 5 秒查询一次')
+  regeneratePollTimer = setInterval(() => { void pollRegenerateOnce() }, REGENERATE_POLL_MS)
+}
+
+async function pollRegenerateOnce(): Promise<void> {
+  if (!regenerating.value) {
+    clearRegenerateTimers()
+    return
+  }
+  regeneratePollAttempts += 1
+  if (regeneratePollAttempts > REGENERATE_POLL_LIMIT) {
+    // 不把「达上限」当成功：正文没换就直接说清楚。
+    notify.warn('重生成仍在进行，稍后手动刷新即可看到结果')
+    await finishRegenerate(false)
+    return
+  }
+  const response = await getDailyReportDetail(regeneratePollReportId)
+  const report = response?.success && response.data ? response.data.report : null
+  if (!report) return
+  if (report.status === 'completed' && reportFingerprint(report) !== regenerateBaseline) {
+    await finishRegenerate(true)
+  }
+}
+
+async function finishRegenerate(refresh: boolean): Promise<void> {
+  clearRegenerateTimers()
+  regenerating.value = false
+  regenerateJobId.value = null
+  regenerateJob.reset()
+  if (!refresh) return
+  // 整份覆盖会换掉全部 section id：只重取列表会留下上一版正文与悬空批注锚点。
+  await reader.loadReports()
+  await reader.refreshSelectedReport()
+  // 同日覆盖的 report id 不变 → useMarginNotes 只在 reportId 变化时重拉，这里拿不到新批注。
+  // 强制重拉一次，让批注与正文高亮跟新一版正文对齐（红线 76：终态后就地刷新正文与页边注）。
+  await marginNotes.load(true)
+}
+
+watch(regenerateJob.progress, () => {
+  if (regenerating.value && !regeneratePollTimer) scheduleRegenerateWatchdog()
+})
+
+watch(regenerateJob.done, (value, previous) => {
+  if (value && !previous) void finishRegenerate(true)
+})
+
+/**
+ * 重新生成当前展示的这一期（当前板块）。
+ *
+ * 破坏性：整份覆盖既有章节与线索，页边注与人工锚定可能错位（design D6）——
+ * 所以提交前一律过危险样式确认，取消不发请求。
+ */
+async function handleRegenerate(): Promise<void> {
+  if (regenerating.value) return
+  const detail = reader.selectedDetail.value
+  if (!detail) return
+  if (regenerateBlockedReason.value) {
+    notify.warn(regenerateBlockedReason.value)
+    return
+  }
+  const date = toPeriodDateKey(detail.period_date)
+  const ok = await confirm({
+    title: `重新生成 ${date} 的日报？`,
+    message: '既有章节与线索会被整份覆盖，页边注与人工锚定可能错位；重跑也可能没有可见变化（候选池已变）。当天的人工改判（移除 / 加回）重建后不会回放。',
+    confirmText: '重新生成',
+    cancelText: '取消',
+    danger: true,
+  })
+  if (!ok) return
+
+  regenerating.value = true
+  regeneratePollReportId = detail.id
+  regenerateBaseline = reportFingerprint(detail)
+  try {
+    const response = await generateDailyReport({ date, board_id: props.boardId })
+    if (!response.success) {
+      // 409（全局闸被占）/ 4xx（超窗）原样透出后端文案，并恢复可点。
+      notify.error(response.error || '日报生成失败')
+      regenerating.value = false
+      return
+    }
+    regenerateJob.reset()
+    regenerateJobId.value = response.data?.job_id ?? null
+    scheduleRegenerateWatchdog()
+  } catch (error) {
+    notify.error(error instanceof Error ? error.message : '日报生成失败')
+    regenerating.value = false
+  }
+}
+
 function scrollTo(target: string) {
   document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
@@ -534,8 +707,11 @@ function handleKeydown(event: KeyboardEvent) {
     // 窄屏页边注抽屉开着时，Esc 只该关抽屉（AppSidebarDrawer 自己的 Esc 处理器），
     // 否则同一击键连阅读层一起关、丢失阅读位置。
     if (notesDrawerOpen.value || hasOpenOverlay()) return
+    if (props.embedded && (event.defaultPrevented || event.repeat || document.fullscreenElement)) return
+    if (props.embedded && event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"]')) return
     event.preventDefault()
-    void closeReader()
+    if (props.embedded) emit('dismiss')
+    else void closeReader()
   } else if (props.mode !== 'desk' && (event.key === 'ArrowDown' || event.key === 'ArrowRight')) {
     event.preventDefault()
     shiftReportPeel(1)
@@ -587,6 +763,8 @@ onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown)
   document.body.style.overflow = previousBodyOverflow
   if (litTimer) clearTimeout(litTimer)
+  // 卸载后让计时器自己跑完会向已卸载的组件回写状态：这里一次性收干净。
+  clearRegenerateTimers()
 })
 </script>
 
@@ -596,7 +774,7 @@ onUnmounted(() => {
       <div
         v-if="showReader"
         class="drm-overlay"
-        :class="{ 'is-desk': mode === 'desk' }"
+        :class="{ 'is-desk': mode === 'desk', 'is-embedded': embedded }"
         :role="mode === 'overlay' ? 'dialog' : 'region'"
         :aria-modal="mode === 'overlay' ? 'true' : undefined"
         aria-label="日报详情"
@@ -620,7 +798,26 @@ onUnmounted(() => {
               较新一期
               <Icon icon="mdi:chevron-right" width="18" />
             </button>
+            <!--
+              重生成入口：只在「这一期已存在」时出现（空态走下面的「生成这一天」）。
+              按钮在早期/较新时期导航之后、关闭之前，与既有裸 button 同款，不引入新控件。
+            -->
             <button
+              v-if="reader.selectedDetail.value"
+              type="button"
+              class="drm-toolbar__regenerate"
+              data-testid="reader-regenerate"
+              :disabled="regenerating || !!regenerateBlockedReason"
+              :title="regenerateBlockedReason || '整份覆盖这一天（窗口内）'"
+              @click="handleRegenerate"
+            >
+              <Icon icon="mdi:refresh" width="18" />
+              {{ regenerating ? '正在重新生成…' : '重新生成这天' }}
+            </button>
+            <!-- 阅读台已有 back-or-matrix 返回控件（下方 desk-home 链接；内嵌时由外层页头提供），
+                 旧的「← 矩阵」不再重复渲染；overlay 仍保留关闭键。 -->
+            <button
+              v-if="embedded || mode !== 'desk'"
               type="button"
               class="drm-toolbar__close"
               :aria-label="mode === 'desk' ? '返回版块矩阵' : '关闭日报'"
@@ -629,10 +826,11 @@ onUnmounted(() => {
               <Icon :icon="mode === 'desk' ? 'mdi:arrow-left' : 'mdi:close'" width="20" />
               <span v-if="mode === 'desk'" class="drm-toolbar__back-label">矩阵</span>
             </button>
-            <NuxtLink v-if="mode === 'desk'" to="/" class="drm-toolbar__home" aria-label="返回主页" data-testid="desk-home">
-              <Icon icon="mdi:home-outline" width="18" />
-              <span class="drm-toolbar__home-label">主页</span>
-            </NuxtLink>
+            <div v-if="embedded" class="drm-toolbar__actions"><slot name="desk-home" /></div>
+            <a v-else-if="mode === 'desk'" :href="backHref" class="drm-toolbar__home" aria-label="返回上一处" data-testid="desk-home" @click="goBack">
+              <Icon icon="mdi:arrow-left" width="18" />
+              <span class="drm-toolbar__home-label">返回</span>
+            </a>
           </nav>
 
           <div v-if="reader.detailLoading.value !== null" class="drm-reader__loading" aria-live="polite">
@@ -755,7 +953,7 @@ onUnmounted(() => {
               <SelectionAskBubble :state="mnBubble" @confirm="handleBubbleConfirm" />
 
               <!-- 窄屏（<1100px）：页边注收为右侧抽屉 + 右下浮动入口 -->
-              <AppSidebarDrawer :open="notesDrawerOpen" side="right" @close="notesDrawerOpen = false">
+              <AppSidebarDrawer :open="notesDrawerOpen" side="right" label="页边注列表" @close="notesDrawerOpen = false">
                 <div v-if="isNotesNarrow" class="drm-notes-drawer">
                   <MarginNotesRail
                     ref="railRef"
@@ -1061,7 +1259,7 @@ onUnmounted(() => {
   top: 0;
   z-index: 20;
   display: grid;
-  grid-template-columns: auto 1fr auto auto auto;
+  grid-template-columns: auto 1fr auto auto auto auto;
   align-items: center;
   min-height: 3.5rem;
   padding: 0 1rem;
@@ -1410,6 +1608,35 @@ onUnmounted(() => {
   to { opacity: 1; transform: translateY(0); }
 }
 
+.drm-overlay.is-embedded {
+  container-type: size;
+}
+
+.drm-toolbar__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+@media (min-width: 1101px) {
+  .is-embedded {
+    --drm-column-height: max(8rem, calc(100cqh - 5rem));
+  }
+
+  .is-embedded :deep(.drm-sidebar),
+  .is-embedded .drm-content {
+    max-height: var(--drm-column-height);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    align-self: start;
+  }
+
+  .is-embedded .drm-notes-rail {
+    height: var(--drm-column-height);
+  }
+}
+
 @media (max-width: 1100px) {
   .drm-layout {
     grid-template-columns: 1fr;
@@ -1423,7 +1650,8 @@ onUnmounted(() => {
 
 @media (max-width: 720px) {
   .drm-toolbar {
-    grid-template-columns: auto 1fr auto auto;
+    /* 窄屏里早期/较新两枚按钮自动落在前两列，后面三枚（重生成/关闭/主页）按列定位 */
+    grid-template-columns: auto 1fr auto auto auto;
     padding: 0 0.5rem;
   }
 
@@ -1437,13 +1665,18 @@ onUnmounted(() => {
     font-size: 0;
   }
 
-  .drm-toolbar__close {
+  .drm-toolbar__regenerate {
     grid-column: 3;
     grid-row: 1;
   }
 
-  .drm-toolbar__home {
+  .drm-toolbar__close {
     grid-column: 4;
+    grid-row: 1;
+  }
+
+  .drm-toolbar__home {
+    grid-column: 5;
     grid-row: 1;
     width: 2.5rem;
     margin-left: 0;
@@ -1452,6 +1685,11 @@ onUnmounted(() => {
 
   .drm-toolbar__home-label {
     display: none;
+  }
+
+  .drm-toolbar__actions {
+    grid-column: 5;
+    grid-row: 1;
   }
 
   .drm-layout {

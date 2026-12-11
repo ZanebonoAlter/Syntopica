@@ -13,7 +13,7 @@
   padding: 14px 40px 14px 16px;
   border-bottom: 1px solid var(--color-border-subtle);
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: background var(--duration-fast) ease;
   gap: 14px;
 }
 
@@ -108,16 +108,20 @@
 }
 
 /* 行尾状态图标（四态：queued 琥珀 / processing 转圈 / failed 红 / done 淡灰） */
-.article-row .row-state-icon {
+.article-row .row-state-icon,
+.article-row .row-state-trigger {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
   padding: 2px;
   border: none;
   background: transparent;
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 0.15s ease, opacity 0.15s ease;
+  transition: color var(--duration-fast) ease, opacity var(--duration-fast) ease;
 }
 
 .article-row .row-state-icon:hover,
@@ -145,15 +149,10 @@
   border: 2px solid var(--color-border-medium);
   border-top-color: var(--color-info);
   border-radius: 50%;
-  animation: row-state-spin 1s linear infinite;
+  animation: spin calc(var(--duration-base) * 5) linear infinite;
   cursor: pointer;
 }
 
-@keyframes row-state-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 
 /* 收藏按钮（行右上角常驻） */
 .article-row .row-favorite {
@@ -163,6 +162,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 25px;
+  height: 25px;
+  min-height: 25px;
   padding: 4px;
   border: none;
   background: transparent;
@@ -170,7 +172,7 @@
   cursor: pointer;
   flex-shrink: 0;
   border-radius: 6px;
-  transition: color 0.15s ease;
+  transition: color var(--duration-fast) ease;
 }
 
 .article-row .row-favorite:hover {
@@ -181,13 +183,10 @@
   color: var(--color-secondary);
 }
 
-/* 处理详情浮层 — 实心底（禁半透明，透字）、覆盖式不参与行高 */
+/* 处理详情浮层内容由 AppPopover 定位与抬层。 */
 .row-status-popover {
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: calc(100% - 4px);
-  z-index: 8;
+  width: 17.75rem;
+  max-width: calc(100vw - 1rem);
   background: var(--color-bg-base);
   border: 1px solid var(--color-border-medium);
   border-radius: 10px;
@@ -195,11 +194,6 @@
   padding: 10px 12px;
   font-size: 12px;
   color: var(--color-text-primary);
-}
-
-.row-status-popover.rsp-up {
-  top: auto;
-  bottom: calc(100% - 4px);
 }
 
 .row-status-popover .rsp-title {
@@ -223,6 +217,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
   padding: 2px;
   border: none;
   background: transparent;

@@ -99,9 +99,10 @@ export interface TopicAnchorState {
   topic_id: number
   source: 'auto' | 'manual'
   section_ids: number[]
+  dropped_section_ids?: number[]
   /** 人工改写次数（留痕条数）。 */
   override_count: number
-  /** 生效时机；人工改写为 `next_report`，自动首义为空串。 */
+  /** 生效时机；人工改写为 `immediate`（提交后质心立即重算），自动首义为空串。 */
   effective_from: string
   /**
    * 首义来源节点（可考性三态）。
@@ -173,11 +174,12 @@ export interface TopicAnchorWriteResult {
   topic_id: number
   /** 输入模式；当前恒为 `selected_sections`。 */
   source: string
-  /** 去重后的选定节点 id。 */
+  /** 实际参与聚合的节点 id（去重；已随重跑失效的 id 已剔除，见 `dropped_section_ids`）。 */
   selected_sections: number[]
+  dropped_section_ids?: number[]
   /** 该话题首义被人工改写的累计次数（留痕行数）。 */
   override_count: number
-  /** 生效时机；恒为 `next_report`。 */
+  /** 生效时机；恒为 `immediate`。 */
   effective_from: string
 }
 
@@ -233,6 +235,8 @@ export interface SectionTimelineNode {
    *  Mirrors `DailyReportSection.quality_breakdown`; null for historical
    *  sections (column added by the quality-scoring-observability change). */
   quality_breakdown?: DailyReportQualityEntry[] | null
+  /** Board timeline projects availability without returning the vector. */
+  has_embedding?: boolean
   // Persistent topic assignment (optional — historical/unmatched sections may lack it).
   persistent_topic_id?: number
   topic_match_distance?: number
@@ -413,6 +417,8 @@ export interface DailyReport {
   dynamics: string
   sections: DailyReportSection[]
   created_at: string
+  /** 重建会刷新它：轮询判定「确实换了一版」的指纹来源（旧响应可能无此字段）。 */
+  updated_at?: string
   /** Active watch hits returned with the report detail when available. */
   activeWatchHits?: DailyReportWatchHit[]
 }
@@ -510,6 +516,7 @@ export interface DailyReportGaps {
  * 语义：`required` 约束全部被覆盖才允许该话题锚定内容；`preferred` 只作 L2 提示不拦截。
  * **不返回锚向量**（后端只回元信息）。
  * `margin` / `maxDistance` 为 `null` = 取 `ai_settings` 全局默认，前端不展示。
+ * 本类型是归一化后的页面形态；线上 key 是 snake_case，见 `TopicLaneConstraintPayload`。
  */
 export interface TopicLaneConstraint {
   id: number
@@ -519,8 +526,38 @@ export interface TopicLaneConstraint {
   margin: number | null
   maxDistance: number | null
   embeddingModel: string
+  anchor_source?: 'tag' | 'term'
+  anchor_hint?: string
   createdAt: string
   updatedAt: string
+}
+
+/** 泳道主体词与别名（接口字段为 snake_case）。 */
+export interface LaneSubjectTerms {
+  subject_terms: string[]
+  subject_aliases: string[]
+}
+
+export interface LaneTermFeedbackItem {
+  term: string
+  source: 'subject' | 'alias' | 'constraint'
+  hit_sections: number
+  decidable_sections: number
+  hit_rate: number | null
+  state: 'ok' | 'low' | 'undecidable'
+  hint?: string
+}
+
+/** PUT 保存后返回的最近 30 天主体词命中反馈。 */
+export interface LaneTermFeedback {
+  hit_sections: number
+  decidable_sections: number
+  hit_rate: number | null
+  state: 'ok' | 'low' | 'undecidable'
+  hint?: string
+  /** 统计窗口天数（后端 `Window int json:"window"`，实际返回 30）。 */
+  window: number
+  terms: LaneTermFeedbackItem[]
 }
 
 /** PUT 的全量覆盖载荷（省略某条 = 删除该条）。 */
@@ -531,17 +568,38 @@ export interface TopicLaneConstraintInput {
   maxDistance?: number | null
 }
 
-function normalizeLaneConstraint(payload: TopicLaneConstraint): TopicLaneConstraint {
+/**
+ * `TopicLaneConstraint` 的线上形态（后端 struct tag）。`client.ts` 不做 key 归一，
+ * 所以 `max_distance` / `topic_id` 等必须按 snake_case 读——按 camelCase 读会得到
+ * `undefined`，把已保存的距离覆写当成「未覆写」回传，PUT 整集覆盖时静默清空。
+ */
+interface TopicLaneConstraintPayload {
+  id: number
+  topic_id: number
+  term: string
+  mode: string
+  margin: number | null
+  max_distance: number | null
+  embedding_model: string
+  anchor_source?: 'tag' | 'term'
+  anchor_hint?: string
+  created_at: string
+  updated_at: string
+}
+
+function normalizeLaneConstraint(payload: TopicLaneConstraintPayload): TopicLaneConstraint {
   return {
     id: payload.id,
-    topicId: payload.topicId,
+    topicId: payload.topic_id,
     term: payload.term,
     mode: payload.mode === 'preferred' ? 'preferred' : 'required',
     margin: payload.margin ?? null,
-    maxDistance: payload.maxDistance ?? null,
-    embeddingModel: payload.embeddingModel ?? '',
-    createdAt: payload.createdAt ?? '',
-    updatedAt: payload.updatedAt ?? '',
+    maxDistance: payload.max_distance ?? null,
+    embeddingModel: payload.embedding_model ?? '',
+    anchor_source: payload.anchor_source,
+    anchor_hint: payload.anchor_hint,
+    createdAt: payload.created_at ?? '',
+    updatedAt: payload.updated_at ?? '',
   }
 }
 
@@ -701,7 +759,8 @@ export function useDailyReportsApi() {
    * 人工重设首义范围（lane-manual-correction-loop）：写入该话题的**人工首义节点集**。
    *
    * 语义边界（契约见 `specs/lane-manual-correction`）：首义 = 一组被选中的节点的 embedding 均值；
-   * 改首义改的是**事实**，派生的重心 / 真空标记 / 泳道快照由算法次日重算，前端不做立即重算。
+   * 改首义改的是**事实**，派生的重心在写入事务提交后由服务端立即重算（真空标记 / 泳道快照仍等日报生成）；
+   * 前端不做任何重算请求。
    */
   async function updateTopicAnchor(topicId: number, sectionIds: number[]): Promise<ApiResponse<TopicAnchorWriteResult>> {
     return apiClient.patch(`/daily-reports/topics/${topicId}/anchor`, { section_ids: sectionIds })
@@ -725,12 +784,19 @@ export function useDailyReportsApi() {
   /**
    * 读取话题的辅助标签约束（只读；响应不包含锚向量）。
    */
-  async function getTopicLaneConstraints(topicId: number): Promise<ApiResponse<{ constraints: TopicLaneConstraint[] }>> {
-    const res = await apiClient.get<{ constraints: TopicLaneConstraint[] }>(
+  async function getTopicLaneConstraints(topicId: number): Promise<ApiResponse<LaneSubjectTerms & { constraints: TopicLaneConstraint[] }>> {
+    const res = await apiClient.get<LaneSubjectTerms & { constraints: TopicLaneConstraintPayload[] }>(
       `/daily-reports/topics/${topicId}/constraints`,
     )
     const rows = res.data?.constraints ?? []
-    return { ...res, data: { constraints: rows.map(normalizeLaneConstraint) } }
+    return {
+      ...res,
+      data: {
+        constraints: rows.map(normalizeLaneConstraint),
+        subject_terms: res.data?.subject_terms ?? [],
+        subject_aliases: res.data?.subject_aliases ?? [],
+      },
+    }
   }
 
   /**
@@ -742,8 +808,9 @@ export function useDailyReportsApi() {
   async function putTopicLaneConstraints(
     topicId: number,
     constraints: TopicLaneConstraintInput[],
-  ): Promise<ApiResponse<{ constraints: TopicLaneConstraint[] }>> {
-    const res = await apiClient.put<{ constraints: TopicLaneConstraint[] }>(
+    subject?: LaneSubjectTerms,
+  ): Promise<ApiResponse<LaneSubjectTerms & { constraints: TopicLaneConstraint[], term_feedback?: LaneTermFeedback }>> {
+    const res = await apiClient.put<LaneSubjectTerms & { constraints: TopicLaneConstraintPayload[], term_feedback?: LaneTermFeedback }>(
       `/daily-reports/topics/${topicId}/constraints`,
       {
         constraints: constraints.map(row => ({
@@ -752,10 +819,24 @@ export function useDailyReportsApi() {
           margin: row.margin ?? null,
           max_distance: row.maxDistance ?? null,
         })),
+        ...(subject ? {
+          subject_terms: subject.subject_terms,
+          subject_aliases: subject.subject_aliases,
+        } : {}),
       },
     )
     const rows = res.data?.constraints ?? []
-    return { ...res, data: { constraints: rows.map(normalizeLaneConstraint) } }
+    return {
+      ...res,
+      data: {
+        constraints: rows.map(normalizeLaneConstraint),
+        subject_terms: res.data?.subject_terms ?? [],
+        subject_aliases: res.data?.subject_aliases ?? [],
+        term_feedback: res.data?.term_feedback
+          ? { ...res.data.term_feedback, terms: res.data.term_feedback.terms ?? [] }
+          : undefined,
+      },
+    }
   }
 
   /**

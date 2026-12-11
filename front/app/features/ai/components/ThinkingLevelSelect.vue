@@ -5,6 +5,7 @@
  * 模型未声明 supports_xhigh_max 时不暴露 xhigh/max 两档（可用性钳制）。
  * 选中非继承档时 emit('override')，父层（链项）据 modelValue 渲染「覆盖」徽章。
  */
+import AppSelect from '~/components/ui/AppSelect.vue'
 import { computed } from 'vue'
 import type { ThinkingLevel } from '~/types'
 
@@ -44,25 +45,28 @@ const levels = computed<ThinkingLevel[]>(() =>
 
 const inheritLabel = computed(() => `继承（模型默认 ${LEVEL_LABELS[props.modelDefault ?? 'medium']}）`)
 
-function onChange(event: Event) {
-  const raw = (event.target as HTMLSelectElement).value
-  const value: ThinkingLevel | null = raw === '' ? null : (raw as ThinkingLevel)
+const items = computed(() => [
+  { value: 'inherit', label: inheritLabel.value },
+  ...levels.value.map(lv => ({ value: lv, label: LEVEL_LABELS[lv] })),
+])
+
+function onChange(raw: string) {
+  const value = raw === 'inherit' ? null : raw as ThinkingLevel
   emit('update:modelValue', value)
   if (value !== null) emit('override', value)
 }
 </script>
 
 <template>
-  <select
-    class="ai-select thinking-level-select"
-    :value="modelValue ?? ''"
+  <AppSelect
+    class="thinking-level-select"
+    :model-value="modelValue ?? 'inherit'"
+    :items="items"
     :disabled="disabled"
-    title="思考档（留空继承模型默认档）"
+    aria-label="思考档（留空继承模型默认档）"
+    size="sm"
     @change="onChange"
-  >
-    <option value="">{{ inheritLabel }}</option>
-    <option v-for="lv in levels" :key="lv" :value="lv">{{ LEVEL_LABELS[lv] }}</option>
-  </select>
+  />
 </template>
 
 <style scoped>

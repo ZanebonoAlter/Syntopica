@@ -192,10 +192,10 @@ func TestUpdateSectionAssignment_AttachSuccess(t *testing.T) {
 	assert.Nil(t, reloaded.ManualAssignmentFromTopicID)
 	assert.Equal(t, repository.ManualAssignmentActionAttach, reloaded.ManualAssignmentAction)
 
-	// 目标话题进入待重算队列（质心窗口重新纳入该节点）。
+	// 目标话题提交后立即重算质心并清掉待重算标记（窗口重新纳入该节点）。
 	var reloadedTopic repository.BoardPersistentTopic
 	require.NoError(t, db.First(&reloadedTopic, topic.ID).Error)
-	assert.True(t, reloadedTopic.CentroidPendingRecompute)
+	assert.False(t, reloadedTopic.CentroidPendingRecompute)
 }
 
 // TestUpdateSectionAssignment_RejectsCrossBoardAttach covers spec「加回目标
@@ -208,8 +208,18 @@ func TestUpdateSectionAssignment_RejectsCrossBoardAttach(t *testing.T) {
 	foreign := seedAssignmentTopic(t, db, otherBoardID, "foreign lane", repository.TopicStatusActive)
 	sec := seedAssignmentSection(t, db, reportID, "s1", nil)
 
+	var before, after int64
+	require.NoError(t, db.Table("section_assignment_overrides").Count(&before).Error)
 	w := patchAssignment(t, r, sec.ID, fmt.Sprintf(`{"topic_id":%d}`, foreign.ID))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "目标泳道不属于当前版块")
+	assert.NotContains(t, w.Body.String(), "日报重生成")
+
+	gone := patchAssignment(t, r, 999999, `{"topic_id":null}`)
+	assert.Equal(t, http.StatusNotFound, gone.Code)
+	assert.Contains(t, gone.Body.String(), "该节点已被日报重生成替换")
+	require.NoError(t, db.Table("section_assignment_overrides").Count(&after).Error)
+	assert.Equal(t, before, after)
 
 	var reloaded repository.DailyReportSection
 	require.NoError(t, db.First(&reloaded, sec.ID).Error)

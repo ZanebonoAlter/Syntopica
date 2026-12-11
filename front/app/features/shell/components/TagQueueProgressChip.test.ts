@@ -9,6 +9,8 @@ import { mount } from '@vue/test-utils'
  * - 4 位数计数不换行（V25：white-space nowrap 样式锚）
  */
 
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<span aria-hidden="true" />' } }))
+
 const navigateToSpy = vi.fn(() => Promise.resolve())
 
 vi.stubGlobal('navigateTo', navigateToSpy)

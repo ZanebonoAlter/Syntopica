@@ -1,9 +1,10 @@
 /**
- * constraint-injection — 阶段驱动的约束路由 + 自主导入（Syntopica 版）
+ * constraint-injection — 阶段驱动的约束路由 + 自主导入（通用 harness 扩展）
  *
  * 源自用户另一项目实战 extension（快照：docs/research/extensions/extensions/constraint-injection.ts，
  * 移植 change：openspec/changes/port-constraint-injection，设计决策见其 design.md）。
- * 配置文件：.pi/constraint-injection.json（命令表/关键词表/栈信号）。
+ * 配置文件：.pi/constraint-injection.json（命令表/关键词表/栈信号/域目录 `domainDir`/红线节名 `redlineSection`；
+ * 栈路径信号 `<root>/` 不在 json 里写，由 `.pi/project.json` 的 stack roots 派生——externalize-project-profile D1/D6）。
  *
  * 形态（stage-driven-constraint-injection D1~D8，本文件为任务组 3 的落地）：
  * - **进度真相源 = change 目录内 `stage.md` 的 `<!-- stage: -->` marker**（6 档：
@@ -55,8 +56,7 @@
  *    未绑定阶段（无 stage.md / 未绑定 change）：**稳定层**仅注入约束索引
  *    （docs/reference/constraints-index.md）。
  * 3. pin_finding 工具：探索阶段持久化关键代码发现到活跃 change 的 explore-findings.md；
- *    research/问答语境（未绑定阶段）落 docs/research/<topic>/（无 topic 落通用池
- *    单文件 docs/research/explore-findings.md），不碰 openspec/changes/ 与 experience
+ *    未绑定阶段时落到 `harness.docs.researchDir`，不碰 openspec/changes/ 与 experience。
  * 4. 事实库记账（harness-facts-tier-a）：constraint.inject（送达时记）/ constraint.read
  *    （读约束文档时记）/ stage.set（阶段与绑定变化记）/ pin.write / pin.read 经
  *    lib/harness-log 自报，模型零参与
@@ -71,8 +71,7 @@
  * 7. 跨进程子线程继承（3.6）：读**父会话**最新 stage.set 取 stage/stageFamily/
  *    boundChange，**stage 随父会话快照写死，不在子线程重算**
  *
- * 与 AGENTS.md 的关系：注入块头部固定标注「与 AGENTS.md 优先级宪法冲突时以宪法为准」
- * ——extension 注入的内容属"项目文档"层，不能悄悄升权。
+ * 注入块头部引用 `harness.docs.constitutionFile`：注入内容不能凌驾于项目宪法。
  *
  * 可靠性：extension 在 harness 层注入，模型无法绕过。子线程靠 plan 内嵌约束兜底（§0.6）。
  */
@@ -90,6 +89,7 @@ import { join, dirname } from "node:path";
 import {
 	logEvent,
 	logStageSet,
+	queryBySession,
 	queryLatestStageSet,
 	logConstraintRead,
 	type HarnessEventRow,
@@ -98,16 +98,33 @@ import {
 } from "./lib/harness-log";
 import { isChildSession, parentSessionId } from "./lib/child-session";
 import { extractRedlines } from "./lib/constraint-redlines";
+import { renderCommand } from "./lib/hook-scripts";
+import {
+	DEFAULT_HARNESS_DOCS,
+	getProjectProfile,
+	normalizeRepoRelativeDir,
+	resolveRepoRoot,
+	type ProjectProfile,
+} from "./lib/project-profile";
 import {
 	readStageFile,
 	stageFamilyOf,
 	buildStageRouting,
 	normalizeRepoPath,
 	isConstraintDocPath,
+	CONSTRAINT_CONFIG_PATH,
+	DEFAULT_DOMAIN_DIR,
+	DEFAULT_REDLINE_SECTION,
+	resolveConstraintDomainDir,
 	type Stage,
 	type StageFamily,
 	type StageRoutingItem,
 } from "./lib/stage";
+import {
+	readIntentDoc,
+	renderIntentBlock,
+	INTENT_FILE,
+} from "./lib/intent";
 import {
 	listChangeDirs,
 	detectActiveChange,
@@ -142,9 +159,8 @@ interface ConstraintConfig {
 		label?: string;
 		commands?: string[];
 		/**
-		 * 本阶段必读文档集合（路由清单数据源；**只写路径**——节名由
-		 * lib/stage.ts 的 ROUTING_DOC_CATALOG 唯一维护）：required 无条件进清单，
-		 * conditional 命中栈才进清单。缺省本段 = 代码兜底（临时目录 / 配置未升级）。
+		 * 本阶段必读文档路径；required 无条件进入，conditional 按栈进入。
+		 * 节名另查 `sections`；缺省本段时用内置文档清单。
 		 */
 		docs?: {
 			required?: string[];
@@ -156,6 +172,15 @@ interface ConstraintConfig {
 	// skill 文件路径片段（agent 自动 read openspec skill 时触发绑定，覆盖斜杠命令外的真实工作流）
 	skillSignals?: { requirements: string[]; implementation: string[] };
 	indexDoc: string;
+	sections?: Readonly<Record<string, string>>;
+	/** 已由 project-profile 逐项校验并补齐缺省。 */
+	docs: ProjectProfile["harness"]["docs"];
+	// 业务域文档目录（仓库根相对；缺省 docs/reference/flow，externalize-project-profile D1）：
+	// 合法域名 = 该目录 *.md 的 basename；声明域红线层与路由清单的文档路径均由此派生
+	domainDir: string;
+	domains?: string[];
+	// 域文档红线节名（缺省「业务约束与不变量」）：声明域注入提取该节（loadConfig 补齐，恒有值）
+	redlineSection: string;
 	findingsFile: string;
 	findingsDigestThreshold: number;
 	// change 级词汇表文件名（默认 ubiquitous-language.md）；实现档注入，主线程定义→子线程可见
@@ -183,12 +208,10 @@ interface ConstraintConfig {
 	dynamicDisplay?: "compact" | "full";
 }
 
-const CONFIG_PATH = ".pi/constraint-injection.json";
 // 预算缺省值（tier-b design D1）：实测重估——16K 会在常态上界触发降级，
 // 且让烟测 REPO 场景落入边际降级区（断言随 flow 文档演进漂移）；预算管尾部不管常态
 const DEFAULT_BUDGET_BYTES = 32768;
-// research 库（未绑定阶段语境的 pin 落点；规则出处：openspec/specs/research-retention）
-const RESEARCH_DIR = "docs/research";
+const PIN_GOALS = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "none"] as const;
 
 /* ---------- 会话作用域状态（per-session-constraint-binding） ---------- */
 // 为什么按会话隔离：pi 一个进程里可同时存在多个会话（多窗口 + pi-subagents 子线程共用同一
@@ -238,7 +261,7 @@ type SessionState = {
 	/** JIT 命中集合（会话内只增不减）：write/edit 路径命中 doc-impact-applies 标签即入列。
 	 *  改造后**只进路由清单**（路径 + 节名），不再送达整节正文。 */
 	jitDocHits: Map<string, DocEntry>;
-	/** 关键词命中集合（会话内只增不减，@Syntopica）：命中源含滚动输入窗，词条滚出窗口
+	/** 关键词命中集合（会话内只增不减，@harness）：命中源含滚动输入窗，词条滚出窗口
 	 *  不移除——注入块缩水会让 system prompt 字节变化 → 全部历史前缀缓存报废。
 	 *  改造后只作路由清单的「本次会话提及」标注，不送达正文。 */
 	keywordDocHits: Map<string, DocEntry>;
@@ -325,6 +348,13 @@ function stateFor(ctx: ExtCtx | undefined, cfg?: ConstraintConfig | null): Sessi
 /** 真实 sessionId（兜底槽 → undefined）：记账用，避免把 stub 会话写进事实库 */
 function realSessionId(state: SessionState): string | undefined {
 	return state.sessionId === FALLBACK_SESSION_KEY ? undefined : state.sessionId;
+}
+
+/** ctx → 真实 sessionId（无会话管理器 / 桩 → undefined）：给 loadConfig 等在建 state 之前就要
+ *  会话 id 的读取点用（2.9：project-profile 一次性提示落账需要它），不产生 stateFor 的建条目副作用 */
+function ctxSessionId(ctx: ExtCtx | undefined): string | undefined {
+	const sid = ctx?.sessionManager?.getSessionId?.();
+	return sid || undefined;
 }
 
 /** 烟测观测面（session 作用域状态有界性）：当前存活会话 key 列表，按 LRU 时间戳排序
@@ -443,14 +473,14 @@ function resetSessionState(state: SessionState): void {
 	state.lastDeliveredStage = null;
 }
 
-let configCache: { config: ConstraintConfig; mtime: number } | null = null;
-// doc-impact-applies 标签扫描缓存（design D3）：文档相对路径 → mtime + 解析结果（无标签为 null）
+let configCache: { key: string; config: ConstraintConfig } | null = null;
+// doc-impact-applies 标签扫描缓存：绝对路径 → mtime + 解析结果（无标签为 null）
 const appliesTagCache = new Map<
 	string,
 	{ mtime: number; entry: { signals: string[]; section: string | null } | null }
 >();
-// 合法业务域缓存（docs/reference/flow/*.md basename）：目录 mtime + 名单
-let flowDomainsCache: { mtime: number; names: string[] } | null = null;
+// 合法业务域缓存（<domainDir>/*.md basename）：目录路径 + mtime + 名单（换 domainDir 不得复用旧名单）
+let flowDomainsCache: { dir: string; mtime: number; names: string[] } | null = null;
 // read 调用在途登记（review R-4）：tool_execution_start 记 toolCallId → 原始 path，
 // tool_execution_end（成功回执）取回记账后删除；end 事件不带 args，只能经此中转。
 const pendingReadCalls = new Map<string, string>();
@@ -467,15 +497,76 @@ const matcherCache = new WeakMap<ConstraintConfig, Map<string, RegExp | null>>()
 
 /* ---------- 配置加载（按 mtime 热更新） ---------- */
 
-function loadConfig(cwd: string): ConstraintConfig | null {
-	const path = join(cwd, CONFIG_PATH);
+/** 非空字符串；其余 → null（回落缺省） */
+function nonEmptyString(raw: unknown): string | null {
+	return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+/** 栈信号列表：非数组 → 空；非字符串项丢弃 */
+function signalList(raw: unknown): string[] {
+	return Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : [];
+}
+
+function finalizeSections(raw: unknown): ConstraintConfig["sections"] {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const entries: [string, string][] = [];
+	for (const [path, value] of Object.entries(raw)) {
+		const section = nonEmptyString(value);
+		if (normalizeRepoRelativeDir(path) !== null && section) entries.push([path, section]);
+	}
+	return Object.fromEntries(entries);
+}
+
+/**
+ * 补齐缺省 + 派生路径信号（externalize-project-profile D1 / D6）。
+ * 路径信号由项目布局派生（`<root>/`）：json 不再手写 `front/` / `backend-go/`（两处维护必漂移）；
+ * frontendRoot 为 null = 无前端侧 → 不派生、不提示（design D3）；backendRoot 为 null 同理（externalize-harness-hooks D7）。
+ * 关键词信号（.go / .vue …）原样保留。
+ */
+function finalizeConfig(raw: ConstraintConfig, profile: ProjectProfile): ConstraintConfig {
+	const stack = (raw.stackSignals ?? {}) as Partial<Record<"backend" | "frontend", unknown>>;
+	const backend = signalList(stack.backend);
+	const frontend = signalList(stack.frontend);
+	return {
+		...raw,
+		domainDir: resolveConstraintDomainDir(raw.domainDir ?? profile.harness.docs.root),
+		domains: profile.domains,
+		redlineSection: nonEmptyString(raw.redlineSection) ?? DEFAULT_REDLINE_SECTION,
+		sections: finalizeSections(raw.sections),
+		docs: profile.harness.docs,
+		stackSignals: {
+			backend: profile.backendRoot === null ? backend : [`${profile.backendRoot}/`, ...backend],
+			frontend:
+				profile.frontendRoot === null
+					? frontend
+					: [`${profile.frontendRoot}/`, ...frontend],
+		},
+	};
+}
+
+/**
+ * 读 `.pi/constraint-injection.json`，经 finalizeConfig 补齐缺省与派生信号后返回。
+ * 缓存键包含生效的栈目录和文档布局：只改 `.pi/project.json` 也要刷新。
+ * repoRoot：本文件没有自己的仓库根推导，统一走 resolveRepoRoot(cwd)——loader 不向上查找，必须传仓库根；
+ * 不用 import.meta.url（smoke 是 esbuild bundle 后在 tests/ 下跑的，模块路径没有意义）。
+ * sessionId（可选，向后兼容）：传真实会话 id 让 project-profile 的一次性提示能落账（2.9）；
+ * 桩会话 / 无会话语境省略即可（loader 不落账）。
+ */
+function loadConfig(cwd: string, sessionId?: string): ConstraintConfig | null {
+	const path = join(cwd, CONSTRAINT_CONFIG_PATH);
 	if (!existsSync(path)) return null;
 	const mtime = statSync(path).mtimeMs;
-	if (configCache && configCache.mtime === mtime) return configCache.config;
+	const profile = getProjectProfile(resolveRepoRoot(cwd), sessionId);
+	const { root, standardDir, researchDir, constitutionFile } = profile.harness.docs;
+	const key = [
+		cwd, mtime, profile.backendRoot, profile.frontendRoot ?? "",
+		root ?? "", standardDir ?? "", researchDir ?? "", constitutionFile ?? "", ...profile.domains,
+	].join("\u0000");
+	if (configCache && configCache.key === key) return configCache.config;
 	try {
 		const raw = readFileSync(path, "utf8");
-		const config = JSON.parse(raw) as ConstraintConfig;
-		configCache = { config, mtime };
+		const config = finalizeConfig(JSON.parse(raw) as ConstraintConfig, profile);
+		configCache = { key, config };
 		return config;
 	} catch {
 		return null;
@@ -563,18 +654,19 @@ export function parseDomainDeclaration(text: string): string[] {
 	return out;
 }
 
-/** 合法业务域名单 = docs/reference/flow/*.md 的 basename（README 除外），目录 mtime 缓存 */
-function listFlowDomains(cwd: string): string[] {
-	const dir = join(cwd, "docs/reference/flow");
+/** 合法业务域名单 = `<domainDir>/*.md` 的 basename（README 除外）；未配置目录时返回空。 */
+function listFlowDomains(cwd: string, domainDir: string): string[] {
+	if (!domainDir) return [];
+	const dir = join(cwd, domainDir);
 	try {
 		const mtime = statSync(dir).mtimeMs;
-		if (flowDomainsCache && flowDomainsCache.mtime === mtime) {
+		if (flowDomainsCache && flowDomainsCache.dir === dir && flowDomainsCache.mtime === mtime) {
 			return flowDomainsCache.names;
 		}
 		const names = readdirSync(dir)
 			.filter((f) => f.endsWith(".md") && f !== "README.md")
 			.map((f) => f.slice(0, -3));
-		flowDomainsCache = { mtime, names };
+		flowDomainsCache = { dir, mtime, names };
 		return names;
 	} catch {
 		return [];
@@ -689,14 +781,17 @@ function* walkDocs(
  */
 export function scanAppliesTags(
 	cwd: string,
+	domainDir: string = DEFAULT_DOMAIN_DIR,
+	standardDir: string | null = DEFAULT_HARNESS_DOCS.standardDir,
 ): Map<string, { signals: string[]; section: string | null }> {
 	const out = new Map<
 		string,
 		{ signals: string[]; section: string | null }
 	>();
+	if (!domainDir && standardDir === null) return out;
 	const files = [
-		...walkDocs(cwd, "docs/reference/flow", 1),
-		...walkDocs(cwd, "docs/reference/standard", 2),
+		...(domainDir ? walkDocs(cwd, domainDir, 1) : []),
+		...(standardDir === null ? [] : walkDocs(cwd, standardDir, 2)),
 	];
 	for (const rel of files) {
 		const abs = join(cwd, rel);
@@ -706,7 +801,7 @@ export function scanAppliesTags(
 		} catch {
 			continue;
 		}
-		const cached = appliesTagCache.get(rel);
+		const cached = appliesTagCache.get(abs);
 		if (cached && cached.mtime === mtime) {
 			if (cached.entry) out.set(rel, cached.entry);
 			continue;
@@ -723,7 +818,7 @@ export function scanAppliesTags(
 		} catch {
 			/* ignore */
 		}
-		appliesTagCache.set(rel, { mtime, entry });
+		appliesTagCache.set(abs, { mtime, entry });
 		if (entry) out.set(rel, entry);
 	}
 	return out;
@@ -746,7 +841,7 @@ function basename(rel: string): string {
 	return parts[parts.length - 1];
 }
 
-/* ---------- 节提取（@Syntopica：flow 只注「业务约束与不变量」节） ---------- */
+/* ---------- 节提取（@harness：flow 只注「业务约束与不变量」节） ---------- */
 
 /**
  * 从文档全文提取「## <节名>」节内容（到下一个 ## 标题为止）。
@@ -768,7 +863,7 @@ function extractSection(content: string, sectionName: string): string | null {
 
 /* ---------- 红线层提取（@constraint-declaration-redline design D1/D2/D4） ---------- */
 /* 实现已下沉到 lib/constraint-redlines.ts（单一真相源：extension 与取数脚本
-   scripts/harness/constraint-digest.sh 双引，规则一字不改 —— design D2 / R1）。
+   <harness.scripts.root>/constraint-digest.sh 双引，规则一字不改 —— design D2 / R1）。
    此处 re-export 保持对外导出面不变（smoke 由 bundle 调 ext.extractRedlines）。 */
 export { extractRedlines, type RedlineLayer } from "./lib/constraint-redlines";
 
@@ -975,6 +1070,7 @@ interface InjectedDocEntry {
 	 * 注入原因（改造后词汇收敛）：
 	 *   index       = 约束索引文档（稳定层）
 	 *   routing     = 阶段路由清单（稳定层；只含路径 + 节名，**零正文**）
+	 *   intent      = 当前绑定 change 的用户目标与不做（稳定层；不含原话与来源）
 	 *   declaration = 声明域红线层（动态层，阶段首推）
 	 *   change-file = change 级文件（explore-findings / 词汇表）
 	 *   route-hit   = 编辑路径/关键词命中文档的**路由指针**（零正文，不单独记账）
@@ -983,6 +1079,7 @@ interface InjectedDocEntry {
 	reason:
 		| "index"
 		| "routing"
+		| "intent"
 		| "declaration"
 		| "route-hit"
 		| "change-file";
@@ -1023,6 +1120,11 @@ interface InjectionPlan {
 	docList: string[]; // 实际注入的文档（用于状态展示）
 	docEntries: InjectedDocEntry[]; // 事实库记账（constraint.inject）
 	pinReads: PinReadEntry[]; // 事实库记账（pin.read，注入 explore-findings 成功时）
+	intentRead: {
+		path: string;
+		goalCount: number;
+		nonGoalCount: number;
+	} | null; // 事实库记账（intent.read，仅在意图块实际送达时）
 	// 业务域声明状态（design D2/D5）：注入块头部 + widget 展示；null = 未绑定 change
 	declNote: string | null;
 	// 预算用量展示（widget；null = 预算禁用或未绑定阶段）：如「预算 12.3K/32K（降级2）」
@@ -1062,6 +1164,7 @@ function buildRoutingItems(
 	jitHits: DocEntry[],
 	keywordHits: DocEntry[],
 	config: ConstraintConfig,
+	profile: ProjectProfile,
 ): StageRoutingItem[] {
 	const seen = new Set<string>();
 	const items: StageRoutingItem[] = [];
@@ -1070,13 +1173,17 @@ function buildRoutingItems(
 		seen.add(it.path);
 		items.push(it);
 	};
-	// ① 基础清单（索引 + 声明域 + 配置的阶段文档清单 / 无配置回退代码常量）
+	// ① 基础清单（索引 + 声明域 + 配置的阶段文档清单 / 无配置回退代码常量；域目录 / 红线节名取配置）
 	const stack = stackForRouting(stacks);
 	for (const it of buildStageRouting(stage, {
 		domainDocs: declDomains,
 		stack,
 		select: config.stages?.[stage]?.docs,
 		indexDoc: config.indexDoc,
+		sections: config.sections,
+		domainDir: config.domainDir,
+		redlineSection: config.redlineSection,
+		profile,
 	})) {
 		push(it);
 	}
@@ -1103,9 +1210,10 @@ function buildRoutingItems(
 }
 
 /** 路由清单渲染（路径 + 节名 + 取数方式；**不含任何文档正文**；标题由装配条目的 heading 承担） */
-function renderRoutingList(items: StageRoutingItem[]): string {
+function renderRoutingList(items: StageRoutingItem[], profile: ProjectProfile): string {
+	const digestCmd = renderCommand(profile, "constraint-digest", { domain: "<域>" });
 	const lines = [
-		`> 正文不再主动注入——需要细节时按下列路径自行 read；取红线摘要用 \`bash scripts/harness/constraint-digest.sh --brief --domains <域>\`。`,
+		`> 正文不再主动注入——需要细节时按下列路径自行 read；取红线摘要用 \`${digestCmd}\`。`,
 		``,
 	];
 	for (const it of items) {
@@ -1116,38 +1224,43 @@ function renderRoutingList(items: StageRoutingItem[]): string {
 }
 
 /**
- * 声明域红线层条目（阶段首推的核心载体）：取 flow 文档「业务约束与不变量」节的
+ * 声明域红线层条目（阶段首推的核心载体）：取 `<domainDir>/<domain>.md` 的 `redlineSection` 节的
  * **顶层加粗红线句逐行**（复用 lib/constraint-redlines.ts 的 extractRedlines，零第二份正则）。
+ * 目录 / 节名由配置决定；未配置域目录时不生成该域条目。
  * 红线层为空/过短/节缺失 → **回退为取数指引行**（路径 + 节名 + digest 命令，review R-3：
  * 整节正文回退已退役——「正文永不主动推」对全部域恒成立，注入体量断言才有意义）。
  */
 function buildRedlineItem(
 	cwd: string,
 	domain: string,
+	domainDir: string,
+	redlineSection: string,
 	minSectionBytes: number,
+	profile: ProjectProfile,
 ): PlanItem | null {
-	const rel = `docs/reference/flow/${domain}.md`;
+	if (!domainDir) return null;
+	const rel = `${domainDir}/${domain}.md`;
 	const content = readDoc(cwd, rel);
 	if (content == null) return null;
 	const display = basename(rel);
-	const digestCmd = `bash scripts/harness/constraint-digest.sh --brief --domains ${domain}`;
-	const sec = extractSection(content, "业务约束与不变量");
+	const digestCmd = renderCommand(profile, "constraint-digest", { domain });
+	const sec = extractSection(content, redlineSection);
 	let body: string;
 	let injectMode: InjectedDocEntry["mode"] = "section";
 	let layer: "redline" | "pointer" = "redline";
 	if (sec) {
 		const red = extractRedlines(sec);
 		if (red && red.bytes >= minSectionBytes) {
-			body = `${red.lines.join("\n")}\n\n细节层：read \`${rel}\`「业务约束与不变量」节`;
+			body = `${red.lines.join("\n")}\n\n细节层：read \`${rel}\`「${redlineSection}」节`;
 		} else {
 			// 红线层为空 / 低于最小字节 → 取数指引（零正文）
 			layer = "pointer";
-			body = `红线层提取为空或过短（< ${minSectionBytes}B）——正文不自动注入。\n细节层：read \`${rel}\`「业务约束与不变量」节\n红线摘要：\`${digestCmd}\``;
+			body = `红线层提取为空或过短（< ${minSectionBytes}B）——正文不自动注入。\n细节层：read \`${rel}\`「${redlineSection}」节\n红线摘要：\`${digestCmd}\``;
 		}
 	} else {
 		// 节不存在 → 取数指引（零正文，不静默跳过）
 		layer = "pointer";
-		body = `「业务约束与不变量」节缺失——正文不自动注入。\n细节层：read \`${rel}\`（整篇）\n红线摘要：\`${digestCmd}\``;
+		body = `「${redlineSection}」节缺失——正文不自动注入。\n细节层：read \`${rel}\`（整篇）\n红线摘要：\`${digestCmd}\``;
 	}
 	return {
 		key: rel,
@@ -1163,6 +1276,12 @@ function buildRedlineItem(
 	};
 }
 
+function constitutionNotice(file: string | null): string {
+	return file === null
+		? "> 与项目优先级宪法冲突时，以宪法为准。"
+		: `> 与 ${file} 优先级宪法冲突时，以宪法为准。`;
+}
+
 function planInjection(
 	cwd: string,
 	config: ConstraintConfig,
@@ -1175,6 +1294,7 @@ function planInjection(
 	const docList: string[] = [];
 	const docEntries: InjectedDocEntry[] = [];
 	const pinReads: PinReadEntry[] = [];
+	let intentRead: InjectionPlan["intentRead"] = null;
 
 	// 分析源 change：绑定优先；未绑定时按 mtime 兜底（**仅 implementation 族**——
 	// explore/propose 是新想法语境，拿无关 change 的 proposal 做分析会让内容错位）
@@ -1205,7 +1325,8 @@ function planInjection(
 	const declDomains: string[] = [];
 	const declUnknown: string[] = [];
 	if (analysisChange) {
-		const valid = new Set(listFlowDomains(cwd));
+		const declared = new Set(config.domains);
+		const valid = new Set(listFlowDomains(cwd, config.domainDir).filter((d) => !declared.size || declared.has(d)));
 		const seen = new Set<string>();
 		const addDomains = (text: string | null): void => {
 			if (!text) return;
@@ -1245,6 +1366,7 @@ function planInjection(
 		});
 	}
 
+	const profile = getProjectProfile(resolveRepoRoot(cwd));
 	// ② 阶段路由清单（稳定层）：路径 + 节名 + 取数方式，**零正文**
 	if (stage) {
 		const routing = buildRoutingItems(
@@ -1254,11 +1376,12 @@ function planInjection(
 			[...state.jitDocHits.values()],
 			[...state.keywordDocHits.values()],
 			config,
+			profile,
 		);
 		items.push({
 			key: "stage-routing",
 			heading: `### 阶段路由清单（${stage}）`,
-			body: renderRoutingList(routing),
+			body: renderRoutingList(routing, profile),
 			preview: `${routing.length} 个文档（自主 read）`,
 			relPath: "stage-routing",
 			short: "路由清单",
@@ -1269,9 +1392,44 @@ function planInjection(
 		docList.push(`路由清单(${stage})`);
 	}
 
-	// ③ 声明域红线层（动态层：阶段首推送达；同阶段内零重复——指纹去重）
+	// ③ 用户意图（动态层）：只渲染目标与不做；所有阶段可见，原话与来源不入块。
+	// MUST NOT 进稳定层——system prompt 任何新增字节都会进前缀缓存重建基数（move-intent-block-to-dynamic-layer）。
+	// 仅当前显式绑定 change 才读取，避免 implementation 的 mtime 兜底把无关 intent 带进来。
+	if (bound) {
+		const intent = readIntentDoc(bound.dir);
+		if (intent && (intent.goals.length > 0 || intent.nonGoals.length > 0)) {
+			const rel = `${OPENSPEC_CHANGES_DIR}/${bound.name}/${INTENT_FILE}`;
+			const body = renderIntentBlock(intent);
+			items.push({
+				key: rel,
+				heading: `### 🎯 用户意图（${INTENT_FILE}）`,
+				body,
+				preview: firstLine(body, 120),
+				relPath: rel,
+				short: "用户意图",
+				reason: "intent",
+				mode: "full",
+				docLabel: "用户意图",
+			});
+			docList.push("用户意图");
+			intentRead = {
+				path: rel,
+				goalCount: intent.goals.length,
+				nonGoalCount: intent.nonGoals.length,
+			};
+		}
+	}
+
+	// ④ 声明域红线层（动态层：阶段首推送达；同阶段内零重复——指纹去重）
 	for (const d of declDomains) {
-		const item = buildRedlineItem(cwd, d, minSectionBytes);
+		const item = buildRedlineItem(
+			cwd,
+			d,
+			config.domainDir,
+			config.redlineSection,
+			minSectionBytes,
+			profile,
+		);
 		if (!item) continue;
 		docList.push(item.docLabel ?? item.short);
 		items.push(item);
@@ -1311,7 +1469,13 @@ function planInjection(
 				digestFindings,
 			);
 			if (r.status) docList.push(r.status);
-			if (r.item) items.push(r.item);
+			if (r.item) {
+				if (cf.short === "探索发现") {
+					if (r.item.mode === "full") r.item.body = decorateFindings(r.item.body);
+					r.item.digestAltBody = digestFindings(r.raw ?? "");
+				}
+				items.push(r.item);
+			}
 			if (cf.short === "探索发现") findingsRaw = r.raw;
 		}
 	}
@@ -1334,7 +1498,7 @@ function planInjection(
 		[
 			`## 🔒 项目约束（constraint-injection extension 强制注入，本阶段必须遵守）`,
 			``,
-			`> 与 AGENTS.md 优先级宪法冲突时，以宪法为准。`,
+			constitutionNotice(config.docs.constitutionFile),
 			``,
 			stageLine,
 			changeLine,
@@ -1410,12 +1574,36 @@ function planInjection(
 		docList,
 		docEntries,
 		pinReads,
+		intentRead,
 		declNote,
 		budgetNote,
 		items: outcome.items,
 		degraded: outcome.degraded.map((d) => d.short),
 		block,
 	};
+}
+
+const FINDING_GOAL_RE = /^<!-- goal: (G[1-9]|none) -->$/;
+
+function findingGoalLabel(goal: string | null): string {
+	return goal && goal !== "none"
+		? `> 目标：${goal}（不自动进 tasks）`
+		: "> 未标目标 · 不进 tasks";
+}
+
+/** 全文展示：在每个发现标题后补目标标签；旧 pin 与 none 同样明确「不进 tasks」。 */
+function decorateFindings(raw: string): string {
+	const lines = raw.split("\n");
+	const out: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		out.push(line);
+		if (!/^##\s+/.test(line)) continue;
+		const marker = lines[i + 1]?.trim().match(FINDING_GOAL_RE)?.[1] ?? null;
+		out.push(findingGoalLabel(marker));
+		if (marker) i++;
+	}
+	return out.join("\n");
 }
 
 function digestFindings(raw: string): string {
@@ -1426,7 +1614,10 @@ function digestFindings(raw: string): string {
 		const line = lines[i];
 		if (/^##\s+/.test(line)) {
 			out.push(line);
-			// 找下一个非空行作为预览
+			const marker = lines[i + 1]?.trim().match(FINDING_GOAL_RE)?.[1] ?? null;
+			out.push(findingGoalLabel(marker));
+			if (marker) i++;
+			// 找下一个非空行作为预览（目标标记不是发现正文）
 			for (let j = i + 1; j < lines.length; j++) {
 				const t = lines[j].trim();
 				if (t && !t.startsWith("#")) {
@@ -1777,12 +1968,13 @@ export function filterKeywordDocs<T extends { doc: string }>(
 export function renderDynamicMessage(
 	items: DynamicItem[],
 	reasonLabel = "📎 约束补充（增量）",
+	constitutionFile: string | null = DEFAULT_HARNESS_DOCS.constitutionFile,
 ): { content: string; display: boolean } | null {
 	if (!items.length) return null;
 	const lines: string[] = [
 		`## ${reasonLabel}`,
 		``,
-		`> 与 AGENTS.md 优先级宪法冲突时，以宪法为准。`,
+		constitutionNotice(constitutionFile),
 		``,
 	];
 	for (const it of items) {
@@ -1861,12 +2053,16 @@ function toDynamicItems(items: PlanItem[]): DynamicItem[] {
 }
 
 /** 稳定层 header（split 模式）：只含稳定层信息——动态文档不入 header，保证字节恒定（D2） */
-function buildStableHeader(plan: InjectionPlan, stableItems: PlanItem[]): string {
+function buildStableHeader(
+	plan: InjectionPlan,
+	stableItems: PlanItem[],
+	constitutionFile: string | null,
+): string {
 	const docList = stableItems.map((it) => it.docLabel ?? it.short);
 	const lines = [
 		`## 🔒 项目约束（constraint-injection extension 强制注入，本阶段必须遵守）`,
 		``,
-		`> 与 AGENTS.md 优先级宪法冲突时，以宪法为准。`,
+		constitutionNotice(constitutionFile),
 		``,
 		`- 阶段：${plan.stage ? `${plan.stage}（族：${plan.stageFamily}）` : "未绑定（仅索引）"}`,
 		`- 活跃变更：${plan.changeName ?? "无"}${plan.bound ? "（阶段绑定）" : ""}`,
@@ -1891,6 +2087,40 @@ function diffStableItems(snapshot: PlanItem[], current: PlanItem[]): PlanItem[] 
 		if (snap.get(it.key) !== hashContent(`${it.reason}|${it.body}`)) changed.push(it);
 	}
 	return changed;
+}
+
+/** intent.read 按（会话，change 意图路径）去重；读盘或仅装配不记账，写账失败旁路。 */
+function logIntentReadOnce(
+	ctx: ExtCtx,
+	sessionId: string | undefined,
+	changeName: string | null,
+	intent: InjectionPlan["intentRead"],
+): void {
+	if (!sessionId || !changeName || !intent) return;
+	try {
+		const seen = queryBySession(ctx.cwd, sessionId, ["intent.read"]).some(
+			(row) => {
+				try {
+					return (JSON.parse(row.payload) as { path?: unknown }).path === intent.path;
+				} catch {
+					return false;
+				}
+			},
+		);
+		if (seen) return;
+		logEvent(ctx.cwd, {
+			kind: "intent.read",
+			sessionId,
+			change: changeName,
+			payload: {
+				path: intent.path,
+				goalCount: intent.goalCount,
+				nonGoalCount: intent.nonGoalCount,
+			},
+		});
+	} catch (e) {
+		console.error(`[constraint-injection] intent.read 记账失败：${(e as Error).message}`);
+	}
 }
 
 /** constraint.inject 批量记账（D6：送达时记；source 仅 compact 重发携带） */
@@ -1944,7 +2174,7 @@ function deliverDynamic(
 	);
 	if (!increments.length && !force) return 0;
 	const payloadItems = increments.length ? increments : items;
-	const rendered = renderDynamicMessage(payloadItems, label);
+	const rendered = renderDynamicMessage(payloadItems, label, cfg.docs.constitutionFile);
 	if (!rendered) return 0;
 	state.channel.sentFingerprint = fingerprint;
 	// 指纹随投递记录 regime（fix-injection-transition-fingerprint-wipe）：延迟重建的
@@ -1994,7 +2224,7 @@ function deliverChildInitStable(
 	if (!plan.items.length) return;
 	const { stable, dynamic } = splitPlanItems(plan.items);
 	const key = stableSnapshotKey(state.stageFamily, state.boundChange);
-	const stableBlock = renderStableBlock(buildStableHeader(plan, stable), stable);
+	const stableBlock = renderStableBlock(buildStableHeader(plan, stable, cfg.docs.constitutionFile), stable);
 	pi.sendMessage(
 		{
 			customType: "constraint-injection",
@@ -2013,6 +2243,9 @@ function deliverChildInitStable(
 		tierOf(state.stageFamily),
 		"child-init",
 	);
+	if (dynamic.some((it) => it.reason === "intent")) {
+		logIntentReadOnce(ctx, realSessionId(state), plan.changeName, plan.intentRead);
+	}
 	// 动态层同批送达（红线层 + change 级文件）：pi-web 子会话**无 before_agent_start**，
 	// 红线层若只走动态层会丢失（改造前红线层在稳定层内，随稳定层一并发）。
 	if (dynamic.length) {
@@ -2045,7 +2278,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (event, ctx) => {
 		const reason = (event as { reason?: string }).reason ?? "";
 		// cfg 仅用于解析会话条目上限（拿不到就退回默认，不影响注入语义）
-		const state = stateFor(ctx, ctx?.cwd ? loadConfig(ctx.cwd) : null);
+		const state = stateFor(ctx, ctx?.cwd ? loadConfig(ctx.cwd, ctxSessionId(ctx)) : null);
 		// startup 双面孔（真实链路实测 6.5）：① pi 进程冷启动恢复会话——quit 重启后
 		// reason 是 startup 而非 resume；② pi-subagents 派发子线程 / pi /fork——独立进程、
 		// 各自 sessionId，session header（或 forks/ 路径）带 parentSession。
@@ -2092,7 +2325,7 @@ export default function (pi: ExtensionAPI) {
 			// 事件经 sendMessage(steer) 承载（deliverChildInitStable）；配置缺失则跳过（保持
 			// 下方 return 语义）。主会话（父子不可证）零变化。
 			if (ctx?.cwd && isChildSession(ctx)) {
-				const cfg = loadConfig(ctx.cwd);
+				const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 				if (cfg) deliverChildInitStable(pi, ctx, cfg, state);
 			}
 			return;
@@ -2143,7 +2376,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	// 1. 输入 → 绑定 change（阶段由其 stage.md 决定；命令/skill 不再直接决定档位）
 	pi.on("input", async (event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		const state = stateFor(ctx, cfg);
 		// 最近 N 条用户输入入窗（无论是否命令），参与关键词/栈判定（入窗限本会话）
@@ -2176,7 +2409,7 @@ export default function (pi: ExtensionAPI) {
 	// 1.5 skill 文件读取即绑定（agent 自动 read skill 是斜杠命令外的真实触发源）；
 	//     已绑定时，写 openspec/changes/<name>/ 下文件修正绑定（propose 先建 change 后写产物 / apply 勾选 tasks 的场景）
 	pi.on("tool_execution_start", async (event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		if (
 			event.toolName !== "read" &&
@@ -2230,7 +2463,7 @@ export default function (pi: ExtensionAPI) {
 		//    出现在路由清单里，由模型自主 read。
 		let jitAdded = false;
 		if (event.toolName === "write" || event.toolName === "edit") {
-			for (const [doc, tag] of scanAppliesTags(ctx.cwd)) {
+			for (const [doc, tag] of scanAppliesTags(ctx.cwd, cfg.domainDir, cfg.docs.standardDir)) {
 				if (tag.signals.some((s) => p.includes(s))) {
 					if (!state.jitDocHits.has(doc)) {
 						state.jitDocHits.set(doc, { doc, section: tag.section ?? undefined });
@@ -2294,20 +2527,28 @@ export default function (pi: ExtensionAPI) {
 		const rawPath = pendingReadCalls.get(event.toolCallId) ?? null;
 		pendingReadCalls.delete(event.toolCallId);
 		if (!rawPath || event.isError) return;
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		const rel = normalizeRepoPath(rawPath, ctx.cwd);
-		if (!rel || !isConstraintDocPath(rel)) return;
+		// 域目录取配置（2.8）：自定义 domainDir 下的文档读取同样记 constraint.read
+		if (!rel || !isConstraintDocPath(rel, cfg.domainDir, cfg.docs.standardDir)) return;
 		const state = stateFor(ctx, cfg);
 		const sessionId = realSessionId(state);
-		if (sessionId) logConstraintRead(ctx.cwd, sessionId, rel, state.boundChange);
+		if (sessionId) {
+			// 记账失败不再静默：没记上 = 归档对账（constraint-read-trace.sh）必红且无迹可查
+			if (!logConstraintRead(ctx.cwd, sessionId, rel, state.boundChange)) {
+				console.warn(
+					`[constraint-injection] constraint.read 记账失败：${rel}（change=${state.boundChange ?? "未绑定"}）——归档对账将判该文档未读；请检查 .pi/harness/events.db 可写后重读`,
+				);
+			}
+		}
 	});
 
 	// 2. system prompt 注入（每 turn 重建 → 幂等；前缀缓存 → 便宜；抗 compaction）
 	// 2. 约束注入（混合通道 D1~D4）：稳定层进 system prompt（阶段族生命周期内字节恒定）；
 	//    动态层走追加消息（指纹 diff，零变化零投递）。channel="legacy" 回退旧全量行为。
 	pi.on("before_agent_start", async (event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg) return;
 		const state = stateFor(ctx, cfg);
 		// turn 起点释放绑定锁（D5：同 turn 锁定、跳 turn 再可切）——只解本会话的锁
@@ -2377,6 +2618,9 @@ export default function (pi: ExtensionAPI) {
 					});
 				}
 			}
+			if (plan.intentRead) {
+				logIntentReadOnce(ctx, sessionId, plan.changeName, plan.intentRead);
+			}
 			if (plan.block) return { systemPrompt: event.systemPrompt + plan.block };
 			return;
 		}
@@ -2409,7 +2653,7 @@ export default function (pi: ExtensionAPI) {
 			const isTransition =
 				state.channel.stableSnapshot !== null &&
 				state.channel.stableSnapshot.key !== key;
-			stableBlock = renderStableBlock(buildStableHeader(plan, stable), stable);
+			stableBlock = renderStableBlock(buildStableHeader(plan, stable, cfg.docs.constitutionFile), stable);
 			state.channel.stableSnapshot = { key, block: stableBlock, items: stable };
 			if (isTransition && state.channel.fingerprintRegime !== key)
 				state.channel.sentFingerprint = new Map();
@@ -2484,13 +2728,16 @@ export default function (pi: ExtensionAPI) {
 			if (plan.stage) state.lastDeliveredStage = plan.stage;
 		}
 		void delivered;
+		if (delivered > 0 && dynamicItems.some((it) => it.reason === "intent")) {
+			logIntentReadOnce(ctx, sessionId, plan.changeName, plan.intentRead);
+		}
 
 		if (stableBlock) return { systemPrompt: event.systemPrompt + stableBlock };
 	});
 
 	// 2.5 compaction 补偿（D4）：消息会被摘要，下一注入时机重发一次约束快照
 	pi.on("session_compact", async (_event, ctx) => {
-		const cfg = loadConfig(ctx.cwd);
+		const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 		if (!cfg || cfg.channel === "legacy") return;
 		// 只置本会话的待重发标记（他会话的 compact 不得触发本会话重发）
 		stateFor(ctx, cfg).channel.pendingSnapshot = true;
@@ -2502,10 +2749,12 @@ export default function (pi: ExtensionAPI) {
 		label: "Pin Explore Finding",
 		description:
 			"把关键代码事实（表结构/调用链/集成点/数据流/边界枚举/关键算法）持久化到活跃 change 的 explore-findings.md（有活跃 change 时实现/评审阶段自动注入 system prompt，避免重复探索）；" +
-			"research/问答语境（无活跃 change）则落 docs/research/<topic>/（未传 topic 落通用池单文件），不碰 openspec/changes/。",
+			"research/问答语境（无活跃 change）则落项目配置的研究目录（harness.docs.researchDir，未传 topic 落通用池单文件），不碰 openspec/changes/。" +
+			"可选 goal 只接受 G1–G9 或 none（省略按 none），用于标明该发现服务哪个用户目标；该标签不自动进 tasks。",
 		promptSnippet: "持久化探索阶段的关键代码发现，供实现阶段自动读取",
 		promptGuidelines: [
 			"Use pin_finding when exploring requirements (explore/propose stage) and you discover a key code fact worth persisting for the implementation stage — e.g. table schema, call chain, integration point, data flow, boundary enum, or core algorithm.",
+			"Set goal to G1–G9 only when the finding clearly serves that user target; otherwise omit it or use none. Goal labels never auto-create tasks.",
 		],
 		parameters: Type.Object({
 			title: Type.String({
@@ -2528,12 +2777,18 @@ export default function (pi: ExtensionAPI) {
 			topic: Type.Optional(
 				Type.String({
 					description:
-						"research 语境（无激活档位且未传 change）时的主题目录名，落 docs/research/<topic>/explore-findings.md；省略则落通用池单文件 docs/research/explore-findings.md",
+						"research 语境（无激活档位且未传 change）时的主题子目录；省略则落项目研究目录的通用池单文件。",
+				}),
+			),
+			goal: Type.Optional(
+				Type.Union(PIN_GOALS.map((goal) => Type.Literal(goal)), {
+					description:
+						"发现服务的用户目标 G1–G9；none 或省略表示未标目标。标签只用于追踪，不自动进 tasks。",
 				}),
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const cfg = loadConfig(ctx.cwd);
+			const cfg = loadConfig(ctx.cwd, ctxSessionId(ctx));
 			if (!cfg) {
 				return {
 					content: [
@@ -2544,11 +2799,25 @@ export default function (pi: ExtensionAPI) {
 					],
 				};
 			}
-			// 目标解析（防 research 落错库，@2026-08-20；@Syntopica 修订）：
+			const goal = params.goal === undefined ? "none" : params.goal;
+			if (
+				typeof goal !== "string" ||
+				!PIN_GOALS.includes(goal as (typeof PIN_GOALS)[number])
+			) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: `⚠️ 非法 goal「${String(goal)}」；只接受 G1–G9 或 none。`,
+						},
+					],
+				};
+			}
+			// 目标解析（防 research 落错库，@2026-08-20；本仓修订）：
 			//   ① 显式 change 参数（目录存在即用，无论档位）
 			//   ② 档激活：modeBoundChange → implementation 档 mtime 兜底（apply 语境落点合理）；
 			//      requirements 档（explore 新想法）不兜底，无绑定 → research 库
-			//   ③ 无档（research 语境）：research 库 docs/research/[topic/]，
+			//   ③ 无档（research 语境）：harness.docs.researchDir/[topic/]，
 			//      不再 mtime 兜底抓无关 change（08-19 源项目 pin 落进无关 change 的教训）
 			const changes = listChangeDirs(ctx.cwd);
 			const explicit = params.change
@@ -2584,9 +2853,20 @@ export default function (pi: ExtensionAPI) {
 						.trim()
 						.replace(/[^\w\u4e00-\u9fff.-]/g, "")
 						.slice(0, 60);
-					label = topic
-						? `${RESEARCH_DIR}/${topic}/${cfg.findingsFile}`
-						: `${RESEARCH_DIR}/${cfg.findingsFile}`;
+					const root = cfg.docs.researchDir;
+					if (root === null) {
+						return { content: [{ type: "text", text: "⚠️ 未配置 harness.docs.researchDir，研究发现不写入；请显式指定 change 或配置项目研究目录。" }] };
+					}
+					const rel = normalizeRepoPath(`${root}/${topic ? `${topic}/` : ""}${cfg.findingsFile}`);
+					if (
+						!rel?.startsWith(`${root}/`) ||
+						["docs/experience", OPENSPEC_CHANGES_DIR].some((dir) => rel === dir || rel.startsWith(`${dir}/`))
+					) {
+						return {
+							content: [{ type: "text", text: "⚠️ 研究发现只能写入项目研究目录，不能落到 docs/experience/ 或 openspec/changes/。" }],
+						};
+					}
+					label = rel;
 					filePath = join(ctx.cwd, label);
 				}
 			}
@@ -2600,7 +2880,7 @@ export default function (pi: ExtensionAPI) {
 			// 为二期 pin.touch 预留；change 语境不加（(change, title) 复合键已够）。
 			// pin.read 解析时剥除，digestFindings 的标题整行保留无妨
 			const anchor = intoChange ? "" : ` <!-- pin:${hex8()} -->`;
-			const section = `\n## ${params.title}${anchor}\n\n${params.finding.trim()}${refs}\n\n<!-- pinned ${ts} -->\n`;
+			const section = `\n## ${params.title}${anchor}\n<!-- goal: ${goal} -->\n\n${params.finding.trim()}${refs}\n\n<!-- pinned ${ts} -->\n`;
 			try {
 				mkdirSync(dirname(filePath), { recursive: true });
 				writeFileSync(filePath, section, { flag: "a" });
@@ -2622,6 +2902,7 @@ export default function (pi: ExtensionAPI) {
 						: null,
 					payload: {
 						title: params.title,
+						goal,
 						topic: params.topic ?? null,
 						path: label,
 					},

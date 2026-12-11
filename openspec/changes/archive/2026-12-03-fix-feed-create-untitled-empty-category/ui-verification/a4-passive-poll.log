@@ -1,0 +1,5 @@
+=== attempt 1 22:19:51
+backend shows feed id=28 refreshing at 22:20:45
+[t+0.3s] refreshing_rows=1 | - button "V2EX - 创意 刷新中… · 4348 篇 —" [ref=e55] 
+[t+2.7s] refreshing_rows=0 | <none>
+CONVERGED (刷新中… disappeared without reload) at t+2.7s

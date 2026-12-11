@@ -1,5 +1,5 @@
 /**
- * policy-decision — 策略显著裁决统一记账 helper @Syntopica
+ * policy-decision — 策略显著裁决统一记账 helper @harness
  *
  * change: harden-harness-policy-and-spill（design D1/D2/D3）。
  *

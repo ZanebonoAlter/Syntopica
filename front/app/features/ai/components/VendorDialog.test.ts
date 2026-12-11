@@ -69,6 +69,21 @@ describe('VendorDialog 两段式（U1）', () => {
     vi.clearAllMocks()
   })
 
+  it('保存进行中禁用提交，失败后用原表单重试，成功保持在对话框内', async () => {
+    const wrapper = mountDialog({ vendor: makeVendor({ id: 1, name: 'DeepSeek', preset_id: 'deepseek' }), saveStatus: 'saving' })
+    expect(saveButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[role="status"]').text()).toContain('保存中…')
+
+    await wrapper.setProps({ saveStatus: 'error', saveError: '名称已存在' })
+    expect(wrapper.get('[role="status"]').text()).toContain('名称已存在')
+    await wrapper.get('[aria-label="重试保存"]').trigger('click')
+    expect(wrapper.emitted('save')).toEqual([[expect.objectContaining({ name: 'DeepSeek' })]])
+
+    await wrapper.setProps({ saveStatus: 'saved' })
+    expect(wrapper.get('[role="status"]').text()).toBe('已保存')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
   it('打开默认停在第一段：44 项预设分组呈现，未选预设时第二段提示先选择，无表单字段', () => {
     const wrapper = mountDialog()
     expect(wrapper.findAll('.preset-card')).toHaveLength(44)

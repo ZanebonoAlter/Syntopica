@@ -47,6 +47,7 @@
 | POST | `/semantic-boards/backfill` | 触发匹配回填任务 |
 | GET | `/semantic-boards/backfill/:id` | 查询回填进度 |
 | POST | `/semantic-boards/backfill-embeddings` | 版块向量回填 |
+| POST | `/semantic-boards/backfill-aux-hits` | 存量 `aux_hits` 回填（同步，幂等，confirm-board-mount-by-corroboration） |
 | POST | `/semantic-boards/rematch-all` | 全量重新匹配 |
 | GET | `/semantic-boards/:id/tags/:tagId/related-events` | 同版块相关事件（只读派生向量索引，enable-story-cross-day-continuation） |
 | GET | `/semantic-boards/matching-config` | 读取匹配参数 |
@@ -664,6 +665,23 @@ Response `data.status`：`pending`、`running`、`completed`、`failed`。
 { "backfilled": 2, "total": 3 }
 ```
 
+### POST `/semantic-boards/backfill-aux-hits`
+
+回填存量 `topic_tag_board_labels.aux_hits`（confirm-board-mount-by-corroboration）：按当前向量重算每个 tag 在该版块的「辅助词余弦命中数」，**只写 `aux_hits`**，不碰 `score` / `match_reason` / `direction_mismatch`，不调模型。
+
+无需请求体。同步执行；handler 内**循环调用**服务直到 `remaining=0` 才返回（单批上限 1000 行），因此一次请求即处理完全部存量行，不需要反复调。
+
+Response 为**顶层** `{updated, remaining}`（不套 `success` / `data` 信封，与相邻回填端点不同）：
+
+```json
+{ "updated": 4321, "remaining": 0 }
+```
+
+- `updated`：本次请求累计更新行数（跨批累加）。
+- `remaining`：仍未回填的行数；正常返回时恒为 `0`（异常中断时以错误响应返回，不会返回非零 `remaining`）。
+- 幂等：行上 `aux_hits_backfilled` 标记置真后不再被选中，重跑 `updated=0`；**真实 hits=0 的行也只会处理一次**（不靠「值为 0」判待回填，不会被反复重算饿死后续行）。
+- `composite_hit` 行恒写 `0`（组合命中不走辅助词余弦）；live 写入与回填同一口径（`max_sim` / `weighted` / `hit_rate` / `direct_hit` 都记余弦 hits）。
+
 ### POST `/semantic-boards/rematch-all`
 
 对所有已存在 `topic_tag_board_labels` 记录的 topic tag 全量重新匹配版块，同步执行。
@@ -972,6 +990,8 @@ Query：
 - `start_date` / `end_date` 可选，`YYYY-MM-DD`，按 `pub_date` 过滤（`end_date` 含当天）。
 - `show_direction_mismatch=true` 可选，默认隐藏方向不一致的 tag。
 - `sort` 可选，`quality`（默认，按匹配 tier/score 排序）或 `time`（按 `pub_date` 倒序）。
+- `report_status` 可选，`all`（默认）/ `in_report` / `not_in_report` / `weak`；`weak` 只返回弱证据文章（口径见下方「弱证据与待确认」）。旧参数 `in_report=true|false` 仍兼容，分别等价于 `in_report` / `not_in_report`。
+- `tentative` 可选，**缺省**（或任意非 `include` 值）只返回 confirmed 文章、并附 `tentative_count`（被折叠条数）；`tentative=include` 返回全部可见对文章（含待确认）且 `tentative_count=0`。
 
 Response（`data` 为文章数组，`pagination` 与 `data` 同级）：
 
@@ -983,16 +1003,27 @@ Response（`data` 为文章数组，`pagination` 与 `data` 同级）：
       "id": 1,
       "title": "...",
       "feed_name": "...",
+      "tentative": false,
+      "weak_evidence": false,
       "filtered_tags": [
-        { "id": 42, "label": "...", "category": "...", "description": "...", "match_reason": "hit_rate", "score": 0.84, "direction_mismatch": false }
+        { "id": 42, "label": "...", "category": "...", "description": "...", "match_reason": "hit_rate", "score": 0.84, "direction_mismatch": false, "aux_hits": 3, "tentative": false }
       ]
     }
   ],
+  "tentative_count": 7,
   "pagination": { "page": 1, "per_page": 20, "total": 35, "pages": 2 }
 }
 ```
 
 文章字段同 `GET /articles/:id`（`ToDict()`），额外带 `feed_name` 与 `filtered_tags`；`filtered_tags` 每项的 `description` 取 `topic_tags.description`（标签无描述时为空串）；无数据时 `data` 为空数组。
+
+> **弱证据与待确认（confirm-board-mount-by-corroboration）**：两个字段不同源、不互斥，可同时为 `true`。
+>
+> - `tentative`（文章级）：该文章在本版块**有可见标签**，但派生为待确认（无第二个独立证据——单 keyword / 单 event 只命中 1 个辅助词）。无可见标签的文章**不是** tentative。
+> - `filtered_tags[].tentative`（标签级投影）：同文章的标签均带同一值，供前端行内标记；它不参与匹配计分。
+> - `tentative_count`（顶层，与 `pagination` 同级）：**随其他过滤条件**——在 `feed_id` / `date` / `auxiliary_label_id` / `report_status` / `show_direction_mismatch` 全部生效后，被折叠的待确认条数；`tentative=include` 时恒为 `0`；版块无标签时早返回 `0`。
+> - `weak_evidence`：弱证据 = **无强匹配**（该文章在本版块没有任何 `match_reason ≠ max_sim` 的可见对）**∪ 文章级 tentative**。因此一篇全是 `max_sim` 挂载但多标签互证（confirmed）的文章仍是弱证据；`report_status=weak` 过滤用的就是这个口径（服务端 `ApplyWeakEvidenceFilter`，MUST NOT 收敛为 `!confirmed`）。
+> - `filtered_tags[].aux_hits`：该 tag 在该版块**辅助词余弦 ≥ `semantic_board_match_sim_threshold` 的个数**（与匹配时的 hits 同源）；`composite_hit` 行恒为 `0`。它对「文章级确认」的作用分类别：**keyword 不单独作确认依据**（`max_sim` / `weighted` 即使 `aux_hits=2` 也仍 tentative——可能只是 2 个同义辅助词全中）；**event 的 `aux_hits ≥ 2` 参与文章级确认（条件 ④**，`max_sim` / `weighted` 挂载同样算，`aux_hits=1` 仍 tentative）；多锚点规则（`composite_hit` / `direct_hit` / `hit_rate`）仍以 `match_reason` 为准即确认。列表只读不重算，口径见 `flow/semantic-board.md`「文章级确认状态」。
 
 > **疑似 AI 标记（add-ai-generated-article-detection）**：因为走 `ToDict()`，每行天然带判定四元组 `ai_detection_status` / `ai_detection_score` / `ai_detection_source` / `ai_detection_at`（取值语义同 `GET /articles/:id`；未判定时 `ai_detection_status` 归一为 `unknown`，字段不缺失）。它只是投影字段：不影响成员筛选、`filtered_tags`、排序（`sort=quality` / `sort=time`）与分页，也不进任何匹配口径。前端归档视图只据此渲染「疑似 AI 生成」chip。
 
@@ -1003,6 +1034,8 @@ Response（`data` 为文章数组，`pagination` 与 `data` 同级）：
 无查询参数——**固定口径聚合**：`feed_id` / `auxiliary_label_id` / `report_status` / `show_direction_mismatch` / 分页 / 日期窗口一律不参与（传了也不解析、不返回 400；这是给未来留的余地，不是契约）。
 
 **成员口径与 [`/articles`](#get-semantic-boards-idarticles) 主查询逐字一致**：同一 `boardTagIDs` 取法（`topic_tag_board_labels.semantic_board_id`，不过滤标签 `status`）、同 `feeds` 内连接、同 `DATE(articles.pub_date)` 归日；计数按文章 id 去重（一篇文章命中多个版块标签仍只计 1）。方向校验未通过的文章（列表行内默认隐藏其标签）**仍计入**当日 `count`，以与归档列表「当天篇数」对齐。`pub_date IS NULL` 的存量行**排除**（按日曲线无法定位无日期文章；NULL 分组会让扫描目标整体报错）。
+
+> **与 tentative 折叠的关系（confirm-board-mount-by-corroboration）**：本端点**不过滤** tentative（无查询参数、口径固定，曲线不随筛选变化）。归档视图是唯一消费方，它拉 `/articles` 时固定传 `tentative=include`，所以「当天篇数」与曲线逐字对齐；裸调 `/articles`（缺省折叠）时，`total` 会比曲线少一个 `tentative_count`。
 
 **时区前提**：`DATE(pub_date)` 取的是数据库**会话时区**的日历日。默认 DSN 钉了 `TimeZone=Asia/Shanghai`（`internal/platform/config` 默认值），与前端「今天」口径一致；若部署时用 `DATABASE_DSN` 整体覆盖或改容器 `TZ`，归日会随之偏移，曲线日与归档列表分组/「今天」就会错位。
 
@@ -1226,6 +1259,7 @@ Response `data`（节选关键字段）：
 - **`sections[].clue_count`**（unify-lane-workbench D2）：该 section 的**非综合稿（非 composite）线索数**，与 `listLaneSectionThreads().Clues` 同源——`scope=composite` 的综合稿不计入，**不是**文章数也不是 section 数。无 thread 的 section 为**已知 0**，因此该字段**不加 omitempty、0 也必定返回**（`"clue_count": 0`）。前端只把「字段缺失 / `null` / 非有限数 / 负数」判为**未知**（显示未知而不是 0），0 是合法值原样保留；旧后端无该字段时前端降级为未知，不补 0。查询失败使整个请求失败，不以 0 冒充。
 - **`early_members[]`**：仅 `all_members_topic_id` 给出时出现，为该话题报告期早于窗口首日的成员（升序，同样只算向量可用者），带 `embedding` 供修正工作面的质心把窗口外成员算进去；**字段整体缺失**（= 前端未请求全量口径，与「空数组」不同）时前端计数回退只显示窗口数。
 - **`window`**：服务端实际生效的窗口回显（`from`/`to` 可为 `null` = 无锚点 / 全历史档），前端不自行推算末日。
+- **`sections[].has_embedding`**（topic-lane-subject-evidence）：本端点只返回有可用向量的 section，因此恒为 `true`；`omit_embeddings=1` 轻量档 `embedding` 省略但该字段仍在——首义挑选池改用它判可用性，不再靠「看 `embedding` 长度」。
 
 **轻量取数（`omit_embeddings=1`）**：曲线/可选池只需要 `period_date + persistent_topic_id + clue_count`，而每条 section 的向量实占 10,244 B，为画一条曲线拉全年向量不划算。该档位下 `sections[].embedding` 缺省（前端归一为「无向量」，不参与质心）。
 
@@ -1256,19 +1290,22 @@ Request：
 ```json
 {
   "label": "美伊博弈与油价联动",
-  "section_ids": [101, 102, 105]
+  "section_ids": [101, 102, 105],
+  "constraints": [{ "term": "以色列", "mode": "required" }]
 }
 ```
 
 - `label` 必填，新话题展示名。
 - `section_ids` 必填，选中的 section ID 列表；无 embedding 或维度不一致的 section 会被跳过（不计入失败）。
+- `constraints` 可选（topic-lane-auxiliary-label-constraint）：辅助标签约束（`term` / `mode` / `margin` / `max_distance`，契约见 [`daily-reports.md`](daily-reports.md) §话题辅助标签约束）。提供时锚向量在**事务外**预算，写入与建话题**同一事务**；锚算失败答 `503` 且**话题不创建**，不传时行为与以前逐字一致。
 
 事务语义（任一步失败全部回滚，不留半建话题）：
 
 1. **聚合**：解析每个选中 section 的 embedding，按维度一致性筛选可用集合，对可用向量做 mean pooling 得到聚合锚点。
 2. **建话题**：`CreateTopic(status="active", source="manual")`，`embedding` 写聚合向量，`hit_count` / `consecutive_hits` 初始化为可用 section 数，`first_seen_date` / `last_seen_date` 取可用 section 报告期的最远 / 最近日期。手动话题直接 active，绕过 candidate→active 的连续命中门禁。
-3. **改归属**：对每个可用 section 调 `UpdateSectionTopicAssignment(persistent_topic_id=新话题, topic_match_confidence="manual")`，覆盖原归属（`persistent_topic_id` 为单值外键，"移动"即覆盖，非共享）。
-4. **重建关系**：`RebuildBoardRelations`，幂等清空并重建该 board 全部 similarity + identity 边，保证血统一致。
+3. **写约束**（仅带 `constraints` 时）：同事务写入 `board_persistent_topic_constraints`（锚向量已在事务外算好）；写失败回滚整个建话题事务。
+4. **改归属**：对每个可用 section 调 `UpdateSectionTopicAssignment(persistent_topic_id=新话题, topic_match_confidence="manual")`，覆盖原归属（`persistent_topic_id` 为单值外键，"移动"即覆盖，非共享）。
+5. **重建关系**：`RebuildBoardRelations`，幂等清空并重建该 board 全部 similarity + identity 边，保证血统一致。
 
 Response `data`：
 
@@ -1292,13 +1329,14 @@ Response `data`：
 }
 ```
 
-`skipped` 列出因无 embedding 或维度不一致被跳过的 section ID；非空时响应额外带 `message` 字段说明跳过数量（如 `"3 条 section 因无向量被跳过"`）。
+`skipped` 列出被跳过的 section ID，涵盖两类：无 embedding / 维度不一致，以及**已随日报重跑失效**（该 id 在 `daily_report_sections` 里已无此行）。非空时响应额外带 `message` 字段说明跳过数量，文案成因中性（如 `"3 条 section 不可用（节点已不存在或无可用向量），已跳过"`）——不得把失效引用说成「因无向量」。
 
 错误情况（均返回 400）：
 
 - `label` 为空。
 - `section_ids` 为空。
-- 可用 section 数为 0（所有选中 section 都无可用向量）—— 事务不提交，返回错误。
+- 可用 section 数为 0 —— 事务不提交，返回错误（无可用向量 → 同旧口径拒绝；全部已随日报重跑失效 → 文案「所选节点已随日报重跑失效，请重新挑遑」）。
+- 带 `constraints` 且锚向量算不出（embedding 不可用 / 空向量 / 维度不一致）—— 返回 `503`，文案含具体短词与可操作原因；**话题不创建、约束不落任何行**。
 - 事务任一步失败（含 `RebuildBoardRelations` 失败）—— 整事务回滚。
 
 **与日报生成的关系**：手动建泳道是用户即时操作，不在 `SaveReport` 日报生成流程内；建好的 active topic 在下一期日报生成时被 `ListAnchorableTopicsByBoard` 纳入 AND-gate，与算法生成的 active topic 一视同仁。

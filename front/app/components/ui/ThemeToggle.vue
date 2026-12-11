@@ -9,12 +9,15 @@ interface Props {
   variant?: 'icon' | 'button'
   /** 按钮尺寸 */
   size?: 'sm' | 'md'
+  title?: string | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
   variant: 'icon',
   size: 'md',
 })
+
+const label = computed(() => isDark.value ? '切换为浅色模式' : '切换为深色模式')
 
 const iconSize = computed(() => {
   return props.size === 'sm' ? 16 : 20
@@ -28,8 +31,8 @@ const iconSize = computed(() => {
       `theme-toggle--${variant}`,
       `theme-toggle--${size}`,
     ]"
-    :title="isDark ? '切换为浅色模式' : '切换为深色模式'"
-    :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'"
+    :title="props.title === undefined ? label : props.title ?? undefined"
+    :aria-label="label"
     @click="toggleTheme"
   >
     <Icon
@@ -52,7 +55,7 @@ const iconSize = computed(() => {
   background: none;
   color: var(--color-text-secondary);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: color var(--duration-fast), background-color var(--duration-fast), border-color var(--duration-fast);
 }
 
 .theme-toggle:hover {

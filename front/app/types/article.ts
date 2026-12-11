@@ -13,6 +13,9 @@ export type AiDetectionStatus = 'unknown' | 'suspect' | 'not_ai'
 /** 判定来源：llm=自动判定 / manual=人工标记（人工结论优先，不被自动判定覆盖）。 */
 export type AiDetectionSource = 'llm' | 'manual'
 
+/** 文章翻译状态（add-feed-auto-translate）：译文独立存储，不覆盖原文。 */
+export type TranslationStatus = 'incomplete' | 'pending' | 'complete' | 'failed' | 'skipped'
+
 export interface Article {
   id: string
   feedId: string
@@ -50,6 +53,16 @@ export interface Article {
   aiDetectionSource?: AiDetectionSource
   /** 判定时间 */
   aiDetectionAt?: string
+  /** 译名（仅详情接口下发；译文视图下优先显示） */
+  translatedTitle?: string | null
+  /** 译文正文（仅详情接口下发；与原文字段完全独立） */
+  translatedContent?: string | null
+  /** 翻译状态；列表窄投影缺省，详情接口恒为枚举值 */
+  translationStatus?: TranslationStatus
+  /** 翻译失败原因；仅失败时有值 */
+  translationError?: string | null
+  /** 翻译完成时间（RFC3339） */
+  translatedAt?: string | null
 }
 
 /**

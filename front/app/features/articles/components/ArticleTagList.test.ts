@@ -40,7 +40,9 @@ describe('ArticleTagList', () => {
 
     await badge.trigger('click')
     expect(wrapper.find('[data-tag-slug="gpt-5"]').exists()).toBe(true)
-    expect(wrapper.find('[data-tag-slug="gpt-5"] .article-tag__watch').exists()).toBe(true)
+    const watch = wrapper.get('[data-tag-slug="gpt-5"] .article-tag__watch')
+    expect(watch.attributes('aria-label')).toBe('关注标签')
+    expect(watch.attributes('title')).toBeUndefined()
 
     await badge.trigger('click')
     expect(wrapper.find('[data-tag-slug="gpt-5"]').exists()).toBe(false)

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, watch } from 'vue'
+import { nestedOverlayZ, Z_INDEX } from './layout-contract'
 
 /**
  * 窄屏导航抽屉容器（mobile-viewport-stage1，ui-design.md Component Reuse）：
@@ -11,10 +12,13 @@ interface Props {
   open: boolean
   /** 抽屉侧别（daily-report-margin-notes）：默认 left 维持既有行为；right = 右侧滑入。 */
   side?: 'left' | 'right'
+  /** 面板可访问名：抽屉是无标题容器，role=dialog 必须有名字，否则读屏只报「dialog」 */
+  label?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
   side: 'left',
+  label: '侧栏',
 })
 
 const emit = defineEmits<{
@@ -23,6 +27,8 @@ const emit = defineEmits<{
 
 /** 抽屉宽度契约：min(80vw, 320px)（ui-design.md Layout Contract「抽屉」行） */
 const PANEL_WIDTH = 'min(80vw, 320px)'
+const drawerZ = Z_INDEX.dialog
+const panelZ = nestedOverlayZ(drawerZ)
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') emit('close')
@@ -44,14 +50,15 @@ onUnmounted(() => {
 <template>
   <Teleport to="body">
     <!-- 根只做定位与开合过渡壳；遮罩与面板为兄弟层（aria-hidden 祖先不得包裹 role=dialog 面板） -->
-    <div class="app-sidebar-drawer" :class="{ 'is-open': open }">
-      <div class="app-sidebar-drawer__scrim" aria-hidden="true" @click="emit('close')"></div>
+    <div class="app-sidebar-drawer" :class="{ 'is-open': open }" :style="{ zIndex: drawerZ }">
+      <div class="app-sidebar-drawer__scrim" :style="{ zIndex: drawerZ }" aria-hidden="true" @click="emit('close')"></div>
       <div
         class="app-sidebar-drawer__panel"
         :class="{ 'is-right': side === 'right' }"
         role="dialog"
         aria-modal="true"
-        :style="{ '--drawer-w': PANEL_WIDTH }"
+        :aria-label="label"
+        :style="{ zIndex: panelZ, '--drawer-w': PANEL_WIDTH }"
       >
         <slot />
       </div>
@@ -63,10 +70,9 @@ onUnmounted(() => {
 .app-sidebar-drawer {
   position: fixed;
   inset: 0;
-  z-index: 1000;
   visibility: hidden;
   /* 关闭时延迟挂起 visibility：等遮罩淡出走完再隐藏，防止关闭动效被截断闪烁 */
-  transition: visibility 0s linear 260ms;
+  transition: visibility 0s linear var(--duration-base);
 }
 
 .app-sidebar-drawer.is-open {
@@ -77,10 +83,9 @@ onUnmounted(() => {
 .app-sidebar-drawer__scrim {
   position: absolute;
   inset: 0;
-  z-index: 1000;
   background: var(--color-bg-overlay);
   opacity: 0;
-  transition: opacity 260ms ease-out;
+  transition: opacity var(--duration-base) ease-out;
 }
 
 .app-sidebar-drawer.is-open .app-sidebar-drawer__scrim {
@@ -92,14 +97,13 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   bottom: 0;
-  z-index: 1001; /* 高于遮罩 */
   width: var(--drawer-w);
   background: var(--color-bg-elevated);
   border-right: 1px solid var(--color-border-medium);
   box-shadow: var(--shadow-strong);
   overflow-y: auto;
   transform: translateX(-100%);
-  transition: transform 260ms ease-out;
+  transition: transform var(--duration-base) ease-out;
 }
 
 .app-sidebar-drawer.is-open .app-sidebar-drawer__panel {

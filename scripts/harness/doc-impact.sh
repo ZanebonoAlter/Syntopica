@@ -1,31 +1,94 @@
 #!/usr/bin/env bash
-# doc-impact.sh — 选项式文档影响门禁（docs-harness-consolidation 引入）
+# doc-impact.sh — 选项式文档影响门禁
 #
 # 把「文档要更新哪些」从回忆题变成选择题。四个子命令：
 #   menu                      打印 8 个固定文档域选项菜单
 #   suggest [--base <ref>] [--change <name>]
-#                             归属优先预勾选（attribute-concurrent-gate-noise）：change 名三源
+#                             归属优先预勾选：change 名三源
 #     解析（--change → PI_SESSION_ID 查事实库最新 stage.set 的 boundChange → 空）；归属轨
 #     预勾选只吃本 change 的 edit.map 归属集合，输出标注轨别；解析不到/集合空/库不可用
 #     → 回退全树 diff 并显式标注。脏文件三桶分列（本 change/其他 active change/无归属）
 #     不静默过滤，预勾选只吃「本 change」桶。只读，退出码恒 0。
 #   verify <change-dir> [--base <ref>]  归档前对账（声明↔git diff + 反向启发式 + 文件存在性）
-#     反向启发式（疑似遗漏/声明 none 但命中）双轨输入（coordinate-concurrent-changes）：
+#     反向启发式（疑似遗漏/声明 none 但命中）双轨输入：
 #     事实库存在该 change 的 edit.map 归属集合且非空 → 只扫归属集合（其他 active
 #     change 的脏文件不再干扰）；无记录/空/库不可用 → 回退全树 git diff（现状行为）。
 #     「声明了未更新」对账始终用全树（文档文件以 git 为准）。
 #     doc-impact-excuse 已退役（输入收窄后跨 change 误报源消失）；既有注释保留解析兼容不判 FAIL
 #
-# 详见 openspec/changes/docs-harness-consolidation/design.md §1。
 # POSIX bash（Linux / macOS / WSL）可跑。退出码：0 过；1 有失败（仅 verify 会非零）。
+# 文档目录、代码根目录与忽略前缀均来自消费方配置；未配置的检查项明确跳过。
+# 可在子命令前传 --ignore-paths '<JSON 数组>' 覆盖 .pi/project.json 的 harness.checks.ignorePaths。
 
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh" || exit $?
+REPO_ROOT="$(cfg_repo_root)"
+cd "$REPO_ROOT" || exit 1
 
-# backend domain 白名单（与 check-standards.sh B 段一致，权威：standard/backend/package-layout.md）
-DOMAIN_WHITELIST="admin dataenrichment reader tagmanagement topicgraph"
+load_scan_config() {
+	local domain_dir excludes
+	domain_dir="$(cfg_domain_dir . || :)"
+	BACKEND_ROOT="$(cfg_repo_dir "$(cfg_value .pi/project.json stack.backend.root '')" stack || :)"
+	FRONTEND_ROOT="$(cfg_repo_dir "$(cfg_value .pi/project.json stack.frontend.root '')" stack || :)"
+	FRONTEND_FLOW_DIR="$(cfg_repo_dir "$(cfg_value .pi/project.json harness.checks.frontendFlowDir '')" || :)"
+	STANDARD_DIR="$(cfg_repo_dir "$(cfg_value .pi/project.json harness.docs.standardDir '')" || :)"
+	CONSTRAINT_INDEX="$(cfg_repo_dir "$(cfg_value .pi/constraint-injection.json indexDoc '')" || :)"
+	DOMAIN_WHITELIST=""
+	if [ -z "$domain_dir" ]; then
+		echo '[跳过] 未配置 domainDir 或 harness.docs.root，跳过后端 flow 包映射。' >&2
+	elif [ -z "$BACKEND_ROOT" ]; then
+		echo '[跳过] 未配置 stack.backend.root，跳过后端路径启发式。' >&2
+	elif ! excludes="$(cfg_flow_package_excludes "$(cfg_value .pi/project.json harness.checks.flowPackageExcludes '[]')")"; then
+		echo '[跳过] harness.checks.flowPackageExcludes 无效，跳过后端 flow 包映射。' >&2
+	elif ! DOMAIN_WHITELIST="$(cfg_flow_packages "$domain_dir" "$BACKEND_ROOT" "$excludes")" || [ -z "$DOMAIN_WHITELIST" ]; then
+		echo "[跳过] $domain_dir 无法读取或没有可用的 $BACKEND_ROOT/internal 包映射；检查 flow 文档及 doc-impact-applies。" >&2
+	fi
+	if [ -z "$FRONTEND_ROOT" ]; then
+		echo '[跳过] 未配置 stack.frontend.root，跳过前端路径启发式。' >&2
+	elif [ -z "$FRONTEND_FLOW_DIR" ]; then
+		echo '[跳过] 未配置 harness.checks.frontendFlowDir，跳过前端 flow 路径启发式。' >&2
+	fi
+	[ -n "$STANDARD_DIR" ] || echo '[跳过] 未配置 harness.docs.standardDir，跳过规约目录启发式。' >&2
+	[ -n "$CONSTRAINT_INDEX" ] || echo '[跳过] 未配置 indexDoc，跳过约束索引过滤。' >&2
+
+	BACKEND_PATTERN="$(cfg_regex_literal "$BACKEND_ROOT")"
+	declare -gA IMPACT_PATHS=()
+	local domain key
+	for domain in api database architecture configuration; do
+		key="harness.checks.docImpactPaths.$domain"
+		if ! IMPACT_PATHS[$domain]="$(cfg_path_array .pi/project.json "$key")"; then
+			echo "[跳过] 未配置 $key 或清单无效，跳过该域的附加路径启发式。" >&2
+		fi
+	done
+	IGNORE_PATHS=()
+	local prefixes
+	if prefixes="$(node -p '
+		const paths = JSON.parse(process.argv[1]);
+		if (!Array.isArray(paths)) throw new Error("expected ignorePaths array");
+		paths.flatMap(item => {
+			if (typeof item !== "string") return [];
+			const raw = item.trim();
+			const parts = raw.split("/");
+			if (/^(\/|[a-z]:)|[\\\x00\n\r]/i.test(raw) || parts.includes("..")) return [];
+			const path = parts.filter(s => s && s !== ".").join("/");
+			return path ? path + (raw.endsWith("/") ? "/" : "") : [];
+		}).join("\n");
+	' -- "$ignore_json" 2>/dev/null)"; then
+		[ -z "$prefixes" ] || mapfile -t IGNORE_PATHS <<<"$prefixes"
+	else
+		echo '[提示] 未配置 ignorePaths 或清单无效，仍尊重 gitignore；未忽略的构建产物可能计入启发式扫描。' >&2
+	fi
+}
+
+if [ "${1:-}" = --ignore-paths ]; then
+	ignore_json="${2:?--ignore-paths 需要 JSON 数组}"
+	shift 2
+else
+	ignore_json="$(cfg_value .pi/project.json harness.checks.ignorePaths '')"
+	[ -n "$ignore_json" ] || ignore_json="$(cfg_value .pi/project.json ignorePaths '')"
+fi
 
 # ---------------------------------------------------------------------------
 # 公共：取本 change 的改动文件集合（已跟踪改动 + 未跟踪新文件）
@@ -44,7 +107,7 @@ changed_files() {
 }
 
 # ---------------------------------------------------------------------------
-# 归属轨取数（coordinate-concurrent-changes）：事实库该 change 最新一条 edit.map
+# 归属轨取数：事实库该 change 最新一条 edit.map
 #   的 paths（一行一路径）。只读连接（mode=ro）；sqlite3 缺失/库不存在/查询失败/
 #   无记录 → 空串（调用方回退全树，fail-open 语义）。
 #   注：只认最新一条快照（quality-gate 落库侧并集，取最新 = 完整集合）。
@@ -63,7 +126,7 @@ ownership_paths() {
 }
 
 # ---------------------------------------------------------------------------
-# change 名三源解析（attribute-concurrent-gate-noise D2）：显式 --change 参数 →
+# change 名三源解析：显式 --change 参数 →
 #   PI_SESSION_ID 查事实库该会话最新一条 stage.set 的 $.boundChange → 空。
 #   **双读**（stage-driven-constraint-injection D7 过渡期）：先查 stage.set；无该类行
 #   时回退 legacy mode.set（既有行不改写，30 天保留期自然消退）——改造期不失效。
@@ -95,7 +158,7 @@ resolve_change_name() {
 }
 
 # ---------------------------------------------------------------------------
-# 全部 change 的最新归属集合（attribute-concurrent-gate-noise）：每 change 取最新
+# 全部 change 的最新归属集合：每 change 取最新
 #   一条 edit.map（id IN max(id) GROUP BY change），展开 paths，输出
 #   「change<TAB>path」。用于 suggest 把脏文件分三桶（本 change/其他/无归属）。
 #   守卫同 ownership_paths（fail-open 返回空）；boundChange 侧不用此函数。
@@ -113,26 +176,31 @@ all_ownership() {
 }
 
 # ---------------------------------------------------------------------------
-# 黑名单（fix-doc-impact-misattribution）：工具自管文件 + 仓库级共享文档。
+# 黑名单：工具自管文件 + 仓库级共享文档。
 # 启发式输入（verify 两轨 / suggest 全树）统一过滤——被剔除路径不触发“疑似遗漏”
 # 与“声明 none 但命中”；checkbox 显式声明的对账不受影响（以 git 全树为准）。
 # 与 lib/edit-map.ts 采集侧 isToolManagedPath 镜像（共享文档仅在消费侧剔除，
 # 保留在归属地图供并发冲突感知），smoke 同 fixture 断言两侧一致（防漂移）。
 # ---------------------------------------------------------------------------
 filter_blacklist() {
-	# 与 .pi/extensions/lib/edit-map.ts 的 isExcludedPath 同口径（修 change：
-	# fix-editmap-deploy-artifact-pollution）——采集侧止增，读取侧同源过滤。
-	grep -vE \
-		-e '^openspec/changes/archive/' \
-		-e '^openspec/changes/[^/]+/\.openspec\.yaml$' \
-		-e '^(AGENTS\.md|front/AGENTS\.md|backend-go/AGENTS\.md|docs/reference/constraints-index\.md)$' \
-		-e '^backend-go/frontend/' \
-		-e '^backend-go/\.frontend-before-' \
-		-e '^front/\.output/' \
-		-e '^front/\.nuxt/' \
-		-e '^front/dist/' \
-		-e '^-' \
-		|| true
+	local files path prefix ignored rc=0
+	files="$(grep -vE '^openspec/changes/archive/|^openspec/changes/[^/]+/\.openspec\.yaml$|^-' || :)"
+	[ -n "$files" ] || return 0
+	# --no-index also checks tracked paths. A stale path under a symlink or submodule
+	# can abort the batch; in that case check the remaining candidates individually.
+	ignored="$(git -c core.quotepath=false check-ignore --no-index --stdin 2>/dev/null <<<"$files")" || rc=$?
+	while IFS= read -r path; do
+		case "$path" in
+		'' | AGENTS.md | "${FRONTEND_ROOT:+$FRONTEND_ROOT/}"AGENTS.md | "${BACKEND_ROOT:+$BACKEND_ROOT/}"AGENTS.md) continue ;;
+		esac
+		[[ "$path" == "$CONSTRAINT_INDEX" ]] && continue
+		[[ $'\n'"$ignored"$'\n' == *$'\n'"$path"$'\n'* ]] && continue
+		for prefix in "${IGNORE_PATHS[@]}"; do
+			[[ "$path" == "$prefix"* ]] && continue 2
+		done
+		if [ "$rc" -gt 1 ] && git check-ignore -q --no-index -- "$path" 2>/dev/null; then continue; fi
+		printf '%s\n' "$path"
+	done <<<"$files"
 }
 
 # ---------------------------------------------------------------------------
@@ -142,39 +210,55 @@ filter_blacklist() {
 #   ⚠ 调用方必须预计算文件列表传入——曾在函数内每次重跑 changed_files，
 #   verify/suggest 的 7 域循环导致 7+ 次全量 git 扫描（慢速挂载上每次 ~30s）。
 # ---------------------------------------------------------------------------
+path_hits() {
+	local files="$1" prefixes="$2" file prefix
+	[ -n "$prefixes" ] || return 1
+	while IFS= read -r file; do
+		[ -n "$file" ] || continue
+		while IFS= read -r prefix; do
+			if [[ "$file" == "$prefix" || "$file" == "$prefix/"* ]]; then
+				printf '%s\n' "$file"
+				break
+			fi
+		done <<<"$prefixes"
+	done <<<"$files"
+}
+
 heuristic_hit() {
-	local domain="$1" files="$2"
+	local domain="$1" files="$2" hit file
 	case "$domain" in
 	flow)
-		echo "$files" | grep -E 'backend-go/internal/(admin|reader|tagmanagement|topicgraph|dataenrichment)/service/' ||
-			echo "$files" | grep -E '^front/app/features/'
+		{ [ -n "$BACKEND_ROOT" ] && [ -n "$DOMAIN_WHITELIST" ] &&
+			printf '%s\n' "$files" | grep -E "^$BACKEND_PATTERN/internal/(${DOMAIN_WHITELIST// /|})/service/"; } ||
+			{ [ -n "$FRONTEND_ROOT" ] && [ -n "$FRONTEND_FLOW_DIR" ] &&
+				path_hits "$files" "$FRONTEND_ROOT/$FRONTEND_FLOW_DIR"; }
 		;;
 	api)
-		echo "$files" | grep -E 'backend-go/internal/[^/]+/handler/' ||
-			echo "$files" | grep -E 'backend-go/internal/app/router\.go'
+		{ [ -n "$BACKEND_ROOT" ] && printf '%s\n' "$files" | grep -E "^$BACKEND_PATTERN/internal/[^/]+/handler/"; } ||
+			path_hits "$files" "${IMPACT_PATHS[api]}"
 		;;
 	database)
-		echo "$files" | grep -E 'backend-go/internal/models/' ||
-			{ echo "$files" | grep -E '^backend-go/.*\.go$' | xargs -r grep -lE 'AutoMigrate|CREATE TABLE|ALTER TABLE' 2>/dev/null; }
+		hit="$(path_hits "$files" "${IMPACT_PATHS[database]}")"
+		if [ -n "$hit" ]; then
+			printf '%s\n' "$hit"
+		elif [ -n "$BACKEND_ROOT" ]; then
+			while IFS= read -r file; do
+				[[ "$file" == "$BACKEND_ROOT/"*.go && -f "$file" ]] || continue
+				if grep -qE 'AutoMigrate|CREATE TABLE|ALTER TABLE' -- "$file"; then printf '%s\n' "$file"; fi
+			done <<<"$files"
+		fi
 		;;
-	architecture)
-		echo "$files" | grep -E 'backend-go/internal/app/' ||
-			echo "$files" | grep -E 'backend-go/internal/platform/tracing/'
-		;;
+	architecture) path_hits "$files" "${IMPACT_PATHS[architecture]}" ;;
 	standard)
-		echo "$files" | grep -E '(^|/)\.golangci\.yml|eslint\.config\.js' ||
-			echo "$files" | grep -E '^docs/reference/standard/'
+		printf '%s\n' "$files" | grep -E '(^|/)(\.golangci\.yml|eslint\.config\.js)$' || path_hits "$files" "$STANDARD_DIR"
 		;;
 	configuration)
-		# openspec/ 前缀排除（fix-doc-impact-misattribution D3）：openspec CLI 自管
-		# 的 yaml 元数据（如 configure-*/.openspec.yaml 路径含 “configure” 字样）
-		# 不属于配置变更；真实配置文件命中面不变。
-		echo "$files" | grep -vE '^openspec/' | grep -E 'config.*\.ya?ml' ||
-			echo "$files" | grep -E 'backend-go/internal/platform/config/'
+		printf '%s\n' "$files" | grep -vE '^openspec/' | grep -E 'config.*\.ya?ml' ||
+			path_hits "$files" "${IMPACT_PATHS[configuration]}"
 		;;
 	deployment)
-		echo "$files" | grep -E 'Dockerfile|docker-compose' ||
-			echo "$files" | grep -E '(^|/)(init\.ps1|init\.sh)$'
+		printf '%s\n' "$files" | grep -E 'Dockerfile|docker-compose' ||
+			printf '%s\n' "$files" | grep -E '(^|/)(init\.ps1|init\.sh)$'
 		;;
 	none) ;;
 	esac
@@ -186,21 +270,20 @@ heuristic_hit() {
 cmd_menu() {
 	cat <<'EOF'
 文档影响域（固定 8 选项，apply 启动时按 git diff 启发式预勾选）：
-  flow          业务链路文档 docs/reference/flow/
-  api           API 参考 docs/reference/api/
-  database      数据库 docs/reference/database/
-  architecture  架构 docs/reference/architecture/
-  standard      代码规约 docs/reference/standard/
-  configuration 配置 docs/reference/configuration.md
-  deployment    部署 docs/reference/deployment.md
+  flow          业务链路文档（domainDir）
+  api           API 参考
+  database      数据库文档
+  architecture  架构文档
+  standard      代码规约（harness.docs.standardDir）
+  configuration 配置文档
+  deployment    部署文档
   none          纯内部重构（声明须附理由）
 EOF
 }
 
 # ---------------------------------------------------------------------------
 # suggest：预勾选 + 命中理由 + 声明模板（归属优先 + 三桶分列）
-#   attribute-concurrent-gate-noise：并发共享工作树下全树预勾选会把他人改动算进
-#   本 change 的文档域。改三源解析 change 名 → 归属轨（edit.map）预勾选；解析
+#   并发共享工作树下全树预勾选会把他人改动算进本 change 的文档域。改三源解析 change 名 → 归属轨（edit.map）预勾选；解析
 #   不到/集合空/库不可用回退全树并显式标注（不静默）。脏文件按归属分三桶列出
 #   供自行认领——归属轨只会少记，静默过滤会漏声明（三桶合并过滤的备选已否决）。
 #   只读（不写事实库不写 git），退出码恒 0（预勾选是建议不是门禁）。
@@ -361,15 +444,35 @@ cmd_verify() {
 
 	# --- 解析 (b) 文档节 checkbox 文件路径 ---
 	# 取「## N. 文档」节内 - [ ] 后的路径
-	local declared_files
-	declared_files="$(awk '/^## [0-9]+\. 文档/{f=1;next} /^## [0-9]+\./{f=0} f' "$tasks" |
-		grep -E '^[[:space:]]*- \[[ x]\]' |
-		grep -oE 'docs/[^ "`)]+\.md' | sort -u)"
+	local declared_files document_roots document_roots_json
+	declared_files="$(awk '
+	/^## [0-9]+\. 文档/ { f=1; next }
+	/^## [0-9]+\./ { f=0 }
+	f && /^[[:space:]]*- \[[ x]\]/ {
+		rest=$0
+		while (match(rest, /[^[:space:]()"\140]+\.md/)) {
+			print substr(rest, RSTART, RLENGTH)
+			rest=substr(rest, RSTART+RLENGTH)
+		}
+	}
+' "$tasks" | sort -u)"
+
+	document_roots_json="$(cfg_value .pi/project.json harness.checks.docImpactDocumentRoots '')"
+	if [ -z "$document_roots_json" ]; then
+		echo '[提示] 未配置 harness.checks.docImpactDocumentRoots，文档 checkbox 可能计入非消费方根目录文件。' >&2
+		document_roots=''
+	elif ! document_roots="$(cfg_path_array .pi/project.json harness.checks.docImpactDocumentRoots)"; then
+		echo '[提示] harness.checks.docImpactDocumentRoots 无效，文档 checkbox 可能计入非消费方根目录文件。' >&2
+		document_roots=''
+	fi
+	if [ -n "$document_roots" ]; then
+		declared_files="$(path_hits "$declared_files" "$document_roots")"
+	fi
 
 	local changed
 	changed="$(changed_files "$base" | sort -u)"
 
-	# --- 双轨输入（coordinate-concurrent-changes）：反向启发式优先用 edit.map 归属集合 ---
+	# 反向启发式优先用 edit.map 归属集合。
 	# 归属轨：事实库该 change 最新一条 edit.map 的 paths（一行一路径）；无记录/空集合/
 	# sqlite3 或库不可用 → 回退全树 $changed（冷启动兼容，现状行为）。规则 2/5（声明了
 	# 未更新/路径不存在）始终用全树 $changed（文档对账以 git 为准）。
@@ -380,11 +483,11 @@ cmd_verify() {
 	else
 		heuristic_input="$changed"
 	fi
-	# 黑名单统一过滤（两轨同源，fix-doc-impact-misattribution）：工具自管文件与仓库级
+	# 两轨使用同一黑名单：工具自管文件与仓库级
 	# 共享文档不参与域启发式（归属轨集合可能含存量污染条目，消费侧同步兑底）。
 	heuristic_input="$(printf '%s\n' "$heuristic_input" | filter_blacklist)"
 
-	# 启发式命中按轨道分级（fix-doc-impact-misattribution D4）：归属轨=会话真实编辑
+	# 启发式命中按轨道分级：归属轨=会话真实编辑
 	# （证据强）→ FAIL；回退轨=无法归属的全树视角（证据弱，他人脏文件可能误入）→
 	# 仅 stderr 提示，不判 FAIL 不改退出码。规则 1/2/5 的 FAIL 语义不变。
 	report_heuristic_hit() {
@@ -456,6 +559,7 @@ menu)
 	;;
 suggest)
 	shift
+	load_scan_config
 	cmd_suggest "$@"
 	;;
 context)
@@ -465,6 +569,7 @@ context)
 	;;
 verify)
 	shift
+	load_scan_config
 	cmd_verify "$@"
 	;;
 "" | -h | --help | help)

@@ -7,9 +7,13 @@
  * 交互契约（对齐原生 confirm 的阻断语义）：
  * - 仅「取消/确认」两钮 + Escape（=取消）可关；不点遮罩关、无右上关闭钮
  * - danger=true 时确认按钮为 danger 样式（删除类动作）
+ *
+ * 层级（fix-confirm-dialog-layer）：确认弹窗必须盖住任何宿主浮层（基础弹窗 / 嵌套浮层 /
+ * 阅读台 9000 / 阅读层 9100 / 全屏 9200），故取 Z_INDEX.confirm，不依赖宿主档位或 DOM 顺序。
  */
 import AppDialog from './AppDialog.vue'
 import AppButton from './AppButton.vue'
+import { Z_INDEX } from './layout-contract'
 import { useConfirm } from '~/composables/useConfirm'
 
 const { state, settle } = useConfirm()
@@ -27,6 +31,7 @@ function accept() {
     :model-value="state?.open ?? false"
     :title="state?.title ?? ''"
     size="sm"
+    :z-index="Z_INDEX.confirm"
     :close-on-overlay="false"
     :show-close="false"
     @update:model-value="(v: boolean) => { if (!v) cancel() }"

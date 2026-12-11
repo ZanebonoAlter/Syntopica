@@ -13,7 +13,20 @@
  *   起点存在且执行失败 → run；details.status 显示 agent 已完成但结果装配失败 → result
  * - diag：首个非空错误行、剥控制字符、压成单行、≤512 字节（截断加 …）——
  *   gate.check 的 diag 复用同一规范（truncateDiag）
+ *
+ * 依赖约束（externalize-project-profile D4）：本文件被 failure-fingerprint.smoke.ts 用
+ * `node --experimental-strip-types` 直接 import（不经 esbuild），ESM 直跑不解析无扩展名相对导入，
+ * 故相对导入只允许带 `.ts` 扩展名的叶子模块（project-profile 自身只静态依赖 node:*）。
+ * 仓库根 / Go module 名是可推导事实，从运行时 repoRoot 与 go.mod 读取，不再写死。
  */
+import { readFileSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import {
+	getProjectProfile,
+	resolveRepoRoot,
+	warnProjectProfileOnce,
+	type GateParserKind,
+} from "./project-profile.ts";
 
 export type FailureStage = "dispatch" | "run" | "result";
 export type FailureCategory =
@@ -90,7 +103,7 @@ export function truncateDiag(text: string): string {
 const GATE_DIAG_RULES: readonly RegExp[] = [
 	/FAIL/, // go test 失败锚点（FAIL pkg [build failed]）
 	/\berror\b/i, // 编译/lint 错误行（含 eslint error）
-	/^#\s+\S/, // Go 工具链错误锚点：# syntopica-backend/internal/topicgraph/service
+	/^#\s+\S/, // Go 工具链错误锚点：# <module>/<pkg>（如 # example-api/internal/topicgraph/service）
 	/\bexit\b/i, // exit 1 / exit code 2
 	/\bundefined\b/i, // TS/JS undefined 引用
 	/\bcannot\b/i, // cannot find package / cannot use
@@ -121,7 +134,7 @@ export function truncateDiagGate(text: string): string {
  *    4. 剩余连续数字序列压平（行号/计数/毫秒残段，`:260` → `:<N>`；标识符邻接
  *       的数字是错误文本主体/点分版本链（`e1`/`models2`/`go1.27`）——保留进指纹，
  *       宁可多报不漏报新指纹，与 D1 保守取向同向）
- *    5. 仓库根绝对路径前缀剥除（`/home/<user>/…/Syntopica/` → 仓库相对）
+ *    5. 仓库根绝对路径前缀剥除（`<repoRoot>/…` → 仓库相对；repoRoot 运行时派生，见 stripRepoRootPrefix）
  *  输入约定：来自 truncateDiagGate 的单行有界产物（截断/剥控制字符不在此层）。 */
 
 /** 规则 1：行首日志时间戳（`[T ]` 覆盖 RFC3339 与空格两形态，含可选毫秒段；
@@ -141,11 +154,27 @@ const FP_DURATION_BARE_RE = /\d+(?:\.\d+)?(?:ms|s)\b/g;
  *  文本主体/点分版本链，如 `e1`/`models2`/`go1.27`，不压平）；只剥独立数字形态
  * （行号/计数/毫秒残段）。宁可多报不漏报新指纹，与 D1 保守取向同向。 */
 const FP_NUMSEQ_RE = /(?<![\w.])\d+(?![\w.])/g;
-/** 规则 5：仓库根绝对路径前缀（非贪婪至首个 `/Syntopica/`）→ 仓库相对路径 */
-const FP_REPO_ROOT_RE = /^\/[^\s]*?\/Syntopica\//;
+/** 规则 5 的取值来源：调用方传入的 repoRoot，或从 process.cwd() 惰性解析（保持单参签名向后兼容） */
+function escapeRegExp(s: string): string {
+	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
-/** 失败特征行 → 归一化指纹（仅用于同指纹比较；展示与 gate.check 记账用原文）。 */
-export function normalizeDiagFingerprint(text: string): string {
+/** 规则 5：仓库根绝对路径前缀 → 仓库相对。两段都从运行时 repoRoot 派生，不写死仓名：
+ *  1. 字面前缀 `<repoRoot>/`（design D4「运行时 repoRoot 字面剥除」）；
+ *  2. 以 repoRoot basename 锚定的 `^/…/<name>/` 正则——外置前的规则形态，保留以零行为变化：
+ *     同仓库在别处 checkout 的绝对路径仍归一到仓库相对形态。basename 为空（根为 `/`）时
+ *     只用字面规则。 */
+function stripRepoRootPrefix(s: string, repoRoot: string): string {
+	if (repoRoot && s.startsWith(`${repoRoot}/`)) return s.slice(repoRoot.length + 1);
+	const name = basename(repoRoot);
+	if (!name) return s;
+	return s.replace(new RegExp(`^/[^\\s]*?/${escapeRegExp(name)}/`), "");
+}
+
+/** 失败特征行 → 归一化指纹（仅用于同指纹比较；展示与 gate.check 记账用原文）。
+ *  repoRoot 省略时从 process.cwd() 惰性解析（已缓存）；调用方知道仓库根时传入可免一次 git 调用。
+ *  非字符串实参（如 `.map(nf)` 透传的 index）视同省略。 */
+export function normalizeDiagFingerprint(text: string, repoRoot?: string): string {
 	let s = typeof text === "string" ? text : "";
 	s = s.replace(FP_TS_PREFIX_RE, "");
 	s = s.replace(FP_IPPORT_RE, "");
@@ -154,7 +183,10 @@ export function normalizeDiagFingerprint(text: string): string {
 	s = s.replace(FP_DURATION_MS_RE, "");
 	s = s.replace(FP_DURATION_BARE_RE, "");
 	s = s.replace(FP_NUMSEQ_RE, "<N>");
-	s = s.replace(FP_REPO_ROOT_RE, "");
+	s = stripRepoRootPrefix(
+		s,
+		typeof repoRoot === "string" && repoRoot ? repoRoot : resolveRepoRoot(),
+	);
 	return s.trim();
 }
 
@@ -173,19 +205,12 @@ export function isInteropFailure(output: string): boolean {
 	return INTEROP_FAILURE_RE.test(output ?? "");
 }
 
-/** native 模式工具链缺失特征（harden-gate-native-toolchain design D4）：
- *  bash 经 PATH 查找失败的标准文案 `bash: line 1: <exe>: command not found`
- *  （events.db 2026-09-17 事故实测形态，单次事故 945 条假失败）。
- *  仅 native 模式参与判定（quality-gate 侧门控）：windows 模式用 Windows 绝对路径执行，
- *  不经 bash PATH 查找，同名字符串不得触发跨语义环境归因——与 isInteropFailure 
- *  仅 windows 判定对称。两特征集正交（interop 特征不含 command not found，反之亦然），
- *  错发恢复建议（如 native 场景建议重启 WSL）由调用侧文案分流防。
- *  样本：`bash: line 1: go: command not found` */
-const TOOL_NOT_FOUND_RE = /command not found/i;
+/** 所有执行路由都识别工具启动失败：shell 的 `command not found`、pi.exec 的 `spawn … ENOENT`，
+ *  以及 coreutils `env: ‘tool’: No such file or directory`（也可用直引号或无引号）。
+ *  裸 `No such file or directory` 可能是工具已启动后报的代码错误，不能据此归因。 */
+const TOOL_NOT_FOUND_RE = /command not found|spawn \S+ ENOENT|^env: [^\r\n]+: No such file or directory\r?$/im;
 
-/** 判定门禁命令输出是否为 native 工具链缺失（非代码问题）。
- *  供 quality-gate gateLog 分流：命中 → 不进粘性、归因环境（工具链缺失）；
- *  未命中 → 既有语义（真实代码失败照进粘性/分级）。 */
+/** 工具缺失不进粘性；仅 WSL interop 特征的识别受实际路由限制。 */
 export function isToolNotFound(output: string): boolean {
 	return TOOL_NOT_FOUND_RE.test(output ?? "");
 }
@@ -204,28 +229,141 @@ const FAILURE_PATH_ANCHOR_RE = /([^\s:]+[\\/][^\s:]+?\.[A-Za-z][A-Za-z0-9]{0,11}
  *  带路径分隔符 + 扩展名的 token。空格/冒号拒入（散文行、go: downloading 等不命中）。 */
 const FAILURE_PATH_LINE_RE = /^[^\s:]*[\\/][^\s:]*\.[A-Za-z][A-Za-z0-9]{0,11}$/;
 
-/** 包锚点（go vet / go test）：`# <module>/<pkg>` / `FAIL <module>/<pkg> ...` */
+/** 包锚点（go vet / go test）：`# <module>/<pkg>` / `FAIL <module>/<pkg> ...`；module→目录
+ *  映射来自 go.mod（resolveGoModule），不再写死。 */
 const GO_PKG_ANCHOR_RE = /^(?:#\s*|FAIL\s+)(\S+)(?:\s|$)/;
 
-/** Go module 名 → 仓库目录前缀映射（本仓库唯一 Go module；未登记 module 不映射 =
- *  提取不出 = 调用方保守回现状）。包锚点转成目录前缀（尾部 /）供前缀比对。 */
-const GO_MODULE_DIR_MAP: Readonly<Record<string, string>> = {
-	"syntopica-backend": "backend-go",
-};
-
 /** 包路径 → 目录前缀；无 module 映射 / 无包路径（如 command-line-arguments）→ null。 */
-function goPkgToDirPrefix(pkg: string): string | null {
-	const slash = pkg.indexOf("/");
-	if (slash <= 0) return null;
-	const dir = GO_MODULE_DIR_MAP[pkg.slice(0, slash)];
-	if (!dir) return null;
-	return `${dir}/${pkg.slice(slash + 1)}/`;
+function goPkgToDirPrefix(
+	pkg: string,
+	moduleName: string,
+	backendRoot: string,
+): string | null {
+	const boundary = `${moduleName}/`;
+	if (!pkg.startsWith(boundary) || pkg.length === boundary.length) return null;
+	return `${backendRoot}/${pkg.slice(boundary.length)}/`;
+}
+
+/* ---------- generic-path 解析器（externalize-toolchain-commands design D6）----------
+ * 只保留通用文件定位（path.ext:LINE[:COL]）+ 整行裸路径，另认 `file:[LINE]` / `file:[LINE,COL]`
+ * 方括号形式（javac / Maven compiler / checkstyle）。不走 Go 包锚点、不读 go.mod、不发 go-mod-missing。
+ * 与 go-toolchain 的差别：token 不强制含路径分隔符（javac 以 cwd 为基准打裸文件名）；日志级别前缀与
+ * `FAIL ` 前缀先剥再匹配。 */
+
+/** 日志级别前缀（Maven compiler / surefire / checkstyle 的 `[ERROR] …` / `[WARNING] …`） */
+const GENERIC_LOG_PREFIX_RE = /^\[(?:ERROR|WARN|WARNING|INFO|DEBUG|FATAL|SEVERE)\]\s*/i;
+/** 方括号行号：`path/file.ext:[12,5]` / `file.ext:[12]`；token 不含空白 / 冒号 / 括号 / 引号，须以扩展名收尾 */
+const GENERIC_BRACKET_PATH_RE = /([^\s:()\[\]{}<>"'`]+?\.[A-Za-z][A-Za-z0-9]{0,11}):\[(\d+)(?:,\d+)?\]/g;
+/** 冒号行号：`path/file.ext:12[:3]`（golangci / vet / tsc / gcc / javac 默认形态）；行号后不得紧跟 \w 或 `.`（排除 `12.5` 这类版本 / 时刻） */
+const GENERIC_COLON_PATH_RE = /([^\s:()\[\]{}<>"'`]+?\.[A-Za-z][A-Za-z0-9]{0,11}):(\d+)(?::\d+)?(?![\w.])/g;
+/** 行首 `FAIL ` 前缀（Maven surefire / 多数测试框架的失败清单行）：剥掉后再试整行裸路径规则 */
+const GENERIC_FAIL_PREFIX_RE = /^FAIL\s+/;
+/** 无路径分隔符的 token（javac 以 cwd 为基准打裸文件名）只认常见源码 / 配置扩展名：
+ *  `Class.method:12`（surefire）这类 `.method` 伪扩展名不得被当成文件 */
+const GENERIC_BARE_EXT_RE =
+	/\.(?:java|kt|kts|groovy|scala|go|py|rb|js|mjs|cjs|ts|tsx|jsx|vue|svelte|c|h|cc|cpp|cxx|hpp|cs|rs|swift|php|sql|sh|bash|ps1|ya?ml|json|xml|properties|gradle|toml|css|scss|less|html?|jsp|proto)$/i;
+
+function extractGenericPathLine(rawLine: string, push: (raw: string) => void): void {
+	let line = rawLine.trim();
+	if (!line) return;
+	line = line.replace(GENERIC_LOG_PREFIX_RE, "");
+	let matched = false;
+	for (const re of [GENERIC_BRACKET_PATH_RE, GENERIC_COLON_PATH_RE]) {
+		for (const h of line.matchAll(re)) {
+			if (h[1].startsWith("//")) continue; // 协议相对 URL 形态不算路径
+			if (!h[1].includes("/") && !GENERIC_BARE_EXT_RE.test(h[1])) continue;
+			push(h[1].replace(/^\.\//, ""));
+			matched = true;
+		}
+		if (matched) return;
+	}
+	const bare = line.replace(GENERIC_FAIL_PREFIX_RE, "");
+	if (FAILURE_PATH_LINE_RE.test(bare)) push(bare);
+}
+
+/* ---------- Go module 名（可推导事实，externalize-project-profile D4）：读 <backendRoot>/go.mod ---------- */
+
+interface GoModuleCacheEntry {
+	/** null = 文件不存在；下次出现即视为变化重读 */
+	mtimeMs: number | null;
+	size: number;
+	/** null = 读不到 / 无 module 行 */
+	module: string | null;
+}
+
+const goModuleCache = new Map<string, GoModuleCacheEntry>();
+
+/** go.mod 首个 `module <name>` 行（兼容旧写法的带引号形态）；无 → null */
+function readGoModule(file: string): string | null {
+	let text: string;
+	try {
+		text = readFileSync(file, "utf8");
+	} catch {
+		return null;
+	}
+	const m = text.match(/^module[ \t]+(?:"([^"\s]+)"|([^"\s]+))[ \t]*\r?$/m);
+	return m ? (m[1] ?? m[2]) : null;
+}
+
+/**
+ * 当前仓库后端的 Go module 名：`<repoRoot>/<stack.backend.root>/go.mod`，按 mtime+size 缓存。
+ * 读不到 / 无 module 行 → null 并一次性提示（reasonCode go-mod-missing）：调用方跳过
+ * module→目录归一规则，不猜、不回落到写死值（spec「推导源缺失时不猜」）。
+ * repoRoot 为调用方已知值；session 缺省时只去重不落账。
+ */
+export function resolveGoModule(repoRoot: string, sessionId?: string): string | null {
+	try {
+		const root = resolve(repoRoot);
+		const backendRoot = getProjectProfile(root).backendRoot;
+		// 未配置后端侧：没有可推导的 go.mod 位置，跳过规则且不误报 go-mod-missing。
+		if (backendRoot === null) return null;
+		const rel = join(backendRoot, "go.mod");
+		const file = join(root, rel);
+		let st: { mtimeMs: number; size: number } | null = null;
+		try {
+			const s = statSync(file);
+			st = { mtimeMs: s.mtimeMs, size: s.size };
+		} catch {
+			/* 无 go.mod */
+		}
+		const cached = goModuleCache.get(file);
+		if (
+			!cached ||
+			cached.mtimeMs !== (st?.mtimeMs ?? null) ||
+			cached.size !== (st?.size ?? 0)
+		) {
+			goModuleCache.set(file, {
+				mtimeMs: st?.mtimeMs ?? null,
+				size: st?.size ?? 0,
+				module: st ? readGoModule(file) : null,
+			});
+		}
+		const module = goModuleCache.get(file)?.module ?? null;
+		if (module === null) warnProjectProfileOnce(root, sessionId, "go-mod-missing", rel);
+		return module;
+	} catch {
+		return null; // 任何意外：跳过规则，不猜
+	}
+}
+
+/** extractFailurePaths 的可选上下文：省略 repoRoot 则从 process.cwd() 惰性解析；
+ *  parser 省略 / go-toolchain = 现有全部规则（逐字节不变）；generic-path = 通用文件定位（design D6） */
+export interface ExtractFailurePathsContext {
+	repoRoot?: string;
+	sessionId?: string;
+	parser?: GateParserKind;
 }
 
 /** 从门禁失败输出提取路径/包锚点集合（去重，保首次出现序；解析不出 → []）。
  *  双锚点：文件形态（path:LINE[:COL]、eslint bare path 行）+ 包锚点（# / FAIL
- *  <module>/<pkg> → 目录前缀）；反斜杠归一为 /（Windows 实测形态）；剥包裹括号引号。 */
-export function extractFailurePaths(output: string): string[] {
+ *  <module>/<pkg> → 目录前缀）；反斜杠归一为 /（Windows 实测形态）；剥包裹括号引号。
+ *  包锚点的 module→目录映射来自 go.mod（resolveGoModule）：go.mod 缺失时包锚点行不并入（保守，
+ *  与未登记 module 同语义），文件锚点不受影响。
+ *  parser 为 generic-path 时走 extractGenericPathLine：不走 Go 包锚点、不读 go.mod、不发 go-mod-missing。 */
+export function extractFailurePaths(
+	output: string,
+	ctx?: ExtractFailurePathsContext,
+): string[] {
 	const out: string[] = [];
 	const seen = new Set<string>();
 	const push = (raw: string): void => {
@@ -237,14 +375,36 @@ export function extractFailurePaths(output: string): string[] {
 		seen.add(p);
 		out.push(p);
 	};
+	const context = ctx && typeof ctx === "object" ? ctx : {};
 	const text = typeof output === "string" ? output : "";
+	if (context.parser === "generic-path") {
+		for (const rawLine of text.split(/\r?\n/)) extractGenericPathLine(rawLine, push);
+		return out;
+	}
+	// 惰性：首个包锚点行才读 go.mod（无包锚点的输出不触发读取与提示）
+	let goFacts: { module: string | null; backendRoot: string | null } | undefined;
+	const resolveGoFacts = (): { module: string | null; backendRoot: string | null } => {
+		if (goFacts) return goFacts;
+		const root =
+			typeof context.repoRoot === "string" && context.repoRoot
+				? context.repoRoot
+				: resolveRepoRoot();
+		goFacts = {
+			module: resolveGoModule(root, context.sessionId),
+			backendRoot: getProjectProfile(root).backendRoot,
+		};
+		return goFacts;
+	};
 	for (const rawLine of text.split(/\r?\n/)) {
 		const line = rawLine.trim();
 		if (!line) continue;
 		const pkg = line.match(GO_PKG_ANCHOR_RE);
 		if (pkg) {
-			const prefix = goPkgToDirPrefix(pkg[1]);
-			if (prefix) push(prefix);
+			const g = resolveGoFacts();
+			if (g.module && g.backendRoot !== null) {
+				const prefix = goPkgToDirPrefix(pkg[1], g.module, g.backendRoot);
+				if (prefix) push(prefix);
+			}
 			continue; // # / FAIL 行是包锚点行，不再按文件锚点扫
 		}
 		let matched = false;

@@ -137,15 +137,86 @@ func decodeArchiveRefIDs(raw []byte) ([]uint, bool) {
 	return ids, true
 }
 
-// ApplyWeakEvidenceFilter 把弱证据口径作用到文章查询上（articles 表别名固定
-// 为 articles，handler 的主查询与计数查询共用）。弱证据 = 该文章在本版块
-// 没有任何「强」匹配：强 = 非 max_sim；未通过方向校验的匹配默认
-// 不算强（与 filtered_tags 默认隐藏一致），调用方要求展示方向未通过时
-// includeDirectionMismatch=true。（downgraded 标记已于 2026-11-12 退役）
+type MountLink struct {
+	Category    string
+	MatchReason string
+	AuxHits     int
+}
+
+// DeriveConfirmed 是文章级确认状态的唯一纯函数口径。
 //
-// 无匹配标签的文章同样落入弱证据（NOT EXISTS 对空集为真），这样归档的
-// 「未打标」组与 `report_status=weak` 口径一致。
+// 四个条件任一成立即 confirmed：① event+keyword 同指；② 任一标签以多锚点规则
+// （composite_hit / direct_hit / hit_rate）挂载；③ 独立标签数 ≥2；④ event 标签以
+// max_sim / weighted 挂载且 aux_hits ≥2。①③ 由 len(links) 与末尾的类别合取承载，
+// ② 与 ④ 在循环里直接返回。与 confirmedPairsSubquery 逐条件等价，改一处必须同改另一处。
+func DeriveConfirmed(links []MountLink) bool {
+	if len(links) >= 2 {
+		return true
+	}
+	hasEvent, hasKeyword := false, false
+	for _, link := range links {
+		if link.MatchReason == "composite_hit" || link.MatchReason == "direct_hit" || link.MatchReason == "hit_rate" {
+			return true
+		}
+		// 条件 ④（confirm-single-event-by-aux-hits D1）：仅 event。两个不同辅助词各自与版块
+		// 辅助词余弦过线是两份独立证据；keyword 标签可能只挂 2 个同义辅助词（「AI生成」/
+		// 「AI 生成代码」），aux_hits=2 只是 max_sim 的挂载前提、不算互证；aux_hits=1 不论
+		// 类别仍是单点巧合（反重力稿 weighted 0.66 / aux_hits=1）。
+		if link.Category == "event" && (link.MatchReason == "max_sim" || link.MatchReason == "weighted") && link.AuxHits >= 2 {
+			return true
+		}
+		switch link.Category {
+		case "event":
+			hasEvent = true
+		case "keyword":
+			hasKeyword = true
+		}
+	}
+	return hasEvent && hasKeyword
+}
+
+// ConfirmedPairsSubquery 派生本版块每个文章的确认状态，供列表与日报共用。
+// 只读活跃标签与未通过方向校验的挂载，与可见对口径一致。
+func ConfirmedPairsSubquery(boardID uint, includeDirectionMismatch bool) (string, []any) {
+	sql, args := confirmedPairsSubquery("tbl.semantic_board_id = "+strconv.FormatUint(uint64(boardID), 10), nil, includeDirectionMismatch)
+	return sql, args
+}
+
+// ConfirmedBoardPairsSubquery 是跨版块缺口判定复用同一派生口径的形态。
+func ConfirmedBoardPairsSubquery(includeDirectionMismatch bool) (string, []any) {
+	return confirmedPairsSubquery("", nil, includeDirectionMismatch)
+}
+
+func confirmedPairsSubquery(boardFilter string, args []any, includeDirectionMismatch bool) (string, []any) {
+	direction := " AND NOT COALESCE(tbl.direction_mismatch, false)"
+	if includeDirectionMismatch {
+		direction = ""
+	}
+	if boardFilter != "" {
+		direction += " AND " + boardFilter
+	}
+	sql := `SELECT tbl.semantic_board_id, att.article_id,
+		(COUNT(DISTINCT tbl.topic_tag_id) >= 2
+			OR COUNT(DISTINCT CASE WHEN tt.category = 'event' THEN tbl.topic_tag_id END) > 0
+				AND COUNT(DISTINCT CASE WHEN tt.category = 'keyword' THEN tbl.topic_tag_id END) > 0
+			OR COUNT(CASE WHEN COALESCE(tbl.match_reason, '') IN ('composite_hit', 'direct_hit', 'hit_rate') THEN 1 END) > 0
+			OR COUNT(DISTINCT CASE WHEN tt.category = 'event'
+				AND tbl.match_reason IN ('max_sim', 'weighted')
+				AND tbl.aux_hits >= 2 THEN tbl.topic_tag_id END) > 0) AS confirmed
+	FROM article_topic_tags att
+	JOIN topic_tags tt ON tt.id = att.topic_tag_id AND tt.status = 'active'
+	JOIN topic_tag_board_labels tbl ON tbl.topic_tag_id = tt.id` + direction + `
+	GROUP BY tbl.semantic_board_id, att.article_id`
+	return sql, args
+}
+
+// ApplyWeakEvidenceFilter 把弱证据口径作用到文章查询上（articles 表别名固定
+// 为 articles，handler 的主查询与计数查询共用）。弱 = 无强匹配（强 = 任一
+// 可见对 match_reason 非 max_sim，改动前既有口径）∪ 文章级 tentative
+// （confirm-board-mount-by-corroboration 扩展，design D6 并集）。无匹配标签
+// 的文章同样落入弱证据（NOT EXISTS 对空集为真）。
 func ApplyWeakEvidenceFilter(q *gorm.DB, boardID uint, includeDirectionMismatch bool) *gorm.DB {
+	confirmedSQL, confirmedArgs := ConfirmedPairsSubquery(boardID, includeDirectionMismatch)
 	strong := "COALESCE(wtbl.match_reason, '') <> 'max_sim'"
 	if !includeDirectionMismatch {
 		strong += " AND NOT COALESCE(wtbl.direction_mismatch, false)"
@@ -155,8 +226,10 @@ func ApplyWeakEvidenceFilter(q *gorm.DB, boardID uint, includeDirectionMismatch 
 		JOIN topic_tags wtt ON wtt.id = watt.topic_tag_id AND wtt.status = 'active'
 		JOIN topic_tag_board_labels wtbl ON wtbl.topic_tag_id = wtt.id AND wtbl.semantic_board_id = ?
 		WHERE watt.article_id = articles.id AND ` + strong + `
-	)`
-	return q.Where(cond, boardID)
+	) OR articles.id IN (SELECT article_id FROM (` + confirmedSQL + `) cp WHERE NOT cp.confirmed)`
+	args := []any{boardID}
+	args = append(args, confirmedArgs...)
+	return q.Where(cond, args...)
 }
 
 // ArchiveEvidenceRank 是归档「首条标签」的强度序（0 最强）：
@@ -179,12 +252,6 @@ func ArchiveEvidenceRank(matchReason string) int {
 	default:
 		return 5
 	}
-}
-
-// IsWeakEvidence 是弱证据口径的单条匹配版本（handler 组装 weak_evidence
-// 字段用），必须与 ApplyWeakEvidenceFilter 的「强」定义同步。
-func IsWeakEvidence(matchReason string) bool {
-	return strings.TrimSpace(matchReason) == "max_sim"
 }
 
 // SortArticleIDs 把 ID 集转成稳定升序切片（IN/NOT IN 参数顺序可复现）。

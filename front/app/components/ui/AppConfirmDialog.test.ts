@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { VueWrapper } from '@vue/test-utils'
 import { mount } from '@vue/test-utils'
 import AppConfirmDialog from './AppConfirmDialog.vue'
+import { Z_INDEX } from './layout-contract'
 import { useConfirm } from '~/composables/useConfirm'
 
 /**
@@ -28,7 +29,7 @@ function dialogEl(): HTMLElement | null {
 }
 
 function footerButtons(): HTMLButtonElement[] {
-  return [...document.body.querySelectorAll('.app-dialog__footer button')] as HTMLButtonElement[]
+  return [...document.body.querySelectorAll('.app-dialog__footer button, .app-dialog__footer ubutton')] as HTMLButtonElement[]
 }
 
 afterEach(() => {
@@ -63,7 +64,7 @@ describe('AppConfirmDialog', () => {
     await w.vm.$nextTick()
 
     const confirmBtn = footerButtons().find(b => b.textContent?.includes('删除'))!
-    expect(confirmBtn.className).toContain('app-button--danger')
+    expect(confirmBtn.getAttribute('data-color')).toBe('error')
   })
 
   it('danger 缺省时确认按钮为 primary 样式', async () => {
@@ -72,7 +73,7 @@ describe('AppConfirmDialog', () => {
     await w.vm.$nextTick()
 
     const confirmBtn = footerButtons()[1]!
-    expect(confirmBtn.className).toContain('app-button--primary')
+    expect(confirmBtn.getAttribute('data-color')).toBe('primary')
   })
 
   it('点确认 → resolve(true) 且弹窗关闭', async () => {
@@ -103,5 +104,24 @@ describe('AppConfirmDialog', () => {
     // AppDialog 在 document 上监听 keydown
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await expect(pending).resolves.toBe(false)
+  })
+
+  /**
+   * 回归锚（fix-confirm-dialog-layer）：确认弹窗曾取默认档 Z_INDEX.dialog(1000)，
+   * 与宿主归档弹窗同档，被 DOM 顺序整块盖住 → 确认流程死锁。
+   * 锁住「遮罩层级 = 顶档 confirm」而非依赖宿主档位。
+   */
+  it('遮罩层级取 Z_INDEX.confirm：严格高于基础弹窗与弹窗内全屏层', async () => {
+    const w = mountDialog()
+    void confirmFn({ title: 't', message: 'm' })
+    await w.vm.$nextTick()
+
+    const overlay = document.body.querySelector('.app-dialog-overlay') as HTMLElement | null
+    expect(overlay).not.toBeNull()
+    expect(overlay!.style.zIndex).toBe(String(Z_INDEX.confirm))
+
+    const z = Number(overlay!.style.zIndex)
+    expect(z).toBeGreaterThan(Z_INDEX.dialog)
+    expect(z).toBeGreaterThan(Z_INDEX.readingFullscreen)
   })
 })

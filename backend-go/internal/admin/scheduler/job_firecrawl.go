@@ -212,6 +212,9 @@ func processFirecrawlJob(
 			if err := content.EnqueueAIDetectionJob(repository.Repo.DB(), &feed, art.ID, content.AIDetectionReasonFirecrawlFailed); err != nil {
 				logging.Warnf("[Firecrawl] Failed to enqueue AI detection for article %d after crawl failure: %v", art.ID, err)
 			}
+			if err := content.EnqueueAutoTranslationJob(repository.Repo.DB(), &feed, &art, models.TranslationReasonFirecrawlFailedFallback); err != nil {
+				logging.Warnf("[Firecrawl] Failed to enqueue translation for article %d after crawl failure: %v", art.ID, err)
+			}
 			logging.Infof("[Firecrawl] Article %d reached crawl retry limit, falling back to RSS content for tagging/summary", art.ID)
 		}
 		return
@@ -220,7 +223,6 @@ func processFirecrawlJob(
 	now := time.Now()
 	updates := map[string]interface{}{
 		"firecrawl_status":     "completed",
-		"firecrawl_content":    result.Markdown,
 		"firecrawl_crawled_at": now,
 	}
 	// Backfill image_url from the scrape metadata (OG image, Twitter card
@@ -232,7 +234,12 @@ func processFirecrawlJob(
 	if feed.ArticleSummaryEnabled && feed.CompletionOnRefresh {
 		updates["summary_status"] = "incomplete"
 	}
-	repository.Repo.DB().Model(&art).Updates(updates)
+	if err := content.SaveCrawledArticle(repository.Repo.DB(), art.ID, result.Markdown, updates); err != nil {
+		failed.Add(1)
+		_ = queue.MarkFailed(job, err.Error(), firecrawlFailureBackoff(job.AttemptCount))
+		logging.Warnf("[Firecrawl] Failed to save crawl result for article %d: %v", art.ID, err)
+		return
+	}
 
 	// 疑似 AI 判定（design D4 ①）：全文就绪即入队，判定输入优先用全文。判定与
 	// 打标/摘要互不影响——入队失败只记日志，不拖累下面的打标与作业完成。
@@ -240,19 +247,24 @@ func processFirecrawlJob(
 		logging.Warnf("[Firecrawl] Failed to enqueue AI detection for article %d after crawl: %v", art.ID, err)
 	}
 
+	var tagErr error
 	if feed.TaggingEnabled {
-		if err := tagging.NewTagJobQueue(repository.Repo.DB()).Enqueue(tagging.TagJobRequest{
+		tagErr = tagging.NewTagJobQueue(repository.Repo.DB()).Enqueue(tagging.TagJobRequest{
 			ArticleID:    art.ID,
 			FeedName:     feed.Title,
 			CategoryName: tagging.FeedCategoryName(feed),
 			ForceRetag:   true,
 			Reason:       "firecrawl_completed",
-		}); err != nil {
-			failed.Add(1)
-			_ = queue.MarkFailed(job, err.Error(), time.Minute)
-			logging.Warnf("[Firecrawl] Failed to enqueue retag for article %d after crawl: %v", art.ID, err)
-			return
-		}
+		})
+	}
+	if err := content.EnqueueAutoTranslationJob(repository.Repo.DB(), &feed, &art, models.TranslationReasonFirecrawlCompleted); err != nil {
+		logging.Warnf("[Firecrawl] Failed to enqueue translation for article %d after crawl: %v", art.ID, err)
+	}
+	if tagErr != nil {
+		failed.Add(1)
+		_ = queue.MarkFailed(job, tagErr.Error(), time.Minute)
+		logging.Warnf("[Firecrawl] Failed to enqueue retag for article %d after crawl: %v", art.ID, tagErr)
+		return
 	}
 
 	if err := queue.MarkCompleted(job.ID); err != nil {

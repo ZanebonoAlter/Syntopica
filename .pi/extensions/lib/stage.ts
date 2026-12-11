@@ -20,6 +20,12 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderCommand } from "./hook-scripts.ts";
+import {
+	PROJECT_PROFILE_DEFAULTS,
+	normalizeRepoRelativeDir,
+	type ProjectProfile,
+} from "./project-profile.ts";
 
 /* ---------- 阶段取值域与派生映射 ---------- */
 
@@ -179,9 +185,17 @@ export interface StageRoutingOptions {
 	select?: StageDocsSelect;
 	/** 索引文档路径（缺省取 ROUTING_INDEX_DOC；配置 `indexDoc` 变更时由调用方传入） */
 	indexDoc?: string;
+	/** 域文档目录（配置 `domainDir`）；未配置时不生成域文档路径 */
+	domainDir?: string;
+	/** 域文档红线节名（配置 `redlineSection`，缺省 DEFAULT_REDLINE_SECTION） */
+	redlineSection?: string;
+	/** 声明域的取数命令用项目的 harness 模板和脚本目录。 */
+	profile?: ProjectProfile;
+	/** 仅为已选路径查节名，不参与文档选择。 */
+	sections?: Readonly<Record<string, string>>;
 }
 
-/** 配置里的阶段文档清单：路径集合（节名由 ROUTING_DOC_CATALOG 唯一维护） */
+/** 配置里的阶段文档清单：只选路径，另由 `sections` 指定节名。 */
 export interface StageDocsSelect {
 	/** 阶段必读文档（无条件进入清单） */
 	required?: string[];
@@ -195,68 +209,16 @@ export const ROUTING_INDEX_DOC = {
 	section: "执行规范（how，写对代码）",
 } as const;
 
-/** UI 契约规范（design 及之后） */
-export const ROUTING_UI_CONTRACT_DOCS: readonly {
-	path: string;
-	section: string;
-}[] = [
-	{ path: "docs/reference/standard/frontend/layout.md", section: "Requirements" },
-	{
-		path: "docs/reference/standard/frontend/interaction.md",
-		section: "Requirements",
-	},
-];
+/** UI 契约规范由消费方 stages.<stage>.docs 配置；包内不猜目录。 */
+export const ROUTING_UI_CONTRACT_DOCS: readonly { path: string; section: string }[] = [];
 
-/** 代码与测试规范（implement 及之后；按栈命中 backend / frontend） */
+/** 代码与测试规范由消费方配置；包内不猜目录。 */
 export const ROUTING_CODE_DOCS_BY_STACK: Readonly<
 	Record<"backend" | "frontend", readonly { path: string; section: string }[]>
-> = {
-	backend: [
-		{
-			path: "docs/reference/standard/backend/code-style.md",
-			section: "格式与静态分析",
-		},
-		{
-			path: "docs/reference/standard/backend/lint.md",
-			section: "推荐启用 linters",
-		},
-		{
-			path: "docs/reference/standard/backend/package-layout.md",
-			section: "Domain 三层结构（统一约束）",
-		},
-		{
-			path: "docs/reference/standard/backend/testing.md",
-			section: "测试分层",
-		},
-	],
-	frontend: [
-		{
-			path: "docs/reference/standard/frontend/code-style.md",
-			section: "1. 通用约定",
-		},
-		{
-			path: "docs/reference/standard/frontend/lint.md",
-			section: "启用规则",
-		},
-		{
-			path: "docs/reference/standard/frontend/testing.md",
-			section: "单元测试（Vitest）",
-		},
-	],
-};
+> = { backend: [], frontend: [] };
 
-/** 验收与归档规范（verify / archive） */
-export const ROUTING_ACCEPTANCE_DOCS: readonly {
-	path: string;
-	section: string;
-}[] = [
-	{
-		path: "docs/reference/standard/shared/test-design.md",
-		section: "单元模型：一个能力一个故事，用例文档串起来",
-	},
-	{ path: "docs/reference/standard/shared/commit-pr.md", section: "提交前检查" },
-	{ path: "docs/reference/standard/shared/doc-authoring.md", section: "目录职责表" },
-];
+/** 验收与归档规范由消费方配置；包内不猜目录。 */
+export const ROUTING_ACCEPTANCE_DOCS: readonly { path: string; section: string }[] = [];
 
 /**
  * 每阶段的清单装配计划（累加式，对齐 spec 表格「上述 + …」）：
@@ -277,28 +239,23 @@ export const STAGE_ROUTING_PLAN: Readonly<
 	archive: { ui: true, code: true, acceptance: true },
 };
 
-/**
- * 路由文档目录（path → 节名）：配置里的阶段清单按**路径**选取文档，节名只此一处维护
- * （配置不写节名 → 避免「配置 + 代码」两处维护同一节名导致漂移）。
- */
-export const ROUTING_DOC_CATALOG: Readonly<Record<string, string | null>> =
-	Object.freeze(
-		Object.fromEntries([
-			[ROUTING_INDEX_DOC.path, ROUTING_INDEX_DOC.section],
-			...ROUTING_UI_CONTRACT_DOCS.map((d) => [d.path, d.section]),
-			...ROUTING_CODE_DOCS_BY_STACK.backend.map((d) => [d.path, d.section]),
-			...ROUTING_CODE_DOCS_BY_STACK.frontend.map((d) => [d.path, d.section]),
-			...ROUTING_ACCEPTANCE_DOCS.map((d) => [d.path, d.section]),
-		]),
-	);
-
-/** 目录查节名：未知路径 → null（整篇读，fail-open 不丢文档） */
-export function catalogSection(path: string): string | null {
-	return ROUTING_DOC_CATALOG[path] ?? null;
+/** 节名未配置 → null（整篇 read 指引）。 */
+export function catalogSection(
+	path: string,
+	sections?: StageRoutingOptions["sections"],
+): string | null {
+	return sections && Object.hasOwn(sections, path) ? sections[path] ?? null : null;
 }
 
-/** flow 文档的约束节名（业务红线所在节） */
-const FLOW_SECTION = "业务约束与不变量";
+export const CONSTRAINT_CONFIG_PATH = ".pi/constraint-injection.json";
+/** 未配置域目录 = 不猜消费方目录，也不生成域文档路径。 */
+export const DEFAULT_DOMAIN_DIR = "";
+export const DEFAULT_REDLINE_SECTION = "业务约束与不变量";
+
+/** 注入与派发遥测共用同一 `domainDir` 校验与缺省。 */
+export function resolveConstraintDomainDir(raw: unknown): string {
+	return normalizeRepoRelativeDir(raw) ?? DEFAULT_DOMAIN_DIR;
+}
 
 /** read 取数指引（不含正文，只给路径 + 节名） */
 function readHow(path: string, section: string | null): string {
@@ -307,9 +264,9 @@ function readHow(path: string, section: string | null): string {
 		: `read \`${path}\`（整篇）`;
 }
 
-/** 域红线摘要取数命令（与 scripts/harness/constraint-digest.sh --brief 同形） */
-function digestHow(domain: string): string {
-	return `bash scripts/harness/constraint-digest.sh --brief --domains ${domain}`;
+/** 域红线摘要取数命令。 */
+function digestHow(domain: string, profile: ProjectProfile = PROJECT_PROFILE_DEFAULTS): string {
+	return renderCommand(profile, "constraint-digest", { domain });
 }
 
 /** 合法业务域名（防路径穿越：只允许字母数字点下划线连字符，且不含 `..`） */
@@ -341,31 +298,32 @@ export function buildStageRouting(
 		items.push({ path, section, how });
 	};
 
-	// ① 索引文档（各阶段共有；路径取配置的 indexDoc，节名取目录）
+	// ① 索引文档（各阶段共有）
 	const indexPath = options?.indexDoc ?? ROUTING_INDEX_DOC.path;
-	const indexSection = catalogSection(indexPath);
+	const indexSection = catalogSection(indexPath, options?.sections);
 	push(indexPath, indexSection, readHow(indexPath, indexSection));
 
-	// ② 声明域 flow 文档（业务红线：细节层指引 + 红线摘要命令）
+	// ② 声明域 flow 文档（业务红线：细节层指引 + 红线摘要命令；目录 / 节名取配置，缺省同外置前）
 	const domains = options?.domainDocs ?? [];
-	for (const raw of domains) {
+	const domainDir = options?.domainDir ?? DEFAULT_DOMAIN_DIR;
+	const flowSection = options?.redlineSection ?? DEFAULT_REDLINE_SECTION;
+	if (domainDir) for (const raw of domains) {
 		const domain = typeof raw === "string" ? raw.trim() : "";
 		if (domain.length === 0 || !isLegalDomain(domain)) continue;
-		const p = `docs/reference/flow/${domain}.md`;
+		const p = `${domainDir}/${domain}.md`;
 		push(
 			p,
-			FLOW_SECTION,
-			`${digestHow(domain)}（红线摘要）+ ${readHow(p, FLOW_SECTION)}（细节层）`,
+			flowSection,
+			`${digestHow(domain, options?.profile)}（红线摘要）+ ${readHow(p, flowSection)}（细节层）`,
 		);
 	}
 
-	// ③ 配置驱动的阶段清单（`stages.<stage>.docs`）：配置为真相源，节名取目录
-	//    （容错：配置写成非数组/非字符串时跳过该项，MUST NOT 抛错——注入 fail-open）
+	// ③ 配置驱动的阶段清单（`stages.<stage>.docs`）；非法条目跳过。
 	const select = options?.select;
 	if (select) {
 		const pushByPath = (path: unknown): void => {
 			if (typeof path !== "string" || path.length === 0) return;
-			const section = catalogSection(path);
+			const section = catalogSection(path, options?.sections);
 			push(path, section, readHow(path, section));
 		};
 		const required = select.required;
@@ -378,7 +336,7 @@ export function buildStageRouting(
 		return items;
 	}
 
-	// ④ 无配置清单 → 代码兜底（STAGE_ROUTING_PLAN + 常量；临时目录 / 烟测语境）
+	// ④ 无配置清单 → 仅保留索引；规范与域目录必须由消费方配置声明。
 	//    UI 契约规范（design 及之后）
 	if (plan.ui) {
 		for (const d of ROUTING_UI_CONTRACT_DOCS) {
@@ -408,9 +366,24 @@ export function buildStageRouting(
 
 /* ---------- 约束文档路径归一化（constraint.read 白名单判定用） ---------- */
 
-/** 约束文档白名单：flow 域文档顶层 .md + standard 规范文档（任意层级 .md） */
-const FLOW_DOC_RE = /^docs\/reference\/flow\/[^/]+\.md$/;
-const STANDARD_DOC_RE = /^docs\/reference\/standard\/.+\.md$/;
+/** standard 规范文档白名单由消费方 standardDir 配置派生。 */
+function standardDocRe(standardDir?: string | null): RegExp {
+	if (typeof standardDir !== "string" || !standardDir.trim()) return /(?!)/;
+	const raw = standardDir.trim().replace(/^\/+|\/+$/g, "");
+	const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`^${escaped}/.+\\.md$`);
+}
+
+/** 未配置域目录 = 不猜消费方目录，也不生成域文档路径。 */
+function flowDocRe(domainDir?: string | null): RegExp {
+	const raw =
+		typeof domainDir === "string" && domainDir.trim()
+			? domainDir.trim().replace(/^\/+|\/+$/g, "")
+			: DEFAULT_DOMAIN_DIR;
+	if (!raw) return /(?!)/;
+	const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`^${escaped}/[^/]+\\.md$`);
+}
 
 /**
  * 读取路径 → 仓库根相对路径（正斜杠）。纯函数（不查盘）：
@@ -457,9 +430,15 @@ export function normalizeRepoPath(
 	return out.join("/");
 }
 
-/** 路径是否命中约束文档白名单（flow 域文档 / standard 规范文档） */
-export function isConstraintDocPath(relPath: string | null | undefined): boolean {
+/** 路径是否命中约束文档白名单（flow 域文档 / standard 规范文档）。
+ *  domainDir 省略 = 内置缺省（向后兼容）；调用方持有配置时应传 cfg.domainDir，
+ *  否则自定义域目录下的文档读取不记 constraint.read（归档对账漏记）。 */
+export function isConstraintDocPath(
+	relPath: string | null | undefined,
+	domainDir?: string | null,
+	standardDir?: string | null,
+): boolean {
 	if (typeof relPath !== "string" || relPath.length === 0) return false;
 	const p = relPath.replaceAll("\\", "/");
-	return FLOW_DOC_RE.test(p) || STANDARD_DOC_RE.test(p);
+	return flowDocRe(domainDir).test(p) || standardDocRe(standardDir).test(p);
 }

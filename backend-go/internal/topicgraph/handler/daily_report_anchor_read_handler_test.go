@@ -88,7 +88,7 @@ func TestGetTopicAnchor_ManualAnchorCarriesNodeSet(t *testing.T) {
 	assert.Equal(t, repository.TopicAnchorSourceManual, resp.Data.Source)
 	assert.Equal(t, []uint{s1.ID, s2.ID}, resp.Data.SectionIDs)
 	assert.Equal(t, 1, resp.Data.OverrideCount)
-	assert.Equal(t, repository.AnchorEffectiveFromNextReport, resp.Data.EffectiveFrom)
+	assert.Equal(t, repository.AnchorEffectiveFromImmediate, resp.Data.EffectiveFrom)
 
 	// A second rewrite replaces the node set (the audit trail stays append-only).
 	patch2 := patchAnchor(t, r, topic.ID, `{"section_ids":[`+anchorIDStr(s3.ID)+`]}`)

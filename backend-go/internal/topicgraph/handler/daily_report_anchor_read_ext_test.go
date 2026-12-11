@@ -19,12 +19,13 @@ import (
 type anchorReadExtResponse struct {
 	Success bool `json:"success"`
 	Data    struct {
-		TopicID       uint   `json:"topic_id"`
-		Source        string `json:"source"`
-		SectionIDs    []uint `json:"section_ids"`
-		OverrideCount int    `json:"override_count"`
-		EffectiveFrom string `json:"effective_from"`
-		AnchorOrigin  struct {
+		TopicID           uint   `json:"topic_id"`
+		Source            string `json:"source"`
+		SectionIDs        []uint `json:"section_ids"`
+		DroppedSectionIDs []uint `json:"dropped_section_ids"`
+		OverrideCount     int    `json:"override_count"`
+		EffectiveFrom     string `json:"effective_from"`
+		AnchorOrigin      struct {
 			Resolved   bool    `json:"resolved"`
 			SectionID  *uint   `json:"section_id"`
 			Title      *string `json:"title"`
@@ -70,6 +71,7 @@ func TestGetTopicAnchorExt_ResponseCarriesLegacyAndNewFields(t *testing.T) {
 	assert.Equal(t, topic.ID, resp.Data.TopicID)
 	assert.Equal(t, repository.TopicAnchorSourceAuto, resp.Data.Source)
 	assert.Empty(t, resp.Data.SectionIDs)
+	assert.Equal(t, []uint{}, resp.Data.DroppedSectionIDs)
 	assert.Zero(t, resp.Data.OverrideCount)
 	assert.Empty(t, resp.Data.EffectiveFrom)
 
@@ -121,8 +123,39 @@ func TestGetTopicAnchorExt_ManualAnchorResolvesOriginNode(t *testing.T) {
 	topic := seedAnchorTopicRow(t, db, boardID, "lane A", repository.TopicStatusActive)
 	s1 := seedAnchorSectionRow(t, db, reportID, "s1", &topic.ID)
 
-	patch := patchAnchor(t, r, topic.ID, `{"section_ids":[`+anchorIDStr(s1.ID)+`]}`)
+	stale := repository.TopicAnchorOverride{
+		TopicID: topic.ID, Source: repository.TopicAnchorSourceSelectedSections,
+		NewEmbedding: topic.Embedding, Operator: repository.AnchorOperatorUser,
+		InputSummary: "[999999," + anchorIDStr(s1.ID) + "]",
+	}
+	require.NoError(t, db.Create(&stale).Error)
+	before := getAnchor(t, r, topic.ID)
+	require.Equal(t, http.StatusOK, before.Code, before.Body.String())
+	var initial anchorReadExtResponse
+	require.NoError(t, json.Unmarshal(before.Body.Bytes(), &initial))
+	assert.Equal(t, []uint{s1.ID}, initial.Data.SectionIDs)
+	assert.Equal(t, []uint{999999}, initial.Data.DroppedSectionIDs)
+
+	allGone := patchAnchor(t, r, topic.ID, `{"section_ids":[999999]}`)
+	require.Equal(t, http.StatusBadRequest, allGone.Code, allGone.Body.String())
+	assert.Contains(t, allGone.Body.String(), "所选节点已随日报重跑失效")
+	patch := patchAnchor(t, r, topic.ID, `{"section_ids":[999999,`+anchorIDStr(s1.ID)+`]}`)
 	require.Equal(t, http.StatusOK, patch.Code, patch.Body.String())
+	var written struct {
+		Data repository.AnchorFromSectionsResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(patch.Body.Bytes(), &written))
+	assert.Equal(t, []uint{999999}, written.Data.DroppedSectionIDs)
+	assert.Equal(t, []uint{s1.ID}, written.Data.SectionIDs)
+
+	var trail []repository.TopicAnchorOverride
+	require.NoError(t, db.Where("topic_id = ?", topic.ID).Order("id").Find(&trail).Error)
+	require.Len(t, trail, 2)
+	assert.JSONEq(t, stale.InputSummary, trail[0].InputSummary)
+	assert.JSONEq(t, "["+anchorIDStr(s1.ID)+"]", trail[1].InputSummary)
+	var updated repository.BoardPersistentTopic
+	require.NoError(t, db.First(&updated, topic.ID).Error)
+	assertVecEqual(t, s1.Embedding, updated.Embedding)
 
 	w := getAnchor(t, r, topic.ID)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -132,7 +165,8 @@ func TestGetTopicAnchorExt_ManualAnchorResolvesOriginNode(t *testing.T) {
 	require.True(t, resp.Success)
 	assert.Equal(t, repository.TopicAnchorSourceManual, resp.Data.Source)
 	assert.Equal(t, []uint{s1.ID}, resp.Data.SectionIDs)
-	assert.Equal(t, 1, resp.Data.OverrideCount)
+	assert.Equal(t, 2, resp.Data.OverrideCount)
+	assert.Equal(t, []uint{}, resp.Data.DroppedSectionIDs)
 
 	assert.True(t, resp.Data.AnchorOrigin.Resolved)
 	require.NotNil(t, resp.Data.AnchorOrigin.SectionID)

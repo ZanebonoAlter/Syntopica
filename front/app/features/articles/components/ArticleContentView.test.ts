@@ -29,8 +29,8 @@ describe('ArticleContentView — 全屏层 z-index 锚', () => {
     expect(sourceText).not.toContain('z-[100]')
   })
 
-  it('prop 缺省值 100（阅读页原地全屏行为不变）', () => {
-    expect(sourceText).toMatch(/fullscreenZIndex: 100/)
+  it('prop 缺省值取 Z_INDEX.inplaceFullscreen（阅读页原地全屏行为不变）', () => {
+    expect(sourceText).toMatch(/fullscreenZIndex: Z_INDEX\.inplaceFullscreen/)
   })
 })
 
@@ -204,6 +204,9 @@ describe('displayContent 分支行为（composable 挂载）', () => {
         onError: vi.fn(),
         watchArticle: vi.fn(),
         clearWatch: vi.fn(),
+        onTranslationResult: vi.fn(),
+        onTranslationError: vi.fn(),
+        watchTranslationArticle: vi.fn(),
       }),
     }))
     vi.doMock('~/features/articles/composables/useContentCompletion', () => ({
@@ -245,5 +248,257 @@ describe('displayContent 分支行为（composable 挂载）', () => {
     expect(wrapper.html()).not.toContain('opacity')
     expect(wrapper.html()).not.toContain('onerror')
     expect(wrapper.element.querySelector('iframe')).toBeNull()
+  })
+})
+
+describe('文章翻译预览行为（add-feed-auto-translate）', () => {
+  it('有译文时默认显示译文与译名；用户改选原文后切文章回到默认译文', async () => {
+    vi.resetModules()
+    vi.doMock('~/features/articles/composables/useTagWebSocket', () => ({
+      useTagWebSocket: () => ({
+        onResult: vi.fn(), onError: vi.fn(), watchArticle: vi.fn(), clearWatch: vi.fn(),
+        onTranslationResult: vi.fn(), onTranslationError: vi.fn(), watchTranslationArticle: vi.fn(),
+      }),
+    }))
+    vi.doMock('~/features/articles/composables/useContentCompletion', () => ({
+      useContentCompletion: () => ({ getCompletionStatus: vi.fn().mockResolvedValue(null), completeArticle: vi.fn() }),
+    }))
+    vi.doMock('~/stores/feeds', () => ({ useFeedsStore: () => ({ feeds: [] }) }))
+    vi.doMock('~/stores/articles', () => ({ useArticlesStore: () => ({ articles: [] }) }))
+    vi.doMock('~/api/articles', () => ({
+      useArticlesApi: () => ({ getArticle: vi.fn(), translateArticle: vi.fn(), retagArticle: vi.fn(), updateArticle: vi.fn(), recheckAIDetection: vi.fn() }),
+    }))
+    vi.doMock('~/api/firecrawl', () => ({ useFirecrawlApi: () => ({ crawlArticle: vi.fn() }) }))
+    vi.doMock('~/api/watchedTags', () => ({ useWatchedTagsApi: () => ({ watchTag: vi.fn(), unwatchTag: vi.fn() }) }))
+    vi.doMock('~/composables/useAI', () => ({ useAI: () => ({ isAIEnabled: { value: false } }) }))
+    vi.doMock('~/composables/useNotify', () => ({ useNotify: () => ({ success: vi.fn(), error: vi.fn() }) }))
+    vi.doMock('~/features/preferences/public', () => ({
+      useReadingTracker: () => ({ readingTime: { value: 0 }, trackEvent: vi.fn(), uploadEvents: vi.fn() }),
+      useScrollDepthTracker: vi.fn(),
+    }))
+
+    const { defineComponent, h, nextTick } = await import('vue')
+    const { useArticleContentView } = await import('../composables/useArticleContentView')
+    let view: ReturnType<typeof useArticleContentView> | undefined
+    const Harness = defineComponent({
+      props: { article: { type: Object, required: true } },
+      setup(props) {
+        view = useArticleContentView({
+          get article() { return props.article as Article | null },
+        })
+        return () => h('div', [
+          h('h1', { class: 'translated-title' }, view!.displayTitle.value),
+          h('div', { class: 'translated-body', innerHTML: view!.displayContent.value }),
+        ])
+      },
+    })
+    const first: Article = {
+      id: 'a1', feedId: 'f1', title: 'Original title', description: '',
+      content: '<p>Original body</p>', link: '', pubDate: '', category: '',
+      translatedTitle: '中文标题', translatedContent: '# 中文正文', translationStatus: 'complete',
+    }
+    const wrapper = mount(Harness, { props: { article: first } })
+    expect(wrapper.get('.translated-title').text()).toBe('中文标题')
+    expect(wrapper.get('.translated-body').text()).toContain('中文正文')
+    expect(wrapper.get('.translated-body').text()).not.toContain('Original body')
+
+    view!.setContentSource('original')
+    await nextTick()
+    expect(wrapper.get('.translated-title').text()).toBe('Original title')
+    expect(wrapper.get('.translated-body').text()).toContain('Original body')
+
+    await wrapper.setProps({
+      article: { ...first, id: 'a2', title: 'Second original', translatedTitle: '第二篇中文标题' },
+    })
+    await wrapper.vm.$nextTick()
+    await Promise.resolve()
+    await wrapper.vm.$nextTick()
+    expect(view!.activeContentSource.value).toBe('translation')
+    expect(wrapper.get('.translated-title').text()).toBe('第二篇中文标题')
+    expect(wrapper.get('.translated-body').text()).toContain('中文正文')
+
+    // 列表首帧无译文、详情同 id 后到译文时，只要用户没改选就自动跟随默认源。
+    await wrapper.setProps({
+      article: { ...first, id: 'a2', title: 'Second original', translatedTitle: null, translatedContent: null, translationStatus: 'incomplete' },
+    })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.translated-title').text()).toBe('Second original')
+    await wrapper.setProps({
+      article: { ...first, id: 'a2', title: 'Second original', translatedTitle: '详情中文标题', translatedContent: '# 详情中文正文' },
+    })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.translated-title').text()).toBe('详情中文标题')
+    expect(wrapper.get('.translated-body').text()).toContain('详情中文正文')
+  })
+
+  it('PUT 响应缺译文字段时合并不覆盖本地译文', async () => {
+    vi.resetModules()
+    const { mergeArticlePutResponse } = await import('../composables/useArticleContentView')
+    const current: Article = {
+      id: 'a1', feedId: 'f1', title: 'Original', description: '', content: '', link: '', pubDate: '', category: '',
+      translatedTitle: '中文标题', translatedContent: '# 中文正文', translationStatus: 'complete',
+      translationError: null, translatedAt: '2026-12-09T10:00:00+08:00',
+    }
+
+    const merged = mergeArticlePutResponse(current, {
+      read: true,
+      translatedTitle: undefined,
+      translatedContent: undefined,
+      translationStatus: undefined,
+      translationError: undefined,
+      translatedAt: undefined,
+    })
+
+    expect(merged.read).toBe(true)
+    expect(merged.translatedTitle).toBe('中文标题')
+    expect(merged.translatedContent).toBe('# 中文正文')
+    expect(merged.translationStatus).toBe('complete')
+    expect(merged.translationError).toBeNull()
+    expect(merged.translatedAt).toBe('2026-12-09T10:00:00+08:00')
+  })
+
+  it('translation_completed 命中当前文章时重取详情，并在未改选源时切到译文', async () => {
+    vi.resetModules()
+    let onTranslationResult: ((articleId: number, jobId: number) => void) | undefined
+    const getArticle = vi.fn().mockResolvedValue({
+      success: true,
+      data: {
+        id: 1, feed_id: 2, title: 'Original title', description: '', content: '<p>Original body</p>',
+        link: '', pub_date: '', created_at: '', read: false, favorite: false,
+        translated_title: '中文标题', translated_content: '# 中文正文', translation_status: 'complete',
+        translation_error: null, translated_at: '2026-12-09T10:00:00+08:00',
+      },
+    })
+    vi.doMock('~/features/articles/composables/useTagWebSocket', () => ({
+      useTagWebSocket: () => ({
+        onResult: vi.fn(), onError: vi.fn(), watchArticle: vi.fn(), clearWatch: vi.fn(),
+        onTranslationResult: (handler: typeof onTranslationResult) => { onTranslationResult = handler },
+        onTranslationError: vi.fn(), watchTranslationArticle: vi.fn(),
+      }),
+    }))
+    vi.doMock('~/features/articles/composables/useContentCompletion', () => ({
+      useContentCompletion: () => ({ getCompletionStatus: vi.fn().mockResolvedValue(null), completeArticle: vi.fn() }),
+    }))
+    vi.doMock('~/stores/feeds', () => ({ useFeedsStore: () => ({ feeds: [] }) }))
+    vi.doMock('~/stores/articles', () => ({ useArticlesStore: () => ({ articles: [] }) }))
+    vi.doMock('~/api/articles', () => ({
+      useArticlesApi: () => ({ getArticle, translateArticle: vi.fn(), retagArticle: vi.fn(), updateArticle: vi.fn(), recheckAIDetection: vi.fn() }),
+    }))
+    vi.doMock('~/api/firecrawl', () => ({ useFirecrawlApi: () => ({ crawlArticle: vi.fn() }) }))
+    vi.doMock('~/api/watchedTags', () => ({ useWatchedTagsApi: () => ({ watchTag: vi.fn(), unwatchTag: vi.fn() }) }))
+    vi.doMock('~/composables/useAI', () => ({ useAI: () => ({ isAIEnabled: { value: false } }) }))
+    vi.doMock('~/composables/useNotify', () => ({ useNotify: () => ({ success: vi.fn(), error: vi.fn() }) }))
+    vi.doMock('~/features/preferences/public', () => ({
+      useReadingTracker: () => ({ readingTime: { value: 0 }, trackEvent: vi.fn(), uploadEvents: vi.fn() }),
+      useScrollDepthTracker: vi.fn(),
+    }))
+
+    const { defineComponent, h, nextTick } = await import('vue')
+    const { flushPromises } = await import('@vue/test-utils')
+    const { useArticleContentView } = await import('../composables/useArticleContentView')
+    let view: ReturnType<typeof useArticleContentView> | undefined
+    const Harness = defineComponent({
+      props: { article: { type: Object, required: true } },
+      setup(props) {
+        view = useArticleContentView({ article: props.article as Article })
+        return () => h('div', { innerHTML: view!.displayContent.value })
+      },
+    })
+    const article: Article = {
+      id: '1', feedId: '2', title: 'Original title', description: '',
+      content: '<p>Original body</p>', link: '', pubDate: '', category: '',
+    }
+    const wrapper = mount(Harness, { props: { article } })
+    expect(wrapper.text()).toContain('Original body')
+
+    onTranslationResult!(1, 99)
+    await flushPromises()
+
+    expect(getArticle).toHaveBeenCalledWith(1)
+    expect(wrapper.text()).toContain('中文正文')
+    expect(view!.activeContentSource.value).toBe('translation')
+
+    view!.setContentSource('original')
+    await nextTick()
+    onTranslationResult!(1, 100)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Original body')
+    expect(view!.activeContentSource.value).toBe('original')
+  })
+
+  /**
+   * review R-2：服务端重新抓到不同正文时会清空译名 / 译文（feed 开自动翻译则再入队）。
+   * 前端必须整篇重取详情，让译文源消失、activeContentSource 回落默认源——
+   * 否则旧译文继续当默认源展示，要重开文章才恢复。
+   */
+  it('手动抓全文成功后重取详情：旧译文被清、内容源回落到新抓到的正文', async () => {
+    vi.resetModules()
+    const getArticle = vi.fn().mockResolvedValue({
+      success: true,
+      data: {
+        id: 1, feed_id: 2, title: 'Original title', description: '', content: '<p>Original body</p>',
+        link: '', pub_date: '', created_at: '', read: false, favorite: false,
+        // 服务端重抓到不同正文：译名 / 译文已清空，翻译状态回到未翻译
+        translated_title: null, translated_content: null, translation_status: 'incomplete',
+        translation_error: null, translated_at: null,
+        firecrawl_content: 'Fetched new body', firecrawl_status: 'completed',
+      },
+    })
+    const crawlArticle = vi.fn().mockResolvedValue({
+      success: true,
+      data: { firecrawl_status: 'completed', firecrawl_content: 'Fetched new body' },
+    })
+    vi.doMock('~/features/articles/composables/useTagWebSocket', () => ({
+      useTagWebSocket: () => ({
+        onResult: vi.fn(), onError: vi.fn(), watchArticle: vi.fn(), clearWatch: vi.fn(),
+        onTranslationResult: vi.fn(), onTranslationError: vi.fn(), watchTranslationArticle: vi.fn(),
+      }),
+    }))
+    vi.doMock('~/features/articles/composables/useContentCompletion', () => ({
+      useContentCompletion: () => ({ getCompletionStatus: vi.fn().mockResolvedValue(null), completeArticle: vi.fn() }),
+    }))
+    vi.doMock('~/stores/feeds', () => ({ useFeedsStore: () => ({ feeds: [] }) }))
+    vi.doMock('~/stores/articles', () => ({ useArticlesStore: () => ({ articles: [] }) }))
+    vi.doMock('~/api/articles', () => ({
+      useArticlesApi: () => ({ getArticle, translateArticle: vi.fn(), retagArticle: vi.fn(), updateArticle: vi.fn(), recheckAIDetection: vi.fn() }),
+    }))
+    vi.doMock('~/api/firecrawl', () => ({ useFirecrawlApi: () => ({ crawlArticle }) }))
+    vi.doMock('~/api/watchedTags', () => ({ useWatchedTagsApi: () => ({ watchTag: vi.fn(), unwatchTag: vi.fn() }) }))
+    vi.doMock('~/composables/useAI', () => ({ useAI: () => ({ isAIEnabled: { value: false } }) }))
+    vi.doMock('~/composables/useNotify', () => ({ useNotify: () => ({ success: vi.fn(), error: vi.fn() }) }))
+    vi.doMock('~/features/preferences/public', () => ({
+      useReadingTracker: () => ({ readingTime: { value: 0 }, trackEvent: vi.fn(), uploadEvents: vi.fn() }),
+      useScrollDepthTracker: vi.fn(),
+    }))
+
+    const { defineComponent, h } = await import('vue')
+    const { flushPromises } = await import('@vue/test-utils')
+    const { useArticleContentView } = await import('../composables/useArticleContentView')
+    let view: ReturnType<typeof useArticleContentView> | undefined
+    const Harness = defineComponent({
+      props: { article: { type: Object, required: true } },
+      setup(props) {
+        view = useArticleContentView({ article: props.article as Article })
+        return () => h('div', { innerHTML: view!.displayContent.value })
+      },
+    })
+    const article: Article = {
+      id: '1', feedId: '2', title: 'Original title', description: '',
+      content: '<p>Original body</p>', link: '', pubDate: '', category: '',
+      translatedTitle: 'Chinese title', translatedContent: '# 旧的中文正文', translationStatus: 'complete',
+    }
+    const wrapper = mount(Harness, { props: { article } })
+    expect(view!.activeContentSource.value).toBe('translation')
+    expect(wrapper.text()).toContain('旧的中文正文')
+
+    await view!.handleManualFirecrawl()
+    await flushPromises()
+
+    expect(crawlArticle).toHaveBeenCalledWith(1)
+    expect(getArticle).toHaveBeenCalledWith(1)
+    expect(view!.availableContentSources.value).not.toContain('translation')
+    expect(view!.activeContentSource.value).toBe('firecrawl')
+    expect(wrapper.text()).toContain('Fetched new body')
+    expect(wrapper.text()).not.toContain('旧的中文正文')
   })
 })

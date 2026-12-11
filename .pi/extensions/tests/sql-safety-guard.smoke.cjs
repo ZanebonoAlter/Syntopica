@@ -86,7 +86,7 @@ const checkPass = (name, r, cwd) =>
 // 事故金样例（2026-09-22 事故原文 fixture：psql 入口 + TRUNCATE TABLE categories，含 BEGIN 无 ROLLBACK，
 // 无逃生注释——语义不可改，任务 6.4 回归锚点）
 const GOLD =
-	'docker exec syntopica-postgres psql -c "DO $$ BEGIN EXECUTE \'TRUNCATE TABLE categories CASCADE\'; END $$;"';
+	'docker exec fixture-postgres psql -c "DO $$ BEGIN EXECUTE \'TRUNCATE TABLE categories CASCADE\'; END $$;"';
 
 (async () => {
 	const tmps = [];
@@ -133,7 +133,7 @@ const GOLD =
 			['首字母大写 Truncate', 'psql -c "Truncate table tmp_x"'],
 			['小写 drop', 'psql -c "drop table tmp_x"'],
 			['heredoc 正文含两词', "psql <<'EOF'\nTRUNCATE TABLE a;\nDROP TABLE b;\nEOF"],
-			['嵌套 bash -c 原文命中（Scenario）', 'bash -c \'docker exec syntopica-postgres psql -c "DROP TABLE t"\''],
+			['嵌套 bash -c 原文命中（Scenario）', 'bash -c \'docker exec fixture-postgres psql -c "DROP TABLE t"\''],
 			['--command 长形态（test-cases 边界值）', 'psql --command="DROP TABLE t"'],
 			['词边界 + 分号 + 中文注释包围', 'psql -c "TRUNCATE;" # 清理说明'],
 			['词边界 + 换行（DROP INDEX\\n）', 'psql -c "DROP INDEX\nidx_name"'],
@@ -150,7 +150,7 @@ const GOLD =
 			const cwd = mktmp(); tmps.push(cwd);
 			const { result } = await run({
 				cwd, toolName: 'ctx_execute',
-				input: { language: 'shell', code: 'docker exec syntopica-postgres psql -c "DROP TABLE t"' },
+				input: { language: 'shell', code: 'docker exec fixture-postgres psql -c "DROP TABLE t"' },
 			});
 			check('block：ctx_execute(language=shell) 通道', !!(result && result.block === true));
 		}

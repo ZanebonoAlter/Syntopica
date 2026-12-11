@@ -20,35 +20,29 @@
  * 采样/短路/分级（harness-quick-wins，2026-09，实测依据见该 change explore-findings）：
  * 8. 成功采样记账：ok=false 全量 + ok=true 锚点/每 5 连续成功采样（状态机 lib/gate-sample.ts），
  *    分母按锚点计 1、采样条 ×N 还原（spec：harness-fact-log「门禁记账」）。
- * 9. 同根因短路：lint 输出含 typechecking error 即编译失败，vet/build/test 必红，
- *    跳过执行（未执行零记账）；否则 lint 先行 + vet/build 并行（domain tests 保持串行）。
+ * 9. 同根因短路（现为 lint 命令的 shortCircuit 配置，design D2）：lint 输出含 typechecking error 即编译失败，
+ *    vet/build/test 必红，同侧其后命令跳过执行（未执行零记账）；命令顺序即执行顺序（串行）。
  * 10. steer 分级：[回归]（曾绿变红，必须修）/ [中间态]（从未绿，轻提示；若正在推进可继续），
  *     归档前全绿硬要求不变（§11 spec-gate 不受分级影响）。
- * 11. 前端门禁走 eslint --cache（增量，22.3s 黑洞→秒级）；eslint.config.* 本会话
- *     变更后去 cache 全量兑底；pnpm lint 脚本保持全量（人工/归档语义）。
- * 12. interop 健康防护（harden-gate-interop-health，2026-09）：后端门禁与 pnpm lint
- *     统一走 cmd.exe interop（vsock），通道级故障（UtilAcceptVsock ETIMEDOUT，实测
- *     8/28、9/3、9/5 三次故障期单次持续 40+ 分钟）会连环打红全部命令且被粘性放大成
- *     假 [回归]。turn_end 门禁前廉价探测（cmd.exe /C echo ok，正常 ~40ms），失败则
- *     本轮 cmd 链路门禁整体短路（fail-open）+ policy.decision(interop-down)，零
- *     gate.check 假失败；diag 特征命中（UtilAcceptVsock / <N>WSL ERROR 前缀）的失败
- *     不进粘性、归因环境；cmd 链路命令失败提示标（wsl环境）。
- * 13. 执行链路平台分流（linux-native-dev-environment，2026-09）：第 12 条的防护以
- *     「宿主确有 cmd.exe」为前提，该前提在 Linux/macOS 宿主上不成立——那里 cmd.exe
- *     不可达，探测恒失败会让门禁每轮整体短路（静默失效）。故探测前置平台判定：
- *     `cmdExeReachable()` 为假即 native 模式（本机 go/golangci-lint/pnpm + cwd 参数
- *     执行，不探测、不短路、不标 wsl环境）；为真则维持第 12 条既有 cmd.exe 链路语义
- *     （每轮健康探测，因为 vsock 健康状态是逐回合的）。平台身份会话内缓存
- *     （session_start 重置），不逐回合重判——平台不会逐回合变，interop 健康会。
- * 14. native 工具链探测短路（harden-gate-native-toolchain，2026-09）：第 13 条的
- *    「native 不探测」存在盲区——pi 启动环境 PATH 缺 go/golangci-lint/pnpm 时命令
- *    秒败并经粘性放大成连环假失败（2026-09-17 实测两会话 945 条，占 7 天窗口失败
- *    56%）。故 native 模式补齐侧级工具链可达性探测（PATH accessSync 扫描，非 exec——
- *    spawn ENOENT 与真实失败不可区分）：某侧不可达即整体跳过该侧（fail-open）+
- *    边沿记账 policy.decision(toolchain-down)（进入短路态首个回合记一条，探测会话
- *    缓存后结果恒定，每回合重记违反低噪声约束）+ steer 提示修启动环境 PATH；事后
- *    isToolNotFound 特征兑底（探测后 PATH 内文件被删的窗口期），不进粘性不分级。
- *    windows 模式不参与（用 Windows 绝对路径执行，不经 bash PATH 查找）。
+ * 11. 命令集全部来自 .pi/project.json 的 qualityGate（migrate-gate-to-config D1：
+ *     内置命令集已删）；节缺失 / 整节非法 → 空命令集 = 无自动门禁（零命令零探测零记账零锁，
+ *     loader 提示一次 missing-quality-gate / invalid-quality-gate）。eslint 的 --cache 参数与
+ *     编译失败短路（lint 的 shortCircuit）都是配置事实，引擎不内置。
+ * 12. interop 环境故障识别（harden-gate-interop-health，2026-09）：WSL 下 cmd.exe 链路
+ *     通道级故障（UtilAcceptVsock ETIMEDOUT，实测 8/28、9/3、9/5 三次故障期单次持续
+ *     40+ 分钟）会连环打红全部命令且被粘性放大成假 [回归]。不做每回合预探（spec：MUST NOT
+ *     做每回合链路预探）；diag 特征命中（UtilAcceptVsock / <N>WSL ERROR 前缀）的失败
+ *     gate.check 照记但不进粘性、归因环境；cmd 链路命令失败提示标（wsl环境）。
+ * 13. 执行链路平台判定（linux-native-dev-environment，2026-09）：win32 → windows；
+ *     非 win32 且 `cmdExeReachable()` → WSL interop（cmd.exe 链路）；否则 native（本机
+ *     工具链直接参数执行）。平台身份会话内缓存（session_start 重置），不逐回合重判。
+ * 14. 工具链探测短路（harden-gate-native-toolchain，2026-09）：pi 启动环境 PATH 缺
+ *     go/golangci-lint/pnpm 时命令秒败并经粘性放大成连环假失败（2026-09-17 实测两会话
+ *     945 条，占 7 天窗口失败 56%）。按侧 requires 探测（PATH 文件可达性扫描，非 exec——
+ *     spawn ENOENT 与真实失败不可区分）：某侧不可达即整体跳过该侧（fail-open）+ 边沿记账
+ *     policy.decision(toolchain-down)（进入短路态首个回合记一条，探测会话缓存后结果恒定，
+ *     每回合重记违反低噪声约束）+ steer 提示修启动环境 PATH；事后 isToolNotFound 特征
+ *     兜底（探测后 PATH 内文件被删的窗口期），不进粘性不分级。
  * 15. 子线程降载（harden-subagent-constraint-channel D4，2026-09）：带扩展子线程（pi-web
  *     implementer 档（已并入 general-purpose，2026-11-03）/ pi-subagents 后台）的 turn_end 会在共享工作树上与主会话叠加跑全量
  *     门禁——N 子线程并发即 N 倍重命令（4 核树莓派红线）。turn_end 入口先做子线程判定
@@ -58,21 +52,18 @@
  *     正确性：共享树的增量门禁由主会话 turn_end 承担，子线程欠账晚一轮暴露不消失；
  *     主会话（判定为假）落到下方既有路径，逐行为不变。
  * 15. 子线程降载（harden-subagent-constraint-channel D4，2026-09）：…（下略）
- * 16. 并发互斥 / 限核 / 三态归因（tune-quality-gate-concurrency，2026-09）：多会话
- *     共享工作树上 turn_end 门禁命令全仓库级叠加（lint ./... 等 4 核重活，7 天 341 个
- *     冲突分钟窗口）是 load 事故结构性来源，另有混合归属失败被 [回归] 催修的串扰。三招：
+ * 16. 并发互斥 / 三态归因（tune-quality-gate-concurrency，2026-09）：多会话共享工作树上
+ *     turn_end 门禁命令全仓库级叠加（lint ./... 等 4 核重活，7 天 341 个冲突分钟窗口）是
+ *     load 事故结构性来源，另有混合归属失败被 [回归] 催修的串扰。两招：
  *     ①门禁命令执行前原子抢占 .pi/harness/gate.lock（O_EXCL + mtime TTL 180s +
  *     finally 释放；抢不到 → 本轮整体跳过 fail-open + 记 gate-lock-held，粘性集合
- *     保留下回合重跑；短路轮不抢锁）；②go 命令统一 GOMAXPROCS=2 + lint
- *     --concurrency=2 + vet/build 串行（单会话峰值 ~2 核）；③失败归属三态化：混合
- *     （P∩mine≠∅ ∧ P∩foreign≠∅）降级 [并发]（进粘性不取催修分级，双方路径分列，
- *     记 concurrent-mixed），纯外部/纯本会话两极语义不变。
+ *     保留下回合重跑；短路轮不抢锁）；②失败归属三态化：混合（P∩mine≠∅ ∧ P∩foreign≠∅）
+ *     降级 [并发]（进粘性不取催修分级，双方路径分列，记 concurrent-mixed），纯外部 /
+ *     纯本会话两极语义不变。（原「限核 + vet/build 串行」随内置命令集退役，由配置表达。）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	statSync,
-	accessSync,
-	constants,
 	openSync,
 	closeSync,
 	writeSync,
@@ -81,8 +72,8 @@ import {
 	unlinkSync,
 	mkdirSync,
 } from "node:fs";
-import { join, delimiter } from "node:path";
-import { logEvent } from "./lib/harness-log";
+import { join } from "node:path";
+import { logEvent, queryBySession } from "./lib/harness-log";
 import { detectActiveChange } from "./lib/active-change";
 import {
 	syncEditMap,
@@ -102,33 +93,47 @@ import {
 } from "./lib/failure-classify";
 import { logPolicyDecision } from "./lib/policy-decision";
 import { isChildSession } from "./lib/child-session";
-import { computeTriggerSet, type FileStat } from "./lib/trigger-set";
+import { getProjectProfile, warnGateOnce, warnProjectProfileOnce } from "./lib/project-profile";
+import type {
+	GateCommandSet,
+	GateParserKind,
+	GateSide,
+	GateWarnReasonCode,
+	ProjectProfile,
+} from "./lib/project-profile";
 import {
-	initGateOkState,
-	stepGateOk,
-	isCompileFailure,
-	type GateOkState,
-} from "./lib/gate-sample";
+	buildSelectorSpawn,
+	buildSpawn,
+	buildTargetSpawn,
+	checkRequires,
+	cmdExeReachable,
+	compileTrigger,
+	parseSelectorTargets,
+	shouldShortCircuit,
+	withinBudget,
+	type CheckRequiresResult,
+	type GateCommandResult,
+	type SelectorTarget,
+	type SpawnRejection,
+	type SpawnSpec,
+} from "./lib/gate-commands";
+import { computeTriggerSet, type FileStat } from "./lib/trigger-set";
+import { initGateOkState, stepGateOk, type GateOkState } from "./lib/gate-sample";
 
 const CODE_TOOLS = new Set(["edit", "write", "bash", "apply_patch"]);
-// interop 探测超时（harden-gate-interop-health D1）：正常 ~40ms，2s = 50 倍余量容忍
-// 宿主瞬时卡顿，又远小于故障期单命令 ~10s 白等。特征识别见 lib/failure-classify
-// isInteropFailure（双关键字并集锚定）。
-const INTEROP_PROBE_TIMEOUT_MS = 2_000;
 // edit.map 记账门控（fix-doc-impact-misattribution）：仅纯编辑工具回合记账。
 // bash 回合（含只读命令/git 操作/构建）的快照 diff 会检出其他并行会话同期的
 // 文件变化，记账会把他人改动误归到本会话绑定的 change 头上（会话间 mtime
 // 串扰，第五误归因通道）；纯编辑工具的快照变化与本次调用强相关。
 const EDIT_TOOLS = new Set(["edit", "write", "apply_patch"]);
 
-// 执行链路平台模式（linux-native-dev-environment D3）：null = 本会话未判定。判定结果在
-// 会话内稳定复用——native 下不再探测（无跨系统链路可坏），windows 下仍需每回合健康探测
-// （vsock 健康是逐回合属性）。修正条件化：只在 null 时判定，不在回合中途反复切换。
+// 执行链路平台（linux-native-dev-environment D3；migrate-gate-to-config D4 保留判定、删预探）：
+// null = 本会话未判定。win32 → windows；非 win32 且 cmd.exe 可达 → windows（WSL interop，cmd.exe 链路）；
+// 否则 native（本机工具链直接参数）。判定结果会话内稳定复用——平台不会逐回合变；两种模式都不做每回合预探，
+// interop 故障靠执行输出的环境特征识别（gateLog isInteropFailure 分支）。修正条件化：只在 null 时判定。
 let execPlatform: "native" | "windows" | null = null;
-// native 工具链可达性（harden-gate-native-toolchain D2/D3）：按侧缓存，null = 未探测；
-// 探测结果会话内稳定（PATH 是进程属性不会中途变），session_start/shutdown 重置。
-// backend 需 go 且 golangci-lint 双检（任一缺失整侧短路，跑一半只会制造半截信号）；
-// frontend 需 pnpm 单检。
+// requires 探测结果（harden-gate-native-toolchain D2/D3，externalize-toolchain-commands D4）：按侧缓存，null = 未探测；
+// 探测结果会话内稳定（PATH 是进程属性不会中途变），session_start/shutdown 重置。任一 requires 不可达整侧短路。
 let nativeToolchain: { backend: boolean | null; frontend: boolean | null } = {
 	backend: null,
 	frontend: null,
@@ -140,39 +145,339 @@ let toolchainDownNotified: { backend: boolean; frontend: boolean } = {
 	frontend: false,
 };
 
+/* ---------- 配置化门禁命令集（externalize-toolchain-commands design D1 / D2 / D4 / D9） ----------
+ * 命令集 / 触发 / 工具链探测 / 执行形态全部按 .pi/project.json 的 qualityGate（内置命令集已删，
+ * migrate-gate-to-config D1）；两侧 commands 皆空 = 无自动门禁（节缺失 / 整节非法），turn_end 早期返回。 */
+const GATE_SIDES_ORDER: readonly GateSide[] = ["backend", "frontend"];
+// 命令集身份（D9）：各侧生效配置的稳定序列化（sideConfigIdentity）；null = 本会话尚未观测。
+// 变化即清空对应状态 + 提示 quality-gate-reloaded。按侧跟踪：禁用前端只清前端侧，后端粘性保留
+// （spec「禁用前端清掉该侧全部粘性」）。
+let gateIdentity: { backend: string | null; frontend: string | null } | null = null;
+// 配置化模式的 label → 侧登记表（D2）：静态命令来自 loader（labelSide），selector target 执行时登记；
+// 粘性侧路由的唯一依据，未知 label 丢弃。每次 getProjectProfile 返回的是副本，故在会话级维护一份。
+let gateLabelSide = new Map<string, GateSide>();
+let gateRuntimeLabels = new Map<string, GateSide>();
+// requires 探测缓存（会话内稳定；执行复用同一解析结果，D4「探测与执行解析一致」）
+let configuredToolchain: Record<GateSide, CheckRequiresResult | null> = { backend: null, frontend: null };
+// toolchain-down steer 的缺失项文案：由 probeConfiguredRequires 按 requires 实际缺失填入（使用前必已经探测）
+let toolchainMissingText: Record<GateSide, string> = { backend: "", frontend: "" };
+// 一次性提示的去重键（被拒绝执行的命令 / 未知 label）：会话内每键至多一条 steer
+let gateConfigNotified = new Set<string>();
+
+function resetGateCommandState(): void {
+	gateIdentity = null;
+	gateLabelSide = new Map();
+	gateRuntimeLabels = new Map();
+	configuredToolchain = { backend: null, frontend: null };
+	toolchainMissingText = { backend: "", frontend: "" };
+	gateConfigNotified = new Set();
+}
+
 /**
- * 指定名字的可执行文件是否在 PATH 上可达（accessSync X_OK 扫描）。
- *
- * 为何只用文件可达性检查而不用「探测调用失败」判定：`pi.exec` 底层 spawn 的 ENOENT
- * 被 execCommand 的 catch 统一转成 `{code:1, stdout:"", stderr:""}`（dist/core/exec.js），
- * 与「可执行文件存在但返回非零」在返回值上无法区分。
- * harden-gate-native-toolchain D1：native 工具链探测复用本函数，零开销且语义无歧义。
+ * label → 侧（design D2 侧路由）：查登记表，未知 label 归入 unknown（调用方丢弃 + 提示一次，不唤醒任何侧）。
+ * 纯函数，smoke 可直测。
  */
-function exeReachable(name: string): boolean {
-	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-		if (!dir) continue;
-		try {
-			accessSync(join(dir, name), constants.X_OK);
-			return true;
-		} catch {
-			/* 该目录下没有，继续找 */
-		}
+export function routeStickySides(
+	sticky: Iterable<string>,
+	labelSide: ReadonlyMap<string, GateSide>,
+): { backend: boolean; frontend: boolean; unknown: string[] } {
+	const out = { backend: false, frontend: false, unknown: [] as string[] };
+	for (const key of sticky) {
+		const side = labelSide.get(key) ?? null;
+		if (side === "backend") out.backend = true;
+		else if (side === "frontend") out.frontend = true;
+		else out.unknown.push(key);
+	}
+	return out;
+}
+
+/** 稳定序列化：对象键排序（嵌套同），数组保序——同一份配置恒得同一串，键序不同的等价写法也同串 */
+function canonicalJson(v: unknown): string {
+	if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+	if (v !== null && typeof v === "object") {
+		const o = v as Record<string, unknown>;
+		return `{${Object.keys(o)
+			.sort()
+			.map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+			.join(",")}}`;
+	}
+	return JSON.stringify(v) ?? "null";
+}
+
+/**
+ * 某侧生效配置的身份（design D9 / review R-2）：静态 label 集 + requires + env + parser + trigger + 每条命令的
+ * id / kind / label / cwd / timeoutMs / argv|selector / shortCircuit 的稳定序列化。只比 label 集会漏掉「只改 requires」
+ * ——那时 configuredToolchain 缓存陈旧，新加的不可达项不触发 toolchain-down；漏掉 shortCircuit 则改短路模式不清该侧状态。
+ */
+function sideConfigIdentity(gate: GateCommandSet, side: GateSide): string {
+	const spec = gate.sides[side];
+	const labels = [...gate.labelSide]
+		.filter(([, s]) => s === side)
+		.map(([k]) => k)
+		.sort();
+	return canonicalJson({
+		labels,
+		root: spec.root,
+		trigger: spec.trigger,
+		requires: spec.requires,
+		env: spec.env,
+		parser: spec.parser,
+		commands: spec.commands.map((c) => ({
+			id: c.id,
+			kind: c.kind,
+			label: c.label,
+			cwd: c.cwd,
+			timeoutMs: c.timeoutMs,
+			argv: c.argv,
+			selector: c.selector,
+			shortCircuit: c.shortCircuit,
+		})),
+	});
+}
+
+function rebuildGateLabelSide(gate: GateCommandSet): void {
+	gateLabelSide = new Map([...gate.labelSide, ...gateRuntimeLabels]);
+}
+
+/** 清空某侧的粘性 / 报告 / 采样 / 工具链缓存（该侧生效配置变化时按 label 登记表分侧） */
+function clearGateSideState(side: GateSide): void {
+	const keep = (label: string): boolean => gateLabelSide.get(label) !== side;
+	stickyFailures = new Set([...stickyFailures].filter(keep));
+	failureReports = new Map([...failureReports].filter(([k]) => keep(k)));
+	gateOkStates = new Map([...gateOkStates].filter(([k]) => keep(k)));
+	gateRuntimeLabels = new Map([...gateRuntimeLabels].filter(([, s]) => s !== side));
+	nativeToolchain[side] = null;
+	toolchainDownNotified[side] = false;
+	configuredToolchain[side] = null;
+	toolchainMissingText[side] = "";
+	gateConfigNotified = new Set();
+}
+
+/**
+ * 命令集身份同步（design D9，tasks 2.4）：某侧生效配置（label 集 / requires / env / parser / 命令内容 / shortCircuit）
+ * 任一变化 → 只清该侧（粘性 / 报告 / 采样 / 工具链缓存）并提示一次 quality-gate-reloaded。
+ */
+function syncGateIdentity(profile: ProjectProfile, repoRoot: string, sessionId: string | undefined): void {
+	const gate = profile.qualityGate;
+	const next = { backend: sideConfigIdentity(gate, "backend"), frontend: sideConfigIdentity(gate, "frontend") };
+	const prev = gateIdentity;
+	gateIdentity = next;
+	if (prev === null) {
+		// 首次观测（会话首回合）：只登记，没有可比的前身份
+		rebuildGateLabelSide(gate);
+		return;
+	}
+	const changedSides = GATE_SIDES_ORDER.filter((s) => prev[s] !== next[s]);
+	if (changedSides.length === 0) return;
+	for (const s of changedSides) clearGateSideState(s);
+	rebuildGateLabelSide(gate);
+	warnProjectProfileOnce(repoRoot, sessionId, "quality-gate-reloaded", changedSides.join(","));
+}
+
+/** 两侧 commands 皆空 = 无自动门禁（节缺失 / 整节非法 / 配置为空；design D1） */
+function gateIsEmpty(gate: GateCommandSet): boolean {
+	return gate.sides.backend.commands.length === 0 && gate.sides.frontend.commands.length === 0;
+}
+
+/**
+ * requires 探测（design D4）：按侧缓存，会话内稳定；win32 / WSL interop 同样探测（配置化没有机器专属绝对路径可依赖）。
+ * 结果写进 nativeToolchain，让 turn_end 既有短路块的边沿记账（toolchain-down，target 为侧名）与 steer 走同一落点，
+ * 不新增 logPolicyDecision 调用点。
+ */
+function probeConfiguredRequires(gate: GateCommandSet, side: GateSide, interop: boolean): void {
+	if (configuredToolchain[side] !== null) return;
+	const r = checkRequires(gate.sides[side].requires, { platform: process.platform, interop });
+	configuredToolchain[side] = r;
+	nativeToolchain[side] = r.missing.length === 0;
+	toolchainMissingText[side] = r.missing.join(" / ");
+}
+
+/** 配置化触发（design D3）：trigger 作用于侧相对路径；侧根为仓库根（""）时全路径都是侧相对。commands 为空的侧恒不触发 */
+function configuredTriggerHit(gate: GateCommandSet, side: GateSide, trigger: ReadonlySet<string>): boolean {
+	const spec = gate.sides[side];
+	if (spec.commands.length === 0 || spec.root === null) return false;
+	const root = spec.root;
+	const match = compileTrigger(spec.trigger);
+	for (const p of trigger) {
+		const rel = root === "" ? p : p.startsWith(`${root}/`) ? p.slice(root.length + 1) : null;
+		if (rel !== null && match(rel)) return true;
 	}
 	return false;
 }
 
-/**
- * cmd.exe 是否可达（平台身份判定的唯一依据）。
- *
- * 为何不用「探测调用失败」来判定：`pi.exec` 底层 spawn 的 ENOENT 被 execCommand 的
- * catch 统一转成 `{code:1, stdout:"", stderr:""}`（dist/core/exec.js），与「cmd.exe 存在
- * 但返回非零」在返回值上无法区分。故先做 PATH 可达性检查：Windows 恒真（System32 必备），
- * WSL 经 appendWindowsPath 通常为真（保持既有 interop 语义），Linux/macOS 原生环境为假。
- */
-function cmdExeReachable(): boolean {
-	if (process.platform === "win32") return true;
-	return exeReachable("cmd.exe") || exeReachable("cmd");
+/** selector target 的 label 登记（D2：label = cmd 原文，所属侧 = 声明它的命令的侧）；跨侧冲突 → 丢弃（后声明者让位） */
+function registerTargetLabel(label: string, side: GateSide): boolean {
+	const known = gateLabelSide.get(label);
+	if (known !== undefined && known !== side) return false;
+	if (known === undefined) {
+		gateRuntimeLabels.set(label, side);
+		gateLabelSide.set(label, side);
+	}
+	return true;
 }
+
+/**
+ * 配置化路径一次性提示（每键会话内一条 steer + 同一边沿一条 gate-command-config 账本行，review R-3）：
+ * 被拒绝执行的命令 / argv[0] 解析不到 / 未知 label / target 撞名——都是 fail-open 裁决，harness-retro 要能回溯；
+ * 非代码问题，不计粘性。账本去重按 (reasonCode, target)，steer 去重按 key（身份变化时重置，账本不重置）。
+ */
+function noticeGateConfigOnce(
+	d: { pi: ExtensionAPI; repoRoot: string; sessionId: string | undefined },
+	key: string,
+	content: string,
+	reasonCode: GateWarnReasonCode,
+	target: string,
+): void {
+	if (gateConfigNotified.has(key)) return;
+	gateConfigNotified.add(key);
+	warnGateOnce(d.repoRoot, d.sessionId, reasonCode, target);
+	d.pi.sendMessage({ customType: "quality-gate-config-notice", content }, { deliverAs: "steer", triggerTurn: true });
+}
+
+function describeRejection(r: SpawnRejection): string {
+	switch (r.rejected) {
+		case "not-found":
+			return "argv[0] 在 PATH 上解析不到（声明 requires 可让该侧提前整体短路，而不是逐条拒绝）";
+		case "cmd-metachar":
+			return `项 ${JSON.stringify(r.arg)} 含 cmd 元字符（\" ^ & | < > % ! ( ) 或换行），cmd.exe 链路拒绝执行`;
+		case "interop-path":
+			return `WSL interop 下路径不在 /mnt/<盘符>/ 下：${r.path}`;
+	}
+}
+
+interface ConfiguredGateDeps {
+	pi: ExtensionAPI;
+	signal: AbortSignal | undefined;
+	repoRoot: string;
+	sessionId: string | undefined;
+	gate: GateCommandSet;
+	/** 门禁锁的持有者标识（touchGateLockCmd 用） */
+	lockSessionId: string;
+	/** 入选且工具链可达的侧，先 backend 后 frontend */
+	sides: readonly GateSide[];
+	gateLog: (cmd: string, code: number, ms: number, output: string, route: SpawnSpec["route"], parser: GateParserKind) => void;
+	failures: string[];
+}
+
+/**
+ * 配置化门禁执行（tasks 2.1 / 2.3；design D4 / D5）：逐侧逐命令 buildSpawn → pi.exec → gateLog。
+ * selector 命令：先跑协议脚本（bash <repoRoot>/<script>），按 tier 过滤后 target 逐条 `bash -c`（继承侧 env），
+ * 每条开始前比较 budgetMs；脚本非零 / JSON 非法 → selector-failed 提示一次、跳过；脚本超时 / 中止 → 静默跳过。
+ * target 超时仅提示补跑，用户中止静默跳过；两者都不走 gateLog。target 的 cmd 撞静态或另一侧的 label 时拒绝执行。
+ * buildSpawn 的 rejected：not-found（argv[0] 执行前解析不到）= 环境故障，exe-unresolved 落账；其余（元字符 /
+ * interop 路径）= 配置拒绝，spawn-rejected 落账。两者都：提示一次、跳过该命令、不计粘性，同侧其余照常。
+ * shortCircuit（migrate-gate-to-config design D2）：声明了 shortCircuit 的 argv 命令非零退出且输出命中 →
+ * 同侧其后命令（含 selector 及其全部 target）本回合跳过——不执行、不落 gate.check、不提示；另一侧不受影响，
+ * 下回合该侧入选时照常从第一条开始。selector 的 target 不继承 shortCircuit（它属于声明它的命令，target 失败不短路
+ * 其它 target）；selector 脚本自身失败仍走 selector-failed 既有口径。
+ */
+async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
+	const platform = process.platform;
+	const interop = execPlatform === "windows";
+	const exec = (s: SpawnSpec) => d.pi.exec(s.file, s.args, { cwd: s.cwd, signal: d.signal, timeout: s.timeoutMs });
+	const run = async (label: string, s: SpawnSpec, parser: GateParserKind, isTarget = false): Promise<GateCommandResult> => {
+		touchGateLockCmd(d.repoRoot, d.lockSessionId, label.slice(0, 60));
+		const t0 = Date.now();
+		const r = await exec(s);
+		if (isTarget && r.killed === true) {
+			if (!d.signal?.aborted) d.failures.push(`[${label}] 超时未完成（约 ${s.timeoutMs / 1000}s），请手动补跑`);
+		} else {
+			d.gateLog(label, r.code, Date.now() - t0, `${r.stdout}\n${r.stderr}`, s.route, parser);
+		}
+		return r;
+	};
+	for (const side of d.sides) {
+		const spec = d.gate.sides[side];
+		if (spec.commands.length === 0 || spec.root === null) continue;
+		const spawnOpts = {
+			repoRoot: d.repoRoot,
+			sideRoot: spec.root,
+			env: spec.env,
+			platform,
+			interop,
+			resolved: configuredToolchain[side]?.resolved,
+		};
+		for (const cmd of spec.commands) {
+			if (cmd.selector) {
+				let targets: SelectorTarget[] | null = null;
+				let aborted = false;
+				try {
+					const r = await exec(buildSelectorSpawn(cmd.selector, spawnOpts));
+					// 超时 / 中止由 killed 标识；命令自行退出 143 仍是脚本失败。
+					if (r.killed === true) aborted = true;
+					else targets = r.code === 0 ? (parseSelectorTargets(r.stdout, cmd.selector.tier)?.targets ?? null) : null;
+				} catch {
+					targets = null; // 异常同按脚本失败处理
+				}
+				if (aborted) continue;
+				if (targets === null) {
+					warnProjectProfileOnce(d.repoRoot, d.sessionId, "selector-failed", cmd.label);
+					continue;
+				}
+				const { budgetMs } = cmd.selector;
+				const deadline = Date.now() + budgetMs;
+				for (const [index, t] of targets.entries()) {
+					if (!withinBudget(deadline, Date.now())) {
+						const budget = budgetMs % 60_000 === 0 ? `${budgetMs / 60_000}min` : `${budgetMs}ms`;
+						for (const skipped of targets.slice(index)) {
+							d.failures.push(`[${skipped.cmd}] 跳过：selector 预算已耗尽（${budget}），请手动补跑`);
+						}
+						break;
+					}
+					// 撞名（review R-9）：sticky / reports / gateOkStates 以 label 为键，target 与任一侧静态 label 同名会互相消解状态 → 拒绝
+					if (d.gate.labelSide.has(t.cmd)) {
+						noticeGateConfigOnce(
+							d,
+							`collision:${t.cmd}`,
+							`⚠️ 门禁 selector target 「${t.cmd}」与静态命令的 label 重名，已拒绝执行该 target（design D2：label 唯一，粘性 / 报告 / 采样都以 label 为键），请调整脚本输出；其余 target 照常`,
+							"gate-label-collision",
+							t.cmd,
+						);
+						continue;
+					}
+					if (!registerTargetLabel(t.cmd, side)) {
+						noticeGateConfigOnce(
+							d,
+							`conflict:${t.cmd}`,
+							`⚠️ 门禁 selector target 「${t.cmd}」与另一侧的 label 重名，已丢弃（design D2：跨侧 label 唯一），请调整脚本输出`,
+							"gate-label-collision",
+							t.cmd,
+						);
+						continue;
+					}
+					await run(t.cmd, buildTargetSpawn(t, cmd.timeoutMs, spawnOpts), spec.parser, true);
+				}
+				continue;
+			}
+			const s = buildSpawn({ argv: cmd.argv, cwd: cmd.cwd, timeoutMs: cmd.timeoutMs }, spawnOpts);
+			if ("rejected" in s) {
+				if (s.rejected === "not-found") {
+					// 执行前解析不到 argv[0] = 环境故障（spec「可执行文件解析失败按环境故障」）：不执行、不落 gate.check、不计粘性
+					noticeGateConfigOnce(
+						d,
+						`exe-unresolved:${cmd.label}`,
+						`⚠️ 门禁命令 [${cmd.label}] 本轮未执行：argv[0] 解析不到（PATH 上无可执行文件，或相对路径的文件不存在 / 不可执行）——环境问题，非代码问题，不计粘性；同侧其余命令照常。建议：安装或修正 pi 启动环境 PATH，或在 .pi/project.json 的 qualityGate 里为该侧声明 requires（缺工具时整侧提前短路）`,
+						"exe-unresolved",
+						cmd.label,
+					);
+				} else {
+					noticeGateConfigOnce(
+						d,
+						`rejected:${cmd.label}`,
+						`⚠️ 门禁命令 [${cmd.label}] 本轮被拒绝执行（配置 / 环境问题，非代码问题，不计粘性；同侧其余命令照常）：${describeRejection(s)}。建议：修改 .pi/project.json 的 qualityGate 声明后继续`,
+						"spawn-rejected",
+						cmd.label,
+					);
+				}
+				continue;
+			}
+			const r = await run(cmd.label, s, spec.parser);
+			// D2：命中短路 → 跳出本侧命令循环（其后命令与 selector 不执行、不落账、不提示；下回合照常从第一条开始）
+			if (shouldShortCircuit(r, cmd.shortCircuit)) break;
+		}
+	}
+}
+
 
 /* ---------- 门禁互斥锁（tune-quality-gate-concurrency design D1） ----------
  * 多会话共享工作树上 turn_end 门禁命令是全仓库级重活（golangci-lint ./... 均值 2.1s /
@@ -181,7 +486,7 @@ function cmdExeReachable(): boolean {
  * 仓库同一时刻至多一个会话执行门禁命令：O_EXCL 原子创建 + mtime TTL + finally unlink
  * 三层兑底（非 flock：pi 扩展异常路径多，fd 关闭时机不可控，进程存活期间 flock 不掉）；
  * 锁文件内容单行 JSON {sessionId, ts, cmd} 供人工/账本排查「谁在跑」。抢不到 → 本轮
- * 门禁整体跳过（fail-open，与 interop-down 同模式）：零命令零 gate.check 零 steer，
+ * 门禁整体跳过（fail-open）：零命令零 gate.check 零 steer，
  * 粘性失败集合原样保留（下回合锁空闲自然重跑催修）。 */
 
 /** 锁 TTL：须大于单条门禁命令超时上限（120s），取「大概率持有方已死」的保守阈值。 */
@@ -272,12 +577,10 @@ function touchGateLockCmd(repoRoot: string, sessionId: string, cmd: string): voi
 /* 模块级会话状态（session_start 重置；ESM 模块缓存可能跨会话残留，显式清零） */
 // git 脏文件快照（tracked diff + untracked 的 {mtime,size}）；null = 待初始化
 let snapshot: Map<string, FileStat> | null = null;
-// 上回合失败未转绿的命令标识（三件套 label / domain go test cmd / "pnpm lint"）
+// 上回合失败未转绿的命令标识（配置 label 或 selector target 的 cmd 原文）
 let stickyFailures = new Set<string>();
 // 成功采样记账状态机 per (session, cmd)（harness-quick-wins D3/D4：锚点/采样/everGreen）
 let gateOkStates = new Map<string, GateOkState>();
-// eslint 配置本会话变更过 → 前端门禁去 cache 全量（harness-quick-wins D1 兑底）
-let eslintCacheOff = false;
 // 状态归属会话（防子线程 session 事件误清主会话状态；pi-subagents 共用模块实例）
 let ownerSessionId: string | null = null;
 // 会话启动基线路径集（attribute-concurrent-gate-noise D5）：session_start 以当时 git 脏
@@ -308,6 +611,11 @@ let baselineDegradedNoted = false;
 // 「干净仓库基线为空」的合法空集——空集是已证实的无外部脏文件，缺席是快照没拍成
 // （「本可判外部的路径无法判」）。lazy 兜底路径不回填基线，维持缺席语义。
 let baselineAbsent = true;
+// 子线程降载记账的进程内快路径（slim-harness-ledger D1/R-8）：已确认记过账的会话 ID。
+// 只是快路径，库才是判据——`/reload`/进程重启后 Set 重建、命中不了就回落 queryBySession
+// 查库判重（因此不会重复写）；命中时省掉每回合一次库查询。会话边界随其他会话状态清零，
+// 避免无界增长。
+let childDecisionRecorded = new Set<string>();
 
 /** gate.check ok=false 的归属四态（design D2）：mine/foreign/mixed 透传
  *  classifyFailureOwnership 结果；attribution-degraded = 归因信号缺席/判定异常的
@@ -332,18 +640,28 @@ function statGitFiles(repoRoot: string, files: string): Map<string, FileStat> {
 	return out;
 }
 
+
 /**
  * 归属比对集合的侧相对形态展开（attribute-concurrent-gate-noise D6 落地配套）：
- * golangci-lint / go vet 以 backend-go/ 为 cwd 报侧相对路径（events.db 实测
- * internal/tagmanagement/... 形态），eslint 在 front/ 下报 front 相对路径——mine 与
+ * golangci-lint / go vet 以 <backendRoot>/ 为 cwd 报侧相对路径（events.db 实测
+ * internal/tagmanagement/... 形态），eslint 在 <frontendRoot>/ 下报 front 相对路径——mine 与
  * foreign 同等注册「repo 根相对 + 侧相对」两种形态，文件锚点才能精确命中；两侧对称
  * 展开不改保守方向（mine 命中优先于 foreign，混合一律回现状本会话失败）。
+ * 侧根读项目布局（externalize-project-profile D3 / externalize-harness-hooks D7）：任一側为 null → 该分支整体跳过。
  */
-function expandSideForms(paths: ReadonlySet<string>): Set<string> {
+function expandSideForms(
+	paths: ReadonlySet<string>,
+	backendRoot: string | null,
+	frontendRoot: string | null,
+): Set<string> {
 	const out = new Set(paths);
+	const backendPrefix = backendRoot === null ? null : `${backendRoot}/`;
+	const frontendPrefix = frontendRoot === null ? null : `${frontendRoot}/`;
 	for (const p of paths) {
-		if (p.startsWith("backend-go/")) out.add(p.slice("backend-go/".length));
-		else if (p.startsWith("front/")) out.add(p.slice("front/".length));
+		if (backendPrefix !== null && p.startsWith(backendPrefix)) out.add(p.slice(backendPrefix.length));
+		else if (frontendPrefix !== null && p.startsWith(frontendPrefix)) {
+			out.add(p.slice(frontendPrefix.length));
+		}
 	}
 	return out;
 }
@@ -380,6 +698,31 @@ function expandPkgAnchorDirs(
 	return out;
 }
 
+/**
+ * 子线程降载记账判重（slim-harness-ledger D1）：该会话是否已有 child-session 记账行。
+ * 判据落在事实库（跨 `/reload`、pi 重启有效）——调用方另有一个进程内 Set 只做快路径，
+ * Set 未命中时回到本函数查库，因此库始终是判据、Set 只是省一次查询。
+ * 单行 payload 损坏只跳过该行（不得因一行坏数据把整会话判成未记账 → 重复写）。
+ * 查询异常向上抛，由调用方 fail-open。
+ */
+function hasChildSessionDecision(cwd: string, sessionId: string): boolean {
+	for (const row of queryBySession(cwd, sessionId, ["policy.decision"])) {
+		if (typeof row.payload !== "string") continue;
+		try {
+			const p = JSON.parse(row.payload) as {
+				policy?: unknown;
+				reasonCode?: unknown;
+			};
+			if (p.policy === "quality-gate" && p.reasonCode === "child-session") {
+				return true;
+			}
+		} catch {
+			/* payload 损坏：跳过该行继续判重 */
+		}
+	}
+	return false;
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (event, ctx) => {
 		// ⚠ reason "startup" 跳过（与 constraint-injection 同款防御）：pi-subagents 派发
@@ -390,16 +733,17 @@ export default function (pi: ExtensionAPI) {
 		snapshot = null;
 		stickyFailures = new Set();
 		gateOkStates = new Map();
-		eslintCacheOff = false;
 		baselinePaths = new Set(); // 启动基线随会话边界重建（D5）
 		accumulatedTriggerPaths = new Set(); // 累计触发集随会话边界清零（D5）
 		failureReports = new Map(); // 失败指纹随会话边界清零（D3：不跨会话复用）
 		degradedEdges = new Set(); // 归因降级 (cmd,fp) 边沿随会话边界清零（attribution D3）
 		baselineDegradedNoted = false; // 基线缺席会话级降级随会话边界清零（attribution D3）
 		baselineAbsent = true; // 基线信号缺席待快照证伪（快照成功即 false；空集=干净≠缺席）
+		childDecisionRecorded = new Set(); // 子线程记账快路径随会话边界清零（库仍为准）
 		execPlatform = null; // 平台判定随会话边界重判（spec：判定在会话内稳定）
 		nativeToolchain = { backend: null, frontend: null }; // 工具链探测随会话边界重探（D3）
 		toolchainDownNotified = { backend: false, frontend: false }; // 短路边沿状态随会话边界清零（D5）
+		resetGateCommandState(); // 配置化命令集身份 / 登记表 / 探测缓存随会话边界清零（externalize-toolchain-commands D9）
 		resetEditMapState(); // edit.map 归属累计随会话边界清零（跨 session 并集由库内 base 续接）
 		// 基线初始化：会话开始时的 git 脏文件（含上个会话残留）全部进基线不触发
 		try {
@@ -439,7 +783,6 @@ export default function (pi: ExtensionAPI) {
 		snapshot = null;
 		stickyFailures = new Set();
 		gateOkStates = new Map();
-		eslintCacheOff = false;
 		baselinePaths = new Set();
 		accumulatedTriggerPaths = new Set();
 		failureReports = new Map();
@@ -449,7 +792,9 @@ export default function (pi: ExtensionAPI) {
 		execPlatform = null;
 		nativeToolchain = { backend: null, frontend: null };
 		toolchainDownNotified = { backend: false, frontend: false };
+		resetGateCommandState();
 		ownerSessionId = null;
+		childDecisionRecorded = new Set(); // 子线程记账快路径随会话边界清零（库仍为准）
 		resetEditMapState();
 	});
 
@@ -457,19 +802,35 @@ export default function (pi: ExtensionAPI) {
 		// 0. 子线程降载短路（harden-subagent-constraint-channel D4）：判定与 constraint-injection
 		//    继承同源（lib/child-session，header parentSession / fork 路径）。命中即本回合整体
 		//    放行——git 快照、interop/工具链探测、lint/vet/test/eslint 一个不跑，零 gate.check
-		//    （没跑命令，与同根因短路未执行零记账同口径）；显式记账一条 bypass（MUST NOT 静默），
+		//    （没跑命令，与同根因短路未执行零记账同口径）；显式记一条 bypass（MUST NOT 静默），
 		//    无 sessionId 的 stub 语境跳过记账但照常放行（与既有记账门控一致）。置顶于 touchedCode
-		//    早退之前：spec 场景对子线程每个 turn_end 无条件要求降载+记账。主会话判定为假，
+		//    早退之前：spec 场景对子线程每个 turn_end 无条件要求降载。主会话判定为假，
 		//    落到下方既有路径逐行为不变。
+		//    记账粒度 = 每会话至多一条（slim-harness-ledger D1）：child-session 曾占
+		//    policy.decision 的 96.6%（48,527/50,244），每回合一条把这本账变成噪声背景，
+		//    剩下的真实决策无法一眼捞出。判重以事实库既有记录为准（queryBySession），因此
+		//    `/reload`/进程重启后仍不重复记；进程内 Set 只做快路径（命中即跳过查询，未命中
+		//    或重建后回落查库）——库始终是判据。查询或记账异常一律 fail-open，不阻断降载放行。
 		if (isChildSession(ctx)) {
-			const childSessionId = ctx.sessionManager?.getSessionId?.();
-			if (childSessionId) {
-				logPolicyDecision(ctx.cwd, {
-					sessionId: childSessionId,
-					policy: "quality-gate",
-					action: "bypass",
-					reasonCode: "child-session",
-				});
+			try {
+				const childSessionId = ctx.sessionManager?.getSessionId?.();
+				if (childSessionId && !childDecisionRecorded.has(childSessionId)) {
+					if (hasChildSessionDecision(ctx.cwd, childSessionId)) {
+						childDecisionRecorded.add(childSessionId); // 库里已有：后续回合免查
+					} else if (
+						logPolicyDecision(ctx.cwd, {
+							sessionId: childSessionId,
+							policy: "quality-gate",
+							action: "bypass",
+							reasonCode: "child-session",
+						})
+					) {
+						// 写账成功才进快路径：写失败（返回 false）不进 Set，下回合重试而非静默丢账
+						childDecisionRecorded.add(childSessionId);
+					}
+				}
+			} catch {
+				/* fail-open：判重/记账失败不影响降载与放行 */
 			}
 			return;
 		}
@@ -496,7 +857,7 @@ export default function (pi: ExtensionAPI) {
 			);
 			files = `${changed.stdout}\n${untracked.stdout}`;
 			// 用 git 仓库根而非 process.cwd()：扩展进程的 cwd 可能不在仓库树下（如 /root/...），
-			// winPath 会原样返回非 /mnt 路径，cmd.exe cd 不认 → "系统找不到指定的路径"。
+			// 命令 cwd / selector 脚本路径 / 锁文件都以它为基准落在仓库内。
 			const toplevel = await pi.exec("git", ["rev-parse", "--show-toplevel"], {
 				signal: ctx.signal,
 				timeout: 10_000,
@@ -506,9 +867,28 @@ export default function (pi: ExtensionAPI) {
 			return; // git 不可用（非 git 仓库/异常），静默放行，不阻塞 agent
 		}
 		const curr = statGitFiles(repoRoot, files);
+		// 项目布局（externalize-project-profile D3/D4）：侧根前缀、后端 cwd、前端触发判定的
+		// 唯一来源。repoRoot 刚解析完即可读；loader 自带 mtime 缓存，不用在这里再缓存一层。
+		// sessionId 在此取一次（下方开户与 profile 一次性提示共用）：纯 getter，提前无副作用。
+		const sessionId = ctx.sessionManager?.getSessionId?.();
+		const profile = getProjectProfile(repoRoot, sessionId);
+		// 命令集身份同步（externalize-toolchain-commands D9）：某侧生效配置（含只改 requires / shortCircuit）变化
+		// 清空对应粘性 / 报告 / 采样 / 工具链缓存并提示一次（在禁用前端清理与早退判定之前，清空的粘性要立即生效）
+		syncGateIdentity(profile, repoRoot, sessionId);
+		const gateSet = profile.qualityGate;
+		// 前端禁用清理：清掉前端侧全部 label 的粘性 / 报告（配置里的前端命令因无侧根已被 loader 丢弃，这里兜底清旧粘性）
+		if (profile.frontendRoot === null) {
+			for (const key of new Set([...stickyFailures, ...failureReports.keys()])) {
+				if (routeStickySides([key], gateLabelSide).frontend) {
+					stickyFailures.delete(key);
+					failureReports.delete(key);
+				}
+			}
+		}
 		if (snapshot === null) snapshot = curr; // lazy 兜底：session_start 未初始化时以当前状态为基线
 		const trigger = computeTriggerSet(snapshot, curr);
 		snapshot = curr; // 判定后更新快照（无论本回合是否跑门禁）
+		if (!touchedCode && stickyFailures.size === 0) return;
 
 		// 2.5 edit.map 归属聚合（coordinate-concurrent-changes；门控收紧见
 		//     fix-doc-impact-misattribution）：仅本回合有纯编辑工具（edit/write/apply_patch）
@@ -520,141 +900,97 @@ export default function (pi: ExtensionAPI) {
 			trigger.size > 0 &&
 			(event.toolResults ?? []).some((r) => EDIT_TOOLS.has(r.toolName))
 		) {
-			const sidEm = ctx.sessionManager?.getSessionId?.();
-			if (sidEm) syncEditMap(repoRoot, sidEm, trigger);
+			if (sessionId) syncEditMap(repoRoot, sessionId, trigger);
 		}
+		// 空命令集只关闭自动门禁：不探测、不抢锁、不写 gate.check，edit.map 照记。
+		if (gateIsEmpty(gateSet)) return;
 
-		// D1 兑底：eslint 配置文件本会话变更过 → 缓存不可信（一旦命中，会话内持续全量）
-		if ([...trigger].some((p) => /^front\/eslint\.config\.[^/]+$/.test(p))) {
-			eslintCacheOff = true;
+		// 3. 增量路由两侧：触发集命中，或该侧存在粘性失败命令（重跑催修）。触发按各侧 trigger 配置匹配
+		// 侧相对路径（design D3）；commands 为空的侧恒不触发；前端为空 → 前端侧恒不触发，旧粘性失败已清除。
+		const trigBackend = configuredTriggerHit(gateSet, "backend", trigger);
+		const trigFrontend = configuredTriggerHit(gateSet, "frontend", trigger);
+		// 粘性命令的侧（design D2 routeStickySides）：查 label 登记表，未知 label 丢弃（不唤醒任何侧）+ 提示一次
+		const stickySide = routeStickySides(stickyFailures, gateLabelSide);
+		for (const key of stickySide.unknown) {
+			stickyFailures.delete(key);
+			failureReports.delete(key);
+			noticeGateConfigOnce(
+				{ pi, repoRoot, sessionId },
+				`unknown:${key}`,
+				`⚠️ 粘性失败键「${key}」不在当前命令集登记表里（配置变更后的残留），已丢弃、不唤醒任何侧`,
+				"unknown-gate-label",
+				key,
+			);
 		}
-
-		// 3. 增量路由两侧：触发集命中，或该侧存在粘性失败命令（重跑催修）
-		const trigBackend = [...trigger].some((p) => /^backend-go\/.*\.go$/.test(p));
-		const trigFrontend = [...trigger].some(
-			(p) => /^front\//.test(p) && !/\.md$/.test(p),
-		);
-		// 粘性命令永远不是 "pnpm lint" 即后端侧；pnpm lint 即前端侧
-		const stickyBackend = [...stickyFailures].some((c) => c !== "pnpm lint");
-		const stickyFrontend = stickyFailures.has("pnpm lint");
 		// 短路（step 3.6）可中途置 false，故用 let
-		let isBackend = trigBackend || stickyBackend;
-		let isFrontend = trigFrontend || stickyFrontend;
+		let isBackend = trigBackend || stickySide.backend;
+		let isFrontend = trigFrontend || stickySide.frontend;
 		if (!isBackend && !isFrontend) return; // 纯文档改动/无变化放行（跳过侧零记账）
 
-		// 3.5 执行链路判定 + interop 健康探测（harden-gate-interop-health 语义在
-		//     linux-native-dev-environment 下扩展为三态）：
-		//       native  —— cmd.exe 不可达 → 本机工具链执行（不探测、不短路）
-		//       windows —— cmd.exe 可达且探测健康 → 既有 cmd.exe interop 链路
-		//       down    —— cmd.exe 可达但探测失败 → 整体短路（fail-open，既有语义）
-		//     平台判定只在 execPlatform 为 null 时做一次（会话内稳定）；windows 下探测
-		//     仍需每回合执行（vsock 健康是逐回合属性）。探测超时/exit≠0/抛异常同走
-		//     down；故障期重试无意义（design Non-Goals），恢复交给人。edit.map
-		//     （step 2.5）已在探测前记账，归属地图不受短路影响。
-		const sessionId = ctx.sessionManager?.getSessionId?.();
-		const probeT0 = Date.now();
+		// 3.5 执行链路判定（harden-gate-interop-health / linux-native-dev-environment 的三态收敛为两态，
+		//     migrate-gate-to-config D4）：native —— cmd.exe 不可达 → 本机工具链直接参数执行；
+		//     windows —— win32 或 cmd.exe 可达 → 允许解析 Windows 工具，不代表每条命令都会经 cmd.exe。平台判定只做一次
+		//     （会话内稳定）。不做每回合 cmd.exe 链路预探（spec：MUST NOT）：interop 故障靠执行输出的
+		//     环境特征识别（gateLog isInteropFailure 分支，不进粘性）。edit.map（step 2.5）已在判定前记账。
 		if (execPlatform === null) {
 			execPlatform = cmdExeReachable() ? "windows" : "native";
 		}
-		let interopDown = false;
-		if (execPlatform === "windows") {
-			try {
-				const probe = await pi.exec("cmd.exe", ["/C", "echo ok"], {
-					signal: ctx.signal,
-					timeout: INTEROP_PROBE_TIMEOUT_MS,
-				});
-				interopDown = probe.code !== 0;
-			} catch {
-				interopDown = true; // 超时/异常同 fail-open（spec：探测调用异常也 fail-open）
-			}
-		}
-		if (interopDown) {
-			// 短路记账（spec：interop 探测短路被记账且不双写）：一条 policy.decision
-			// （统一 helper：reasonCode 白名单归一、durationMs 非有限正数自动省略、
-			// change 不传 = 自动检测活跃 change）；被跳过的门禁命令零 gate.check
-			// （否则账本退回连环假失败老问题）。记账旁路化（helper 内 fail-loud）。
-			// 此分支只在 windows 模式可达（native 不探测）。
-			if (sessionId) {
-				logPolicyDecision(repoRoot, {
-					sessionId,
-					policy: "quality-gate",
-					action: "fail-open",
-					reasonCode: "interop-down",
-					durationMs: Date.now() - probeT0,
-				});
-			}
-			pi.sendMessage(
-				{
-					customType: "quality-gate-interop-down",
-					content:
-						"⚠️ 质量门禁本轮跳过：WSL interop 环境故障（cmd.exe 探测失败，非代码问题，(wsl环境) 链路）。建议重启 WSL（wsl --shutdown）后继续；本回合改动暂未被门禁覆盖，恢复后下回合自动续跑",
-				},
-				{ deliverAs: "steer", triggerTurn: true },
-			);
-			return;
-		}
 
-		// 3.6 native 工具链可达性短路（harden-gate-native-toolchain D1/D2/D3/D5）：
-		//     PATH 缺工具链时整侧跳过（fail-open），另一侧照常；探测 accessSync 文件
-		//     可达性（非 exec，spawn ENOENT 与真实失败不可区分）；按侧缓存会话内稳定；
-		//     进入短路态的首个回合记一条 toolchain-down + 发一条 steer（边沿触发，
-		//     探测缓存后结果恒定，每回合重记违反低噪声约束）。windows 模式不参与
-		//     （Windows 绝对路径执行，不经 bash PATH 查找）。
-		if (execPlatform === "native") {
-			if (isBackend && nativeToolchain.backend === null) {
-				nativeToolchain.backend = exeReachable("go") && exeReachable("golangci-lint");
+		// 3.6 工具链可达性短路（harden-gate-native-toolchain D1/D2/D3/D5 + externalize-toolchain-commands D4）：
+		//     按侧 requires 探测（文件可达性，非 exec——spawn ENOENT 与真实失败不可区分；探测与执行共用同一解析结果）；
+		//     任一不可达整侧跳过（fail-open），另一侧照常；按侧缓存会话内稳定；进入短路态的首个回合记一条
+		//     toolchain-down + 发一条 steer（边沿触发，探测缓存后结果恒定，每回合重记违反低噪声约束）。
+		//     结果先写进 nativeToolchain / toolchainMissingText，再走同一短路块——边沿记账（toolchain-down，target 侧名）
+		//     与 steer 不新增 logPolicyDecision 调用点；win32 / WSL interop 同样探测（配置化没有机器专属绝对路径可依赖）。
+		if (isBackend) probeConfiguredRequires(gateSet, "backend", execPlatform === "windows");
+		if (isFrontend) probeConfiguredRequires(gateSet, "frontend", execPlatform === "windows");
+		if (isBackend && nativeToolchain.backend === false) {
+			if (!toolchainDownNotified.backend) {
+				toolchainDownNotified.backend = true;
+				if (sessionId) {
+					logPolicyDecision(repoRoot, {
+						sessionId,
+						policy: "quality-gate",
+						action: "fail-open",
+						reasonCode: "toolchain-down",
+						target: "backend",
+					});
+				}
+				pi.sendMessage(
+					{
+						customType: "quality-gate-toolchain-down",
+						content:
+							`⚠️ 质量门禁本轮跳过（后端）：本机 PATH 缺 ${toolchainMissingText.backend}（非代码问题，本机链路）。请检查 pi 启动环境 PATH（工具链安装位置或启动方式，如经 systemd/桌面自启时未走 login profile），修复后重启会话恢复门禁覆盖`,
+					},
+					{ deliverAs: "steer", triggerTurn: true },
+				);
 			}
-			if (isFrontend && nativeToolchain.frontend === null) {
-				nativeToolchain.frontend = exeReachable("pnpm");
-			}
-			if (isBackend && nativeToolchain.backend === false) {
-				if (!toolchainDownNotified.backend) {
-					toolchainDownNotified.backend = true;
-					if (sessionId) {
-						logPolicyDecision(repoRoot, {
+			isBackend = false;
+		}
+		if (isFrontend && nativeToolchain.frontend === false) {
+			if (!toolchainDownNotified.frontend) {
+				toolchainDownNotified.frontend = true;
+				if (sessionId) {
+					logPolicyDecision(repoRoot, {
 							sessionId,
 							policy: "quality-gate",
 							action: "fail-open",
 							reasonCode: "toolchain-down",
-							target: "backend",
+							target: "frontend",
 						});
-					}
-					pi.sendMessage(
-						{
-							customType: "quality-gate-toolchain-down",
-							content:
-								"⚠️ 质量门禁本轮跳过（后端）：本机 PATH 缺 go / golangci-lint（非代码问题，本机链路）。请检查 pi 启动环境 PATH（工具链安装位置或启动方式，如经 systemd/桌面自启时未走 login profile），修复后重启会话恢复门禁覆盖",
-						},
-						{ deliverAs: "steer", triggerTurn: true },
-					);
 				}
-				isBackend = false;
+				pi.sendMessage(
+					{
+						customType: "quality-gate-toolchain-down",
+						content:
+							`⚠️ 质量门禁本轮跳过（前端）：本机 PATH 缺 ${toolchainMissingText.frontend}（非代码问题，本机链路）。请检查 pi 启动环境 PATH（工具链安装位置或启动方式，如经 systemd/桌面自启时未走 login profile），修复后重启会话恢复门禁覆盖`,
+					},
+					{ deliverAs: "steer", triggerTurn: true },
+				);
 			}
-			if (isFrontend && nativeToolchain.frontend === false) {
-				if (!toolchainDownNotified.frontend) {
-					toolchainDownNotified.frontend = true;
-					if (sessionId) {
-						logPolicyDecision(repoRoot, {
-								sessionId,
-								policy: "quality-gate",
-								action: "fail-open",
-								reasonCode: "toolchain-down",
-								target: "frontend",
-							});
-					}
-					pi.sendMessage(
-						{
-							customType: "quality-gate-toolchain-down",
-							content:
-								"⚠️ 质量门禁本轮跳过（前端）：本机 PATH 缺 pnpm（非代码问题，本机链路）。请检查 pi 启动环境 PATH（工具链安装位置或启动方式，如经 systemd/桌面自启时未走 login profile），修复后重启会话恢复门禁覆盖",
-						},
-						{ deliverAs: "steer", triggerTurn: true },
-					);
-				}
-				isFrontend = false;
-			}
-			if (!isBackend && !isFrontend) return; // 两侧均被短路：本轮零命令零记账（零 gate.check 假失败）
+			isFrontend = false;
 		}
+		if (!isBackend && !isFrontend) return; // 两侧均被短路：本轮零命令零记账（零 gate.check 假失败）
 
 		// 3.65 门禁互斥锁（tune-quality-gate-concurrency D1）：门禁命令执行前原子抢占
 		//      仓库级 gate.lock——多会话共享树上命令级叠加（lint ./... 等 4 核重活）是
@@ -707,7 +1043,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			// 绑定取数：stage.set（**双读**：无该类行时回退 legacy mode.set——D7 过渡期）
 			boundChangeName = sessionId ? latestBoundChange(repoRoot, sessionId) : null;
-			for (const [change, paths] of latestEditMapByChange(repoRoot)) {
+			for (const [change, paths] of latestEditMapByChange(repoRoot, sessionId)) {
 				const target =
 					change === boundChangeName ? boundChangePaths : otherChangePaths;
 				for (const p of paths) target.add(p);
@@ -722,19 +1058,25 @@ export default function (pi: ExtensionAPI) {
 		for (const p of boundChangePaths) minePaths.add(p);
 		const foreignPaths = new Set(baselinePaths);
 		for (const p of otherChangePaths) foreignPaths.add(p);
-		const mineJudge = expandSideForms(minePaths);
-		const foreignJudge = expandSideForms(foreignPaths);
+		const mineJudge = expandSideForms(
+			minePaths,
+			profile.backendRoot,
+			profile.frontendRoot,
+		);
+		const foreignJudge = expandSideForms(
+			foreignPaths,
+			profile.backendRoot,
+			profile.frontendRoot,
+		);
 
 		// 4. 跑快门禁（单条命令量级秒级；命令集与执行平台正交，仅链路不同）
 		const failures: string[] = [];
+		let hasCodeFailure = false;
 		// 转绿收尾行 / 外部失败行（attribute-concurrent-gate-noise D4/D7）：各自独立成段，
 		// 不与 [回归]/[中间态] 失败块混排（外部行无催修义务，转绿行是失败段闭环信号）。
 		const greenLines: string[] = [];
 		const foreignLines: string[] = [];
-		// 环境故障提示段（harden-gate-interop-health：diag 特征命中的失败单独归因，
-		// 不混入门禁失败列表——避免 agent 误当代码问题去修）。harden-gate-native-toolchain
-		// D4：kind 分流恢复建议——interop（仅 windows）建议 wsl --shutdown；toolchain
-		//（仅 native）建议修 pi 启动环境 PATH，不得错发（spec 链路标注约束）。
+		// 环境故障不混入代码失败；只有跨 WSL 的 cmd.exe 路由才可发 WSL 恢复建议。
 		const envFailures: { kind: "interop" | "toolchain"; text: string }[] = [];
 		// gate.check 记账（harness-quick-wins D3/D4）：ok=false 全量记 + 分级前缀；
 		// ok=true 采样记（锚点 flip / 每 N 连续成功 sampled，状态机 lib/gate-sample.ts）。
@@ -742,10 +1084,16 @@ export default function (pi: ExtensionAPI) {
 		// 无 sessionId 时跳过记账，sticky/采样状态照走（与既有语义一致；
 		// sessionId 已在 step 3.5 探测前取得）。
 		let boundChange: string | null | undefined;
-		// 链路标注（linux-native-dev-environment spec：标注 MUST 与实际执行方式一致）：
-		// windows 模式标跨系统链路（wsl环境），native 模式标本机原生——不得张冠李戴。
-		const linkTag = execPlatform === "windows" ? " (wsl环境)" : " (本机)";
-		const gateLog = (cmd: string, code: number, ms: number, output: string) => {
+		const gateLog = (
+			cmd: string,
+			code: number,
+			ms: number,
+			output: string,
+			route: SpawnSpec["route"],
+			parser: GateParserKind,
+		) => {
+			const usesInterop = route.kind === "cmd" && route.host === "interop";
+			const linkTag = usesInterop ? "（wsl环境）" : "（本机）";
 			const ok = code === 0;
 			const d = stepGateOk(gateOkStates.get(cmd) ?? initGateOkState(), ok);
 			gateOkStates.set(cmd, d.next);
@@ -753,9 +1101,6 @@ export default function (pi: ExtensionAPI) {
 			// ok=true 无归属语义、环境故障（interop/toolchain）无归属判定——均不带该键
 			//（消费侧对无键事件判空回退，与存量无键事件同语义）。
 			let ownership: GateOwnership | undefined;
-			// 当前 gateLog 覆盖的命令按模式经 cmd.exe interop（windows）或本机 PATH（native）
-			// 执行，失败行按实际链路标注（windows 标（wsl环境）；native 标本机）。
-			// spec：不弱化真实失败的修复义务——真实失败仍走粘性+分级。
 			if (ok) {
 				stickyFailures.delete(cmd);
 				// 转绿收尾（D4）：仅当该命令处于失败段（指纹条目存在）才发一行 ✓，随后清条目
@@ -765,22 +1110,17 @@ export default function (pi: ExtensionAPI) {
 					failureReports.delete(cmd);
 					greenLines.push(`✓ [${cmd}${linkTag}] 已转绿`);
 				}
-			} else if (execPlatform === "windows" && isInteropFailure(output)) {
-				// 环境故障（spec：不进粘性、不按 [回归]/[中间态] 分级）：探测通过但命令
-				// 执行中途 interop 挂的兜底；gate.check 照记全量失败（diag 含特征可考古）。
-				// 仅 windows 模式参与判定：native 无跨系统链路，同名字符串不得触发环境归因。
+			} else if (usesInterop && isInteropFailure(output)) {
+				// interop 故障照记 gate.check，但不归属、不分级、不进粘性。
 				envFailures.push({
 					kind: "interop",
 					text: `[${cmd}${linkTag}] exit ${code}：输出含 WSL interop 故障特征（UtilAcceptVsock），判定为环境故障而非代码问题；不计入粘性重跑，恢复后自动续跑`,
 				});
-			} else if (execPlatform === "native" && isToolNotFound(output)) {
-				// 工具链缺失归因（harden-gate-native-toolchain D4）：探测缓存后 PATH 内文件
-				// 被删的窗口期兑底；不进粘性、不分级，gate.check 照记全量失败（diag 含特征
-				// 可考古）。仅 native 模式参与判定：windows 用 Windows 绝对路径执行不经 bash
-				// PATH 查找，同名字符串不得触发跨语义归因（与 isInteropFailure 门控对称）。
+			} else if (isToolNotFound(output)) {
+				// 工具可能在探测后消失；任何路由的启动失败都不做代码归属。
 				envFailures.push({
 					kind: "toolchain",
-					text: `[${cmd}${linkTag}] exit ${code}：输出含工具缺失特征（command not found），判定为本机工具链环境问题而非代码问题；不计入粘性重跑，修复 pi 启动环境 PATH 后重启会话恢复`,
+					text: `[${cmd}${linkTag}] exit ${code}：输出含工具缺失特征，判定为本机工具链环境问题而非代码问题；不计入粘性重跑，修复 pi 启动环境 PATH 后重启会话恢复`,
 				});
 			} else {
 				// 失败指纹与归属判定（D3/D4/D7 + tune-quality-gate-concurrency D3 三态 +
@@ -793,7 +1133,7 @@ export default function (pi: ExtensionAPI) {
 				//（保守，宁可多报不误判外部/漏催修）。归因降级（判定异常/解析不出/基线信号
 				// 缺席）显式记账不静默，判定结果与门禁行为不变。
 				const diag = truncateDiagGate(output);
-				const fp = normalizeDiagFingerprint(diag);
+				const fp = normalizeDiagFingerprint(diag, repoRoot);
 				const prev = failureReports.get(cmd);
 				ownership = "mine";
 				let hitPaths: string[] = [];
@@ -801,12 +1141,15 @@ export default function (pi: ExtensionAPI) {
 				try {
 					// 包锚点（# pkg / FAIL pkg / vet: file:line）→ 目录∩已知归属集展开（D3）。
 					// Fix B（attribution D4）：先剥仓库根绝对前缀——测试日志行常打绝对路径
-					//（2026-09-28 实账：`/home/…/Syntopica/backend-go/…/store_vendor.go:260`），
+					//（2026-09-28 实账：`/home/…/本仓/backend-go/…/store_vendor.go:260`），
 					// 绝对形态与 repo 相对判定集永不精确命中 → P⊆foreign 恒假。
 					const stripRepoRoot = (p: string): string =>
 						p.startsWith(`${repoRoot}/`) ? p.slice(repoRoot.length + 1) : p;
 					hitPaths = expandPkgAnchorDirs(
-						extractFailurePaths(output).map(stripRepoRoot),
+						extractFailurePaths(
+							output,
+							{ repoRoot, sessionId, parser },
+						).map(stripRepoRoot),
 						mineJudge,
 						foreignJudge,
 					);
@@ -911,6 +1254,7 @@ export default function (pi: ExtensionAPI) {
 						});
 						failureReports.set(cmd, { fp, rounds: 1, foreign: false, mixed: true });
 						stickyFailures.add(cmd);
+						hasCodeFailure = true;
 						failures.push(
 							formatMixedFailure(`${cmd}${linkTag}`, split.mine, split.foreign, diag),
 						);
@@ -926,6 +1270,7 @@ export default function (pi: ExtensionAPI) {
 					// 首次/指纹变化/判性翻转（外部→本会话、mixed→本会话）：完整块视同首次（分级前缀 + tail 30）
 					failureReports.set(cmd, { fp, rounds: 1, foreign: false });
 					stickyFailures.add(cmd);
+					hasCodeFailure = true;
 					failures.push(
 						`${d.failPrefix}[${cmd}${linkTag}] exit ${code}\n${tail(output, 30)}`,
 					);
@@ -954,138 +1299,19 @@ export default function (pi: ExtensionAPI) {
 			});
 		};
 
-		if (isBackend) {
-			// 后端门禁双模式（linux-native-dev-environment D2）：
-			//   native  —— 本机 PATH 的 go / golangci-lint，工作目录经 ExecOptions.cwd 指定
-			//              （不依赖 shell cd，也不做 Windows 路径转换）
-			//   windows —— cmd.exe interop 调 Windows 工具链（WSL 侧 Go 版本与 go.mod 不匹配
-			//              的历史原因，行为原样保留）。路径用正斜杠且不加引号：cmd.exe /C 对
-			//              反斜杠+引号组合会触发引号吞噬（见 windows-scripting-pitfalls skill
-			//              铁律 #4），实测 `cd /d "D:\\..." && go build` 报
-			//              "文件名、目录名或卷标语法不正确"。项目根无空格，正斜杠裸路径最稳。
-			const isNative = execPlatform === "native";
-			const backendDir = join(repoRoot, "backend-go");
-			const backendWin = `${winPath(repoRoot)}/backend-go`;
-			// native 走 PATH；windows 用 Windows 绝对路径，不依赖 PATH——pi extension 的
-			// Node.js 进程在 WSL PATH 下找 cmd.exe，但 cmd.exe 继承的环境可能不含
-			// %USERPROFILE%\go\bin 等用户 PATH 条目。
-			// Windows Go: D:\tool\Go\bin\go.exe (go1.25.6)
-			// Windows golangci-lint: C:\Users\Admin\go\bin\golangci-lint.exe (v2.12.2)
-			const goExe = isNative ? "go" : "D:\\tool\\Go\\bin\\go.exe";
-			const linterExe = isNative
-				? "golangci-lint"
-				: "C:\\Users\\Admin\\go\\bin\\golangci-lint.exe";
-			// D2：lint 先行作短路哨兵——typechecking error 即编译失败，vet/build/test
-			// 必然同因失败，跳过执行（未执行零记账）；否则 vet/build 串行（限核，
-			// tune-quality-gate-concurrency D2 修订）。
-			// domain tests 保持串行（总预算 5min 语义 + 并发峰值保守，design D2 修订）。
-			const runBackend = async (cmdline: string) => {
-				// 限核（tune-quality-gate-concurrency D2）：go 工具链命令统一 GOMAXPROCS=2
-				// （native bash -c 语境 env 前缀；windows cmd.exe `set ... && ` 形态），单会话
-				// 门禁 CPU 峰值 ~2 核，多会话叠加留余量；锁内容同步更新为当前命令（D1 排查用）。
-				const t0 = Date.now();
-				touchGateLockCmd(repoRoot, lockSessionId, cmdline.slice(0, 60));
-				const r = isNative
-					? await pi.exec("bash", ["-c", `GOMAXPROCS=2 ${cmdline}`], {
-							cwd: backendDir,
-							signal: ctx.signal,
-							timeout: 120_000,
-						})
-					: await pi.exec(
-							"cmd.exe",
-							["/C", `cd /d ${backendWin} && set GOMAXPROCS=2 && ${cmdline}`],
-							{
-								signal: ctx.signal,
-								timeout: 120_000,
-							},
-						);
-				return { code: r.code, ms: Date.now() - t0, out: `${r.stdout}\n${r.stderr}` };
-			};
-			// --allow-parallel-runners（linux-native-dev-environment）：开发机可能同时有多个
-			// 会话/手动跑 lint（并发 change 共享工作树），golangci-lint 默认对同机实例加文件锁，
-			// 后到者报 `parallel golangci-lint is running` exit 3——那是环境冲突不是代码回归，
-			// 被 [回归] 分级会诱导 agent 去修不存在的代码问题（2026-09-16 实测踩中）。
-			const lint = await runBackend(
-				`${linterExe} run --allow-parallel-runners --concurrency=2 ./...`,
-			);
-			gateLog("golangci-lint", lint.code, lint.ms, lint.out);
-			if (lint.code !== 0 && isCompileFailure(lint.out)) {
-				// 同根因短路：本回合仅 lint 一条事件（spec scenario「同根因短路未执行不记账」）
-			} else {
-				// vet/build 串行（tune-quality-gate-concurrency D2）：GOMAXPROCS=2 下再并行
-				// 两条 go 命令会吃回 4 核；顺序 await，超时预算各自独立不变。
-				const rest: ReadonlyArray<readonly [string, string]> = [
-					["go vet", `${goExe} vet ./...`],
-					["go build", `${goExe} build ./...`],
-				];
-				for (const [label, cmdline] of rest) {
-					const r = await runBackend(cmdline);
-					gateLog(label, r.code, r.ms, r.out);
-				}
-
-				// 影响包测试（tier=domain）：change-scope 路径映射 → go test -short，仅跑本轮
-				// 改动命中的 domain 包（-short 下 DB 集成测试自动 skip，无需 Docker）。
-				// platform/skeleton 档不另跑 test：上方全量 vet/build 已覆盖。
-				// 总预算 5min，超预算的包 warn 不跑（计入 failures 但语义是提醒；未执行不记账）。
-				try {
-					const scope = await pi.exec(
-						"bash",
-						[`${repoRoot}/scripts/harness/change-scope.sh`, "--json"],
-						{ signal: ctx.signal, timeout: 15_000 },
-					);
-					if (scope.code === 0) {
-						const targets = JSON.parse(scope.stdout) as {
-							testTargets: { cmd: string; tier: string }[];
-						};
-						const domainTests = targets.testTargets.filter(
-							(t) => t.tier === "domain",
-						);
-						const deadline = Date.now() + 300_000;
-						for (const t of domainTests) {
-							if (Date.now() > deadline) {
-								failures.push(
-									`[${t.cmd}] 跳过：domain 测试总预算 5min 已耗尽，请手动补跑`,
-								);
-								continue;
-							}
-							const r = await runBackend(t.cmd);
-							gateLog(t.cmd, r.code, r.ms, r.out);
-						}
-					}
-				} catch {
-					// change-scope 脚本不可用/JSON 解析失败 → fail-open，不影响既有门禁
-				}
-			}
-		}
-
-		if (isFrontend) {
-			// D1：门禁走 eslint --cache（增量；windows 分支经 cmd.exe 跑 Windows 侧——
-			// 实测 WSL DrvFS I/O 慢 ~17 倍：热缓存 WSL 35s vs Windows 2.1s，eslint 计算本身
-			// 只占零头；native 分支本机直接跑，无 DrvFS 开销）。
-			// front/package.json 的 pnpm lint 保持全量（人工/归档语义）。
-			// eslint.config.* 本会话变过后缓存不可信，去 cache 全量兑底。
-			const cacheArgs = eslintCacheOff
-				? ""
-				: " --cache --cache-location node_modules/.cache/eslint/.eslintcache";
-			touchGateLockCmd(repoRoot, lockSessionId, "pnpm exec eslint");
-			const t0 = Date.now();
-			const r =
-				execPlatform === "native"
-					? await pi.exec("bash", ["-c", `pnpm exec eslint .${cacheArgs}`], {
-							cwd: join(repoRoot, "front"),
-							signal: ctx.signal,
-							timeout: 120_000,
-						})
-					: await pi.exec(
-							"cmd.exe",
-							[
-								"/C",
-								`cd /d ${winPath(repoRoot)}/front && pnpm exec eslint .${cacheArgs}`,
-							],
-							{ signal: ctx.signal, timeout: 120_000 },
-						);
-			gateLog("pnpm lint", r.code, Date.now() - t0, `${r.stdout}\n${r.stderr}`);
-		}
+		// 配置化执行（externalize-toolchain-commands tasks 2.1 / 2.3；design D4 / D5）：入选且工具链可达的侧
+		// 先 backend 后 frontend。
+		await runConfiguredGate({
+				pi,
+				signal: ctx.signal,
+				repoRoot,
+				sessionId,
+				gate: gateSet,
+				lockSessionId,
+				sides: GATE_SIDES_ORDER.filter((s) => (s === "backend" ? isBackend : isFrontend)),
+				gateLog,
+			failures,
+		});
 
 		// 5. 失败 → 软提示（steer：本回合工具跑完后、下次 LLM 调用前注入）。
 		//    边沿触发注入（aggregate-concurrent-gate-warns D1）：首次/指纹变化完整块、
@@ -1093,10 +1319,13 @@ export default function (pi: ExtensionAPI) {
 		//    同消息（混合回合），仅转绿时独立小消息。
 		if (failures.length > 0) {
 			const green = greenLines.length > 0 ? `\n\n${greenLines.join("\n")}` : "";
+			const title = hasCodeFailure
+				? "增量门禁未通过（[回归]=上回合尚绿必须修复；[中间态]=新代码中间态，若正在推进可继续，回合末复检；归档前全绿硬要求不变）"
+				: "增量门禁未完成（请手动补跑）";
 			pi.sendMessage(
 				{
 					customType: "quality-gate-failure",
-					content: `⚠️ 增量门禁未通过（[回归]=上回合尚绿必须修复；[中间态]=新代码中间态，若正在推进可继续，回合末复检；归档前全绿硬要求不变）：\n\n${failures.join("\n\n")}${green}`,
+					content: `⚠️ ${title}：\n\n${failures.join("\n\n")}${green}`,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
 			);
@@ -1120,8 +1349,7 @@ export default function (pi: ExtensionAPI) {
 			);
 		}
 		// 5.5 环境故障 → 按特征分流软提示（不与门禁失败混排；agent 不应据此修代码）。
-		// interop 条目仅 windows 可产生、toolchain 条目仅 native 可产生（gateLog 门控）；
-		// 恢复建议按 kind 分流，不得错发（native 场景禁「重启 WSL」类跨系统建议）。
+		// 恢复建议按故障类型分流；直接执行和 win32 原生不发 WSL 恢复建议。
 		if (envFailures.length > 0) {
 			const interopItems = envFailures.filter((e) => e.kind === "interop");
 			const toolchainItems = envFailures.filter((e) => e.kind === "toolchain");
@@ -1156,11 +1384,4 @@ export default function (pi: ExtensionAPI) {
 function tail(s: string, n: number): string {
 	const lines = s.split("\n");
 	return lines.slice(Math.max(0, lines.length - n)).join("\n");
-}
-
-/** WSL 路径 → Windows 路径（/mnt/d/... → D:/...，用正斜杠避免 cmd.exe 引号吞噬，见 skill 铁律 #4）；非 /mnt 挂载路径原样返回 */
-function winPath(p: string): string {
-	const m = p.match(/^\/mnt\/([a-z])\/(.*)$/);
-	if (!m) return p;
-	return `${m[1].toUpperCase()}:/${m[2]}`;
 }

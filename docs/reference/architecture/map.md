@@ -21,6 +21,7 @@ flowchart LR
 
 | 业务域 | 流程设计（flow/） | 架构骨架（architecture/） | 后端入口 | 前端入口 |
 | -------- | ------------------ | -------------------------- | ---------- | ---------- |
+| 首页脉络地图 | [home-pipeline.md](../flow/home-pipeline.md) | [frontend.md](frontend.md) §页面骨架 | `internal/reader/`（入库统计与归板率缓存） | `front/app/features/home/`（底部前景坞 `components/HomeForegroundDock.vue` + 四个阶段编排组件 + 展示小组件 `HomeEngineCard`（hero 卡 + 加工线）/ `HomeBoardRanking`（紧凑排行条）/ `HomeBoardHoverCard`（版块卡）/ `HomeStepBar`（寄信轨道）+ 随形骨架 `HomeDockMetricSkeleton.vue`（`HomeDockNextStep` / `HomeDotMatrix` / `HomeStagePill` 已于 2026-12-09 退役）；阶段聚合、脚注、日报日程与主动作在 `composables/deriveHomeMap.ts` 的 `stationAlerts()` / `stageNotes()` / `stageAlerts()` / `deriveDock()` / `dailyReportTodayState()`）、公用外壳 `front/app/components/ui/AppProgress.vue`（前景坞进度条）、`front/app/pages/index.vue`、`front/app/composables/useBackNavigation.ts`（有来源回上一处 / 无来源回各自默认家） |
 | 阅读 | [reading.md](../flow/reading.md) | [frontend.md](frontend.md) §页面骨架 | `internal/reader/{handler,service}/` | `features/articles/`、`features/shell/`、`stores/`、`features/settings/`（订阅源来源质量：入板块率 pill + 详情三分解，add-source-board-hit-rate） |
 | 偏好画像与订阅源发现 | [discovery.md](../flow/discovery.md) | [backend.md](backend.md) | `internal/discovery/`（decouple-backend-domains 自 admin 迁出，域内三件套自包含：service `discovery_run_service.go` run 化两段执行、`discovery_recall.go` 双路召回、`candidate_{catalog,embedding,check}_service.go` 候选源库/向量回补/可用性、`recommendation_service.go`/`preference_profile_service.go`/`catalog_sync_service.go`、`discovery_v2_switch.go` 等三 ai_settings 配置；handler `discovery_handler.go` 异步受理+runs/:id+interests+history/restore、`candidate_{catalog,access}_handler.go`；models 域独占 12 模型；路由注册 `discovery/routes.go`）；admin 侧 `scheduler/job_discovery_v2.go` 三 job 经 discovery root 门面 | `features/discovery/`（三页签：推荐面板/候选源库/兴趣记录 + run 结果视图 + 四弹窗）、`pages/discovery.vue`、`features/settings/`（兴趣画像 / RSSHub 实例配置 section） |
 | 内容增强 | [content-enrichment.md](../flow/content-enrichment.md) | [backend.md](backend.md) §具体数据链路示例 | `internal/reader/handler/`、`internal/platform/`(firecrawl) | `features/articles/`、`app/api/` |
@@ -39,6 +40,7 @@ flowchart LR
 | 基础设施 | 架构文档 | 入口 |
 | --------- | --------- | ------ |
 | 运行时 / 启动 / 优雅退出 | [runtime.md](runtime.md) | `internal/app/runtime.go`、`cmd/server/main.go` |
+| 桌面壳本地模式（sidecar 托管） | [runtime.md](runtime.md) §先看启动主线 | `desktop/shell/src/{main,sidecar}.rs` → sidecar 进程契约（`listening` / `ready` / `shutdown` 事件、环回 `/admin/shutdown`、`SYNTOPICA_PARENT_PID`）→ `backend-go/internal/app/{readiness,shutdown_endpoint,lifecycle}.go`；见 [change add-desktop-sidecar-bootstrap](../../../openspec/changes/add-desktop-sidecar-bootstrap) |
 | 路由面 | [runtime.md](runtime.md) §当前路由面 | `internal/app/router.go` |
 | 链路追踪（OpenTelemetry） | [tracing.md](tracing.md) | `internal/platform/tracing/` |
 | WebSocket / 事件流 | [frontend.md](frontend.md) §实时事件流 | `internal/platform/ws/`、前端 `composables/useEventStream` |

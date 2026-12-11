@@ -16,7 +16,7 @@
 # 复用于其他族（版块诊断、泳道画布等）时，把族映射加到 FAMILIES 即可。
 set -euo pipefail
 
-ROOT="${SPEC_MERGE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+ROOT="${SPEC_MERGE_ROOT:-${HARNESS_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
 export SPEC_MERGE_ROOT="$ROOT"
 
 if [ "${1:-}" = "--list" ]; then
@@ -106,6 +106,30 @@ PURPOSE = {
         "④前端编辑对话框（字段、direction_mismatch 默认隐藏、MatchDetailPanel 展示）。"
         "本族只规定「接口长什么样」；聚类与判定算法见 `board-upgrade`。"
     ),
+    "persistent-topic": (
+        "持久叙事话题层：在 SemanticBoard（版块）与 DailyReportSection（当天聚类）之间引入 PersistentTopic，"
+        "让「同名话题隔天换一个」不再成为问题。本族定义话题的数据模型、section 强制 1:N 归属、自动升级生命周期"
+        "（累计命中门禁、单成员不建）、质心表示与归属判定、生命线 API、泳道节点呈现（高亮/可读性/就地详情/计数口径），"
+        "以及用户在泳道上标记关键事件的交互与来源语义。"
+    ),
+    "topic-watch": (
+        "用户声明「我在追踪什么」，每期日报以两种形态兑现：**提示轨**（label/keyword 只读命中判定，日报顶部独立栏位，"
+        "不改任何 section 归属与话题生命周期）与**物化轨**（关键字轨聚合当天含关键字的文章为固定名称 section；"
+        "一句话轨用向量检索当天相关辅助标签、联动持久话题）。两轨并排出现在日报中，物化失败必须降级不阻断日报。"
+        "本族含关注标记实体模型、管理 API 与删除联动。"
+    ),
+    "workshop-board-console": (
+        "版块态势工作表：用「泳道 × 日期」矩阵一次铺开该版块近 N 天的叙事节奏，把体检、候选、来源等治理信号常驻右轨、"
+        "把需要动手的治理收进抽屉，取代原先五个平级 tab。本族覆盖页面的三个同级视图——**矩阵**（泳道×日期、观察窗、"
+        "日聚焦卡片、关键事件视图）、**归档**（按日期平铺文章、逐标签证据、入板五阶段得分）、以及贯穿三者的治理右轨与抽屉。"
+        "热度量纲见 `lane-ops`，画布见 `workshop-lane-compose` / `lane-correction-surface`，跨版块首屏见 `workshop-radar`。"
+    ),
+    "lane-ops": (
+        "泳道这条线怎么被改、被看、被量：①**改**——人工重设首义、节点归属变更（移除与加回）、派生值刷新时机、修正留痕与可追溯；"
+        "②**看**——版块「板块内容」首屏的泳道动态视图（滚动 14 天态势 + 逐日时间线）、日报阅读视图里的泳道趋势区块（14 天/月/年三档、逐日事件就地展开）；"
+        "③**量**——泳道当天热度 = 线索数按话题状态加权，版块关注度 = 各泳道热度之和，是雷达分档、泳道行序与矩阵排序的**唯一口径出处**。"
+        "本族只管泳道维度；版块态势页骨架见 `workshop-board-console`，画布见 `workshop-lane-compose` / `lane-correction-surface`。"
+    ),
 }
 
 
@@ -143,7 +167,10 @@ lines = [
     "",
     "## Purpose",
     "",
-    PURPOSE.get(fam, "TODO: 补族级 Purpose（本族解决什么问题、边界在哪）"),
+    PURPOSE.get(fam) or sys.exit(
+        f"!! 族 '{fam}' 没有族级 Purpose 文案——归档后新主 spec 会落成 TBD 占位。"
+        f"请先在 scripts/harness/merge-spec-family.sh 的 PURPOSE 字典里补上（就地扩容族可忽略此项）"
+    ),
     "",
     "## Requirements",
     "",

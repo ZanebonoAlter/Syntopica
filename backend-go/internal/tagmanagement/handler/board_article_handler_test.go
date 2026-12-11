@@ -95,6 +95,7 @@ func setupArchiveFixture(t *testing.T) *archiveFixture {
 			Slug:        fmt.Sprintf("%s-%d", slug, time.Now().UnixNano()),
 			Label:       slug,
 			Description: desc,
+			Category:    models.TagCategoryEvent,
 			Status:      "active",
 			IsCanonical: true,
 		}
@@ -104,9 +105,9 @@ func setupArchiveFixture(t *testing.T) *archiveFixture {
 		require.NoError(t, db.Create(&link).Error)
 		return tag
 	}
-	strongTag := seedTag("strong", archiveStrongTagDescription, tagmodels.TopicTagBoardLabel{Score: 0.9, MatchReason: "direct_hit"})
+	strongTag := seedTag("strong", archiveStrongTagDescription, tagmodels.TopicTagBoardLabel{Score: 0.9, MatchReason: "direct_hit", AuxHits: 2})
 	simTag := seedTag("sim", "", tagmodels.TopicTagBoardLabel{Score: 0.55, MatchReason: "max_sim"})
-	hitRateTag := seedTag("hitrate", "", tagmodels.TopicTagBoardLabel{Score: 0.4, MatchReason: "hit_rate"})
+	hitRateTag := seedTag("hitrate", "", tagmodels.TopicTagBoardLabel{Score: 0.4, MatchReason: "hit_rate", AuxHits: 2})
 	mismatchTag := seedTag("mismatch", "", tagmodels.TopicTagBoardLabel{Score: 0.3, MatchReason: "direct_hit", DirectionMismatch: true})
 
 	fixture := &archiveFixture{db: db, boardID: board.ID}
@@ -171,7 +172,7 @@ func (f *archiveFixture) get(t *testing.T, query string) []map[string]any {
 	return body.Data
 }
 
-const archiveWindowQuery = "start_date=2026-10-14&end_date=2026-10-23&per_page=100"
+const archiveWindowQuery = "start_date=2026-10-14&end_date=2026-10-23&per_page=100&tentative=include"
 
 func TestBoardArticles_InReportMarker(t *testing.T) {
 	f := setupArchiveFixture(t)
@@ -282,9 +283,9 @@ func TestBoardArticles_QualitySortGlobalOrder(t *testing.T) {
 	require.NoError(t, db.Create(&feed).Error)
 
 	seed := func(slug, reason string, score float64) models.TopicTag {
-		tag := models.TopicTag{Slug: fmt.Sprintf("%s-%d", slug, time.Now().UnixNano()), Label: slug, Status: "active", IsCanonical: true}
+		tag := models.TopicTag{Slug: fmt.Sprintf("%s-%d", slug, time.Now().UnixNano()), Label: slug, Category: models.TagCategoryEvent, Status: "active", IsCanonical: true}
 		require.NoError(t, db.Create(&tag).Error)
-		require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{TopicTagID: tag.ID, SemanticBoardID: board.ID, Score: score, MatchReason: reason}).Error)
+		require.NoError(t, db.Create(&tagmodels.TopicTagBoardLabel{TopicTagID: tag.ID, SemanticBoardID: board.ID, Score: score, MatchReason: reason, AuxHits: 2}).Error)
 		return tag
 	}
 	directA := seed("direct-a", "direct_hit", 0.9)
@@ -339,13 +340,13 @@ func TestBoardArticles_QualitySortGlobalOrder(t *testing.T) {
 	// per_page=3 分三页拉 quality：断言拼接后的全局序（含跨页边界）。
 	var got []string
 	for page := 1; page <= 3; page++ {
-		got = append(got, titleOf(fetch(fmt.Sprintf("sort=quality&per_page=3&page=%d", page)))...)
+		got = append(got, titleOf(fetch(fmt.Sprintf("sort=quality&per_page=3&page=%d&tentative=include", page)))...)
 	}
 	require.Equal(t, []string{"direct-a", "direct-b", "rate", "sim-a", "sim-b", "weight-high", "weight-low"}, got,
 		"quality 全局序应按 tier→score，weighted 0.95 不得压过 direct 0.8；跨页边界不得回退")
 
 	// time 序：全局 pub_date DESC（offset 越大越新）。
-	timeRows := titleOf(fetch("sort=time&per_page=3&page=1"))
+	timeRows := titleOf(fetch("sort=time&per_page=3&page=1&tentative=include"))
 	require.Equal(t, []string{"direct-b", "sim-b", "rate"}, timeRows)
 	_ = idWeightHigh
 }
@@ -466,9 +467,9 @@ func TestBoardArticleDailyCounts_MatchesArticlesTotal(t *testing.T) {
 	require.Equal(t, "2026-10-25", *body.Data.LatestDate)
 
 	require.Equal(t, 1, countOf(body, "2026-10-25"))
-	require.Equal(t, 1, f.articlesTotal(t, "start_date=2026-10-25&end_date=2026-10-25&per_page=100"))
+	require.Equal(t, 1, f.articlesTotal(t, "start_date=2026-10-25&end_date=2026-10-25&per_page=100&tentative=include"))
 	require.Equal(t, 20, countOf(body, "2026-10-20"))
-	require.Equal(t, 20, f.articlesTotal(t, "start_date=2026-10-20&end_date=2026-10-20&per_page=100"))
+	require.Equal(t, 20, f.articlesTotal(t, "start_date=2026-10-20&end_date=2026-10-20&per_page=100&tentative=include"))
 
 	// 固定口径：feed_id / report_status / 日期窗口都不参与该端点，结果与不带一致。
 	withParams := f.dailyCounts(t, f.boardID, "feed_id=1&report_status=weak&start_date=2026-10-25&end_date=2026-10-25")
@@ -497,7 +498,7 @@ func TestBoardArticleDailyCounts_CountsDirectionMismatch(t *testing.T) {
 
 	body := f.dailyCounts(t, f.boardID, "")
 	require.Equal(t, 1, countOf(body, "2026-10-25"))
-	require.Equal(t, 1, f.articlesTotal(t, "start_date=2026-10-25&end_date=2026-10-25&per_page=100"))
+	require.Equal(t, 1, f.articlesTotal(t, "start_date=2026-10-25&end_date=2026-10-25&per_page=100&tentative=include"))
 }
 
 // TestBoardArticleDailyCounts_NilPubDate 存量无发布日期的文章不得把整个端点打成 500：

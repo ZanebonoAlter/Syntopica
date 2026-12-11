@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import type { LaneSubjectTerms } from './dailyReports'
 import { camelizeKeys, mapApiResponse } from '~/utils/api-helpers'
 import type { ApiResponse } from '~/types'
 
@@ -415,12 +416,15 @@ export function usePersistentTopicsApi() {
     label: string,
     sectionIds: string[],
     constraints: Array<{ term: string, mode: 'required' | 'preferred' }> = [],
+    subject?: LaneSubjectTerms,
   ): Promise<ApiResponse<ManualLaneResult>> {
     const payload: Record<string, unknown> = { label, section_ids: sectionIds.map(id => Number(id)) }
     // 空数组不发（与存量调用字节一致；后端也接受字段缺席）。
     if (constraints.length > 0) {
       payload.constraints = constraints.map(row => ({ term: row.term, mode: row.mode }))
     }
+    if (subject?.subject_terms.length) payload.subject_terms = subject.subject_terms
+    if (subject?.subject_aliases.length) payload.subject_aliases = subject.subject_aliases
     const res = await apiClient.post<ManualLanePayload>(
       `/semantic-boards/${boardId}/persistent-topics/manual`,
       payload,

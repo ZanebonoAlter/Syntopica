@@ -1,4 +1,39 @@
 @import "tailwindcss";
+@import "@nuxt/ui";
+@import "tw-animate-css";
+@import "@fontsource/noto-sans-sc/400.css";
+@import "@fontsource/noto-sans-sc/500.css";
+@import "@fontsource/noto-sans-sc/600.css";
+@import "@fontsource/noto-sans-sc/700.css";
+
+@theme inline {
+  --radius-xs: .125rem;
+  --radius-sm: .25rem;
+  --radius-md: .375rem;
+  --radius-lg: .5rem;
+  --radius-xl: .75rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.5rem;
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+@theme static {
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+  --duration-skeleton: 1400ms;
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --default-transition-duration: var(--duration-base);
+  --default-transition-timing-function: var(--ease-out);
+  --animate-skeleton: skeleton var(--duration-skeleton) ease-in-out infinite;
+}
+
+@keyframes skeleton {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
 /* Noto Serif SC 自托管（spa-loading-ux）：CJK unicode-range 分片按需加载，
    弱网/离线不再被 fonts.googleapis.com 渲染阻塞；改字重范围时同步此处 */
 @import "@fontsource/noto-serif-sc/300.css";
@@ -65,6 +100,11 @@
   --raw-warning: #c4883c;
   --raw-error:   #c42f3c;
   --raw-info:    #3d7a8a;
+
+  /* Tooltip 表面：两主题都用深底浅字（沿用改版前 .app-tooltip 的观感），
+     不用 --ui-bg-inverted——暗色主题下它映射到半透明白，会糊在内容上 */
+  --color-tooltip-bg:   #0f172a;
+  --color-tooltip-text: #ffffff;
 }
 
 @theme {
@@ -98,12 +138,55 @@ html {
 }
 
 body {
+  /* 面板显式引用此字体，保留 Tailwind 在根元素上的默认字体。 */
+  --font-sans: "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
   background: var(--color-bg-base, #faf7f2);
   color: var(--color-text-primary);
 }
 
 /* === Layer 2: Semantic Tokens (Editorial — 印刷厂暖白) === */
 [data-theme="editorial"] {
+  --glass-bg: rgba(255, 255, 255, .78);
+  --glass-blur: 24px;
+  --glass-saturate: 1.4;
+  --glass-highlight: rgba(255, 255, 255, .70);
+  --glass-edge: rgba(16, 24, 40, .08);
+  --glass-shadow: 0 12px 32px rgba(16, 24, 40, .16);
+  --glass-card: #ffffff;
+  --glass-text: #0f172a;
+  --glass-text-secondary: rgba(15, 23, 42, .72);
+  --glass-text-muted: rgba(15, 23, 42, .52);
+  --color-panel-sunken: #eceff3;
+  --color-panel-skeleton: #d5dbe3;
+  --color-pane-skeleton: #e6e9ee;
+  --color-success-text: #14532d;
+  --panel-paper: #f8f9fb;
+
+  color-scheme: light;
+
+  /* Nuxt UI 的变量只在这里桥接到项目 Layer 2 语义 token。 */
+  --ui-bg: var(--color-bg-base);
+  --ui-bg-elevated: var(--color-bg-elevated);
+  --ui-bg-muted: var(--color-bg-sunken);
+  --ui-bg-accented: var(--color-bg-hover);
+  --ui-bg-inverted: var(--color-text-primary);
+  --ui-text: var(--color-text-primary);
+  --ui-text-highlighted: var(--color-text-primary);
+  --ui-text-muted: var(--color-text-secondary);
+  --ui-text-dimmed: var(--color-text-muted);
+  --ui-text-toned: var(--color-text-muted);
+  --ui-text-inverted: var(--color-text-inverted);
+  --ui-border: var(--color-border-medium);
+  --ui-border-accented: var(--color-border-medium);
+  --ui-border-muted: var(--color-border-subtle);
+  --ui-border-inverted: var(--color-border-strong);
+  --ui-primary: var(--color-accent);
+  --ui-color-error-400: var(--color-error);
+  --ui-color-error-500: var(--color-error);
+  --ui-success: var(--color-success);
+  --ui-warning: var(--color-warning);
+  --ui-info: var(--color-info);
+  --ui-radius: .5rem;
   --color-bg-base:     var(--raw-stone-50);
   --color-bg-elevated: var(--raw-stone-100);
   --color-bg-sunken:   var(--raw-stone-200);
@@ -111,6 +194,10 @@ body {
   --color-bg-hover:    rgba(255, 255, 255, 0.85);
   --color-bg-active:   rgba(255, 255, 255, 0.6);
   --color-bg-elevated-strong: #e8dfd1; /* ink-100 深色 elevated */
+
+  /* 骨架屏的静止底色和扫描高光 */
+  --color-skeleton-base: var(--raw-stone-200);
+  --color-skeleton-highlight: rgba(255, 255, 255, 0.65);
 
   --color-text-primary:   #1a1a1a;
   --color-text-secondary: #5a5a5a;
@@ -144,6 +231,9 @@ body {
      highlights in the compose workbench). Mirror the accent-subtle convention. */
   --color-success-subtle: rgba(61, 138, 74, 0.12);
   --color-warning-subtle: rgba(196, 136, 60, 0.14);
+  --color-warning-text: #805013;
+  --color-error-subtle: rgba(196, 47, 60, 0.12);
+  --color-error-text: #a32130;
 
   --color-input-bg:    rgba(255, 255, 255, 0.6);
   --color-input-border: rgba(26, 26, 26, 0.12);
@@ -192,6 +282,47 @@ body {
 
 /* === Layer 2: Semantic Tokens (Dark — 调查风格深色) === */
 [data-theme="dark"] {
+  --glass-bg: rgba(17, 27, 38, .80);
+  --glass-blur: 24px;
+  --glass-saturate: 1.2;
+  --glass-highlight: rgba(255, 255, 255, .10);
+  --glass-edge: rgba(255, 255, 255, .08);
+  --glass-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+  --glass-card: #18212b;
+  --glass-text: rgba(255, 255, 255, .92);
+  --glass-text-secondary: rgba(255, 255, 255, .72);
+  --glass-text-muted: rgba(255, 255, 255, .52);
+  --color-panel-sunken: #0d1218;
+  --color-panel-skeleton: #22303d;
+  --color-pane-skeleton: #22303d;
+  --color-success-text: #86efac;
+  --panel-paper: #0e161d;
+
+  color-scheme: dark;
+
+  --ui-bg: var(--color-bg-base);
+  /* Keep legacy elevated surfaces translucent while Nuxt UI overlays are opaque. */
+  --ui-bg-elevated: #111b26;
+  --ui-bg-muted: var(--color-bg-sunken);
+  --ui-bg-accented: var(--color-bg-hover);
+  --ui-bg-inverted: var(--color-text-primary);
+  --ui-text: var(--color-text-primary);
+  --ui-text-highlighted: var(--color-text-primary);
+  --ui-text-muted: var(--color-text-secondary);
+  --ui-text-dimmed: var(--color-text-muted);
+  --ui-text-toned: var(--color-text-muted);
+  --ui-text-inverted: var(--color-text-inverted);
+  --ui-border: var(--color-border-medium);
+  --ui-border-accented: var(--color-border-medium);
+  --ui-border-muted: var(--color-border-subtle);
+  --ui-border-inverted: var(--color-border-strong);
+  --ui-primary: var(--color-accent);
+  --ui-color-error-400: var(--color-error);
+  --ui-color-error-500: var(--color-error);
+  --ui-success: var(--color-success);
+  --ui-warning: var(--color-warning);
+  --ui-info: var(--color-info);
+  --ui-radius: .5rem;
   --color-bg-base:     #080c12;
   --color-bg-elevated: rgba(17, 27, 38, 0.98);
   --color-bg-sunken:   #0e161d;
@@ -199,6 +330,10 @@ body {
   --color-bg-hover:    rgba(255, 255, 255, 0.06);
   --color-bg-active:   rgba(255, 255, 255, 0.08);
   --color-bg-elevated-strong: rgba(255, 255, 255, 0.10); /* ink-100 深色 elevated */
+
+  /* 骨架屏的静止底色和扫描高光 */
+  --color-skeleton-base: #22303d;
+  --color-skeleton-highlight: rgba(255, 255, 255, 0.12);
 
   --color-text-primary:   rgba(255, 255, 255, 0.9);
   --color-text-secondary: rgba(255, 255, 255, 0.6);
@@ -232,6 +367,9 @@ body {
      highlights in the compose workbench). Mirror the accent-subtle convention. */
   --color-success-subtle: rgba(78, 166, 143, 0.14);
   --color-warning-subtle: rgba(240, 162, 75, 0.14);
+  --color-warning-text: #f0b66a;
+  --color-error-subtle: rgba(196, 47, 60, 0.18);
+  --color-error-text: #ff9aa3;
 
   --color-input-bg:    rgba(255, 255, 255, 0.04);
   --color-input-border: rgba(255, 255, 255, 0.10);
@@ -273,6 +411,15 @@ body {
   --color-link-subtle:     rgba(99, 179, 237, 0.1);
   --color-link-border:     rgba(99, 179, 237, 0.25);
   --color-link-border-hover: rgba(99, 179, 237, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
 }
 
 /* Editorial Card Styles - 杂志卡片风格 */

@@ -1,5 +1,5 @@
 /**
- * harness-log — harness 事实库共享模块（唯一写入方）@Syntopica
+ * harness-log — harness 事实库共享模块（唯一写入方）@harness
  *
  * 迁移自源项目（快照 docs/research/lib/harness-log.ts），change: harness-facts-tier-a。
  * 存储：.pi/harness/events.db（SQLite WAL；单表 + JSON payload；append-only，除 TTL 清扫外不删）。
@@ -14,18 +14,23 @@
  *   subagent.dispatch  30 天
  *   stage.set          30 天（stage-driven-constraint-injection D7：取代 mode.set——阶段/绑定变化记账）
  *   constraint.read    30 天（stage-driven-constraint-injection D6：约束文档读取记账；归档对账唯一事实源）
+ *   intent.read        30 天（add-intent-pin-checkpoints D3：用户意图块实际送达；同会话同 change 路径只记首次）
  *   mode.set           30 天（legacy：改造前既有行——只读 + TTL 自然消退，写侧已切 stage.set）
  *   spill.write        30 天（tool-output-spill：大工具结果 spill 记账）
- *   subagent.complete  30 天（harness-observability-fixes D3：后台子线程完成回填）
  *   policy.decision    30 天（harden-harness-policy-and-spill：spec-gate/quota-gate/test-scope-guard 显著裁决统一记账）
  *   edit.map           30 天（coordinate-concurrent-changes：change→编辑文件归属地图，quality-gate 落库侧并集快照）
  *   patrol.check       30 天（test-debt-patrol：测试欠账巡检分片流水，仅流水；欠账生命周期由台账表自身持久化）
  *   change.archive     30 天（task-cost-metrics：归档成功锚点——「普通成功放行零记录」低噪声约束的唯一成功侧事实例外，
  *                      归档低频、高价值锚点，retro B' 每任务成本的分母）
  *   change.abandon     30 天（add-change-lifecycle-retro：change 放弃终态，与 change.archive 家族对称；
- *                      专用登记脚本 scripts/harness/change-abandon.sh 直写，append-only 不去重；
+ *                      专用登记脚本 `<harness.scripts.root>/change-abandon.sh` 直写，append-only 不去重；
  *                      消费侧同名 archive 并存时以 change.archive 为准并提示冲突）
  *   pin.write          永久
+ *
+ * 已退役 kind（不在写入词汇表 HarnessEventKind 内，只为清扫存量行而保留保留期——
+ * LEGACY_RETENTION_DAYS，不参与写入校验）：
+ *   subagent.complete  30 天（slim-harness-ledger D4：get_subagent_result 回填下线，
+ *                      新版本不再写入，历史行仍按 30 天保留期被 TTL 清扫）
  *
  * 安全开库（design D2）：
  *   - 所有写 PRAGMA（含 journal_mode=WAL）必须在 application_id/user_version 校验通过之后
@@ -42,8 +47,9 @@
  *   queryByChange(cwd, "my-change")
  *   logStageSet(cwd, sessionId, stage, stageFamily, boundChange, source)
  *   queryLatestStageSet(sessionId)        // 双读：stage.set → 旧 mode.set 按 mode 映射回族
- *   logConstraintRead(cwd, sessionId, docPath, boundChange)
+ *   logConstraintRead(cwd, sessionId, docPath, boundChange)   // 窗外重读补记新行（D1）
  *   queryConstraintReads(sessionId) / queryConstraintReadsByChange(changeName)
+ *   queryImplWindowStart(changeName)     // 本实例实现期窗起点（实例边界 + 精确阶段枚举 + implement 档收窄，与对账脚本逐字等价；无 implement 档 → null）
  */
 import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -118,6 +124,7 @@ export type HarnessEventKind =
 	| "session.rollup"
 	| "constraint.inject"
 	| "constraint.read"
+	| "intent.read"
 	| "pin.write"
 	| "pin.read"
 	| "gate.check"
@@ -126,7 +133,6 @@ export type HarnessEventKind =
 	| "stage.set"
 	| "mode.set"
 	| "spill.write"
-	| "subagent.complete"
 	| "policy.decision"
 	| "edit.map"
 	| "change.archive"
@@ -154,19 +160,30 @@ const RETENTION_DAYS: Partial<Record<HarnessEventKind, number>> = {
 	"session.rollup": 90,
 	"constraint.inject": 30,
 	"constraint.read": 30,
+	"intent.read": 30,
 	"pin.read": 30,
 	"gate.check": 30,
 	"subagent.dispatch": 30,
 	"stage.set": 30,
 	"mode.set": 30, // legacy：既有行 30 天自然消退（不改写不删除）
 	"spill.write": 30,
-	"subagent.complete": 30,
 	"policy.decision": 30,
 	"edit.map": 30,
 	"patrol.check": 30,
 	"change.archive": 30,
 	"change.abandon": 30,
 	// pin.write 永久，不列
+};
+
+/**
+ * 已退役 kind 的保留期：只为清扫存量行，不参与写入校验。
+ *
+ * kind 已从 `HarnessEventKind`（可写词汇表）移除，写不进来；但历史行仍须按承诺的保留期
+ * 自然消退（spec 场景「历史行 31 天后被 TTL 清扫」），故清扫循环合并本表与
+ * RETENTION_DAYS。新增退役 kind 时在此登记保留天数即可。
+ */
+const LEGACY_RETENTION_DAYS: Record<string, number> = {
+	"subagent.complete": 30,
 };
 
 const DDL = `
@@ -235,8 +252,13 @@ function openDb(cwd: string): DatabaseSyncLike | null {
 		db.exec("PRAGMA synchronous = NORMAL");
 		db.exec("PRAGMA busy_timeout = 5000");
 		db.exec(DDL);
-		// TTL 清扫：按 kind 分保留期（ISO 字符串字典序 = 时间序）
-		for (const [kind, days] of Object.entries(RETENTION_DAYS)) {
+		// TTL 清扫：按 kind 分保留期（ISO 字符串字典序 = 时间序）。
+		// 现役表 + legacy 表合并迭代：退役 kind 不再写入，但存量行照常到期清扫。
+		const retentionEntries: [string, number][] = [
+			...(Object.entries(RETENTION_DAYS) as [string, number][]),
+			...Object.entries(LEGACY_RETENTION_DAYS),
+		];
+		for (const [kind, days] of retentionEntries) {
 			const cutoff = new Date(Date.now() - days * 86400e3).toISOString();
 			db.prepare("DELETE FROM events WHERE kind = ? AND ts < ?").run(
 				kind,
@@ -520,6 +542,10 @@ function stageSetInfoFromRow(
  * change 列为读取时刻会话绑定的 change（可空）。
  * **写入失败 MUST NOT 阻断 agent 动作**——返回 false 由调用方忽略即可（fail-loud 记账、流程照常）。
  * 幂等：同一会话 + 同一文档 + 同一 change 只记一条（避免事实库膨胀）。
+ * 窗外补记（fix-constraint-read-gate-deadlock D1/D2/D8）：命中的既有行 ts 早于该 change 的实现期窗
+ * 起点时改为**追加**一条新行（既有行不改不删），让「按门禁提示重读」成为可生效的补救动作；
+ * 本实例无 implement 档标记 / 未绑定 change 时无窗口概念，维持纯幂等。
+ * 起点由 queryImplWindowStart 提供（实例边界 + 精确阶段枚举 + implement 档收窄），与归档对账脚本逐字等价。
  */
 export function logConstraintRead(
 	cwd: string,
@@ -532,10 +558,19 @@ export function logConstraintRead(
 		return false;
 	}
 	const p = docPath.trim();
+	// 实现期窗起点：未绑定 change → 无窗口概念（null）；判据与归档对账脚本
+	// constraint-read-trace.sh ⑤a 逐字等价（实例边界 + 精确阶段枚举 + implement 档收窄）
+	const implStart =
+		typeof boundChange === "string" && boundChange.length > 0
+			? queryImplWindowStart(boundChange, cwd)
+			: null;
 	for (const row of queryConstraintReads(sessionId, cwd)) {
 		if ((row.change ?? null) !== (boundChange ?? null)) continue;
 		if (constraintReadPath(row) !== p) continue;
-		return true; // 已记过——不重复追加
+		// 命中既有行：无窗口概念、或该行已在实现期窗内 → 已记过，不重复追加；
+		// 该行早于实现期窗起点（含归档前旧实例的行——它们必然早于起点）→ 继续看是否另有窗内行，
+		// 没有则落到下方追加新行（既有行不动）
+		if (implStart === null || row.ts >= implStart) return true;
 	}
 	return logEvent(cwd, {
 		kind: "constraint.read",
@@ -543,6 +578,64 @@ export function logConstraintRead(
 		change: boundChange ?? null,
 		payload: { path: p, boundChange: boundChange ?? null },
 	});
+}
+
+/**
+ * 该 change **本实例**的实现期窗起点（ISO ts）；本实例无 implement 档记录 → null（不收窄、不补记）。
+ * 规则与 scripts/harness/constraint-read-trace.sh ⑤a **逐字等价**（两处同改，否则会出现
+ * 「补记了但脚本仍判窗外」的二次死锁）：
+ *   ① 实例边界 = 该 change 名最近一次 change.archive 的 ts（同名复用隔离）；边界之前（含）的
+ *      阶段行不参与；无归档记录则无边界
+ *   ② 阶段值精确匹配：只读 payload.stage 原始字符串（不 trim、不用派生族）——` verify ` 这类
+ *      带空白 / 非法值不计入（D9）
+ *   ③ 只有本实例内存在精确 `implement` 档记录时才收窄：起点 = 本实例内 implementation 族
+ *      （implement/verify/archive）最早一条的 ts（D4）
+ * 写侧 DB-only（不读文件系统）：拿不到生命周期起点，故无 implement 档时返回 null 而非回退值——
+ * 读侧此时窗口 = 生命周期起点（极宽），两侧不会错位；边界前的旧实例读账两侧都不计
+ * （写侧按幂等去重不追加，读侧按实例过滤不采认，补救走新会话）。
+ */
+export function queryImplWindowStart(
+	changeName: string,
+	cwd: string = process.cwd(),
+): string | null {
+	if (typeof changeName !== "string" || changeName.trim().length === 0) {
+		return null;
+	}
+	const boundary = instanceBoundaryOf(changeName, cwd);
+	let hasImplement = false;
+	let start: string | null = null;
+	for (const row of queryByChange(cwd, changeName, ["stage.set"])) {
+		if (boundary !== null && row.ts <= boundary) continue; // 旧实例的阶段行不参与
+		const stage = stageExactOf(row);
+		if (stage !== "implement" && stage !== "verify" && stage !== "archive") {
+			continue;
+		}
+		if (stage === "implement") hasImplement = true;
+		if (start === null || row.ts < start) start = row.ts;
+	}
+	return hasImplement ? start : null;
+}
+
+/** 实例边界：该 change 名最近一次 change.archive 的 ts（MAX(ts)）；无归档记录 → null */
+function instanceBoundaryOf(changeName: string, cwd: string): string | null {
+	let boundary: string | null = null;
+	for (const row of queryByChange(cwd, changeName, ["change.archive"])) {
+		if (boundary === null || row.ts > boundary) boundary = row.ts;
+	}
+	return boundary;
+}
+
+/**
+ * stage.set 行 payload.stage 的**原始字符串**（精确匹配用，不 trim；D9）；
+ * 非字符串 / payload 损坏 → ''（非法值不计入）。与脚本侧 json_extract(payload,'$.stage') 同判。
+ */
+function stageExactOf(row: HarnessEventRow): string {
+	try {
+		const payload = JSON.parse(row.payload) as { stage?: unknown } | null;
+		return payload && typeof payload.stage === "string" ? payload.stage : "";
+	} catch {
+		return "";
+	}
 }
 
 /** constraint.read 行的文档路径（payload 损坏 → null） */

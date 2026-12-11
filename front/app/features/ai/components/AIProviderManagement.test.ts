@@ -226,23 +226,35 @@ describe('AIProviderManagement section 容器', () => {
     expect(ctx.routesCtx.fetchRoutes).toHaveBeenCalled()
   })
 
-  it('保存（新增）：createVendor 成功后关弹窗、拉清单、自动展开、diff toast', async () => {
+  it('保存（新增）：createVendor 成功保持已保存，继续编辑时更新同一供应商', async () => {
     installMocks({ vendors: [] })
     ctx.vendorsCtx.createVendor.mockResolvedValue({ id: 9, models_refreshed: true, added: 4 })
     const wrapper = mountSection()
 
     const dialog = wrapper.findComponent(VendorDialog)
+    await wrapper.findAll('button').find(b => b.text().includes('新增供应商'))!.trigger('click')
     expect(dialog.props('vendor')).toBeNull()
     dialog.vm.$emit('save', { name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1' })
     await flushPromises()
 
     expect(ctx.vendorsCtx.createVendor).toHaveBeenCalledTimes(1)
-    expect(dialog.props('modelValue')).toBe(false)
-    expect(lastToast()?.message).toBe('已保存，拉取到 4 个模型')
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(dialog.props('saveStatus')).toBe('saved')
+    expect(dialog.props('saveNote')).toBe('拉取到 4 个模型')
+    expect(lastToast()).toBeUndefined()
     expect(ctx.modelsCtx.fetchModels).toHaveBeenCalled()
+
+    dialog.vm.$emit('edit')
+    await flushPromises()
+    expect(dialog.props('saveStatus')).toBe('idle')
+    ctx.vendorsCtx.updateVendor.mockResolvedValue(true)
+    dialog.vm.$emit('save', { name: 'DeepSeek v2' })
+    await flushPromises()
+    expect(ctx.vendorsCtx.updateVendor).toHaveBeenCalledWith(9, { name: 'DeepSeek v2' })
+    expect(ctx.vendorsCtx.createVendor).toHaveBeenCalledTimes(1)
   })
 
-  it('保存（新增）：清单拉取失败不回滚 → warn toast 带原因', async () => {
+  it('保存（新增）：清单拉取失败不回滚，已保存状态旁显示原因', async () => {
     installMocks({ vendors: [] })
     ctx.vendorsCtx.createVendor.mockResolvedValue({ id: 9, models_refreshed: false, refresh_error: 'dns failure' })
     const wrapper = mountSection()
@@ -250,11 +262,12 @@ describe('AIProviderManagement section 容器', () => {
     wrapper.findComponent(VendorDialog).vm.$emit('save', { name: 'X', base_url: 'http://localhost:8080/v1' })
     await flushPromises()
 
-    expect(lastToast()?.type).toBe('warn')
-    expect(lastToast()?.message).toContain('清单拉取失败：dns failure')
+    expect(wrapper.findComponent(VendorDialog).props('saveStatus')).toBe('saved')
+    expect(wrapper.findComponent(VendorDialog).props('saveNote')).toContain('清单拉取失败：dns failure')
+    expect(lastToast()).toBeUndefined()
   })
 
-  it('保存（新增）失败：error toast 且弹窗不关', async () => {
+  it('保存（新增）失败：行内失败且弹窗不关', async () => {
     installMocks({ vendors: [] })
     ctx.vendorsCtx.createVendor.mockResolvedValue(null)
     ctx.vendorsCtx.error.value = 'vendor name conflict'
@@ -268,8 +281,9 @@ describe('AIProviderManagement section 容器', () => {
     dialog.vm.$emit('save', { name: 'X', base_url: 'http://localhost:8080/v1' })
     await flushPromises()
 
-    expect(lastToast()?.type).toBe('error')
-    expect(lastToast()?.message).toContain('vendor name conflict')
+    expect(lastToast()).toBeUndefined()
+    expect(dialog.props('saveStatus')).toBe('error')
+    expect(dialog.props('saveError')).toBe('vendor name conflict')
     expect(dialog.props('modelValue')).toBe(true)
   })
 
@@ -287,7 +301,7 @@ describe('AIProviderManagement section 容器', () => {
     await flushPromises()
 
     expect(ctx.vendorsCtx.updateVendor).toHaveBeenCalledWith(1, { name: 'a2', base_url: 'http://10.11.12.111:8080/v1' })
-    expect(lastToast()?.message).toBe('已保存')
+    expect(dialog.props('saveStatus')).toBe('saved')
   })
 
   it('新增入口唯一在头部（FB-6）；空态只引导不重复按钮；点击打开弹窗（modelValue=true、vendor=null）', async () => {

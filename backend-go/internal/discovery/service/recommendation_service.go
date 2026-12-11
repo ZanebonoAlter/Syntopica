@@ -306,7 +306,7 @@ func (s *RecommendationService) AcceptRecommendation(ctx context.Context, id uin
 		}
 		fetchOpts.AllowedIPs = ips
 	}
-	normalized, err := feedSvc.VerifySubscriptionURLWithOptions(ctx, rawURL, fetchOpts)
+	normalized, _, err := feedSvc.VerifySubscriptionURLWithOptions(ctx, rawURL, fetchOpts)
 	if err != nil {
 		return nil, err // 验证失败：不建源、不标 accepted（可重试）
 	}

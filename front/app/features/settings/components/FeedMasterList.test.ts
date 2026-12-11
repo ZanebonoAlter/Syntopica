@@ -7,6 +7,7 @@
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { defineComponent, onMounted } from 'vue'
 import FeedMasterList from './FeedMasterList.vue'
 import FeedSourceQualityBlock from './FeedSourceQualityBlock.vue'
@@ -80,7 +81,7 @@ function mountList(props: Record<string, unknown> = {}) {
 
 type SeqEntry = { type: 'cat' | 'item'; title: string }
 
-function structure(wrapper: ReturnType<typeof mountList>): SeqEntry[] {
+function structure(wrapper: VueWrapper): SeqEntry[] {
   return wrapper
     .findAll('.feed-master__category, .feed-master__item')
     .map((node) =>
@@ -90,7 +91,7 @@ function structure(wrapper: ReturnType<typeof mountList>): SeqEntry[] {
     )
 }
 
-function itemsUnder(wrapper: ReturnType<typeof mountList>, category: string): string[] {
+function itemsUnder(wrapper: VueWrapper, category: string): string[] {
   const seq = structure(wrapper)
   const start = seq.findIndex(s => s.type === 'cat' && s.title === category)
   if (start === -1) return []
@@ -103,7 +104,12 @@ function itemsUnder(wrapper: ReturnType<typeof mountList>, category: string): st
   return out
 }
 
-async function setSort(wrapper: ReturnType<typeof mountList>, mode: string) {
+function segment(wrapper: VueWrapper, days: number) {
+  return wrapper.findAll(`button[value="${days}"]`)
+    .find(button => button.element.closest('.feed-master'))!
+}
+
+async function setSort(wrapper: VueWrapper, mode: string) {
   await wrapper.find('[data-testid="feed-sort-select"]').setValue(mode)
 }
 
@@ -217,6 +223,117 @@ describe('FeedMasterList — 只看低命中筛选（B6-12..13）', () => {
   })
 })
 
+// —— fix-feed-create-untitled-empty-category：空分类分组头 + 计数 0 + 占位行 ——
+const EMPTY_CAT_FIXTURE: Record<string, RssFeed[]> = {
+  空分类A: [],
+  技术社区: [feed('f4', 'V2EX-技术'), feed('f6', 'HackerNews')],
+}
+
+function categoryHeader(wrapper: VueWrapper, category: string) {
+  return wrapper
+    .findAll('.feed-master__category')
+    .find(node => node.find('.feed-master__category-name').text() === category)
+}
+
+/**
+ * 占位行折叠态：本机 jsdom 的 getComputedStyle 不反映 inline display，VTU isVisible() 失效
+ * （与上方 emitted() 同类环境问题），直接看 v-show 容器的 inline style。
+ */
+function placeholderDisplay(wrapper: VueWrapper): string {
+  const placeholder = wrapper.find('[data-testid="feed-category-empty"]')
+  return (placeholder.element.parentElement as HTMLElement).style.display
+}
+
+describe('FeedMasterList — 空分类分组（fix-feed-create-untitled-empty-category）', () => {
+  it('空分类渲染分组头 + 计数 0 + 占位行，且保持分类顺序原位', () => {
+    const wrapper = mountList({ feedsByCategory: EMPTY_CAT_FIXTURE, statsByFeed: {} })
+
+    expect(structure(wrapper).filter(s => s.type === 'cat').map(s => s.title)).toEqual(['空分类A', '技术社区'])
+    expect(categoryHeader(wrapper, '空分类A')!.find('.feed-master__category-count').text()).toBe('0')
+    expect(categoryHeader(wrapper, '技术社区')!.find('.feed-master__category-count').text()).toBe('2')
+
+    const placeholder = wrapper.find('[data-testid="feed-category-empty"]')
+    expect(placeholder.exists()).toBe(true)
+    expect(placeholder.text()).toBe('该分类下还没有订阅源')
+    expect(placeholderDisplay(wrapper)).toBe('')
+    // 占位行不是列表项：structure 只认 feed 行，且不产生空标题 item
+    expect(structure(wrapper).filter(s => s.type === 'item').map(s => s.title)).toEqual(['HackerNews', 'V2EX-技术'])
+  })
+
+  it('点空分类分组头 → 通知父级折叠；折叠后占位行隐藏、分组头仍在', async () => {
+    const onToggleCollapse = vi.fn()
+    const wrapper = mountList({ feedsByCategory: EMPTY_CAT_FIXTURE, statsByFeed: {}, onToggleCollapse })
+
+    await categoryHeader(wrapper, '空分类A')!.trigger('click')
+    expect(onToggleCollapse).toHaveBeenCalledWith('空分类A')
+
+    await wrapper.setProps({ collapsedCategories: { 空分类A: true } })
+    expect(categoryHeader(wrapper, '空分类A')!.exists()).toBe(true)
+    expect(placeholderDisplay(wrapper)).toBe('none')
+
+    await wrapper.setProps({ collapsedCategories: {} })
+    expect(placeholderDisplay(wrapper)).toBe('')
+  })
+
+  it('无订阅源但有分类时不显示整体空态，只渲染空分组', () => {
+    const wrapper = mountList({ feedsByCategory: { 空分类A: [] }, statsByFeed: {} })
+
+    expect(wrapper.find('[data-testid="feed-empty-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="feed-filter-empty"]').exists()).toBe(false)
+    expect(categoryHeader(wrapper, '空分类A')!.find('.feed-master__category-count').text()).toBe('0')
+    expect(wrapper.find('[data-testid="feed-category-empty"]').text()).toBe('该分类下还没有订阅源')
+  })
+
+  it('既无订阅源也无分类 → 整体空态「还没有订阅源」', () => {
+    const wrapper = mountList({ feedsByCategory: {}, statsByFeed: {} })
+
+    const empty = wrapper.find('[data-testid="feed-empty-state"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('还没有订阅源')
+    expect(wrapper.findAll('[data-testid="feed-category-empty"]')).toHaveLength(0)
+  })
+
+  it('「只看低命中」开启时空分类隐藏（B6-12 保持），关闭后恢复', async () => {
+    const wrapper = mountList({ feedsByCategory: EMPTY_CAT_FIXTURE })
+
+    await wrapper.find('[data-testid="feed-low-hit-filter"]').trigger('click')
+    expect(structure(wrapper).some(s => s.type === 'cat' && s.title === '空分类A')).toBe(false)
+    expect(wrapper.find('[data-testid="feed-category-empty"]').exists()).toBe(false)
+    expect(itemsUnder(wrapper, '技术社区')).toEqual(['HackerNews'])
+
+    await wrapper.find('[data-testid="feed-low-hit-filter"]').trigger('click')
+    expect(categoryHeader(wrapper, '空分类A')!.exists()).toBe(true)
+    expect(wrapper.find('[data-testid="feed-category-empty"]').exists()).toBe(true)
+  })
+
+  it('只有空分类时开启筛选 → 筛选空结果提示 + 复位，不退回整体空态', async () => {
+    const wrapper = mountList({ feedsByCategory: { 空分类A: [] }, statsByFeed: {} })
+
+    await wrapper.find('[data-testid="feed-low-hit-filter"]').trigger('click')
+    expect(wrapper.find('[data-testid="feed-empty-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="feed-filter-empty"]').text()).toContain('没有符合筛选条件的订阅源')
+
+    await wrapper.find('[data-testid="feed-filter-reset"]').trigger('click')
+    expect(wrapper.find('[data-testid="feed-filter-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="feed-category-empty"]').exists()).toBe(true)
+  })
+
+  it('搜索无匹配的分类照旧隐藏并显示「未找到」提示（空分类不干扰搜索语义）', async () => {
+    const wrapper = mountList({
+      feedsByCategory: { ...EMPTY_CAT_FIXTURE, 新闻资讯: FEEDS_BY_CATEGORY['新闻资讯']! },
+    })
+
+    await wrapper.find('.feed-master__search-input').setValue('凤凰')
+    expect(structure(wrapper).filter(s => s.type === 'cat').map(s => s.title)).toEqual(['新闻资讯'])
+    expect(itemsUnder(wrapper, '新闻资讯')).toEqual(['资讯_凤凰网'])
+    expect(wrapper.findAll('[data-testid="feed-category-empty"]')).toHaveLength(0)
+
+    await wrapper.find('.feed-master__search-input').setValue('不存在的源')
+    expect(wrapper.find('.feed-master__empty').text()).toContain('未找到匹配的订阅源')
+    expect(wrapper.find('[data-testid="feed-empty-state"]').exists()).toBe(false)
+  })
+})
+
 describe('FeedMasterList — 列表项接入与窗口（B6-01/02/07 列表侧 + B6-14）', () => {
   it('meta 行「N 天内 X 篇 · 入板块 Y」+ 行尾 pill 三档；0 篇源只显示「N 天内 0 篇」', () => {
     const wrapper = mountList()
@@ -252,7 +369,7 @@ describe('FeedMasterList — 列表项接入与窗口（B6-01/02/07 列表侧 + 
     // 既有 emitted 断言型测试同样红，与本 change 无关），故用监听器 prop 断言。
     const onSetWindow = vi.fn()
     const wrapper = mountList({ onSetWindow })
-    await wrapper.find('.feed-master__seg-btn[data-window="30"]').trigger('click')
+    await segment(wrapper, 30).trigger('click')
     expect(onSetWindow).toHaveBeenCalledWith(30)
 
     await wrapper.setProps({ windowDays: 30 })
@@ -308,22 +425,25 @@ describe('FeedMasterList ↔ FeedSourceQualityBlock 窗口双向同步（B6-14�
     await flushPromises()
 
     const block = wrapper.findComponent(FeedSourceQualityBlock)
-    expect(wrapper.find('.feed-master__seg-btn--on').attributes('data-window')).toBe('7')
-    expect(block.find('.fsq-seg-btn--on').attributes('data-window')).toBe('7')
+    expect(segment(wrapper, 7).exists(), 'initial segment').toBe(true)
+    expect(segment(wrapper, 7).element.getAttribute('aria-checked')).toBe('true')
+    expect(block.find('button[value="7"]').element.getAttribute('aria-checked')).toBe('true')
 
     // 列表侧切 30 → 详情块同步 30（同一窗口状态源）
-    await wrapper.find('.feed-master__seg-btn[data-window="30"]').trigger('click')
+    await segment(wrapper, 30).trigger('click')
     await flushPromises()
     expect(getBoardHitStatsMock).toHaveBeenLastCalledWith(30)
-    expect(wrapper.find('.feed-master__seg-btn--on').attributes('data-window')).toBe('30')
-    expect(block.find('.fsq-seg-btn--on').attributes('data-window')).toBe('30')
+    expect(segment(wrapper, 30).exists(), '30 segment').toBe(true)
+    expect(segment(wrapper, 30).element.getAttribute('aria-checked')).toBe('true')
+    expect(block.find('button[value="30"]').element.getAttribute('aria-checked')).toBe('true')
 
     // 详情侧切回 7 → 列表同步（spec：任一处切换两处一致）
-    await block.find('.fsq-seg-btn[data-window="7"]').trigger('click')
+    await block.find('button[value="7"]').trigger('click')
     await flushPromises()
     expect(getBoardHitStatsMock).toHaveBeenLastCalledWith(7)
-    expect(wrapper.find('.feed-master__seg-btn--on').attributes('data-window')).toBe('7')
-    expect(block.find('.fsq-seg-btn--on').attributes('data-window')).toBe('7')
+    expect(segment(wrapper, 7).exists(), 'final segment').toBe(true)
+    expect(segment(wrapper, 7).element.getAttribute('aria-checked')).toBe('true')
+    expect(block.find('button[value="7"]').element.getAttribute('aria-checked')).toBe('true')
   })
 })
 

@@ -54,11 +54,23 @@ bash scripts/harness/harness-retro.sh [--db PATH] [--days N] [--change NAME] \
 | ④ 情报型 warn 单列 | 白名单内 reasonCode（`concurrent-mixed` / `concurrent-dirty-tree` / `foreign-breakage`；归属/状态告知，不期待服从动作）的分组计数汇总，不受阈值影响 | 读成**并发频率/成本趋势**：计数持续走高 = 跨 change 并发密度在涨，属记账副产物，**别读成「催了 N 次没用」** | 不进失效判定、不升 block；嫌吵去调 quality-gate 的记账/触发条件，别把并发状态的客观归属当违规罚；白名单与 harness-facts reasonCode 词汇表同步演进（白名单外缺省纠正型，误归类修白名单不放宽缺省） |
 | ⑤ 重复失败热点 | 同会话同命令、归一化 diag 连续重复 ≥ 阈值 | 连续同 diag 重复 = 死循环或试探式改错 | 这类会话需要更强干预（而不是再提醒一次） |
 | ⑥ 注入面健康 | 各文档注入次数/字节 + 窗口内零命中文档 | 零命中 = 死约束（索引声明了却从没被注入）；单文档字节很高 = 注入膨胀 | 死约束：清理或修触发关键词；膨胀：走红线层提取（见 `standard/shared/doc-authoring.md`） |
-| ⑦ 效能看板 | **插件 ROI**（注入负载/注入命中率/pin 复用/门禁催修时距/block 复发）+ **效率基线**（per-session/per-change 的轮次/token/成本/时长分布，`session.rollup` 终值驱动）+ **B' 每任务成本**（task-cost-metrics，见下）+ **返工信号**（跨 session 编辑波次/归档重试）+ **D 测试欠账巡检**（`patrol.check` 流水频次 + `test_debt` 台账 open/fixed/waived 趋势，test-debt-patrol）+ **E 生命周期面**（add-retro-lifecycle-rollup：human-feedback 覆盖有账/无账/未处置 + 归因五类跨 change 聚合 + 漏采信号 = 波次 ≥3 session 且零反馈的 change 名单；清单口径 = 活跃 + 窗口内归档）+ **F design 决策落点**（design-anchor-tax：落点率/每决策字数/取舍率，只读准 A/B）+ **G 派发带域比例**（add-dispatch-constraint-digest：`subagent.dispatch` 的 `constraintDigest` present/absent/未知三态，unknown 剔除分母） | rollup 覆盖率 <50% 时 B 组标「数据积累中」（分布仅由已覆盖 session 算，不用小样本冒充）；命中率持续 0 = 注了白注（先看「未识别通道」行：若 N>0 说明注入通道枚举已漂移，须先同步报告口径再下结论，勿把口径漂移误读成完全失效；N=0 且命中率仍低才是真低效）；门禁催修时距按 policy 分派解除信号（quality-gate=转绿/ui-design-gate=pass/quota-gate=成功派发/spec-gate=归档，add-change-lifecycle-retro），信号缺席样本剔除并披露剔除数——剔除数高不是慢，是解除信号没等到（如 quota block 后从未成功派发）；波次高的文件 = 反复返工热点；**`patrol.checks` 连续多天为 0 = 巡检纪律松了**（或压根没跑），`patrol.debt_open` 持续不降 = 台账变成新漂没 | **各指标独立解读，禁止合成总分**；改一条 harness 规则前后用 `--save-baseline`/`--baseline` 对 m7.*/patrol.* 键做准 A/B；注：rollup 数据从部署起积累，历史 session 永久无此维度；无 `test_debt` 表（老库）或窗口内无 `patrol.check` 时该子组降级为「无巡检数据」不报错；E 面漏采信号名单里的 change = 多轮返工却没人建反馈账（采集纪律松了），归因高发层直接映射规范整理去向（frontend→standard/frontend/、backend→standard/backend/+flow/、test-gap→test-design.md、fact-check→探索纪律、process→harness/ 与执行规范），反馈文件缺席不算异常、格式异常单列；改前改后用 `m7.lifecycle_*` 键做准 A/B |
+| ⑦ 效能看板 | **插件 ROI**（注入负载/注入命中率/pin 复用/门禁催修时距/block 复发）+ **效率基线**（窗口内合计 + per-session/per-change 的轮次/token/成本/时长分布 + 子线程 token 占比，`session.rollup` **相邻快照干净增量**驱动——不信任何单条快照的累计值，见下 ⑦B 组）+ **B' 每任务成本**（task-cost-metrics，见下）+ **返工信号**（跨 session 编辑波次/归档重试）+ **D 测试欠账巡检**（`patrol.check` 流水频次 + `test_debt` 台账 open/fixed/waived 趋势，test-debt-patrol）+ **E 生命周期面**（add-retro-lifecycle-rollup：human-feedback 覆盖有账/无账/未处置 + 归因五类跨 change 聚合 + 漏采信号 = 波次 ≥3 session 且零反馈的 change 名单；清单口径 = 活跃 + 窗口内归档）+ **F design 决策落点**（design-anchor-tax：落点率/每决策字数/取舍率，只读准 A/B）+ **G 派发带域比例**（add-dispatch-constraint-digest：`subagent.dispatch` 的 `constraintDigest` present/absent/未知三态，unknown 剔除分母） | rollup 覆盖率 <50% 时 B 组标「数据积累中」（分布仅由已覆盖 session 算，不用小样本冒充）；命中率持续 0 = 注了白注（先看「未识别通道」行：若 N>0 说明注入通道枚举已漂移，须先同步报告口径再下结论，勿把口径漂移误读成完全失效；N=0 且命中率仍低才是真低效）；门禁催修时距按 policy 分派解除信号（quality-gate=转绿/ui-design-gate=pass/quota-gate=成功派发/spec-gate=归档，add-change-lifecycle-retro），信号缺席样本剔除并披露剔除数——剔除数高不是慢，是解除信号没等到（如 quota block 后从未成功派发）；波次高的文件 = 反复返工热点；**`patrol.checks` 连续多天为 0 = 巡检纪律松了**（或压根没跑），`patrol.debt_open` 持续不降 = 台账变成新漂没 | **各指标独立解读，禁止合成总分**；改一条 harness 规则前后用 `--save-baseline`/`--baseline` 对 m7.*/patrol.* 键做准 A/B；注：rollup 数据从部署起积累，历史 session 永久无此维度；无 `test_debt` 表（老库）或窗口内无 `patrol.check` 时该子组降级为「无巡检数据」不报错；E 面漏采信号名单里的 change = 多轮返工却没人建反馈账（采集纪律松了），归因高发层直接映射规范整理去向（frontend→standard/frontend/、backend→standard/backend/+flow/、test-gap→test-design.md、fact-check→探索纪律、process→harness/ 与执行规范），反馈文件缺席不算异常、格式异常单列；改前改后用 `m7.lifecycle_*` 键做准 A/B |
+
+### ⑦B 组子线程 token 占比（slim-harness-ledger 口径）
+
+**口径**：分子 = 子会话 `session.rollup` **干净增量** `tokens.total` 合计（`payload.parentSessionId` 非空），分母 = 全部干净增量合计（含主会话）。
+
+**干净增量**（2026-11-29 fix-retro-cost-window 口径分界，之前的报告不可比）：相邻两条快照（同 session_id）满足 `0 ≤ Δturns ≤ 20 ∧ Δcost ≥ 0 ∧ Δsteps ≥ 0`；无前驱的首条要 `turns ≤ 20` 才算窗口内诞生。不满足 = 进程重启重读历史（pi-web 重启会换 session_id 并从 jsonl 头重读，首条就带全部历史）或 compaction 丢历史 → 不归因、不进分布，只在「快照重置」行披露次数与跳变金额。每条干净增量归到**闭合它的快照**的 change 列（一个会话可以给多个 change 贡献）。
+
+**读「快照重置」行**：跳变金额大（近 3 天实测 ¥370）不是花钱多，是历史被反复重读；真实消耗看「窗口内合计」（同窗口 ¥39）。真输入 / 输出 / 缓存读三分：缓存读通常占 95%+，别把 tokens 总数当上下文体积。与 B' 任务成本同源，两边都不再读 `subagent.dispatch` 的 `tokens`——`subagent.complete` 已退役（全库 0 条），dispatch 的 `tokens` 常缺、`status` 只是派发时刻快照。
+
+**样本口径**：`m7.sub_samples` = **有 token 的子会话样本数**，`m7.sub_tokens` = 子会话 token 合计。样本为 0 时报告出「—（无子线程 token 样本）」，不除零；缺失 rollup 的会话不进分母，也不当零累计。
+
+**回检键名**：`m7.sub_samples` / `m7.sub_tokens` + `effectiveness.subagent`（`tokens` / `samples` / `rollup_tokens`）。
 
 ### ⑦B' 每任务成本子组（task-cost-metrics）
 
-**口径**：任务 = 窗口内**已归档 change**；归档判定双锚点 = `change.archive` 事件（主）∪ `openspec/changes/archive/` 目录日期前缀剥名（对账兑底，单侧缺失不对称提示）。任务成本 = 该 change 归因会话的 rollup 终值 `cost` 合计——主会话按 rollup change 列直归，子会话经 payload `parentSessionId` 归父后随父归因（不递归孙会话）；归因不到的终值进「不可归因成本」单独披露（不入均值）。分桶：按模型（源 rollup `models` map，缺字段计「未分模型」桶）与按 complexity（源归档目录 proposal 头，无声明计「未声明」桶）。
+**口径**：任务 = 窗口内**已归档 change**；归档判定双锚点 = `change.archive` 事件（主）∪ `openspec/changes/archive/` 目录日期前缀剥名（对账兑底，单侧缺失不对称提示）。任务成本 = 该 change 归因的**干净增量** `Δcost` 合计——按闭合快照的 change 列直归，子会话经 payload `parentSessionId` 归父后随父归因（不递归孙会话）；归因不到的增量进「不可归因成本」单独披露（不入均值）。分桶：按模型（归因干净增量的**逐模型增量**之和，与任务成本同口径；`models` 缺失或逐模型凑不齐的残差计「未分模型」桶）与按 complexity（源归档目录 proposal 头，无声明计「未声明」桶）。
 
 **降级**：存量 rollup 无 `models` 字段 → 「未分模型」桶单列；无 `parentSessionId` 的子会话成本进不可归因（随数据换代自然衰减）；09-17（rollup 上线）前会话无成本维度 → 沿用 B 组覆盖率降级标注；窗口内无归档 change → 分布不产出（不用小样本冒充）。
 
@@ -97,7 +109,7 @@ bash scripts/harness/harness-retro.sh [--db PATH] [--days N] [--change NAME] \
 | --- | --- | --- |
 | 一、流程规范 | 档位绑定次数（mode.set 序列）/ 约束注入条数字节与通道 / pin 接力 write:read / 编辑归属路径数 / 门禁执行与失败 Top | 档位反复切换（requirements↔implementation 震荡）= 规划不稳；注入大但 pin read 低 = 注了没人用 |
 | 二、UI 工作流 | ui-design-gate 卡点链（reasonCode ×N）与放行态 | 卡点同一码多次 = 文档反复返工；放行态双口径：**pass 事件直读**（引入后）vs **推断（无放行事件）**（引入前历史只能按末 block 后无新 block 推断）——推断口径的数字别当精确值用 |
-| 三、成本卡 | 归因会话终值 Σ（cost/turns/toolCalls/时长）+ 按模型分桶 | 终值按 (session_id, change) 探索配方归因（交织会话按绑定段归因，与 B' 按会话终归口径并存）；rollup 覆盖率不足时标「数据积累中」——成本是下限不是全量；2026-09-17（rollup 上线）前的 change 无成本维度 |
+| 三、成本卡 | 归因**干净增量** Σ（cost/turns/toolCalls/时长）+ 按模型分桶（逐模型增量，同口径） | 序列取该 change 涉及 session 的全部快照、不设窗口，每条干净增量按闭合快照归因（切走再切回不把中间花销记回）；rollup 覆盖率不足时标「数据积累中」——成本是下限不是全量；2026-09-17（rollup 上线）前的 change 无成本维度 |
 | 四、健康度 | 催修时距（按 policy 分派，见下）/ 回归翻转 / 返工波次（同文件 ≥2 session） | 波次高的文件 = 该 change 的反复返工热点；回归翻转多 = 改动反复打破既有绿灯 |
 | 五、人类反馈 | human-feedback.md 条数（产品/流程）/ 归因分布 / 未处置数（待处理/处理中） | 文件缺席→「无反馈记录（或未启用）」降级（不静默省略）；高返工波次×零反馈条数 = **漏采信号**（多轮打回却没人建账，采集纪律松了） |
 

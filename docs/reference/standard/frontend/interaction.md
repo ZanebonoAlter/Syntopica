@@ -5,7 +5,7 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 -->
 
 > **权威源**：本文件是「交互模式怎么选、界面文字承担什么职责、原型长什么样」的唯一权威。**状态标记位置、可观测性展示分层与数值/日期呈现格式**见 [interaction-conventions.md](interaction-conventions.md)（两份文件分工：本文件管「选哪个模式」与「文字职责边界」，那边管「状态与数字怎么摆」）；页面布局模式（`reader`/`contained`/`workspace`/`split`）、弹窗尺寸档与浮层层级见 [layout.md](layout.md)；UI 工作流分档与原型审批见《开发执行规范》§3.1。
-> 来源 change：`add-ui-contract-ladder`（design D1–D5），文字纪律提炼自 `lane-manual-correction-loop`（其 `ui-design.md` 的「界面文字纪律」节）；占位界线、状态文案与视觉否决项见 [prototype-content.md](prototype-content.md)（`add-prototype-slop-filter` 拆出）。
+> 来源 change：`add-ui-contract-ladder`（design D1–D5），文字纪律提炼自 `lane-manual-correction-loop`（其 `ui-design.md` 的「界面文字纪律」节）；占位界线、状态文案与视觉否决项见 [prototype-content.md](prototype-content.md)（`add-prototype-slop-filter` 拆出）；第 8 模式 `popover` 与判据 P6：`standardize-ui-primitives-and-motion`（design D10）。
 > **本文档预算：≤180 行**（超了先拆文件，不要继续加）。
 
 ## 为什么需要交互契约
@@ -29,6 +29,7 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 | `inline-edit` | 改**单个字段**且改动时需看见上下文 | 字段之间存在联动校验时 | 修正工作面标题就地改名 |
 | `canvas` | 操作依赖**多个对象的空间关系或相对位置**（拖动、编排、连线、区域框选） | 只有一两个对象、无空间语义时 | 泳道编排画布、雷达点阵 |
 | `command` | 跨页面跳转/操作的高频入口 | 操作目标在主区内已可见时 | 暂无实例；引入时在此登记 |
+| `popover` | 锚定在触发控件旁的瞬时浮层（菜单 / 下拉 / 气泡 / 日期选择）：非模态、点外部或 Esc 即关、关闭后焦点回触发控件、不遮挡主区上下文 | 需要与主区并列停留（用 `panel`）、破坏性确认（用 `dialog`）、操作本身就是主任务（用 `drawer`） | 文章处理状态菜单、通知面板、日期筛选面板、所属日期下拉 |
 
 强制判据（可被 review 机械核对）：
 
@@ -39,6 +40,7 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 | P3 | 破坏性且不可逆、或需二次确认 | `dialog`（`sm`/`md` 档） |
 | P4 | 需在保留列表上下文前提下多选/批量 | `panel` 或 `inline-edit`；SHALL NOT 用 `dialog` |
 | P5 | 操作对象超过一个且需并列比较 | SHALL NOT 用 `dialog`（串行弹窗逐个呈现即违反） |
+| P6 | 在触发控件旁就地呈现一组候选项或状态细节（菜单、下拉、气泡面板、日期选择），且不需要与主区并列停留 | `popover`；SHALL NOT 用 `dialog`（`popover` MUST 非模态，点外部或 Esc 即关，关闭后焦点 MUST 回到触发控件） |
 
 选择理由 MUST 是一条判据，SHALL NOT 是「实现方便」「组件已有」「弹窗好写」。
 
@@ -49,6 +51,10 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 #### Scenario: 单字段修改不得弹窗
 - **WHEN** 用户只改一个名称，且该字段在页面上已有可见位置
 - **THEN** 设计 MUST 用 `inline-edit` 就地修改
+
+#### Scenario: 行内菜单不得做成弹窗
+- **WHEN** 用户点击列表行的「更多操作」，只需看到几个动作项
+- **THEN** 设计 MUST 用 `popover` 承载，SHALL NOT 弹 `dialog`；按 Esc 后焦点回到「更多操作」按钮
 
 ### Requirement: 界面文字只承担三类职责
 
@@ -81,8 +87,8 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 - `状态: pinned` = 用户已定的方向。实现与原型 **MUST NOT 替换、简化、合并**，也 MUST NOT 因为「弹窗更好实现」而改写台账。具体禁用四种偏离：① 拆成 `pinned(部分)` + `open(其余)`；② 不换模式但改写该决策的交互形态（触发方式 / 时序 / 位置）；③ 放宽该行的 `forbidden` 列；④ 把该行降级为 `open`。
 - 唯一合法的变更路径：**用户在对话中明确改口后**，由 agent 写回台账并追加「变更来源：用户 <日期>」；除此之外一律视为违反契约。
 - 认为必须偏离时，回问的**最小形式** = 偏离理由 + 两种候选方案；在用户答复并写回台账前 MUST NOT 继续实现。
-- `forbidden` 取值 MUST 取自上面 7 个模式；核对对象固定为三处：台账、`interaction-table.md` 的「触发 / 结果」两列、原型可见文本与控件形态——任一处出现被禁模式即命中。
-- `状态: open` = agent 可提案，但提案 MUST 附判据编号（P1–P5）。
+- `forbidden` 取值 MUST 取自上面 8 个模式；核对对象固定为三处：台账、`interaction-table.md` 的「触发 / 结果」两列、原型可见文本与控件形态——任一处出现被禁模式即命中。
+- `状态: open` = agent 可提案，但提案 MUST 附判据编号（P1–P6）。
 
 #### Scenario: pinned 被实现阶段"优化"掉
 - **WHEN** 实现阶段把 `pinned` 的 `canvas` 改成 `dialog` 并同步改了台账
@@ -96,10 +102,10 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 |---|---|---|
 | 泳道当日热度 | `api GET /daily-reports/topics` | 已存在端点 |
 | 节点归属计数 | `daily_report_sections.assignment` | 表字段 |
-| 「预计升温」标签 | `派生 近 3 日均值 > 阈值` | 前端派生，无后端字段 |
+| 「预计升温」标签 | `派生 近 3 日均值 > 阈值` | 前端派生，无后端字段；复算：抽 N 条按公式重算，与线上标签比对 |
 | 「本周关注度」环形图 | `none` | `needs-approval`：后端无数据源 |
 
-- `source` MUST 取 `api <path>`、`表.字段`、`派生 <公式>`、`none` 之一。
+- `source` MUST 取 `api <path>`、`表.字段`、`派生 <公式>`、`none` 之一。业务/统计口径的 `派生` 行，`说明` MUST 附真实数据上的复算方式（与 `design.md` 可量化断言表的分工见 [`开发执行规范.md`](../../开发执行规范.md) §2.1）。
 - `api <path>` **必须可核**：路径 MUST 能在 `front/app/api/**` 或后端路由注册处 grep 到；grep 不到就只能填 `none` + `needs-approval`（这一条是本规范最容易形式化的地方，审核时优先核它）。
 - 取 `none` 者 MUST 标 `needs-approval` 并在对话中获用户确认后才可进实现。
 - 原型数据 MUST 与 provenance 表一致，SHALL NOT 出现表中没有的字段。
@@ -140,6 +146,33 @@ doc-impact-applies: front/app/features/, front/app/pages/, front/app/components/
 #### Scenario: 画布用弹窗模拟被拒
 - **WHEN** 台账把泳道内容编辑钉为 `canvas`，原型却是「点节点 → 弹窗逐条勾选」
 - **THEN** 判定为偏离契约
+
+## 原型不承载业务决策
+
+原型回答「长什么样、怎么走」，**不回答「数据从哪来、怎么算、状态怎么变」**。后者在 `design.md` 的「核心逻辑（伪代码）」与 `design-diagram.md` 的图里。
+
+判据是「这个改动影响谁」：
+
+| 改动 | 归哪 | 例子 |
+| --- | --- | --- |
+| 影响「系统对外产出什么」 | 回 `design.md` 伪代码 / `design-diagram.md` | 多要一个后端字段、换一个排序口径、增加一个状态、改一个阈值 |
+| 只影响界面 | 原型内改 | 按钮位置、区块顺序、文案措辞、空态长相、间距与层级 |
+
+**为什么这条要单独写**：原型是唯一「看得见」的东西，所以业务问题也会被拿到原型上讨论——不是因为该在那儿讨论，而是因为别处没有载体。结果是业务错误到实现阶段才暴露。
+
+agent 在原型讨论里听到业务问题时的义务：
+
+1. SHALL 指出「这属于业务口径，先回 `design.md` 改伪代码 / 回图」
+2. SHALL NOT 顺着在原型上就地改业务语义
+3. 改完上游后，L0 契约的引用指针要跟着变（见下方）
+
+**L0 契约必须引用上游**：`ui-design.md` 的 L0 部分 SHALL 写一句指针，指向本次依赖的业务图与伪代码位置，例如：
+
+> 业务结构见 `design-diagram.md` 的 ER 图与顺序图；核心逻辑见 `design.md` 的「核心逻辑（伪代码）」节。
+
+图后来改了而 L0 没跟，审 L0 时就会看见不一致。不设第二个 marker——一次批准（`ui-approval`）覆盖业务与视觉，多一个状态机只是多一处能忘的地方。
+
+**机器强制到哪**：`ui-design-gate` 只能判「伪代码节在不在」（`ui-pseudocode-missing`）与「原型的骨架/数据顺序对不对」（`ui-chain-out-of-order`）。「这次改动算不算业务口径」判不了——那条靠 review 与对话里主动喊停。
 
 ## 与 layout.md 的边界
 

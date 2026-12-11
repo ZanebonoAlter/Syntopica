@@ -1,5 +1,5 @@
 /**
- * harness-telemetry — harness 事实库采集扩展 @Syntopica
+ * harness-telemetry — harness 事实库采集扩展 @harness
  *
  * 迁移自源项目（快照 docs/research/harness-telemetry.ts），change: harness-facts-tier-a。
  * 设计文档：openspec/changes/harness-facts-tier-a/design.md（D1/D4）。
@@ -9,24 +9,24 @@
  *                               session.rollup 终值（task-cost-metrics D3：自扫 sessions 目录定位
  *                               prev——mtime 最新且非本会话的 jsonl；pi 事件从不携带
  *                               previousSessionFile，旧依赖机制事实死亡）
- *   turn_end                    → session.rollup 节流快照（每 5 turn 或 token 增量>20%；
+ *   turn_end                    → session.rollup 节流快照（每 20 turn 或 token 增量>50%；
  *                               轮次/步数/工具调用/token 五值/成本/时长/模型/逐模型 models
  *                               map/子会话 parentSessionId，final=false，
  *                               同 session 取最新一条即终值——查询语义对齐 edit.map）
  *   tool_call(Agent) 暂存起点
  *   tool_call(bash) 暂存 openspec archive 命令（task-cost-metrics D4，配对 tool_result 记 change.archive）
+ *                            与 openspec new change 命令（add-intent-pin-checkpoints 1.2，配对 tool_result 写 intent.md 模板）
  *   tool_result(bash)         → change.archive（归档成功锚点：命令命中且非错误 → 记
  *                               change 名（正则语义同 spec-gate）；失败/提取不到零记录 fail-open）
+ *                            → intent.md 模板（建档成功且目录已建成且文件不存在 → 独占创建；
+ *                               读当前会话 jsonl，会话头带父会话时改读同目录定位到的父会话；
+ *                               只摘最后一次成功归档之后最近 20 条用户文本，每条截前 300 字带时间）
  *   tool_result(Agent)         → subagent.dispatch（类型/模型/摘要/耗时/token/change 归属；
- *                               失败附白名单 failure；后台派发时暂存 agentId→change 绑定
- *                               供完成回填复用——add-review-trace-gate D2：change 列与
+ *                               失败附白名单 failure；add-review-trace-gate D2：change 列与
  *                               session.rollup 同源 detectActiveChange，历史无归属行不回填；
  *                               add-dispatch-constraint-digest D5：append-only 追加
  *                               constraintDigest/constraintDomains（派发文本约束段派生值，
  *                               只落派生值不落任务正文）
- *   tool_result(get_subagent_result) → subagent.complete（后台子线程完成回填，
- *                               harness-observability-fixes D3：解析结果摘要首两行；
- *                               13/17 条 dispatch 永停 background 态的审计断链修复）
  *
  * 其余采集点在各自扩展内自报（logEvent 是共享唯一写入方）：
  *   constraint.inject / pin.write / pin.read → constraint-injection.ts
@@ -45,6 +45,16 @@ import {
 } from "./lib/archive-accounting";
 import { classifyFailure, type FailureFact } from "./lib/failure-classify";
 import { detectActiveChange } from "./lib/active-change";
+import { CONSTRAINT_CONFIG_PATH, DEFAULT_DOMAIN_DIR, resolveConstraintDomainDir } from "./lib/stage";
+import {
+	decideNewChangeEvent,
+	extractUserQuotesFromSession,
+	INTENT_FILE,
+	isNewChangeCommand,
+	parentSessionIdOfHead,
+	renderIntentTemplate,
+	type SessionQuote,
+} from "./lib/intent";
 import {
 	accumulateFromFile,
 	findPrevSessionFile,
@@ -65,10 +75,9 @@ let logFailNotified = false;
 const agentStarts = new Map<string, number>();
 // 归档命令暂存（toolCallId → command，task-cost-metrics D4）：tool_result 配对后记 change.archive
 const archiveCalls = new Map<string, string>();
-// 后台派发暂存 agentId → 当时 change 绑定（subagent.complete 复用，不重检测）
-const agentChangeBindings = new Map<string, string | null>();
-// 已回填完成的 agentId（幂等去重：同一 agent 至多一条 complete）
-const completedAgents = new Set<string>();
+// 建档命令暂存（toolCallId → command，add-intent-pin-checkpoints 1.2）：tool_result 配对且成功时写 intent.md 模板
+const newChangeCalls = new Map<string, string>();
+
 // rollup 增量状态（session_start 重置）：jsonl 偏移 + 上次快照 token 基线 + turn 计数
 let rollupAcc: RollupAccumulator = newAccumulator();
 let rollupTurnCount = 0;
@@ -109,41 +118,6 @@ function errorTextOf(content: unknown): string {
 		.join("\n");
 }
 
-/** get_subagent_result 结果摘要解析（harness-observability-fixes D3）。
- *  实测形态（session JSONL 考古 2026-08-24）：
- *    "Agent: 7d1245e1-35ca-45a"
- *    "Type: Agent | Status: completed | Tool uses: 79 | 2.0M token | Context: 54% | Duration: 3944.8s"
- *  提不出 agentId / "Agent not found" / 非终态（running）→ 返回 null（不记账，fail-safe：
- *  pi 升级改格式时退化为现状而非误记账）。纯函数，smoke 直测。 */
-export interface SubagentSummary {
-	agentId: string;
-	status: string;
-	toolUses: number | null;
-	tokens: number | null;
-	ms: number | null;
-}
-
-export function parseSubagentSummary(text: string): SubagentSummary | null {
-	if (/Agent not found|cleaned up/i.test(text)) return null;
-	const idMatch = text.match(/^Agent:\s*([0-9a-f-]{6,})/m);
-	if (!idMatch) return null;
-	const agentId = idMatch[1];
-	const statusMatch = text.match(/\bStatus:\s*(\w+)/);
-	if (!statusMatch) return null;
-	const status = statusMatch[1];
-	if (status.toLowerCase() === "running") return null; // 非终态（wait=false 轮询）不算完成
-	const toolUsesMatch = text.match(/Tool uses:\s*(\d+)/);
-	const tokenMatch = text.match(/([\d.]+)\s*([KMkm])\s*token/); // "2.0M token"
-	const durMatch = text.match(/Duration:\s*([\d.]+)s/);
-	return {
-		agentId,
-		status,
-		toolUses: toolUsesMatch ? Number.parseInt(toolUsesMatch[1], 10) : null,
-		tokens: tokenMatch ? parseTokenCount(`${tokenMatch[1]}${tokenMatch[2]}`) : null,
-		ms: durMatch ? Math.round(Number.parseFloat(durMatch[1]) * 1000) : null,
-	};
-}
-
 /** 派发任务文本的约束段解析结果（add-dispatch-constraint-digest D5）。
  *  digest=present：文本里有 `## 约束` 段（段内收不到域名也算 present）；
  *  digest=absent：没有该段（输入为空/非字符串同样落到 absent）。 */
@@ -152,19 +126,21 @@ export interface ConstraintBrief {
 	domains: string[];
 }
 
-/** 从派发任务文本解析「约束（红线，源 docs/reference/flow/<域>.md）」段。
- *
- *  解析规则（与 brief 模板构成契约，add-dispatch-constraint-digest design D5）：
- *   1. 定位 `^## 约束` 标题行（标题行本身含源路径，属于段内容）；找不到 → absent + []
- *   2. 段内（到下一个 `## ` 标题或文末）用 /docs\/reference\/flow\/([a-z0-9-]+)\.md/ 全局收域
- *      —— **必须带 `docs/reference/flow/` 目录前缀**（与「业务域唯一真相源 = flow basename」
- *      口径一致：路径里任意出现的 `flow/<x>.md` 不算业务域源路径，review R-3）
- *   3. 段存在但收不到域名 → present + []（不猜域、不阻断派发）
- *
- *  纯函数、不抛异常（输入非字符串/空 → absent + []）；只产派生值，不落任务正文。
- *  域名去重后按字典序排序——同输入恒定输出，跨派发可比。
- */
-export function parseConstraintBrief(prompt: string): ConstraintBrief {
+function readConstraintDomainDir(cwd: string): string {
+	try {
+		const raw = JSON.parse(fs.readFileSync(path.join(cwd, CONSTRAINT_CONFIG_PATH), "utf8"));
+		return resolveConstraintDomainDir(raw?.domainDir);
+	} catch {
+		return DEFAULT_DOMAIN_DIR;
+	}
+}
+
+/** 只从 `## 约束` 段（含标题行）收集带有效 `domainDir` 前缀的域名，去重并排序。
+ *  段存在但没有匹配路径时保留 present + []，不猜域。 */
+export function parseConstraintBrief(
+	prompt: string,
+	domainDir: string = DEFAULT_DOMAIN_DIR,
+): ConstraintBrief {
 	if (typeof prompt !== "string" || prompt.length === 0) {
 		return { digest: "absent", domains: [] };
 	}
@@ -176,9 +152,10 @@ export function parseConstraintBrief(prompt: string): ConstraintBrief {
 	const section = nextHeading
 		? tail.slice(0, heading[0].length + nextHeading.index)
 		: tail;
-	const domains = [...new Set(
-		[...section.matchAll(/docs\/reference\/flow\/([a-z0-9-]+)\.md/g)].map((m) => m[1]),
-	)].sort();
+	const prefix = domainDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	if (!domainDir) return { digest: "present", domains: [] };
+	const source = new RegExp(String.raw`(?<![\p{L}\p{N}._/\\-])(?:\./)?${prefix}/([a-z0-9-]+)\.md`, "gu");
+	const domains = [...new Set([...section.matchAll(source)].map((m) => m[1]))].sort();
 	return { digest: "present", domains };
 }
 
@@ -189,6 +166,101 @@ export {
 	extractArchiveChangeName,
 	decideArchiveEvent,
 } from "./lib/archive-accounting";
+
+/** 建档摘抄只用到 ctx 的这两项（便于 smoke 用最小桩回放） */
+interface IntentCtx {
+	cwd: string;
+	sessionManager?: { getSessionFile?: () => string | undefined } | undefined;
+}
+
+/** 建档摘抄的会话读取结果：text 为选中的会话 jsonl（本会话或父会话）；两者皆空时 reason 说明落空原因 */
+interface PickedSession {
+	text: string | null;
+	origin: "session" | "parent" | null;
+	reason: string | null;
+}
+
+function readTextOrNull(file: string): string | null {
+	try {
+		return fs.readFileSync(file, "utf8");
+	} catch {
+		return null;
+	}
+}
+
+/** 同目录按 id 自扫定位会话文件（与 session.rollup 回填 prev 同手法；多个命中取 mtime 最新者） */
+function locateSessionFileById(dir: string, id: string): string | null {
+	let best: { file: string; mtimeMs: number } | null = null;
+	try {
+		for (const f of fs.readdirSync(dir)) {
+			if (!f.endsWith(".jsonl")) continue;
+			const p = path.join(dir, f);
+			if (sessionFileIdOf(p) !== id) continue;
+			const mtimeMs = fs.statSync(p).mtimeMs;
+			if (!best || mtimeMs > best.mtimeMs) best = { file: p, mtimeMs };
+		}
+	} catch {
+		return null;
+	}
+	return best?.file ?? null;
+}
+
+/** 读当前会话 jsonl；会话头带父会话 id 时改读同目录定位到的父会话文件；定位不到或不可读 → 落空并注明原因 */
+function pickSessionForIntent(ctx: IntentCtx): PickedSession {
+	const file = ctx.sessionManager?.getSessionFile?.();
+	if (!file) {
+		return { text: null, origin: null, reason: "ctx.sessionManager.getSessionFile() 为空，当前会话文件不可得" };
+	}
+	let text = readTextOrNull(file);
+	if (text === null) {
+		return { text: null, origin: null, reason: `当前会话文件不可读（${path.basename(file)}）` };
+	}
+	const parentId = parentSessionIdOfHead(text);
+	if (!parentId) return { text, origin: "session", reason: null };
+	const parentFile = locateSessionFileById(path.dirname(file), parentId);
+	if (!parentFile) {
+		return { text: null, origin: null, reason: `会话头带父会话 ${parentId}，同目录定位不到父会话文件` };
+	}
+	const parentText = readTextOrNull(parentFile);
+	if (parentText === null) {
+		return { text: null, origin: null, reason: `父会话文件不可读（${path.basename(parentFile)}）` };
+	}
+	return { text: parentText, origin: "parent", reason: null };
+}
+
+/** 建档成功后为命令指名的 change 独占创建 intent.md 模板（已存在不覆盖；目录未建成不写；
+ *  任何失败只旁路告警，不影响建档本身） */
+function writeIntentTemplate(ctx: IntentCtx, name: string): void {
+	const changeDir = path.join(ctx.cwd, "openspec", "changes", name);
+	if (!fs.existsSync(changeDir) || !fs.statSync(changeDir).isDirectory()) {
+		console.error(`[harness-telemetry] intent template skipped: change 目录未建成 ${changeDir}`);
+		return;
+	}
+	const target = path.join(changeDir, INTENT_FILE);
+	if (fs.existsSync(target)) return;
+	const picked = pickSessionForIntent(ctx);
+	let quotes: SessionQuote[] = [];
+	let reason = picked.reason;
+	if (picked.text !== null) {
+		quotes = extractUserQuotesFromSession(picked.text);
+		if (quotes.length === 0) {
+			reason = `${picked.origin === "parent" ? "父会话" : "本会话"}记录里，最后一次成功归档之后没有用户文本消息（没有成功归档则取最近 20 条）`;
+		}
+	}
+	const content = renderIntentTemplate({
+		changeName: name,
+		quotes,
+		origin: quotes.length > 0 ? picked.origin : null,
+		reason,
+		generatedAt: new Date().toISOString(),
+	});
+	try {
+		fs.writeFileSync(target, content, { flag: "wx" });
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "EEXIST") return;
+		console.error(`[harness-telemetry] intent template write failed: ${(e as Error).message}`);
+	}
+}
 
 /* fail-loud 一次性提示 */
 function guardedLog(
@@ -210,8 +282,7 @@ export default function (pi: ExtensionAPI) {
 		logFailNotified = false;
 		agentStarts.clear();
 		archiveCalls.clear();
-		agentChangeBindings.clear();
-		completedAgents.clear();
+		newChangeCalls.clear();
 		// rollup 状态重置：resume/重启后 offset 从 0 重读全量（rollup 是全会话累计口径，
 		// 快照覆盖取最新一条即终值，重读只浪费一次 IO 不影响正确性）
 		rollupAcc = newAccumulator();
@@ -348,6 +419,9 @@ export default function (pi: ExtensionAPI) {
 			if (command && isArchiveCommand(command)) {
 				archiveCalls.set(event.toolCallId, command);
 			}
+			if (command && isNewChangeCommand(command)) {
+				newChangeCalls.set(event.toolCallId, command);
+			}
 		}
 	});
 
@@ -372,31 +446,13 @@ export default function (pi: ExtensionAPI) {
 			}
 			return;
 		}
-		// 后台子线程完成回填（harness-observability-fixes D3）：父线程取结果走
-		// get_subagent_result，返回首两行是结构化摘要——解析后追加 subagent.complete
-		// （append-only，既有 dispatch 行不改写）。解析不出/not found/running 不伪造（fail-safe）。
-		if (event.toolName === "get_subagent_result") {
-			const sessionId = ctx.sessionManager?.getSessionId?.();
-			if (!sessionId) return;
-			const summary = parseSubagentSummary(errorTextOf(event.content));
-			if (!summary) return;
-			if (completedAgents.has(summary.agentId)) return; // 幂等：至多一条 complete
-			completedAgents.add(summary.agentId);
-			const change = agentChangeBindings.get(summary.agentId) ?? null; // reload 丢 map 落 null（parent_session_id 兕底）
-			guardedLog(ctx.cwd, ctx, {
-				kind: "subagent.complete",
-				sessionId,
-				change,
-				payload: {
-					agentId: summary.agentId,
-					status: summary.status, // completed/cancelled/error 等 pi 枚举原样透传
-					ms: summary.ms,
-					tokens: summary.tokens,
-					toolUses: summary.toolUses,
-					turnCount: null, // 结果摘要无此字段
-					isError: event.isError === true || /error|fail/i.test(summary.status),
-				},
-			});
+		// 建档成功摘抄（add-intent-pin-checkpoints 1.2）：tool_call 已暂存建档命令 → 配对且非错误 →
+		// 提取合法 change 名 → 写 intent.md 模板（已存在不覆盖）。失败 / 提取不到 / 未配对 → 不写盘。
+		if (event.toolName === "bash" && newChangeCalls.has(event.toolCallId)) {
+			const command = newChangeCalls.get(event.toolCallId);
+			newChangeCalls.delete(event.toolCallId);
+			const name = decideNewChangeEvent(command, event.isError === true);
+			if (name) writeIntentTemplate(ctx, name);
 			return;
 		}
 		if (event.toolName !== "Agent") return;
@@ -431,12 +487,9 @@ export default function (pi: ExtensionAPI) {
 		const tokens = usage?.totalTokens ?? parseTokenCount(tokenLabel);
 
 		// dispatch 落账补 change 归属（add-review-trace-gate design D2）：与 session.rollup
-		// 快照同源 detectActiveChange，一次判定两用——写 agentChangeBindings（complete 回填
-		// 复用，不二次调用）+ dispatch 事件 change 列；既有无归属历史行不改写（追加不改写）
+		// 快照同源 detectActiveChange，取派发落账时刻的活跃 change；既有无归属历史行不改写
+		// （追加不改写）。
 		const dispatchChange = detectActiveChange(ctx.cwd)?.name ?? null;
-		if (details?.agentId) {
-			agentChangeBindings.set(details.agentId, dispatchChange);
-		}
 
 		// A4 失败白名单：仅失败产出 failure（成功/取消不产出）；diag≤512B，原文不透传
 		let failure: FailureFact | undefined;
@@ -453,7 +506,7 @@ export default function (pi: ExtensionAPI) {
 		// 绝不影响派发本身落账。
 		let brief: ConstraintBrief = { digest: "absent", domains: [] };
 		try {
-			brief = parseConstraintBrief(input.prompt ?? "");
+			brief = parseConstraintBrief(input.prompt ?? "", readConstraintDomainDir(ctx.cwd));
 		} catch (e) {
 			console.error(
 				`[harness-telemetry] constraint brief parse failed: ${(e as Error).message}`,
@@ -463,7 +516,7 @@ export default function (pi: ExtensionAPI) {
 		guardedLog(ctx.cwd, ctx, {
 			kind: "subagent.dispatch",
 			sessionId,
-			change: dispatchChange, // 派发落账时刻的活跃 change（解析不到 null；complete 分支不动）
+			change: dispatchChange, // 派发落账时刻的活跃 change（解析不到 null）
 			payload: {
 				parent_session_id: sessionId,
 				type: input.subagent_type ?? null,

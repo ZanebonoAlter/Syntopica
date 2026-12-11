@@ -2,7 +2,7 @@
  * constraint-redlines — 约束节红线层提取（add-dispatch-constraint-digest D2）
  *
  * 单一真相源：extension（`.pi/extensions/constraint-injection.ts`）与取数脚本
- * （`scripts/harness/constraint-digest.sh`，经 esbuild bundle 后 node 直调）**双引本模块**。
+ * （`<harness.scripts.root>/constraint-digest.sh`，经 esbuild bundle 后 node 直调）**双引本模块**。
  * 禁止任何一方另写第二份正则——`docs/reference/standard/shared/doc-authoring.md`
  * 「约束节红线句格式」明令「格式规范与提取器语义同步演进，改一处必改另一处」；
  * 脚本内重写第二份正则 = 永久漂移承诺（design R1）。

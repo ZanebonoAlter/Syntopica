@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import DailyReportReader from './DailyReportReader.vue'
 import { __mediaQueryClient } from '~/composables/useMediaQuery'
 import type { DailyReport, DailyReportListItem } from '~/api/dailyReports'
@@ -22,6 +22,13 @@ const api = vi.hoisted(() => ({
   deleteAnnotation: vi.fn(),
   rebucketSection: vi.fn(),
   generateDailyReport: vi.fn(),
+  getDailyReportGaps: vi.fn().mockResolvedValue({
+    success: true,
+    data: {
+      window_start: '2026-06-14', window_end: '2026-06-20', days: 7, retention_days: 7,
+      gaps: [], missing_days: 0, total_missing: 0,
+    },
+  }),
   getThreadRelations: vi.fn().mockResolvedValue({
     success: true,
     data: {
@@ -48,6 +55,7 @@ vi.mock('~/api/dailyReports', () => ({
     getTopicLifeline: api.getTopicLifeline,
     rebucketSection: api.rebucketSection,
     generateDailyReport: api.generateDailyReport,
+    getDailyReportGaps: api.getDailyReportGaps,
     getThreadRelations: api.getThreadRelations,
     getReportKeyEvents: api.getReportKeyEvents,
     getTopicKeyEvents: api.getTopicKeyEvents,
@@ -188,6 +196,8 @@ async function mountReader(overrides: Record<string, unknown> = {}) {
   return wrapper
 }
 
+enableAutoUnmount(afterEach)
+
 describe('DailyReportReader — 阅读台（6.x）', () => {
   const originalMatchMedia = window.matchMedia
 
@@ -220,6 +230,21 @@ describe('DailyReportReader — 阅读台（6.x）', () => {
     expect(wrapper.find('.drm-sidebar').exists()).toBe(true)
     expect(wrapper.find('[data-testid="desk-index"]').exists()).toBe(false)
     expect(wrapper.findAll('.drm-sidebar__archive button').length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    ['2026-06-21', '较早一期', '2026-06-20'],
+    ['2026-06-20', '较新一期', '2026-06-21'],
+  ])('内嵌日报 %s 点击%s切到 %s，Esc 只退出内嵌层', async (initialDate, label, expectedDate) => {
+    const wrapper = await mountReader({ embedded: true, initialDate })
+    const button = wrapper.findAll<HTMLButtonElement>('nav button').find(button => button.text() === label)!
+    expect(button.element.disabled).toBe(false)
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('selectDate')?.at(-1)).toEqual([expectedDate])
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(wrapper.emitted('dismiss')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
   })
 
   it('阅读台桌面默认收起页边注：两列 + 右缘入口浮标，且不锁 body 滚动', async () => {

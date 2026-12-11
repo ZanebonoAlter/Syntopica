@@ -4,6 +4,7 @@
 # 用法：
 #   bash scripts/harness/domain-history.sh <域名>       # 反查该域
 #   bash scripts/harness/domain-history.sh --list       # 列出可用域名
+# 业务域文档目录由消费方配置提供。
 #
 # 数据来源（两跳推导，不回填历史 change）：
 #   openspec/specs/*/spec.md 头部 <!-- domain: a, b -->  → capability 的域归属
@@ -15,19 +16,18 @@
 #   4 可能冲突（历史 REMOVED）  5 必须沿用（历史 MODIFIED）
 #   第 4/5 段是**提示性罗列，不做判断**——冲突判定仍由人 / review 完成。
 #
-# 退出码：恒 0（无命中不是错误，嵌进自动化链路时不打断）。唯一例外是用例缺失的参数错误也仍返回 0，
-# 只打印用法——本脚本定位是「查得到就查，查不到不挡路」。
+# 退出码：0（含无命中和用法）；1 = 无法加载业务域配置。
 set -u
 
-ROOT="${DOMAIN_HISTORY_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+ROOT="${DOMAIN_HISTORY_ROOT:-$(cfg_repo_root)}"
 SPECS_DIR="$ROOT/openspec/specs"
 ARCHIVE_DIR="$ROOT/openspec/changes/archive"
-DIGEST="$ROOT/scripts/harness/constraint-digest.sh"
-
-# 词表单点：加域名只改这一行（值来源 docs/reference/flow/*.md basename + 5 个工具域）
-BUSINESS_DOMAINS="semantic-board topic-graph daily-report content-enrichment data-enrichment ai-summary discovery reading scheduler research-data-sources"
-TOOL_DOMAINS="harness ui dev api db"
-ALL_DOMAINS="$BUSINESS_DOMAINS $TOOL_DOMAINS"
+DIGEST="$SCRIPT_DIR/constraint-digest.sh"
+if [ -n "${DOMAIN_HISTORY_ROOT:-}" ] && [ -x "$ROOT/scripts/harness/constraint-digest.sh" ]; then
+	DIGEST="$ROOT/scripts/harness/constraint-digest.sh"
+fi
 
 usage() {
 	cat <<'EOF'
@@ -38,7 +38,7 @@ EOF
 }
 
 list_domains() {
-	echo "业务域（= docs/reference/flow/*.md basename）："
+	echo "业务域（= $DOMAIN_DIR/*.md basename）："
 	for d in $BUSINESS_DOMAINS; do echo "  $d"; done
 	echo "工具域："
 	for d in $TOOL_DOMAINS; do echo "  $d"; done
@@ -95,6 +95,14 @@ if [ -z "$DOMAIN" ] || [ "$DOMAIN" = "-h" ] || [ "$DOMAIN" = "--help" ]; then
 	usage
 	exit 0
 fi
+if ! DOMAIN_DIR="$(cfg_domain_dir "$ROOT")" ||
+	! BUSINESS_DOMAINS="$(cfg_consumer_domains "$ROOT/$DOMAIN_DIR" "$ROOT")" || [ -z "$BUSINESS_DOMAINS" ]; then
+	printf '✗ 无法读取业务域文档；请在 .pi/project.json 设置 harness.docs.root，并在目录下放置域 .md 文件。\n' >&2
+	exit 1
+fi
+BUSINESS_DOMAINS="${BUSINESS_DOMAINS//$'\n'/ }"
+TOOL_DOMAINS="harness ui dev api db"
+ALL_DOMAINS="$BUSINESS_DOMAINS $TOOL_DOMAINS"
 if [ "$DOMAIN" = "--list" ]; then
 	list_domains
 	exit 0
@@ -203,7 +211,11 @@ echo
 # ── 第 3 段：flow 红线 ────────────────────────────────────
 echo "## 3. flow 红线"
 if in_list "$DOMAIN" "$BUSINESS_DOMAINS" && [ -x "$DIGEST" ]; then
-	bash "$DIGEST" --brief --domains "$DOMAIN" 2>/dev/null | sed 's/^/  /' || echo "  （constraint-digest 调用失败）"
+	if digest_out="$(cd "$ROOT" && HARNESS_REPO_ROOT="$PWD" bash "$DIGEST" --brief --domains "$DOMAIN" 2>&1)"; then
+		printf '%s\n' "$digest_out" | sed 's/^/  /'
+	else
+		printf '  （constraint-digest 调用失败）\n%s\n' "$digest_out"
+	fi
 else
 	echo "  （工具域无 flow 红线；业务域才会输出）"
 fi

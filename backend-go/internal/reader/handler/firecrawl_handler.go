@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/aisettings"
+	"syntopica-backend/internal/platform/logging"
 	"syntopica-backend/internal/reader/repository"
 	"syntopica-backend/internal/reader/service"
 	tagging "syntopica-backend/internal/tagmanagement"
@@ -72,14 +73,14 @@ func CrawlArticle(c *gin.Context) {
 		service.NewFirecrawlService(config),
 	)
 
-	article.FirecrawlStatus = "processing"
-	repository.Repo.DB().Save(&article)
+	// A full save would overwrite translation/analysis results written during the crawl.
+	_ = repository.Repo.DB().Model(&models.Article{}).Where("id = ?", article.ID).
+		Update("firecrawl_status", "processing").Error
 
 	result, err := firecrawlService.ScrapePage(c.Request.Context(), article.Link)
 	if err != nil {
-		article.FirecrawlStatus = "failed"
-		article.FirecrawlError = err.Error()
-		repository.Repo.DB().Save(&article)
+		_ = repository.Repo.DB().Model(&models.Article{}).Where("id = ?", article.ID).
+			Updates(map[string]any{"firecrawl_status": "failed", "firecrawl_error": err.Error()}).Error
 
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -88,13 +89,19 @@ func CrawlArticle(c *gin.Context) {
 		return
 	}
 
-	article.FirecrawlStatus = "completed"
-	article.FirecrawlContent = result.Markdown
-	article.FirecrawlError = ""
-	article.SummaryStatus = "incomplete"
-	now := time.Now()
-	article.FirecrawlCrawledAt = &now
-	repository.Repo.DB().Save(&article)
+	updates := map[string]any{
+		"firecrawl_status":     "completed",
+		"firecrawl_error":      "",
+		"summary_status":       "incomplete",
+		"firecrawl_crawled_at": time.Now(),
+	}
+	if err := repository.SaveCrawledArticle(repository.Repo.DB(), article.ID, result.Markdown, updates); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   err.Error(),
+		})
+		return
+	}
 	if feed.TaggingEnabled {
 		_ = tagging.NewTagJobQueue(repository.Repo.DB()).Enqueue(tagging.TagJobRequest{
 			ArticleID:    article.ID,
@@ -103,6 +110,9 @@ func CrawlArticle(c *gin.Context) {
 			ForceRetag:   true,
 			Reason:       "manual_firecrawl_completed",
 		})
+	}
+	if err := service.EnqueueAutoTranslationJob(repository.Repo.DB(), &feed, &article, models.TranslationReasonManualFirecrawlCompleted); err != nil {
+		logging.Warnf("[Firecrawl] Failed to enqueue translation for article %d after manual crawl: %v", article.ID, err)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -139,8 +149,7 @@ func EnableFeedFirecrawl(c *gin.Context) {
 		return
 	}
 
-	feed.FirecrawlEnabled = req.Enabled
-	repository.Repo.DB().Save(&feed)
+	repository.Repo.DB().Model(&feed).Update("firecrawl_enabled", req.Enabled)
 
 	if req.Enabled {
 		repository.Repo.DB().Model(&models.Article{}).

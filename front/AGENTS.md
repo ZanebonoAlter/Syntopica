@@ -41,7 +41,8 @@ pnpm test:unit  &&  pnpm test:e2e
 - 双主题：三层 Token（Primitive → Semantic → Component），`data-theme="editorial|dark"`，`useTheme()`；组件只引用 Layer 2；editorial/magazine 风格不回退 SaaS
 - **布局契约**：新页面/重构必须用 `<AppPageShell mode="reader|contained|workspace|split">`（760/1120/全宽/主从栏），不自写 max-width；弹窗用 `<AppDialog size="sm|md|lg|xl">`（420/560/760/1040，92vw 上限），新代码禁自由 width；major UI 双视口验收（1440×900/1920×1080）
 - **UI 影响声明**（syntopica-ui schema）：新 change proposal 头声明 `<!-- ui-impact: none|minor|major -->`，`ui-design.md` 为必经制品；major 原型未经用户批准（ui-approval: approved）不得进实现（ui-design-gate 拦截）。详见根 AGENTS.md「UI 分档速查」与《开发执行规范》§3.1
-- 统一组件：`AppDialog` / `AppButton` / `AppToggle` / `AppInput` / `AppSectionHeader` / `AppPageShell`
+- **控件只用 `App*` 外壳（强制，2026-12 起是全项目前端开发规范）**：按钮/输入/开关/下拉/日期/标签页/分段控件/骨架/分页/保存状态/浮层/tooltip/对话框/抽屉一律走 `front/app/components/ui/` 的外壳（`AppTooltip` 在 `components/common/`），**禁止新写裸 `<button>` / `<select>` / `type="date"` / 自绘菜单弹层**。组件速查与「它替代了什么」见 `docs/reference/standard/frontend/theming.md`「统一组件」；缺某个控件时**新建 `App*` 外壳包库组件**（内胆优先 `@nuxt/ui` / reka-ui），而不是在页面里手搓——新增后同步三件事：组件表一行、`primitives-contract.test.ts` 试点清单、外壳自己的单测。动效只用 `--duration-fast|base|slow` token，禁写字面量时长与自造 keyframes。
+- **外壳必须转发调用方的作用域属性**：页面 `<style scoped>` 里的 `class` 规则要能命中外壳根元素，新外壳根元素写 `v-bind="scopeAttrs"`（`useScopeAttrs()`，见 `ui/useScopeAttrs.ts`）——否则选中态/hover/尺寸规则全部静默失效（2026-12-03 实机踩过：设置侧栏选中不亮、分组行挤一行、图标压成窄条）。
 - **UI 图标本地化**：`<Icon icon="mdi:*">` 运行时零联网——启动时 `app/plugins/iconify-local.ts` 注册本地子集 `app/assets/iconify-subset.json`；**新增图标后必须 `pnpm generate:icons` 并提交产物**（一致性单测 `iconify-subset.test.ts` 会拦漏）
 - 大组件超 500 行 / ~15KB 拆分
 

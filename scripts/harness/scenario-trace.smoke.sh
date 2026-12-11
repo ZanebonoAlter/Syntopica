@@ -18,9 +18,19 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TRACE="$SCRIPT_DIR/scenario-trace.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# 映射目标属消费方脚本；包内 smoke 在临时仓自建同形目标，不依赖真实仓文件。
+REPO_ROOT="$TMP/repo"
+mkdir -p "$REPO_ROOT/scripts/harness/lib"
+cp "$SCRIPT_DIR/scenario-trace.sh" "$REPO_ROOT/scripts/harness/"
+cp "$SCRIPT_DIR/lib/config.sh" "$REPO_ROOT/scripts/harness/lib/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO_ROOT/scripts/harness/doc-impact.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO_ROOT/scripts/harness/check-standards.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO_ROOT/scripts/harness/change-scope.sh"
+chmod +x "$REPO_ROOT/scripts/harness/doc-impact.sh" "$REPO_ROOT/scripts/harness/check-standards.sh" "$REPO_ROOT/scripts/harness/change-scope.sh"
+TRACE="$REPO_ROOT/scripts/harness/scenario-trace.sh"
+cd "$REPO_ROOT"
 
 pass=0
 failn=0

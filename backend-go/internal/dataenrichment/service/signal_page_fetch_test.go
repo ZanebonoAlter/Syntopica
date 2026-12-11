@@ -3,13 +3,18 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"syntopica-backend/internal/platform/httpclient"
 	"syntopica-backend/internal/platform/safefetch"
 )
 
@@ -40,6 +45,30 @@ func qSafeOptions() safefetch.Options {
 	// 显式白名单（safefetch 契约：授权按请求、绝不全局放开私网）。
 	_, loop, _ := net.ParseCIDR("127.0.0.0/8")
 	return safefetch.Options{AllowedIPs: []*net.IPNet{loop}, Timeout: 5 * time.Second}
+}
+
+func TestSignalPageFetchStaysDirectWithGlobalProxy(t *testing.T) {
+	var proxyCalls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyCalls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	require.NoError(t, httpclient.SetProxy(proxy.URL))
+	t.Cleanup(func() { require.NoError(t, httpclient.SetProxy("")) })
+
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<html><head><title>Direct page</title></head><body><article><p>A paragraph fetched directly from the signal research page.</p></article></body></html>`)
+	}))
+	defer page.Close()
+	fetcher := NewSignalSafePageFetcher()
+	require.Nil(t, fetcher.options.Channel, "production must not inject a crawl channel even for public hosts")
+	fetcher.options.AllowedIPs = qSafeOptions().AllowedIPs
+	result, err := fetcher.Fetch(context.Background(), page.URL)
+	require.NoError(t, err)
+	require.Contains(t, result.Text, "fetched directly")
+	require.Zero(t, proxyCalls.Load())
 }
 
 func TestQuestionSafePageFetch(t *testing.T) {

@@ -24,7 +24,7 @@
 #   ② busy            两次采样（--idle-samples，默认 2，间隔 1s）栈内 utime+stime 求和不为冻结
 #                     （= 正在干活；采样间隔内重读 /proc 并用 starttime 防止 PID 复用）
 #   ③ first-seen      跨轮次冻结证据缺失（design D3b）：状态文件
-#                     $XDG_RUNTIME_DIR/syntopica-browser-leak-guard/state 里没有「同 session +
+#                     $XDG_RUNTIME_DIR/browser-leak-guard/state 里没有「同 session +
 #                     同 daemon starttime + 同 cpu ticks」条目 → 本轮只落盘、不动手。单轮 1s
 #                     采样窗分不清「真死」与「LLM 两次 CLI 调用之间在思考」，故必须两轮取证。
 #                     ticks/starttime 变了 → 用新值覆盖、重新计首轮；session 消失 → 条目清理。
@@ -47,7 +47,7 @@
 #   $XDG_RUNTIME_DIR/agent-browser/<session>.*（复核无持有者；清不掉只记 runtime_kept，不算失败）。
 #   每个目标整段 fail-open（一个目标炸不影响其他目标）。
 #
-# 单实例：flock -n 锁 $XDG_RUNTIME_DIR/syntopica-browser-leak-guard/lock，拿不到锁直接 exit 0
+# 单实例：flock -n 锁 $XDG_RUNTIME_DIR/browser-leak-guard/lock，拿不到锁直接 exit 0
 #   （定时器与人工并发时后者静默退出，防两边判同一栈、双关同会话）。
 #
 # 用法：
@@ -75,9 +75,15 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-UNIT_DIR="$SCRIPT_DIR/systemd"
-UNIT_SERVICE="syntopica-browser-leak-guard.service"
-UNIT_TIMER="syntopica-browser-leak-guard.timer"
+# 先读运行目标的 systemd 单元目录，再回退脚本相邻目录。
+BLG_REPO_ROOT="${HARNESS_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+UNIT_DIR=""
+for _cand in "$BLG_REPO_ROOT/scripts/harness/systemd" "$SCRIPT_DIR/systemd"; do
+	if [ -d "$_cand" ]; then UNIT_DIR="$_cand"; break; fi
+done
+[ -n "$UNIT_DIR" ] || UNIT_DIR="$BLG_REPO_ROOT/scripts/harness/systemd"
+UNIT_SERVICE=""
+UNIT_TIMER=""
 
 # ---- 可注入参数 -----------------------------------------------------------
 # 注意：用 ${VAR+set} 而不是 ${VAR:-默认}——显式传空串必须落到 validate_injectables 里被拒
@@ -105,7 +111,7 @@ MODE="dry-run"
 # ---- 运行时目录 / 跨轮次状态文件 / 单实例锁 --------------------------------
 # XDG_RUNTIME_DIR 不可用（未设/只读）时降级到 TMPDIR → /tmp
 RUNTIME_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-STATE_DIR="$RUNTIME_BASE/syntopica-browser-leak-guard"
+STATE_DIR="$RUNTIME_BASE/browser-leak-guard"
 STATE_FILE="$STATE_DIR/state"
 LOCK_FILE="$STATE_DIR/lock"
 STATE_OK=0     # 1 = 状态目录可写，跨轮次条件可用
@@ -217,7 +223,7 @@ chromium 带 --user-data-dir=/tmp/agent-browser-chrome-），用户自起 chromi
   self-protected   待处置 PGID 为 1 / 脚本自身进程组 / 组首不自证（只单 PID kill）
 
 跨轮次状态文件:
-  $XDG_RUNTIME_DIR/syntopica-browser-leak-guard/state
+  $XDG_RUNTIME_DIR/browser-leak-guard/state
   每行: session<TAB>daemon_starttime<TAB>cpu_ticks<TAB>epoch
   目录不可写时打一次警告并跳过该条件（fail-open 到「不回收」）。
 
@@ -232,6 +238,7 @@ chromium 带 --user-data-dir=/tmp/agent-browser-chrome-），用户自起 chromi
   BLG_MIN_AGE          同 --min-age
   BLG_IDLE_SAMPLES     同 --idle-samples
   BLG_MIN_GAP          同 --min-gap
+  BLG_UNIT_NAME        显式指定 systemd 单元共同名（不含 .service/.timer）；目录内多组时必填
 
 与 dev-process-guard 的分工:
   扩展管「会话窗口内」启动的泄漏进程（会话结束自动清）；本脚本补位「窗口外常驻无主栈」，
@@ -1228,9 +1235,31 @@ need_systemd() {
 	command -v systemctl >/dev/null 2>&1 || die2 "找不到 systemctl，无法管理用户级 timer"
 }
 
+resolve_units() {
+	local f stem="${BLG_UNIT_NAME-}"
+	local -a services=() timers=()
+	if [ "${BLG_UNIT_NAME+x}" ]; then
+		[[ "$stem" != *.service && "$stem" != *.timer ]] || die2 "BLG_UNIT_NAME 不应包含 .service/.timer 后缀"
+	else
+		[ -d "$UNIT_DIR" ] || die2 "找不到 systemd 单元目录: $UNIT_DIR（单元随项目走，应在消费方仓 scripts/harness/systemd/ 下；也可显式设 BLG_UNIT_NAME）"
+		for f in "$UNIT_DIR"/*.service; do [ ! -f "$f" ] || services+=("${f##*/}"); done
+		for f in "$UNIT_DIR"/*.timer; do [ ! -f "$f" ] || timers+=("${f##*/}"); done
+		if [ "${#services[@]}" -ne 1 ] || [ "${#timers[@]}" -ne 1 ]; then
+			die2 "$UNIT_DIR 须恰有一组 .service/.timer；请用 BLG_UNIT_NAME 显式指定"
+		fi
+		stem="${services[0]%.service}"
+		[ "${timers[0]}" = "$stem.timer" ] || die2 "$UNIT_DIR 的 .service/.timer 不同名；请用 BLG_UNIT_NAME 显式指定同名配对"
+	fi
+	[[ "$stem" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$ ]] || die2 "systemd 单元名无效；请检查单元文件名或 BLG_UNIT_NAME"
+	UNIT_SERVICE="$stem.service"
+	UNIT_TIMER="$stem.timer"
+}
+
 do_install() {
 	need_systemd
+	resolve_units
 	local dst="$HOME/.config/systemd/user" f
+	[ -d "$UNIT_DIR" ] || die2 "找不到 systemd 单元目录: $UNIT_DIR（单元随项目走，应在消费方仓 scripts/harness/systemd/ 下）"
 	for f in "$UNIT_SERVICE" "$UNIT_TIMER"; do
 		[ -f "$UNIT_DIR/$f" ] || die2 "缺少 unit 文件: $UNIT_DIR/$f"
 	done
@@ -1246,6 +1275,7 @@ do_install() {
 
 do_uninstall() {
 	need_systemd
+	resolve_units
 	local dst="$HOME/.config/systemd/user" f
 	systemctl --user disable --now "$UNIT_TIMER" >/dev/null 2>&1 || true
 	systemctl --user stop "$UNIT_SERVICE" >/dev/null 2>&1 || true

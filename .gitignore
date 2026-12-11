@@ -10,6 +10,8 @@ data/
 # Virtual environments
 .venv
 testsworkflow/.venv/
+# 本地环境变量：模板是 .env.example；.env 本身不入库（公开仓库不留本地配置）
+.env
 backend-go/main.exe
 backend-go/*.exe
 backend-go/syntopica
@@ -44,6 +46,12 @@ demo/seed/seed-*.sql
 demo/seed/.rsshub-rewrite
 backups/
 /.*
+# CI 工作流入库（.github/ 本被上面的 /.* 忽略；只放行工作流定义，2026-11-29 desktop-shell-windows）
+# 换行规则（Windows 启动脚本按 CRLF 检出）
+!.gitattributes
+!.github/
+!.github/workflows/
+!.github/workflows/**
 pgvector-pg18-arm64.tar
 syntopica-demo-arm64.tar
 tests
@@ -58,7 +66,8 @@ analysis-reports/
 !.pi/constraint-injection.json
 !.pi/harness.json
 # 排除项（顺序在下、后匹配胜出）：事实库 DB + spill + 本机技能/提示词副本 + smoke 构建产物
-.pi/harness/
+# `.pi/harness/` 带 `**/` 前缀：任意深度都拦（smoke 偶发把 events.db 漏写到 tests/.pi/harness/）
+**/.pi/harness/
 .pi/prompts/
 .pi/skills/
 .pi/extensions/tests/.*.cjs

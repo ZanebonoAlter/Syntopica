@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -59,9 +60,11 @@ func cosineDistance(a, b []float64) float64 {
 // embedding). Topics with neither a parseable centroid nor embedding are
 // dropped.
 type topicAnchor struct {
-	ID     uint
-	Anchor []float64
-	Status string
+	ID              uint
+	Anchor          []float64
+	Status          string
+	SubjectPatterns []string
+	IsVacuum        bool
 }
 
 // parseTopicAnchors parses each topic's matching anchor (Centroid, else
@@ -74,7 +77,7 @@ func parseTopicAnchors(topics []BoardPersistentTopic) []topicAnchor {
 		if len(vec) == 0 {
 			continue
 		}
-		out = append(out, topicAnchor{ID: t.ID, Anchor: vec, Status: t.Status})
+		out = append(out, topicAnchor{ID: t.ID, Anchor: vec, Status: t.Status, SubjectPatterns: laneSubjectPatterns(t), IsVacuum: t.IsVacuum})
 	}
 	return out
 }
@@ -122,6 +125,8 @@ type topicAssignmentDecision struct {
 	laneTier            string
 	newCandidate        *candidateTopicSpec
 	topicStatusAtReport *string
+	laneEvidence        *laneMembershipSnapshot
+	laneRejections      []LaneRejection
 }
 
 // candidateTopicSpec describes a candidate topic to insert during assignment.
@@ -131,62 +136,32 @@ type candidateTopicSpec struct {
 	firstSeen time.Time
 }
 
-// planTopicAssignments computes the per-section assignment plan with NO DB
-// access — pure and unit-testable. Attribution was already decided upstream by
-// the lane bucketing (section.LaneTier + section.MatchedTopicID); this step
-// only maps the lane outcome onto a confidence + distance:
-//
-//	l1_direct / l2_llm with a MatchedTopicID → anchor_hit (distance = section
-//	  embedding to that topic's centroid anchor)
-//	l3_new or no MatchedTopicID → auto_new (distance = nearest anchor, for
-//	  diagnostics)
-//	empty section embedding → unmatched (distance 0)
-//
-// cfg is retained in the signature for caller symmetry; the lane-driven path
-// no longer applies an embedding threshold (the AND-gate is gone).
-func planTopicAssignments(sections []DailyReportSection, existingTopics []BoardPersistentTopic, cfg PersistentTopicConfig, today time.Time) []topicAssignmentDecision {
+// planTopicAssignments preserves legacy tag-driven assignment for unconfigured
+// lanes. Configured lanes must pass both the assembled group gate and the
+// section's own range and subject checks before writing anchor_hit.
+func planTopicAssignments(sections []DailyReportSection, existingTopics []BoardPersistentTopic, cfg PersistentTopicConfig, today time.Time, tagsBySection map[uint][]laneSubjectTag) []topicAssignmentDecision {
 	anchors := parseTopicAnchors(existingTopics)
 	anchorByID := make(map[uint]topicAnchor, len(anchors))
 	for _, a := range anchors {
 		anchorByID[a.ID] = a
 	}
+	groupEvidence := reviewLaneGroups(sections, anchorByID, tagsBySection, cfg)
 	decisions := make([]topicAssignmentDecision, 0, len(sections))
-	var candidates []candidateTopicSpec
 	for i := range sections {
 		sec := &sections[i]
-		vec, err := repoParsePgVector(sec.Embedding)
-		if err != nil || len(vec) == 0 {
+		vec, _ := repoParsePgVector(sec.Embedding)
+		tags := tagsBySection[sec.ID]
+		review := reviewSectionAnchor(sec, vec, tags, anchorByID, groupEvidence, cfg)
+		if len(vec) > 0 && review != nil && review.RejectedAt == "" {
+			anchor, review := arbitratePrimaryWithPreferred(sec, vec, tags, anchorByID, anchorByID[review.CandidateTopicID], review, cfg)
 			decisions = append(decisions, topicAssignmentDecision{
-				sectionIdx: i, confidence: TopicConfUnmatched, laneTier: sec.LaneTier,
+				sectionIdx: i, topicID: anchor.ID, distance: cosineDistance(vec, anchor.Anchor),
+				confidence: TopicConfAnchorHit, laneTier: sec.LaneTier,
+				topicStatusAtReport: topicStatusPtr(anchor.Status), laneEvidence: review,
 			})
 			continue
 		}
-		if (sec.LaneTier == "l1_direct" || sec.LaneTier == "l2_llm") && sec.MatchedTopicID != nil {
-			if a, ok := anchorByID[*sec.MatchedTopicID]; ok {
-				status := a.Status
-				decisions = append(decisions, topicAssignmentDecision{
-					sectionIdx: i, topicID: a.ID, distance: cosineDistance(vec, a.Anchor),
-					confidence: TopicConfAnchorHit, laneTier: sec.LaneTier,
-					topicStatusAtReport: &status,
-				})
-				continue
-			}
-		}
-		// l3_new, or lane said anchor but the topic is absent from the anchorable
-		// set → open a new candidate. lane_tier becomes l3_new so the persisted
-		// row keeps confidence + lane consistent.
-		_, nearestDist, _ := findNearestAnchor(vec, anchors)
-		candidates = append(candidates, candidateTopicSpec{
-			label:     sec.ClusterLabel,
-			embedding: sec.Embedding,
-			firstSeen: today,
-		})
-		decisions = append(decisions, topicAssignmentDecision{
-			sectionIdx: i, distance: nearestDist,
-			confidence: TopicConfAutoNew, laneTier: "l3_new",
-			newCandidate:        &candidates[len(candidates)-1],
-			topicStatusAtReport: topicStatusPtr(TopicStatusCandidate),
-		})
+		decisions = append(decisions, planUnanchoredSection(i, sec, vec, tags, anchors, anchorByID, review, cfg, today))
 	}
 	return decisions
 }
@@ -256,12 +231,13 @@ func planLifecycle(topics []BoardPersistentTopic, today time.Time, hitTopicIDs m
 // the transaction commits. Identity edges written later by
 // RebuildBoardRelations depend on the persistent_topic_id set here, so this
 // must run before relation rebuild and inside the same transaction.
-func assignAndUpdateTopics(tx *gorm.DB, boardID uint, periodDate time.Time, sections []DailyReportSection) ([]uint, error) {
+func assignAndUpdateTopics(tx *gorm.DB, boardID uint, periodDate time.Time, sections []DailyReportSection, replaced ...fallbackCandidateIDs) ([]uint, error) {
 	cfg := LoadPersistentTopicConfig(tx)
 	// periodDate must equal the orchestrator's startOfDay (=report.PeriodDate).
 	// Both sides call ListAnchorableTopicsByBoard with the same (boardID, date, cfg)
 	// so the injection set and the acceptance set are guaranteed identical.
-	existingTopics, anchorStats, err := Repo.ListAnchorableTopicsByBoard(boardID, periodDate, cfg)
+	repo := NewTopicGraphRepository(tx)
+	existingTopics, anchorStats, err := repo.ListAnchorableTopicsByBoard(boardID, periodDate, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("load existing topics: %w", err)
 	}
@@ -291,17 +267,42 @@ func assignAndUpdateTopics(tx *gorm.DB, boardID uint, periodDate time.Time, sect
 			plannerSections = append(plannerSections, sections[i])
 		}
 	}
-	decisions := planTopicAssignments(plannerSections, existingTopics, cfg, today)
-
-	// Create candidates and remember their ids.
-	candSpecs := make([]*candidateTopicSpec, 0, len(decisions))
-	for i := range decisions {
-		if decisions[i].newCandidate != nil {
-			candSpecs = append(candSpecs, decisions[i].newCandidate)
+	var tagsBySection map[uint][]laneSubjectTag
+	if ids := sectionsWithLaneSubject(plannerSections, existingTopics); len(ids) != 0 {
+		tagsBySection, err = repo.loadLaneSubjectTags(ids)
+		if err != nil {
+			return nil, fmt.Errorf("resolve lane subject evidence: %w", err)
 		}
 	}
-	candIDs := make(map[*candidateTopicSpec]uint, len(candSpecs))
-	for _, spec := range candSpecs {
+	decisions := planTopicAssignments(plannerSections, existingTopics, cfg, today, tagsBySection)
+
+	// The same fallback group can be regenerated on the same date. Reuse its
+	// candidate without counting a second day of evidence.
+	var previous fallbackCandidateIDs
+	if len(replaced) > 0 {
+		previous = replaced[0]
+	}
+	candIDs := make(map[*candidateTopicSpec]uint)
+	reused := make(map[uint]bool)
+	claimed := make(map[uint]bool)
+	for _, d := range decisions {
+		if d.topicID != 0 {
+			claimed[d.topicID] = true
+		}
+	}
+	for _, d := range decisions {
+		spec := d.newCandidate
+		if spec == nil {
+			continue
+		}
+		if d.laneEvidence != nil && d.laneEvidence.Landing != "" {
+			if id := previous.take(plannerSections[d.sectionIdx], claimed); id != 0 {
+				candIDs[spec] = id
+				reused[id] = true
+				claimed[id] = true
+				continue
+			}
+		}
 		topic := BoardPersistentTopic{
 			SemanticBoardID: boardID,
 			Label:           spec.label,
@@ -343,9 +344,17 @@ func assignAndUpdateTopics(tx *gorm.DB, boardID uint, periodDate time.Time, sect
 			continue
 		}
 		secID := plannerSections[d.sectionIdx].ID
-		if err := Repo.UpdateSectionTopicAssignment(tx, secID, topicID, d.distance, d.confidence, d.laneTier, d.topicStatusAtReport); err != nil {
+		var snapshot JSON
+		if d.laneEvidence != nil {
+			snapshot, err = json.Marshal(d.laneEvidence)
+			if err != nil {
+				return nil, fmt.Errorf("encode section %d lane evidence: %w", secID, err)
+			}
+		}
+		if err := repo.updateSectionTopicAssignment(tx, secID, topicID, d.distance, d.confidence, d.laneTier, d.topicStatusAtReport, snapshot); err != nil {
 			return nil, fmt.Errorf("update section %d assignment: %w", secID, err)
 		}
+		logLaneLanding(boardID, today, plannerSections[d.sectionIdx], d)
 	}
 
 	// Advance the lifecycle for pre-existing topics only. Watch-topic hits
@@ -365,6 +374,9 @@ func assignAndUpdateTopics(tx *gorm.DB, boardID uint, periodDate time.Time, sect
 	if len(changes) > 0 {
 		toSave := make([]BoardPersistentTopic, 0, len(changes))
 		for _, ch := range changes {
+			if reused[ch.topicID] {
+				continue
+			}
 			for _, t := range allTopics {
 				if t.ID == ch.topicID {
 					t.Status = ch.status
@@ -376,8 +388,10 @@ func assignAndUpdateTopics(tx *gorm.DB, boardID uint, periodDate time.Time, sect
 				}
 			}
 		}
-		if err := Repo.SaveTopics(tx, toSave); err != nil {
-			return nil, fmt.Errorf("save topic lifecycle changes: %w", err)
+		if len(toSave) > 0 {
+			if err := Repo.SaveTopics(tx, toSave); err != nil {
+				return nil, fmt.Errorf("save topic lifecycle changes: %w", err)
+			}
 		}
 	}
 

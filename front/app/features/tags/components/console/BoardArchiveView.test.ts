@@ -610,6 +610,88 @@ describe('BoardArchiveView — 匹配流程说明', () => {
   })
 })
 
+describe('BoardArchiveView — 待确认折叠组（confirm-board-mount-by-corroboration）', () => {
+  /** 3 篇同日：2 篇 tentative（后端文章级字段）+ 1 篇普通。 */
+  const TENTATIVE_ARTICLES: ArchiveArticle[] = [
+    article(11, {
+      in_report: false,
+      pub_date: '2026-10-23 08:00:00',
+      weak_evidence: true,
+      tentative: true,
+      filtered_tags: [tag({ id: 31, label: '单个辅助词', match_reason: 'max_sim', score: 0.68 })],
+    }),
+    article(12, {
+      in_report: true,
+      pub_date: '2026-10-23 09:00:00',
+      weak_evidence: false,
+      tentative: false,
+      filtered_tags: [tag({ id: 32, label: '两个辅助词', match_reason: 'direct_hit', score: 0.9 }), tag({ id: 33, label: '第二个佐证', match_reason: 'hit_rate', score: 0.8 })],
+    }),
+    article(13, {
+      in_report: false,
+      pub_date: '2026-10-23 10:00:00',
+      weak_evidence: true,
+      tentative: true,
+    }),
+  ]
+
+  function mockArticles(data: ArchiveArticle[]) {
+    apiMock.getBoardArticles.mockResolvedValue({
+      success: true,
+      data,
+      pagination: { page: 1, per_page: 100, total: data.length, pages: 1 },
+    })
+  }
+
+  it('待确认行默认折叠在日分组末尾，分组头带待确认计数，行内标「待确认」', async () => {
+    mockArticles(TENTATIVE_ARTICLES)
+    const { wrapper } = mountView()
+    await flushPromises()
+
+    // 分组头：篇数仍是当天全量，待确认单列
+    const head = wrapper.findAll('.ar-day-head')[0]
+    expect(head?.text()).toContain('3 篇')
+    expect(head?.find('[data-testid="archive-day-tentative"]').text()).toBe('待确认 2')
+
+    // 折叠组：原生 details，标题带计数，默认不展开
+    const details = wrapper.find('[data-testid="archive-tentative-2026-10-23"]')
+    expect(details.exists()).toBe(true)
+    expect(details.element.tagName).toBe('DETAILS')
+    expect((details.element as HTMLDetailsElement).open).toBe(false)
+    expect(details.find('summary').text()).toBe('待确认 2 篇')
+
+    // 待确认行在折叠组内，普通行不在
+    expect(details.find('[data-testid="archive-row-11"]').exists()).toBe(true)
+    expect(details.find('[data-testid="archive-row-13"]').exists()).toBe(true)
+    expect(details.find('[data-testid="archive-row-12"]').exists()).toBe(false)
+
+    // 普通行按普通行渲染（不在折叠组内）
+    const normalRow = wrapper.find('[data-testid="archive-row-12"]')
+    expect(normalRow.exists()).toBe(true)
+    expect(normalRow.find('[data-testid="archive-status"]').text()).toContain('已入')
+    expect(normalRow.find('[data-testid="archive-status"]').text()).not.toContain('待确认')
+    expect(normalRow.find('[data-testid="archive-tentative-flag"]').exists()).toBe(false)
+
+    // 待确认行同样带行内标记，且仍可点开文章
+    const tentativeRow = wrapper.find('[data-testid="archive-row-11"]')
+    expect(tentativeRow.find('[data-testid="archive-tentative-flag"]').text()).toBe('待确认')
+    expect(tentativeRow.find('[data-testid="archive-status"]').text()).not.toContain('已入')
+    await tentativeRow.trigger('click')
+    expect(wrapper.emitted('open-article')).toContainEqual([11])
+  })
+
+  it('无待确认行：不渲染折叠组也不出现「待确认」字样', async () => {
+    const { wrapper } = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="archive-days"]').exists()).toBe(true)
+    expect(wrapper.find('.ar-day-tentative').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid^="archive-tentative-"]')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('待确认')
+    // 日分组头仍只有篇数 + 弱证据（旧形态不变）
+    expect(wrapper.findAll('.ar-day-head')[1]?.text()).toContain('弱证据 2')
+  })
+})
+
 describe('BoardArchiveView — 空态与错误', () => {
   it('空态说明当前日期没有文章', async () => {
     apiMock.getBoardArticles.mockResolvedValue({ success: true, data: [], pagination: { pages: 1 } })

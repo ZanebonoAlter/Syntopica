@@ -1,3 +1,4 @@
 {
-  "spillThresholdBytes": 32768
+  "spillThresholdBytes": 32768,
+  "subagentContextGuardThresholdTokens": 300000
 }

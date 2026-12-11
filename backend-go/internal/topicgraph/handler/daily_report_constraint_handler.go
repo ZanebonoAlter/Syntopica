@@ -33,6 +33,8 @@ type laneConstraintResponse struct {
 	Margin         *float64 `json:"margin"`
 	MaxDistance    *float64 `json:"max_distance"`
 	EmbeddingModel string   `json:"embedding_model"`
+	AnchorSource   string   `json:"anchor_source"`
+	AnchorHint     *string  `json:"anchor_hint,omitempty"`
 	CreatedAt      string   `json:"created_at"`
 	UpdatedAt      string   `json:"updated_at"`
 }
@@ -48,6 +50,8 @@ func toLaneConstraintResponses(rows []repository.TopicLaneConstraint) []laneCons
 			Margin:         row.Margin,
 			MaxDistance:    row.MaxDistance,
 			EmbeddingModel: row.EmbeddingModel,
+			AnchorSource:   row.AnchorSource,
+			AnchorHint:     row.AnchorHint,
 			CreatedAt:      row.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 			UpdatedAt:      row.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		})
@@ -56,12 +60,14 @@ func toLaneConstraintResponses(rows []repository.TopicLaneConstraint) []laneCons
 }
 
 // getTopicLaneConstraints handles GET /api/daily-reports/topics/:id/constraints.
+// Also echoes the lane's subject terms / aliases (write path: PUT, task 4.2).
 func getTopicLaneConstraints(c *gin.Context) {
 	topicID, err := parseTopicID(c)
 	if err != nil {
 		return // parseTopicID already wrote the 400
 	}
-	if _, err := repository.Repo.GetTopic(topicID); err != nil {
+	topic, err := repository.Repo.GetTopic(topicID)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "topic not found"})
 			return
@@ -77,8 +83,19 @@ func getTopicLaneConstraints(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
-		"constraints": toLaneConstraintResponses(rows),
+		"constraints":     toLaneConstraintResponses(rows),
+		"subject_terms":   stringListOrEmpty(topic.SubjectTerms),
+		"subject_aliases": stringListOrEmpty(topic.SubjectAliases),
 	}})
+}
+
+// stringListOrEmpty serialises a nil slice as [] (never null) so the client
+// can treat the field as an array unconditionally.
+func stringListOrEmpty(items []string) []string {
+	if items == nil {
+		return []string{}
+	}
+	return items
 }
 
 // respondLaneConstraintError maps a constraint write failure onto HTTP: client
@@ -107,21 +124,32 @@ func respondLaneConstraintError(c *gin.Context, err error, logPrefix, fallback s
 }
 
 // putTopicLaneConstraints handles PUT /api/daily-reports/topics/:id/constraints.
-// Body: {"constraints":[{"term":"以色列","mode":"required","margin":null,"max_distance":null}]}
-// — full replacement (omit an entry to delete it), idempotent.
+// Body: {"constraints":[{"term":"以色列","mode":"required","margin":null,"max_distance":null}],
+//
+//	"subject_terms":["DeepSeek"],"subject_aliases":["深度求索"]}
+//
+// — full replacement (omit an entry to delete it), idempotent. subject_terms /
+// subject_aliases are optional: absent leaves them untouched, present replaces
+// them (same transaction as the constraints). The response carries the
+// 主体术语命中率反馈 (task 4.2): per-term hit / decidable section counts over the
+// lane's rolling window, a hint when the rate is low, 「无法评估」 when nothing is
+// decidable. The feedback is advisory and never rejects the write.
 func putTopicLaneConstraints(c *gin.Context) {
 	topicID, err := parseTopicID(c)
 	if err != nil {
 		return
 	}
 	var req struct {
-		Constraints []service.LaneConstraintRequest `json:"constraints"`
+		Constraints    []service.LaneConstraintRequest `json:"constraints"`
+		SubjectTerms   *[]string                       `json:"subject_terms"`
+		SubjectAliases *[]string                       `json:"subject_aliases"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid body"})
 		return
 	}
-	if _, err := repository.Repo.GetTopic(topicID); err != nil {
+	topic, err := repository.Repo.GetTopic(topicID)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "topic not found"})
 			return
@@ -130,8 +158,24 @@ func putTopicLaneConstraints(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "failed to load topic"})
 		return
 	}
+	// Each list is replaced only when present; an absent list keeps its
+	// current value (a terms-only save must not wipe the aliases).
+	var subject *service.LaneSubjectTermsRequest
+	if req.SubjectTerms != nil || req.SubjectAliases != nil {
+		subject = &service.LaneSubjectTermsRequest{}
+		if req.SubjectTerms != nil {
+			subject.Terms = *req.SubjectTerms
+		} else {
+			subject.Terms = topic.SubjectTerms
+		}
+		if req.SubjectAliases != nil {
+			subject.Aliases = *req.SubjectAliases
+		} else {
+			subject.Aliases = topic.SubjectAliases
+		}
+	}
 
-	rows, err := service.ReplaceTopicLaneConstraints(c.Request.Context(), topicID, req.Constraints)
+	result, err := service.ReplaceTopicLaneConfiguration(c.Request.Context(), topicID, req.Constraints, subject)
 	if err != nil {
 		// 校验错 → 400（不落库）；锚算不出（embedding 不可达 / 维度不符）→ 503
 		// 且原文不变（什么都没写）。
@@ -139,6 +183,9 @@ func putTopicLaneConstraints(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
-		"constraints": toLaneConstraintResponses(rows),
+		"constraints":     toLaneConstraintResponses(result.Constraints),
+		"subject_terms":   stringListOrEmpty(result.SubjectTerms),
+		"subject_aliases": stringListOrEmpty(result.SubjectAliases),
+		"term_feedback":   result.Feedback,
 	}})
 }

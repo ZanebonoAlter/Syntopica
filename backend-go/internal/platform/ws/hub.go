@@ -93,6 +93,23 @@ type TagFailedMessage struct {
 	Error     string `json:"error"`
 }
 
+// TranslationCompletedMessage 文章翻译完成通知消息（add-feed-auto-translate）：
+// 译文已落库，或已判定无需翻译（文章 translation_status 为 complete / skipped）。
+type TranslationCompletedMessage struct {
+	Type      string `json:"type"` // "translation_completed"
+	ArticleID uint   `json:"article_id"`
+	JobID     uint   `json:"job_id"`
+}
+
+// TranslationFailedMessage 文章翻译最终失败通知消息：只在重试耗尽或不可重试时发送，
+// 中间重试不打扰阅读。
+type TranslationFailedMessage struct {
+	Type      string `json:"type"` // "translation_failed"
+	ArticleID uint   `json:"article_id"`
+	JobID     uint   `json:"job_id"`
+	Error     string `json:"error"`
+}
+
 // AutoRefreshCompleteMessage Auto-refresh 完成通知消息
 type AutoRefreshCompleteMessage struct {
 	Type            string  `json:"type"`

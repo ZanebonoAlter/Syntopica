@@ -33,8 +33,10 @@
 # 契约锚：openspec/changes/harness-retro-loop/specs/harness-retro-loop/spec.md
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root)"
+cd "$REPO_ROOT" || exit 1
 
 SCRIPT_VERSION="1"
 APP_ID_DEC=1398361684 # 0x53594E54 = 'S''Y''N''T'
@@ -50,7 +52,8 @@ HOTSPOT_DEFAULT_THR=5
 # 发现误归类时修白名单，不放宽缺省）。
 # attribution-degraded（add-foreign-gate-steer-attribution）：归因信号缺席/判定异常而保守
 # 回退本会话失败的告知性记账——考古"为何判 mine"用，不构成催修指令。
-INFORMATIVE_REASONS="concurrent-mixed concurrent-dirty-tree foreign-breakage attribution-degraded ui-stage-missing ui-stage-invalid ui-stage-scope-out"
+# context-high：每个子线程会话至多一条；计数是长上下文子线程出现次数，不是提醒被无视的次数。
+INFORMATIVE_REASONS="concurrent-mixed concurrent-dirty-tree foreign-breakage attribution-degraded ui-stage-missing ui-stage-invalid ui-stage-scope-out context-high"
 # SQL IN 字面量（仅含 [a-z0-9-]，无需引号转义）：'concurrent-mixed','…','…'
 INFORMATIVE_SQL_LIST="$(printf "'%s'," $INFORMATIVE_REASONS | sed 's/,$//')"
 
@@ -242,36 +245,39 @@ else
 	CHANGE_PRED="1=1"
 fi
 
-# 注入面健康：候选文档集取自 docs/reference/constraints-index.md 的 markdown 链接
-# （该索引是「哪些文档承载约束」的权威清单；未列入的文档不参与零命中判定）
+# 候选文档来自项目约束索引的 Markdown 链接。
 CANDS_JSON="[]"
-IDX="docs/reference/constraints-index.md"
+IDX="$(cfg_repo_dir "$(cfg_value .pi/constraint-injection.json indexDoc '')")" || IDX=""
 if [ -f "$IDX" ]; then
+	index_dir="$(dirname "$IDX")"
 	cands="$(grep -oE '\]\([^)]+\.md\)' "$IDX" | sed -E 's/^\]\(//; s/\)$//' | while IFS= read -r t; do
 		case "$t" in
 		../../*) printf '%s\n' "${t#../../}" ;;
 		../*) printf '%s\n' "${t#../}" ;;
 		/*) printf '%s\n' "${t#/}" ;;
 		docs/*) printf '%s\n' "$t" ;;
-		*) printf '%s\n' "docs/reference/$t" ;;
+		*) printf '%s\n' "${index_dir%/}/$t" | sed 's|^\./||' ;;
 		esac
 	done | sort -u)"
 	if [ -n "$cands" ]; then
 		CANDS_JSON="$(printf '%s\n' "$cands" | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')"
 	fi
+else
+	printf '⚠ 跳过约束索引候选文档统计：.pi/constraint-injection.json 的 indexDoc 未配置或不可读。\n' >&2
 fi
 # JSON 文本作为 SQL 字符串字面量传入（json_each 需要文本参数）
 CANDS_LIT="'$(printf '%s' "$CANDS_JSON" | sed "s/'/''/g")'"
 
-# 域映射（⑦段 A 组注入命中率）：docs/reference/flow/*.md 头部 doc-impact-applies 标签
-# （形如 <!-- doc-impact-applies: backend-go/internal/topicgraph/, ... | section=... -->）
-# → [{domain, prefix}]；解析失败/无标签 → 空数组，报告降级标注「域映射不可用」
+# 用域文档头部的 doc-impact-applies 标签构建域映射；无标签时报「域映射不可用」。
 DOM_JSON="[]"
-if compgen -G "docs/reference/flow/*.md" >/dev/null; then
-	_dom_tmp="$(python3 - <<'DOMPY'
-import re, json, glob, os
+FLOW_PATH="$(cfg_domain_dir "$REPO_ROOT")" || FLOW_PATH=""
+FLOW_PREFIX_LIT=NULL
+if [ -d "$FLOW_PATH" ]; then
+	FLOW_PREFIX_LIT="$(sql_quote "$FLOW_PATH/")"
+	_dom_tmp="$(python3 - "$FLOW_PATH" <<'DOMPY'
+import re, json, glob, os, sys
 pairs = []
-for f in sorted(glob.glob('docs/reference/flow/*.md')):
+for f in sorted(glob.glob(os.path.join(glob.escape(sys.argv[1]), '*.md'))):
     dom = os.path.basename(f)[:-3]
     try:
         head = open(f, encoding='utf-8').read(4096)
@@ -290,6 +296,8 @@ DOMPY
 	case "$_dom_tmp" in
 	'['*']') DOM_JSON="$_dom_tmp" ;;
 	esac
+else
+	printf '⚠ 跳过业务域映射与无档 JIT 域数统计：请配置 .pi/project.json 的 harness.docs.root 并提供域文档。\n' >&2
 fi
 DOM_LIT="'$(printf '%s' "$DOM_JSON" | sed "s/'/''/g")'"
 
@@ -706,24 +714,66 @@ uip AS (SELECT id, ts, json_extract(payload,'$.action') action, json_extract(pay
 ui_block AS (SELECT reason, COUNT(*) n FROM uip WHERE action='block' GROUP BY 1 ORDER BY n DESC),
 ui_pass AS (SELECT ts, reason FROM uip WHERE action='pass' ORDER BY id),
 ui_last AS (SELECT id, ts, reason FROM uip WHERE action='block' ORDER BY id DESC LIMIT 1),
-ru_raw AS (SELECT id, session_id, change, payload FROM events WHERE kind='session.rollup' AND json_valid(payload)),
-ru AS (SELECT * FROM ru_raw WHERE id IN (SELECT MAX(id) FROM ru_raw GROUP BY session_id, change)), -- 探索验证配方（design D1）：终值按 (session_id, change) 取 MAX——交织会话按绑定段归因（与 B' 按会话终归的既有口径并存，体检卡以此为准）
-ru_px AS (SELECT ru.id, ru.session_id, COALESCE(ru.change,'') chg,
-    CAST(json_extract(payload,'$.turns') AS INTEGER) turns,
-    CAST(json_extract(payload,'$.toolCalls') AS INTEGER) tc,
-    CAST(json_extract(payload,'$.cost') AS REAL) cost,
-    CAST(json_extract(payload,'$.durationSec') AS INTEGER) dur,
-    json_extract(payload,'$.parentSessionId') parent,
-    CASE WHEN json_valid(json_extract(payload,'$.models')) THEN json_extract(payload,'$.models') END models_json
-  FROM ru),
-ru_attr AS (SELECT p.session_id, p.turns, p.tc, p.cost, p.dur, p.models_json,
-    CASE WHEN p.chg != '' THEN p.chg WHEN p.parent IS NOT NULL THEN (SELECT f.chg FROM ru_px f WHERE f.session_id=p.parent AND f.chg!='' ORDER BY f.id DESC LIMIT 1) END AS attr
-  FROM ru_px p),
-life_ru AS (SELECT * FROM ru_attr WHERE attr = ${NAME_LIT}),
-cost_sum AS (SELECT COUNT(*) n, IFNULL(SUM(cost),0) cost, IFNULL(SUM(turns),0) turns, IFNULL(SUM(tc),0) tc, IFNULL(SUM(dur),0) dur FROM life_ru),
-cost_model AS (SELECT je.key model, SUM(CAST(json_extract(je.value,'$.cost') AS REAL)) cost FROM life_ru, json_each(life_ru.models_json) je GROUP BY 1 ORDER BY 2 DESC),
-cost_nom AS (SELECT IFNULL(SUM(cost),0) c FROM life_ru WHERE models_json IS NULL),
+/* ---- 成本卡口径（fix-retro-cost-window design D3）：相邻快照干净增量按闭合快照 change 归因（主会话直归 / 子会话归父）。无窗口：序列 = 该 session 全部 rollup，不限 change。
+   旧口径按 (session_id, change) 取终值快照：同一会话切回同名 change 时，会把两段之间花在别的 change 上的钱一并记入；增量口径无此问题。
+   干净判据同 ⑦ 段 design D1：prev 不存在 ∧ 首条 turns ≤ 20 ∨ prev 存在 ∧ 0 ≤ Δturns ≤ 20 ∧ Δcost ≥ 0 ∧ Δsteps ≥ 0（20 ↔ lib/session-rollup.ts shouldWriteSnapshot 的 turn%20==0 必写节流；超过 = 进程重读，回落 = compaction）。 */
 chg_sess AS (SELECT DISTINCT session_id FROM ev),
+ru_raw AS (SELECT id, session_id, change, payload FROM events WHERE kind='session.rollup' AND json_valid(payload)),
+ru_seq AS (
+  SELECT id, session_id, change, payload, turns, steps, tc, cost, dur,
+         LAG(id) OVER w AS prev_id,
+         LAG(turns) OVER w AS p_turns, LAG(steps) OVER w AS p_steps, LAG(tc) OVER w AS p_tc, LAG(cost) OVER w AS p_cost, LAG(dur) OVER w AS p_dur
+  FROM (SELECT id, session_id, change, payload,
+          CAST(json_extract(payload,'$.turns') AS INTEGER) turns,
+          CAST(json_extract(payload,'$.steps') AS INTEGER) steps,
+          CAST(json_extract(payload,'$.toolCalls') AS INTEGER) tc,
+          CAST(json_extract(payload,'$.cost') AS REAL) cost,
+          CAST(json_extract(payload,'$.durationSec') AS INTEGER) dur
+        FROM ru_raw)
+  WINDOW w AS (PARTITION BY session_id ORDER BY id)
+),
+ru_delta AS (
+  -- 无前驱的首条：turns ≤ 20 才算窗口内诞生（telemetry 首写在 turn 1 bootstrap，同进程首条不可能 >20 回合；
+  -- >20 = pi-web 重启换了 session_id 后从 jsonl 头重读，带的是历史，按重读处理——fix-retro-cost-window 实现期发现）
+  SELECT *, CASE WHEN (prev_id IS NULL AND d_turns <= 20) OR (prev_id IS NOT NULL AND d_turns BETWEEN 0 AND 20 AND d_cost >= 0 AND d_steps >= 0) THEN 1 ELSE 0 END AS clean
+  FROM (SELECT id, session_id, change, payload, prev_id,
+          COALESCE(json_extract(payload,'$.parentSessionId'),'') parent,
+          CASE WHEN json_valid(json_extract(payload,'$.models')) THEN json_extract(payload,'$.models') END models_json,
+          COALESCE(turns - p_turns, turns, 0) d_turns,
+          COALESCE(steps - p_steps, steps, 0) d_steps,
+          COALESCE(tc - p_tc, tc, 0)         d_tc,
+          COALESCE(cost - p_cost, cost, 0)   d_cost,
+          COALESCE(dur - p_dur, dur, 0)     d_dur
+        FROM ru_seq)
+),
+ru_t AS ( -- 每会话干净增量里 Δcost 最大的 change = 会话标签（子会话归父时父的 chg）
+  SELECT d.session_id, (SELECT COALESCE(d2.change,'') FROM ru_delta d2 WHERE d2.session_id = d.session_id AND d2.clean = 1 ORDER BY d2.d_cost DESC, d2.id DESC LIMIT 1) chg
+  FROM ru_delta d GROUP BY d.session_id),
+ru_attr AS (
+  SELECT d.*, CASE WHEN COALESCE(d.change,'') != '' THEN COALESCE(d.change,'')
+                   WHEN d.parent != '' THEN (SELECT t.chg FROM ru_t t WHERE t.session_id = d.parent AND t.chg != '') END AS attr
+  FROM ru_delta d WHERE d.clean = 1),
+life_ru AS (SELECT * FROM ru_attr WHERE attr = ${NAME_LIT}),
+cost_sum AS (SELECT COUNT(DISTINCT session_id) n, IFNULL(SUM(d_cost),0) cost, IFNULL(SUM(d_turns),0) turns, IFNULL(SUM(d_tc),0) tc, IFNULL(SUM(d_dur),0) dur FROM life_ru),
+ru_mseq AS ( -- 逐模型增量（同 ⑦ 段）：models map 按 (session_id, model) LAG；LIFE 的 ru_seq 没投影 models_json，直接从 payload 取
+  SELECT s.id, s.session_id, je.key AS model,
+         CAST(json_extract(je.value,'$.cost') AS REAL) AS mcost,
+         LAG(CAST(json_extract(je.value,'$.cost') AS REAL)) OVER (PARTITION BY s.session_id, je.key ORDER BY s.id) AS pm_cost
+  FROM ru_seq s, json_each(CASE WHEN json_valid(json_extract(s.payload,'$.models')) THEN json_extract(s.payload,'$.models') END) je
+  WHERE json_extract(s.payload,'$.models') IS NOT NULL
+),
+ru_mdelta AS (
+  SELECT m.id, m.session_id, m.model, MAX(0, m.mcost - COALESCE(m.pm_cost, 0)) AS d_mcost
+  FROM ru_mseq m JOIN ru_delta d ON d.id = m.id WHERE d.clean = 1
+),
+cost_model AS ( -- 按模型分桶：归到本 change 的干净增量的逐模型 Δ 之和（与合计同口径）
+  SELECT md.model, SUM(md.d_mcost) cost FROM life_ru lr JOIN ru_mdelta md ON md.id = lr.id GROUP BY 1 ORDER BY 2 DESC),
+cost_nom AS ( -- 「未分模型」= 无 models 的增量整条 + 逐模型 Δ 凑不齐 Δcost 的残差
+  SELECT SUM(x) c FROM (
+    SELECT d_cost x FROM life_ru WHERE models_json IS NULL
+    UNION ALL
+    SELECT MAX(0, lr.d_cost - (SELECT IFNULL(SUM(d_mcost),0) FROM ru_mdelta md WHERE md.id = lr.id)) FROM life_ru lr WHERE models_json IS NOT NULL
+  )),
 disp_e AS (SELECT d.id, d.ts, d.session_id FROM events d JOIN chg_sess s ON d.session_id = s.session_id
   WHERE d.kind='subagent.dispatch' AND json_valid(d.payload) AND NOT COALESCE(json_extract(d.payload,'$.isError'),0)),
 arch_e AS (SELECT id, ts FROM events WHERE kind='change.archive' AND COALESCE(NULLIF(change,''), json_extract(payload,'$.name')) = ${NAME_LIT}),
@@ -751,7 +801,7 @@ q_rep AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (
 rv_disp AS (SELECT json_extract(payload,'$.type') typ, json_extract(payload,'$.desc') dsc
   FROM ev WHERE kind='subagent.dispatch' AND json_valid(payload)),
 rv_cls AS (SELECT CASE WHEN dsc IS NOT NULL AND dsc LIKE '%修复%' THEN 'repair'
-    WHEN typ IN ('change-review-glm', 'change-review') OR (dsc LIKE '%review%' OR dsc LIKE '%审查%') THEN 'review'
+    WHEN (typ IS NOT NULL AND typ LIKE '%review%') OR (dsc LIKE '%review%' OR dsc LIKE '%审查%') THEN 'review'
     ELSE 'other' END cls FROM rv_disp)
 SELECT json_object(
   'name', ${NAME_LIT},
@@ -774,7 +824,9 @@ SELECT json_object(
   'cost', json_object(
     'sessions',(SELECT n FROM cost_sum),'cost',(SELECT cost FROM cost_sum),'turns',(SELECT turns FROM cost_sum),'toolCalls',(SELECT tc FROM cost_sum),'durationSec',(SELECT dur FROM cost_sum),
     'by_model',(SELECT json_group_array(json_object('model',model,'cost',cost)) FROM cost_model),
-    'unmodel_cost',(SELECT c FROM cost_nom)
+    'unmodel_cost',(SELECT c FROM cost_nom),
+    'rebase_n',(SELECT COUNT(*) FROM ru_delta WHERE clean = 0 AND session_id IN (SELECT session_id FROM life_ru)),'rebase_cost',(SELECT IFNULL(SUM(CASE WHEN d_cost > 0 THEN d_cost ELSE 0 END),0) FROM ru_delta WHERE clean = 0 AND session_id IN (SELECT session_id FROM life_ru)), -- 仅披露：归因到本 change 的会话序列里不归因的跳变/回落相邻对
+    'by_model_scope','clean_delta'
   ),
   'health', json_object(
     'repair', json_object('median_sec',(SELECT v FROM q_rep WHERE rn=(n+1)/2),'samples',(SELECT n FROM q_rep),'excluded',(SELECT IFNULL(n,0) FROM repair_x)),
@@ -1053,23 +1105,26 @@ else:
     out.append('')
 
     # ---- 三、成本卡 ----
-    out.append('三、成本卡（session.rollup 终值聚合，主会话直归 + 子会话归父）')
+    out.append('三、成本卡（session.rollup 相邻快照干净增量，按闭合快照 change 归因；主会话直归 + 子会话归父）')
     cs = cost.get('sessions') or 0
     st_n = sess.get('total') or 0
     if cs > 0:
         cov = _pct(cs, st_n) if st_n else None
         cov_txt = '' if (cov is None or cov >= 100) else '（覆盖率 %s/%s session%s）' % (cs, st_n, '，⚠ 数据积累中' if (cov is not None and cov < 50) else '')
-        out.append('   归因会话        : %s 个 rollup 终值会话%s' % (cs, cov_txt))
+        out.append('   归因会话        : %s 个干净增量会话%s' % (cs, cov_txt))
         out.append('   合计            : cost ¥%.2f / turns %s / toolCalls %s / 时长 %.1f h' % (
             cost.get('cost') or 0, cost.get('turns') or 0, cost.get('toolCalls') or 0, (cost.get('durationSec') or 0) / 3600.0))
+        if (cost.get('rebase_n') or 0) > 0:
+            out.append('   快照重置        : %s 次，跳变 ¥%.2f 未归因（相邻快照 Δturns>20 或累计回落；不计入合计）' % (cost.get('rebase_n'), cost.get('rebase_cost') or 0))
         bm = cost.get('by_model') or []
         un = cost.get('unmodel_cost')
         segs = ['%s ¥%.2f' % (pad((it.get('model') or '(无模型)')[:28], 30), it.get('cost') or 0) for it in bm]
         if un:
             segs.append('(未分模型) ¥%.2f' % un)
-        out.append('   按模型分桶      : %s' % ('；'.join(segs) if segs else '—（终值均无 models 字段）'))
+        out.append('   按模型分桶      : %s%s' % ('；'.join(segs) if segs else '—（归因增量均无 models 字段）',
+                                            '' if segs else ''))
     else:
-        out.append('   归因会话        : 无 rollup 终值（数据积累中，或该 change 早于 2026-09-17 rollup 上线——历史会话无成本维度）')
+        out.append('   归因会话        : 无 rollup 干净增量（数据积累中，或该 change 早于 2026-09-17 rollup 上线——历史会话无成本维度）')
     out.append('')
 
     # ---- 四、健康度段 ----
@@ -1084,7 +1139,7 @@ else:
         out.append('   催修时距        : 无样本（%s）' % ('剔除 %s 条无解除信号' % rep.get('excluded') if rep.get('excluded') else '无 block/warn 或无 gate.check 红→绿'))
     out.append('   回归翻转        : %s 次（同 session+cmd 曾绿变红）' % (health.get('regressions') or 0))
     waves = health.get('waves') or []
-    out.append('   返工波次        : %s 个文件 ≥2 session（累计快照口径，含被动携带）' % len(waves))
+    out.append('   返工波次        : %s 个文件 ≥2 session（口径：为该文件贡献过新增路径的 session 数；slim-harness-ledger D2 后集合未变化不落库，不再计被动携带）' % len(waves))
     for it in waves[:6]:
         out.append('     - %s ×%s session' % (pad((it.get('path') or '')[:56], 58), it.get('sessions')))
     out.append('')
@@ -1127,7 +1182,7 @@ else:
     out.append('   痕迹形态        : 皆无（未归档——归档门禁 review-trace 将对账，两者皆无则阻断）')
 _rvdisp = (st.get('review') or {})
 if (_rvdisp.get('dispatch_total') or 0) > 0:
-    out.append('   review 类派发   : %s 次（参考口径：type=change-review-glm 或 desc 含 review/审查）' % (_rvdisp.get('review_disp') or 0))
+    out.append('   review 类派发   : %s 次（参考口径：type 含 review 或 desc 含 review/审查）' % (_rvdisp.get('review_disp') or 0))
     out.append('   修复类派发      : %s 次（参考口径：desc 含「修复」优先归类，不计 review 类）' % (_rvdisp.get('repair_disp') or 0))
 else:
     out.append('   review 类派发   : 归属改造前无数据（dispatch 事件 change 归属自 add-review-trace-gate 落地起记录，历史不回填）')
@@ -1202,7 +1257,7 @@ famrows AS (
       OR diag LIKE '%undefined:%' OR diag LIKE '%cannot use%' OR diag LIKE '%declared and not used%'
       OR diag LIKE '%syntax error%' OR diag LIKE '%no required module%' OR diag LIKE '%vet:%'
       OR diag LIKE '%missing '','' in%' OR diag LIKE '%expected operand%' OR diag LIKE '%expected '';''%'
-      OR diag LIKE '%# syntopica-%' OR diag LIKE '%# command-line-arguments%'
+      OR diag GLOB '# [^ ]*/*' OR diag LIKE '%# command-line-arguments%'
       THEN '编译/类型/vet 语法'
     WHEN diag LIKE '%--- fail%' OR diag LIKE 'fail%' OR diag LIKE '%fail %'
       OR diag LIKE '%panic%' OR diag LIKE '%test timed out%'
@@ -1275,14 +1330,97 @@ pc_agg AS (SELECT COUNT(*) AS n, MAX(ts) AS last_ts,
 pc_last AS (SELECT shard FROM pc ORDER BY id DESC LIMIT 1),
 ${PATROL_DEBT_CTE}
 ru_raw AS (SELECT id, session_id, change, payload FROM win WHERE kind='session.rollup' AND json_valid(payload)),
-ru AS (SELECT * FROM ru_raw WHERE id IN (SELECT MAX(id) FROM ru_raw GROUP BY session_id)), -- 同 session 取最新一条即终值
-ru_t AS (SELECT session_id, COALESCE(change,'') chg,
-    CAST(json_extract(payload,'$.turns') AS INTEGER) turns,
-    CAST(json_extract(payload,'$.tokens.total') AS INTEGER) tok,
-    CAST(json_extract(payload,'$.tokens.output') AS INTEGER) tok_out,
-    CAST(json_extract(payload,'$.cost') AS REAL) cost,
-    CAST(json_extract(payload,'$.durationSec') AS INTEGER) dur
-  FROM ru),
+/* ---- 成本口径（fix-retro-cost-window design D1/D2）：不信任何一条快照的绝对值，只信相邻两条快照之间干净的增量 ----
+   session.rollup.* 是会话诞生以来的累计值；telemetry 在进程重启时从文件头重读（把窗口前历史带进来）、compaction 会让累计值回落，
+   所以「每会话最新一条快照」的 cost 既不等于窗口内消耗、也不能整记到写这条时活跃的 change 名下。
+   ru_base：窗口内每 session 在窗口前（ts < since）的最后一条快照 = 增量序列基线。直读 events 不经 win、不套 CHANGE_PRED：
+   基线是该会话的上一条快照，不管它当时属于哪个 change；若套 --change 过滤，切 change 的会话会丢基线、把窗口内首条整个算入（design D2）。 */
+ru_all AS ( -- 相关 session 的**全部**快照（直读 events，不经 win、不套 CHANGE_PRED）：序列完整才能让切走再切回的会话把中间花销归到正确的 change；
+            -- 若只拿 win 过滤后的行，序列断在切换处，A→(B 被滤掉)→A 的差值会把 B 的花销记到 A 头上（review R-1）。in_win 标记窗口内行。
+  SELECT e.id, e.session_id, e.change, e.payload,
+         CASE WHEN e.id IN (SELECT id FROM ru_raw) THEN 1 ELSE 0 END AS in_win
+  FROM events e
+  WHERE e.kind='session.rollup' AND json_valid(e.payload)
+    AND e.session_id IN (SELECT session_id FROM ru_raw)
+    AND e.ts < strftime('%Y-%m-%dT%H:%M:%fZ','now') -- 窗口上界=now（win 同口径）；无下界：窗口前的最后一条自然成为首条窗口内行的前驱（基线）
+),
+ru AS (SELECT session_id FROM ru_raw GROUP BY session_id), -- 仅用于覆盖率（窗口内有 rollup 的 session 数）；成本口径见 ru_seq/ru_delta
+/* ru_seq：ru_all 按 (session_id, id) 排序，LAG 出前一条快照的累计值——首条窗口内行的 prev 即窗口前基线（无则该会话窗口内诞生） */
+ru_seq AS (
+  SELECT id, session_id, change, payload, in_win, parent, models_json,
+         turns, steps, cost, tok, tok_in, tok_out, tok_cr, dur,
+         LAG(id) OVER w AS prev_id,
+         LAG(turns) OVER w AS p_turns, LAG(steps) OVER w AS p_steps, LAG(cost) OVER w AS p_cost,
+         LAG(tok) OVER w AS p_tok, LAG(tok_in) OVER w AS p_tok_in, LAG(tok_out) OVER w AS p_tok_out,
+         LAG(tok_cr) OVER w AS p_tok_cr, LAG(dur) OVER w AS p_dur
+  FROM (
+    SELECT id, session_id, change, payload, in_win,
+           COALESCE(json_extract(payload,'$.parentSessionId'),'') AS parent,
+           CASE WHEN json_valid(json_extract(payload,'$.models')) THEN json_extract(payload,'$.models') END AS models_json,
+           CAST(json_extract(payload,'$.turns') AS INTEGER) AS turns,
+           CAST(json_extract(payload,'$.steps') AS INTEGER) AS steps,
+           CAST(json_extract(payload,'$.cost') AS REAL) AS cost,
+           CAST(json_extract(payload,'$.tokens.total') AS INTEGER) AS tok,
+           CAST(json_extract(payload,'$.tokens.input') AS INTEGER) AS tok_in,
+           CAST(json_extract(payload,'$.tokens.output') AS INTEGER) AS tok_out,
+           CAST(json_extract(payload,'$.tokens.cacheRead') AS INTEGER) AS tok_cr,
+           CAST(json_extract(payload,'$.durationSec') AS INTEGER) AS dur
+    FROM ru_all
+  )
+  WINDOW w AS (PARTITION BY session_id ORDER BY id)
+),
+/* ru_delta：相邻快照增量，只保留窗口内的行（is_base=0）。干净判据（design D1，唯一真相源）：
+     prev 不存在 ∧ 首条 turns ≤ 20（窗口内诞生的会话，首条整个算入）∨ prev 存在 ∧ 0 ≤ Δturns ≤ 20 ∧ Δcost ≥ 0 ∧ Δsteps ≥ 0
+   Δturns 上界 20 ↔ .pi/extensions/lib/session-rollup.ts shouldWriteSnapshot 的 turn%20==0 必写节流：
+   同进程内相邻快照回合差不可能超过 20，超过即跨进程重读（带进窗口前历史）；累计回落 = compaction 丢历史。
+   两者都让差值失去意义 → 不归因、不进任何分布，只累计 rebase（n / Σmax(0,Δcost)）披露。
+   干净增量归到**后一条**快照的 change 列（闭合这条增量的快照 = 这段时间在干什么）。
+   字段缺失（NULL）按 0 参与判定与求和：缺字段不是跳变/回落，不冒充重置。 */
+ru_delta AS (
+  SELECT *,
+         -- 无前驱的首条：d_turns（=turns）≤ 20 才算窗口内诞生；>20 = 重启换 id 后重读历史，按重读处理
+         CASE WHEN (prev_id IS NULL AND d_turns <= 20)
+                OR (prev_id IS NOT NULL AND d_turns BETWEEN 0 AND 20 AND d_cost >= 0 AND d_steps >= 0)
+              THEN 1 ELSE 0 END AS clean,
+         CASE WHEN d_cost > 0 THEN d_cost ELSE 0 END AS rebase_cost
+  FROM (
+    SELECT id, session_id, change, payload, parent, models_json, prev_id,
+           COALESCE(turns - p_turns, turns, 0) AS d_turns,
+           COALESCE(steps - p_steps, steps, 0) AS d_steps,
+           COALESCE(cost - p_cost, cost, 0)     AS d_cost,
+           COALESCE(dur - p_dur, dur, 0)       AS d_dur,
+           COALESCE(tok - p_tok, tok, 0)           AS d_tok,
+           COALESCE(tok_in - p_tok_in, tok_in, 0) AS d_tok_in,
+           COALESCE(tok_out - p_tok_out, tok_out, 0) AS d_tok_out,
+           COALESCE(tok_cr - p_tok_cr, tok_cr, 0) AS d_tok_cr
+    FROM ru_seq WHERE in_win = 1
+  )
+),
+/* ru_mseq / ru_mdelta：逐模型增量（review R-3）。ru_seq 的 models map 按 (session_id, model) 展开，LAG 出同模型在前一条快照的 cost；
+   只对干净增量行算 Δ = max(0, mcost − coalesce(pm_cost, 0))（模型首次出现按从 0 涨起）。models 里没有、或 Δ 之和凑不齐 Δcost 的残差，
+   由 tm_nom 的残差项收进「未分模型」桶，保证 Σ按模型 = 任务成本。 */
+ru_mseq AS (
+  SELECT s.id, s.session_id, je.key AS model,
+         CAST(json_extract(je.value,'$.cost') AS REAL) AS mcost,
+         LAG(CAST(json_extract(je.value,'$.cost') AS REAL)) OVER (PARTITION BY s.session_id, je.key ORDER BY s.id) AS pm_cost
+  FROM ru_seq s, json_each(s.models_json) je
+  WHERE s.models_json IS NOT NULL AND json_valid(s.models_json)
+),
+ru_mdelta AS (
+  SELECT m.id, m.session_id, m.model, MAX(0, m.mcost - COALESCE(m.pm_cost, 0)) AS d_mcost
+  FROM ru_mseq m JOIN ru_delta d ON d.id = m.id
+  WHERE d.clean = 1
+),
+/* ru_t：每 session 一行 = 干净增量之和（供 sess_dist / 子线程占比 / 子会话归父）。chg 取该会话干净增量里 Δcost 最大的那条的 change
+   （一个会话一天可换多个 change，取花费最大者作会话标签；按 change 的成本分布见 ru_chg）；models_json 取最新干净快照，仅作 B' 模型分桶（含历史） */
+ru_t AS (
+  SELECT d.session_id,
+    (SELECT COALESCE(d2.change,'') FROM ru_delta d2 WHERE d2.session_id = d.session_id AND d2.clean = 1
+       ORDER BY d2.d_cost DESC, d2.id DESC LIMIT 1) chg,
+    SUM(d.d_turns) turns, SUM(d.d_tok) tok, SUM(d.d_tok_in) tok_in, SUM(d.d_tok_out) tok_out, SUM(d.d_tok_cr) tok_cr,
+    SUM(d.d_cost) cost, SUM(d.d_dur) dur, MAX(d.parent) parent,
+    (SELECT d3.models_json FROM ru_delta d3 WHERE d3.session_id = d.session_id AND d3.clean = 1 ORDER BY d3.id DESC LIMIT 1) models_json
+  FROM ru_delta d WHERE d.clean = 1 GROUP BY d.session_id),
 sess_total AS (SELECT COUNT(DISTINCT session_id) n FROM win),
 inj_raw AS (SELECT COALESCE(change,'') chg,
     CASE WHEN json_valid(payload) THEN json_extract(payload,'$.path') END AS path,
@@ -1294,7 +1432,7 @@ inj_deg AS (SELECT COUNT(*) n FROM win WHERE kind='constraint.inject' AND json_v
 /* ⑦H 无档 JIT（enable-unbound-jit-injection D5）：reason=jit-path 且 tier=none 的编辑路径命中注入。
    口径：按 tier 分组不与有档 JIT 混算；历史无 tier 字段计「未知」并剔除分母；
    compact 重发（source=compact-resend）计入注入条数但不重复计会话；
-   域名只取 path 以 docs/reference/flow/ 开头的条目（standard 文档计非业务域）；
+   域名只取配置的域目录下的条目（standard 文档计非业务域）；
    同一会话同一 path 只计一次（去重后算域数）；bytes 为**送达字节**（不统计原始字节）。 */
 uj_raw AS (
   SELECT session_id,
@@ -1316,7 +1454,7 @@ uj_tier AS (SELECT COALESCE(NULLIF(tier,''),'(未知)') tier, COUNT(*) n FROM uj
 uj_sess_dom AS (
   SELECT s.session_id, COUNT(DISTINCT u.path) n
   FROM (SELECT DISTINCT session_id FROM uj_none) s
-  LEFT JOIN uj_none u ON u.session_id=s.session_id AND u.path LIKE 'docs/reference/flow/%'
+  LEFT JOIN uj_none u ON u.session_id=s.session_id AND instr(u.path, $FLOW_PREFIX_LIT)=1
   GROUP BY s.session_id
 ),
 uj_dom_avg AS (SELECT CASE WHEN COUNT(*)>0 THEN SUM(n)*1.0/COUNT(*) ELSE 0 END v FROM uj_sess_dom),
@@ -1379,13 +1517,6 @@ hit_chg AS (SELECT ed.chg, COUNT(DISTINCT ed.domain) edited,
 hit_sum AS (SELECT IFNULL(SUM(hit),0) hit, IFNULL(SUM(edited),0) edited FROM hit_chg),
 wave AS (SELECT p, COUNT(DISTINCT session_id) n FROM emap_flat GROUP BY 1 HAVING n >= 3 ORDER BY n DESC, p LIMIT 10),
 arch_retry AS (SELECT chg, IFNULL(SUM(n),0) n FROM pblock WHERE reason='archive-check-failed' GROUP BY 1 ORDER BY n DESC LIMIT 8),
-sub_pairs AS (SELECT id, kind, COALESCE(NULLIF(json_extract(payload,'$.agentId'),NULL),'row'||id) aid,
-    CAST(json_extract(payload,'$.tokens') AS INTEGER) t
-  FROM win WHERE kind IN ('subagent.dispatch','subagent.complete') AND json_valid(payload)),
-sub_one AS (SELECT aid, (SELECT x.t FROM sub_pairs x WHERE x.aid=s.aid AND x.t IS NOT NULL
-      ORDER BY CASE WHEN x.kind='subagent.complete' THEN 1 ELSE 0 END DESC, x.id DESC LIMIT 1) t
-  FROM (SELECT DISTINCT aid FROM sub_pairs) s),
-sub_sum AS (SELECT IFNULL(SUM(t),0) s, COUNT(t) n FROM sub_one WHERE t IS NOT NULL),
 /* 派发带域比例（add-dispatch-constraint-digest D5/D7）：present/(present+absent)。
    三态解析：payload 非法 / 缺 constraintDigest 键 / 值不在枚举内 → 一律计「未知」并剔除分母，
    绝不回溯记 absent（否则把改造前的历史派发算成「遗漏」）；ratio 与报告其余百分比同口径（整数百分比）。 */
@@ -1399,46 +1530,61 @@ disp_dig AS (SELECT
 disp_dig_x AS (SELECT present, absent, unknown, (present+absent) AS decidable,
     CASE WHEN (present+absent) > 0 THEN (present*200 + (present+absent)) / (2*(present+absent)) END AS ratio
   FROM disp_dig),
-ru_sum AS (SELECT IFNULL(SUM(tok),0) s FROM ru_t),
-ru_chg AS (SELECT chg, SUM(tok) tok, SUM(cost) cost, SUM(turns) turns FROM ru_t WHERE chg != '' GROUP BY 1),
+ru_sum AS (SELECT IFNULL(SUM(tok),0) s, IFNULL(SUM(tok_cr),0) s_cr FROM ru_t),
+clean_total AS (SELECT IFNULL(SUM(d_cost),0) cost, IFNULL(SUM(d_tok),0) tok, IFNULL(SUM(d_tok_in),0) tok_in, IFNULL(SUM(d_tok_out),0) tok_out, IFNULL(SUM(d_tok_cr),0) tok_cr, COUNT(DISTINCT session_id) n FROM ru_delta WHERE clean = 1), -- 窗口内真实消耗（干净增量合计，含未归因部分）：报告头号数字
+ru_child_sum AS (SELECT IFNULL(SUM(tok),0) s, COUNT(tok) n FROM ru_t WHERE parent != ''),
+ru_chg AS (SELECT COALESCE(change,'') chg, SUM(d_tok) tok, SUM(d_cost) cost, SUM(d_turns) turns,
+    SUM(d_tok_in) tok_in, SUM(d_tok_out) tok_out, SUM(d_tok_cr) tok_cr
+  FROM ru_delta WHERE clean = 1 AND COALESCE(change,'') != '' GROUP BY 1), -- 一个会话可给多个 change 贡献：直接按干净增量的闭合快照归因
 top_chg AS (SELECT chg, tok, cost FROM ru_chg ORDER BY tok DESC LIMIT 5),
+rebase AS (SELECT COUNT(*) n, IFNULL(SUM(rebase_cost),0) cost FROM ru_delta WHERE clean = 0), -- 快照重置：跳变/回落的相邻对，不归因只披露
+rebase_nobase AS (SELECT IFNULL(SUM(clean = 1),0) n, -- 窗口内诞生（无窗口前基线）且首条 turns≤20 的会话数：首条快照整个算入
+    IFNULL(SUM(d_turns > 20),0) suspect_n, IFNULL(SUM(CASE WHEN d_turns > 20 THEN d_cost ELSE 0 END),0) suspect_cost -- 首条 turns>20 = 重启换 id 重读历史：已按重读剔除（计入 rebase），此处单列披露重启换 id 后重读历史（design D5 假设 resume 同 id 有基线，此类不成立）
+  FROM ru_delta WHERE prev_id IS NULL),
 /* 分位（nearest-rank：p50 行号=(n+1)/2、p75 行号=(3n+3)/4，整数除法；空集→NULL） */
 q_sturns AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT turns v FROM ru_t WHERE turns IS NOT NULL)),
 q_stok AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok v FROM ru_t WHERE tok IS NOT NULL)),
+q_stokin AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok_in v FROM ru_t WHERE tok_in IS NOT NULL)),
+q_stokout AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok_out v FROM ru_t WHERE tok_out IS NOT NULL)),
+q_stokcr AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok_cr v FROM ru_t WHERE tok_cr IS NOT NULL)),
 q_scost AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT cost v FROM ru_t WHERE cost IS NOT NULL)),
 q_sdur AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT dur v FROM ru_t WHERE dur IS NOT NULL)),
 q_ctok AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok v FROM ru_chg WHERE tok IS NOT NULL)),
+q_ctokin AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok_in v FROM ru_chg WHERE tok_in IS NOT NULL)),
+q_ctokout AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok_out v FROM ru_chg WHERE tok_out IS NOT NULL)),
+q_ctokcr AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT tok_cr v FROM ru_chg WHERE tok_cr IS NOT NULL)),
 q_ccost AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT cost v FROM ru_chg WHERE cost IS NOT NULL)),
 q_ib AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT b v FROM inj_sess)),
 q_rep AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT sec v FROM repair_all)),
-/* ---- B' 每任务成本（task-cost-metrics）：终值三路归因 + 双锚点归档 + 模型/complexity 分桶 ---- */
+/* ---- B' 每任务成本（task-cost-metrics）：窗口内干净增量按闭合快照的 change 列三路归因 + 双锚点归档 + 模型/complexity 分桶 ---- */
 arch_ev AS (SELECT DISTINCT COALESCE(NULLIF(change,''), json_extract(payload,'$.name')) AS name -- 锚点一：change.archive 事件
   FROM win WHERE kind='change.archive' AND json_valid(payload)
   AND COALESCE(NULLIF(change,''), json_extract(payload,'$.name')) IS NOT NULL),
 arch_dir AS (SELECT DISTINCT json_extract(je.value,'$.name') AS name FROM json_each(${ARCH_LIT}) je), -- 锚点二：archive 目录日期前缀剥名
 cx_map AS (SELECT json_extract(je.value,'$.name') name, json_extract(je.value,'$.cx') cx FROM json_each(${ARCH_LIT}) je),
 arch_all AS (SELECT name FROM arch_ev UNION SELECT name FROM arch_dir), -- 双锚点并集（单侧缺失以另一侧补齐）
-ru_px AS (SELECT ru.session_id, COALESCE(ru.change,'') chg,
-    CAST(json_extract(payload,'$.cost') AS REAL) cost,
-    json_extract(payload,'$.parentSessionId') parent,
-    CASE WHEN json_valid(json_extract(payload,'$.models')) THEN json_extract(payload,'$.models') END models_json
-  FROM ru),
-ru_attr AS ( -- 三路归因：change 列直归 / parentSessionId 归父（不递归孙会话）/ 无路径 → NULL（不可归因）
-  SELECT p.session_id, p.cost, p.models_json,
+ru_px AS (SELECT id, session_id, COALESCE(change,'') chg, d_cost AS cost, parent, models_json FROM ru_delta WHERE clean = 1),
+ru_attr AS ( -- 三路归因：change 列直归 / parentSessionId 归父（不递归孙会话；父的 chg = 父会话窗口内干净增量里 Δcost 最大的 change，见 ru_t）/ 无路径 → NULL（不可归因）
+  SELECT p.id, p.session_id, p.cost, p.models_json,
     CASE WHEN p.chg != '' THEN p.chg
-         WHEN p.parent IS NOT NULL THEN (SELECT f.chg FROM ru_px f WHERE f.session_id=p.parent AND f.chg!='')
+         WHEN p.parent != '' THEN (SELECT t.chg FROM ru_t t WHERE t.session_id = p.parent AND t.chg != '')
     END AS attr
   FROM ru_px p),
-tc AS (SELECT attr AS name, SUM(cost) AS cost FROM ru_attr -- 每任务成本 = 已归档 change 的归因终值 Σcost（主+子）
+tc AS (SELECT attr AS name, SUM(cost) AS cost FROM ru_attr -- 每任务成本 = 已归档 change 的归因干净增量 ΣΔcost（主+子）
   WHERE attr IS NOT NULL AND attr IN (SELECT name FROM arch_all) GROUP BY 1),
 q_tc AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM (SELECT cost v FROM tc)),
-tm_flat AS ( -- 模型分桶：归档 change 归因终值的 models map 展开（无 models 字段 → 空，另计未分模型桶）
-  SELECT a.attr name, je.key AS model, CAST(json_extract(je.value,'$.cost') AS REAL) mcost
-  FROM ru_attr a JOIN ru ON ru.session_id=a.session_id, json_each(a.models_json) je
-  WHERE a.attr IN (SELECT name FROM arch_all)),
+tm_flat AS ( -- 模型分桶：归档 change 归因**干净增量**的逐模型增量（ru_mdelta）按模型求和——与任务成本同口径
+  SELECT a.attr name, md.model, SUM(md.d_mcost) mcost
+  FROM ru_attr a JOIN ru_mdelta md ON md.id = a.id
+  WHERE a.attr IN (SELECT name FROM arch_all) GROUP BY 1, 2),
 tm_model AS (SELECT model, SUM(mcost) cost FROM tm_flat GROUP BY 1),
-tm_nom AS (SELECT SUM(a.cost) cost FROM ru_attr a -- 缺 models 字段的存量终值整体计入「未分模型」
-  WHERE a.attr IN (SELECT name FROM arch_all) AND a.models_json IS NULL),
+tm_nom AS ( -- 「未分模型」= 无 models 字段的增量整条 + 有 models 但逐模型 Δ 之和凑不齐 Δcost 的残差（下限 0）
+  SELECT SUM(x) cost FROM (
+    SELECT a.cost x FROM ru_attr a WHERE a.attr IN (SELECT name FROM arch_all) AND a.models_json IS NULL
+    UNION ALL
+    SELECT MAX(0, a.cost - (SELECT IFNULL(SUM(d_mcost),0) FROM ru_mdelta md WHERE md.id = a.id))
+    FROM ru_attr a WHERE a.attr IN (SELECT name FROM arch_all) AND a.models_json IS NOT NULL
+  )),
 tcx AS (SELECT COALESCE(cx,'(未声明)') cx, COUNT(*) n, SUM(cost) cost -- complexity 桶：归档目录 proposal 头，无声明计未声明
   FROM tc LEFT JOIN cx_map ON tc.name=cx_map.name GROUP BY 1),
 unatt AS (SELECT IFNULL(SUM(cost),0) c FROM ru_attr WHERE attr IS NULL),
@@ -1536,10 +1682,18 @@ SELECT json_object(
     ),
     'sess_dist', json_object(
       'n', (SELECT COUNT(*) FROM ru_t),
+      'total_cost', (SELECT cost FROM clean_total),
+      'total_tok', (SELECT tok FROM clean_total),
+      'total_tok_in', (SELECT tok_in FROM clean_total),
+      'total_tok_out', (SELECT tok_out FROM clean_total),
+      'total_tok_cache', (SELECT tok_cr FROM clean_total),
       'turns_p50', (SELECT v FROM q_sturns WHERE rn = (n+1)/2),
       'turns_p75', (SELECT v FROM q_sturns WHERE rn = (3*n+3)/4),
       'tok_p50', (SELECT v FROM q_stok WHERE rn = (n+1)/2),
       'tok_p75', (SELECT v FROM q_stok WHERE rn = (3*n+3)/4),
+      'tok_in_p50', (SELECT v FROM q_stokin WHERE rn = (n+1)/2),
+      'tok_out_p50', (SELECT v FROM q_stokout WHERE rn = (n+1)/2),
+      'tok_cache_p50', (SELECT v FROM q_stokcr WHERE rn = (n+1)/2),
       'cost_p50', (SELECT v FROM q_scost WHERE rn = (n+1)/2),
       'dur_p50', (SELECT v FROM q_sdur WHERE rn = (n+1)/2)
     ),
@@ -1547,14 +1701,25 @@ SELECT json_object(
       'n', (SELECT COUNT(*) FROM ru_chg),
       'tok_p50', (SELECT v FROM q_ctok WHERE rn = (n+1)/2),
       'tok_p75', (SELECT v FROM q_ctok WHERE rn = (3*n+3)/4),
+      'tok_in_p50', (SELECT v FROM q_ctokin WHERE rn = (n+1)/2),
+      'tok_out_p50', (SELECT v FROM q_ctokout WHERE rn = (n+1)/2),
+      'tok_cache_p50', (SELECT v FROM q_ctokcr WHERE rn = (n+1)/2),
       'cost_p50', (SELECT v FROM q_ccost WHERE rn = (n+1)/2),
       'turns_p50', (SELECT v FROM (SELECT turns v, ROW_NUMBER() OVER (ORDER BY turns) rn, COUNT(*) OVER () n FROM ru_chg WHERE turns IS NOT NULL) WHERE rn = (n+1)/2)
     ),
     'top_changes', (SELECT json_group_array(json_object('change', chg, 'tokens', tok, 'cost', cost)) FROM top_chg),
+    'rebase', json_object(
+      'n', (SELECT n FROM rebase),
+      'cost', (SELECT cost FROM rebase),
+      'nobase_sessions', (SELECT n FROM rebase_nobase),
+      'nobase_suspect_n', (SELECT suspect_n FROM rebase_nobase),
+      'nobase_suspect_cost', (SELECT suspect_cost FROM rebase_nobase)
+    ),
     'subagent', json_object(
-      'tokens', (SELECT s FROM sub_sum),
-      'samples', (SELECT n FROM sub_sum),
-      'rollup_tokens', (SELECT s FROM ru_sum)
+      'tokens', (SELECT s FROM ru_child_sum),
+      'samples', (SELECT n FROM ru_child_sum),
+      'rollup_tokens', (SELECT s FROM ru_sum),
+      'rollup_cache_tokens', (SELECT s_cr FROM ru_sum)
     ),
     'dispatch_digest', json_object(
       'present', (SELECT present FROM disp_dig_x),
@@ -1763,6 +1928,11 @@ metrics.update({
     'm7.chg_tok_p50': _e('chg_dist.tok_p50'),
     'm7.chg_tok_p75': _e('chg_dist.tok_p75'),
     'm7.sub_samples': _e('subagent.samples'),
+    'm7.sub_tokens': _e('subagent.tokens'),
+    # fix-retro-cost-window：快照重置披露 + 缓存读占比（tokens 三分，分子分母均为窗口内干净增量）
+    'm7.rebase_n': _e('rebase.n'),
+    'm7.rebase_cost': _e('rebase.cost'),
+    'm7.tok_cache_pct': _pct(_e('subagent.rollup_cache_tokens') or 0, _e('subagent.rollup_tokens') or 0),
     'm7.wave_files': len(_e('waves.items') or []),
     'm7.archive_retry_changes': len(_e('archive_retry.items') or []),
     # ⑦H 无档 JIT（enable-unbound-jit-injection D5）：按 tier 分组的无档编辑路径命中
@@ -2044,23 +2214,34 @@ else:
     for it in recur[:5]:
         out.append('       - %s / %s : %s 次' % (it['change'], it['reason'], it['n']))
 
-    out.append('   B 效率基线（session.rollup 终值驱动%s）'
+    out.append('   B 效率基线（session.rollup 窗口内干净增量驱动%s）'
                % ('，⚠ 数据积累中' if accumulating else ''))
     sd = _e('sess_dist') or {}
+    if (sd.get('total_cost') is not None):
+        _win_cost = sd.get("total_cost") or 0
+        _cache_pct = (sd.get('total_tok_cache') or 0) / sd['total_tok'] * 100 if sd.get('total_tok') else 0
+        out.append('     窗口内合计        : ¥%.2f（%s 个有干净增量的会话；真输入 %s / 输出 %s / 缓存读 %s，缓存占 %.0f%%）'
+                   % (_win_cost, sd.get("n"), sd.get('total_tok_in'), sd.get('total_tok_out'), sd.get('total_tok_cache'), _cache_pct))
     if (sd.get('n') or 0) > 0:
-        out.append('     per-session       : turns 中位 %s | tokens 中位 %s / P75 %s | cost 中位 %s | 时长中位 %s'
+        out.append('     per-session       : turns 中位 %s | tokens 中位 %s / P75 %s（真输入 %s / 输出 %s / 缓存读 %s）| cost 中位 %s | 时长中位 %s'
                    % (sd.get('turns_p50'), sd.get('tok_p50'), sd.get('tok_p75'),
+                      sd.get('tok_in_p50'), sd.get('tok_out_p50'), sd.get('tok_cache_p50'),
                       '—' if sd.get('cost_p50') is None else '¥%.2f' % sd['cost_p50'],
                       '—' if sd.get('dur_p50') is None else '%.1f min' % (sd['dur_p50'] / 60.0)))
     else:
-        out.append('     per-session       : （无 rollup 终值：分布不产出，不用小样本冒充）')
+        out.append('     per-session       : （窗口内无干净增量：分布不产出，不用小样本冒充）')
+    rb = _e('rebase') or {}
+    out.append('     快照重置          : %s 次，跳变 ¥%.2f 未归因（相邻快照 Δturns>20 或累计回落 = 进程重读/compaction）；无窗口前基线会话 %s 个（首条快照整个算入）%s'
+               % (rb.get('n') or 0, rb.get('cost') or 0, rb.get('nobase_sessions') or 0,
+                  ('；其中 %s 个首条快照 turns>20（重启换 id 重读历史）已判重读剔除 ¥%.2f'
+                   % (rb.get('nobase_suspect_n'), rb.get('nobase_suspect_cost') or 0)) if (rb.get('nobase_suspect_n') or 0) > 0 else ''))
     cd = _e('chg_dist') or {}
     if (cd.get('n') or 0) > 0:
-        out.append('     per-change        : tokens 中位 %s / P75 %s | cost 中位 %s（%s change）'
-                   % (cd.get('tok_p50'), cd.get('tok_p75'),
+        out.append('     per-change        : tokens 中位 %s / P75 %s（真输入 %s / 输出 %s / 缓存读 %s）| cost 中位 %s（%s change）'
+                   % (cd.get('tok_p50'), cd.get('tok_p75'), cd.get('tok_in_p50'), cd.get('tok_out_p50'), cd.get('tok_cache_p50'),
                       '—' if cd.get('cost_p50') is None else '¥%.2f' % cd['cost_p50'], cd.get('n')))
     else:
-        out.append('     per-change        : （无归属 change 的 rollup 终值）')
+        out.append('     per-change        : （窗口内无归属 change 的干净增量）')
     for it in (_e('top_changes') or [])[:5]:
         out.append('       - %s : tokens %s / cost %s'
                    % (pad((it['change'] or '')[:40], 42),
@@ -2068,14 +2249,14 @@ else:
     sub = _e('subagent') or {}
     sub_tok = sub.get('tokens') or 0
     ru_tok = sub.get('rollup_tokens') or 0
-    if (sub.get('samples') or 0) > 0 and (sub_tok + ru_tok) > 0:
-        out.append('     子线程 token 占比 : %d%%（子线程 %s / 合计 %s；非空样本 %s 条）'
-                   % (_pct(sub_tok, sub_tok + ru_tok), sub_tok, sub_tok + ru_tok, sub['samples']))
+    if (sub.get('samples') or 0) > 0 and ru_tok > 0:
+        out.append('     子线程 token 占比 : %d%%（子线程 %s / 合计 %s；非空样本 %s 条；源：子会话 session.rollup parentSessionId 归父）'
+                   % (_pct(sub_tok, ru_tok), sub_tok, ru_tok, sub['samples']))
     else:
         out.append('     子线程 token 占比 : —（无子线程 token 样本）')
 
-    # B' 每任务成本（task-cost-metrics：已归档 change × 归因终值 Σcost；双锚点=change.archive 事件 ∪ archive 目录）
-    out.append("   B' 每任务成本（归档 change × 归因会话终值 Σcost；双锚点=change.archive 事件 ∪ archive 目录）")
+    # B' 每任务成本（task-cost-metrics + fix-retro-cost-window D4）：归档 change × 窗口内干净增量按闭合快照的 change 列归因（含子会话归父）；双锚点=change.archive 事件 ∪ archive 目录
+    out.append("   B' 每任务成本（归档 change × 窗口内干净增量按闭合快照的 change 列归因，含子会话归父；双锚点=change.archive 事件 ∪ archive 目录）")
     _tcd = _e('task_cost') or {}
     if (_tcd.get('count') or 0) > 0:
         out.append('     分布              : P50 %s / P75 %s / 均值 %s（%s 个归档任务）'
@@ -2092,9 +2273,9 @@ else:
                              '—' if v is None else '¥%.2f' % v,
                              '' if (not _bm_tot or not isinstance(v, (int, float))) else '（%d%%）' % _pct(v, _bm_tot))
                 for k, v in sorted(_bm.items(), key=lambda kv: -(kv[1] or 0))]
-        out.append('     按模型分桶        : %s' % '；'.join(segs))
+        out.append('     按模型分桶        : %s（逐模型 = 归因干净增量的逐模型增量之和，与任务成本同口径；(未分模型) = 无 models 的增量 + 逐模型凑不齐的残差）' % '；'.join(segs))
     else:
-        out.append('     按模型分桶        : —（归档任务终值均无 models 字段且无成本）')
+        out.append('     按模型分桶        : —（归档任务的归因增量均无 models 字段且无成本）')
     _bcx = _e('task_cost.by_complexity') or []
     if _bcx:
         out.append('     按 complexity 分桶:')
@@ -2104,7 +2285,7 @@ else:
                           '—' if it.get('cost') is None else '¥%.2f' % it['cost']))
     _un = _tcd.get('unattributed_cost')
     if _un is not None and _un > 0:
-        out.append('     不可归因成本      : %s（占窗口终值 %s%%；change 列空且无父链的会话成本，不计入任务均值）'
+        out.append('     不可归因成本      : %s（占窗口内干净增量合计 %s%%；change 列空且无父链的会话增量，不计入任务均值）'
                    % ('¥%.2f' % _un, _pct(_un, _tcd.get('total_cost') or 0)))
     else:
         out.append('     不可归因成本      : 0')
@@ -2128,7 +2309,7 @@ else:
 
     out.append('   C 返工信号')
     waves = _e('waves.items') or []
-    out.append('     跨 session 编辑波次: %s 个文件 ≥3 session（累计快照口径：含被动携带）' % len(waves))
+    out.append('     跨 session 编辑波次: %s 个文件 ≥3 session（口径：贡献过新增路径的 session 数；不再计被动携带）' % len(waves))
     for it in waves[:8]:
         out.append('       - %s ×%s session' % (pad((it['path'] or '')[:56], 58), it['sessions']))
     ars = _e('archive_retry.items') or []
@@ -2238,7 +2419,7 @@ else:
     out.append('     降级占比            : %d%%（%d / %d 条）' % (int(_uj_pct), _uj_deg, _uj_n))
     out.append(
         '     口径                : 按 tier 分组不与有档 JIT 混算；历史无 tier 计「未知」并剔除分母（本窗口 %s 条）；'
-        'compact 重发计入条数不重计会话；域数只算 path 以 docs/reference/flow/ 开头的条目（standard 计非业务域），'
+        'compact 重发计入条数不重计会话；域数只算项目域目录下的条目（standard 计非业务域），'
         '同一会话同一 path 只计一次；字节为**送达字节**（payload bytes，非原始字节）'
         % (_uj.get('unknown_tier') or 0)
     )

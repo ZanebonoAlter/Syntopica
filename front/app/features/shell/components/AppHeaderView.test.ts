@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { cloneVNode, defineComponent, h, nextTick, ref } from 'vue'
 
 /**
  * AppHeaderView 窄屏适配测试（mobile-viewport-stage1 任务 2.2）：
@@ -15,7 +15,6 @@ import { nextTick, ref } from 'vue'
  * 验收截图分流，此处锁「元素存在 + 宽屏默认 display:none 的样式规则存在」。
  */
 
-// matchMedia 防御性兜底（useOnboarding 读取 prefers-reduced-motion；断言不依赖匹配值）
 beforeEach(() => {
   if (typeof window.matchMedia !== 'function') {
     Object.defineProperty(window, 'matchMedia', {
@@ -34,6 +33,8 @@ beforeEach(() => {
     })
   }
 })
+
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<span aria-hidden="true" />' } }))
 
 const navigateToSpy = vi.fn(() => Promise.resolve())
 vi.stubGlobal('navigateTo', navigateToSpy)
@@ -79,8 +80,48 @@ vi.mock('~/composables/useTagQueueProgress', () => ({
   }),
 }))
 
+import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
+import AppPopover from '~/components/ui/AppPopover.vue'
+import AppDropdownMenu from '~/components/ui/AppDropdownMenu.vue'
 import AppHeaderView from './AppHeaderView.vue'
 import viewSourceRaw from './AppHeaderView.vue?raw'
+
+const UDropdownMenuStub = defineComponent({
+  props: {
+    open: Boolean,
+    disabled: Boolean,
+    items: { type: Array, default: () => [] },
+  },
+  emits: ['update:open'],
+  setup(props, { slots, emit }) {
+    const trigger = slots.default?.()[0]
+    const clonedTrigger = trigger
+      ? cloneVNode(trigger, {
+          'aria-expanded': String(props.open),
+          onClick: (event: MouseEvent) => {
+            event.stopPropagation()
+            if (!props.disabled) emit('update:open', !props.open)
+          },
+        })
+      : null
+    return () => h('span', { 'data-dropdown-root': '' }, [
+      clonedTrigger,
+      props.open
+        ? h('div', { class: 'overflow-menu', role: 'menu' }, (props.items as Array<{ onSelect?: () => void }>).map((item, index) =>
+            h('div', {
+              key: index,
+              role: 'presentation',
+              onClick: () => {
+                item.onSelect?.()
+                emit('update:open', false)
+              },
+            }, slots.item?.({ item, index })),
+          ))
+        : null,
+    ])
+  },
+})
 
 const VIEW_SOURCE = viewSourceRaw as string
 
@@ -92,12 +133,16 @@ function mountView() {
     onMarkAllRead: vi.fn(),
     onSettings: vi.fn(),
   }
-  const wrapper = mount(AppHeaderView, { props: spies, attachTo: document.body })
+  const wrapper = mount(AppHeaderView, {
+    props: spies,
+    attachTo: document.body,
+    global: { components: { AppButton, AppTooltip, AppPopover, AppDropdownMenu, UDropdownMenu: UDropdownMenuStub } },
+  })
   return { wrapper, ...spies }
 }
 
-function btnByTitle(title: string): HTMLButtonElement {
-  return document.body.querySelector(`button[title="${title}"]`) as HTMLButtonElement
+function btnByTitle(label: string): HTMLButtonElement {
+  return document.body.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement
 }
 
 function overflowItems(): HTMLButtonElement[] {
@@ -143,6 +188,7 @@ describe('「⋯」溢出菜单（窄屏收纳）', () => {
     moreBtn.click()
     await nextTick()
     expect(document.body.querySelector('.overflow-menu')).toBeTruthy()
+    expect(overflowItems().map(item => item.textContent?.trim())).not.toContain('新手引导')
 
     moreBtn.click()
     await nextTick()
@@ -194,10 +240,23 @@ describe('「⋯」溢出菜单（窄屏收纳）', () => {
   })
 })
 
-describe('宽屏零变化锚（结构 + 源码机械锚）', () => {
-  it('宽屏结构完整：7 枚次要操作 header-btn 仍渲染在 wide-only-group 内', () => {
+describe('顶栏可访问名', () => {
+  it('所有顶栏按钮都有非空 aria-label，且不使用原生 title 充当提示', () => {
     mountView()
-    expect(document.body.querySelectorAll('.wide-only-group .header-btn')).toHaveLength(7)
+    const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('.app-header button')]
+    expect(buttons.length).toBeGreaterThan(0)
+    for (const button of buttons) {
+      expect(button.getAttribute('aria-label')?.trim()).toBeTruthy()
+      expect(button.hasAttribute('title')).toBe(false)
+    }
+  })
+})
+
+describe('宽屏结构（含旧指引退役）', () => {
+  it('宽屏仍有 6 枚次要操作，不再显示旧指引入口', () => {
+    mountView()
+    expect(document.body.querySelectorAll('.wide-only-group .header-btn')).toHaveLength(6)
+    expect(btnByTitle('新手引导')).toBeNull()
     expect(document.body.querySelector('.logo-container .menu-btn')).toBeTruthy()
     expect(document.body.querySelector('.header-divider')).toBeTruthy()
   })

@@ -2,6 +2,7 @@ import type { Ref } from 'vue'
 import { isHotScheduler } from '~/utils/schedulerMeta'
 import { usePollApi, type PollBundleResponse } from '~/api/poll'
 import type { SchedulerAIHealthRoute, SchedulerStatus } from '~/types/scheduler'
+import type { EmbeddingQueueProgressState } from './useEmbeddingQueueProgress'
 
 /**
  * 常驻对账单例（client-poll-budget 契约，openspec: harden-go-same-origin-serving）：
@@ -30,7 +31,22 @@ export const POLL_BUDGET_WINDOW_MS = 60_000
 export const POLL_BUDGET_MAX_REQUESTS = 4
 export const POLL_BACKOFF_MAX_MS = 300_000
 
+/** 最新一拍实际到手的分段；共享显示态可以沿用旧值，不能作为新样本。 */
+export interface PollSample {
+  receivedAt: number
+  hasSchedulers: boolean
+  hasAnalysisState: boolean
+  hasHealthRoutes: boolean
+  hasTagCompletedToday: boolean
+  hasEmbeddingCompletedToday: boolean
+  hasBothQueueLoads: boolean
+}
+
 interface PollStates {
+  sample: Ref<PollSample | null>
+  serverTime: Ref<string | null>
+  /** 最近一次对账是否失败（成功即清）；消费点据此写「读取失败」，旧值照用。 */
+  failed: Ref<boolean>
   schedulers: Ref<SchedulerStatus[]>
   analysisPaused: Ref<boolean>
   analysisPausedAt: Ref<string>
@@ -38,7 +54,7 @@ interface PollStates {
   aiHealthRoutes: Ref<SchedulerAIHealthRoute[]>
   tagQueueStatus: Ref<{ pending: number; processing: number; completedToday: number; failed: number }>
   tagQueueLastReconciledAt: Ref<number>
-  embeddingQueueStatus: Ref<{ pending: number; processing: number; completedToday: number; failed: number }>
+  embeddingQueueStatus: Ref<EmbeddingQueueProgressState>
   embeddingQueueReady: Ref<boolean>
   unreadCount: Ref<number>
   browsingSessionActive: Ref<boolean>
@@ -55,11 +71,16 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null
 /** 频次预算窗口内的请求时间戳（滑动窗口） */
 let fireTimestamps: number[] = []
 let consecutiveFailures = 0
+let requestSequence = 0
+let lastSettledRequest = 0
 
 function bindStates(): PollStates {
   if (!states) {
     states = {
+      sample: useState<PollSample | null>('poll:sample', () => null),
       // ── 分发目标：三个既有消费点的全局 state（键名与各 composable 一致）──
+      serverTime: useState<string | null>('poll:server-time', () => null),
+      failed: useState<boolean>('poll:failed', () => false),
       schedulers: useState<SchedulerStatus[]>('poll:schedulers', () => []),
       analysisPaused: useState<boolean>('scheduler:analysis-paused', () => false),
       analysisPausedAt: useState<string>('scheduler:analysis-paused-at', () => ''),
@@ -143,15 +164,31 @@ function scheduleNext() {
   }, budgetedDelay(base))
 }
 
-async function reconcile(): Promise<boolean> {
+function acceptResult(request: number): boolean {
+  if (request < lastSettledRequest) return false
+  lastSettledRequest = request
+  return true
+}
+
+// 即时对账可超过在途的旧请求；按发出顺序淘汰迟到结果，不借到达时刻给旧值发新样本。
+async function reconcile(): Promise<boolean | null> {
   const s = bindStates()
+  const request = ++requestSequence
   try {
     const { getPollBundle } = usePollApi()
     const response: PollBundleResponse = await getPollBundle()
-    if (!response.success || !response.data) return false
+    if (!acceptResult(request)) return null
+    if (!response.success || !response.data) {
+      s.failed.value = true
+      s.sample.value = null
+      return false
+    }
+    const receivedAt = Date.now()
+    s.serverTime.value = response.server_time ?? null
 
     // 调度器状态：数组缺失/非数组保留旧值；顶层语义仅在调度器分支更新时同步
-    if (Array.isArray(response.data.schedulers)) {
+    const hasSchedulers = Array.isArray(response.data.schedulers)
+    if (hasSchedulers) {
       s.schedulers.value = response.data.schedulers
       s.analysisPaused.value = response.analysis_paused === true
       s.analysisPausedAt.value = response.analysis_paused_at ?? ''
@@ -166,7 +203,7 @@ async function reconcile(): Promise<boolean> {
         completedToday: response.data.tag_queue.completed_today ?? 0,
         failed: response.data.tag_queue.failed ?? 0,
       }
-      s.tagQueueLastReconciledAt.value = Date.now()
+      s.tagQueueLastReconciledAt.value = receivedAt
     }
     // embedding 队列计数（单位：标签）——日报生成的双队列清空判据需要它：
     // 只给标签队列会让人误以为「队列已清空」→ 定时任务应该已经出报错了。
@@ -177,16 +214,35 @@ async function reconcile(): Promise<boolean> {
         processing: response.data.embedding_queue.processing ?? 0,
         completedToday: response.data.embedding_queue.completed_today ?? 0,
         failed: response.data.embedding_queue.failed ?? 0,
+        oldestPendingAgeSeconds: response.data.embedding_queue.oldest_pending_age_seconds ?? null,
       }
-      s.embeddingQueueReady.value = true
     }
+    s.embeddingQueueReady.value = Boolean(response.data.embedding_queue)
     // 未读数：浏览会话内跳过回写（见 browsingSessionActive 注释）
     if (response.data.notifications && !s.browsingSessionActive.value) {
       s.unreadCount.value = response.data.notifications.unread
     }
+    s.failed.value = false
+    s.sample.value = {
+      receivedAt,
+      hasSchedulers,
+      // 单边明确为停即可用；两边都拿到才可用默认的「未停」结果。
+      hasAnalysisState: hasSchedulers && (
+        response.analysis_paused === true || response.ai_healthy === false
+        || (typeof response.analysis_paused === 'boolean' && typeof response.ai_healthy === 'boolean')
+      ),
+      hasHealthRoutes: hasSchedulers && Array.isArray(response.ai_health_routes),
+      hasTagCompletedToday: Number.isFinite(response.data.tag_queue?.completed_today),
+      hasEmbeddingCompletedToday: Number.isFinite(response.data.embedding_queue?.completed_today),
+      hasBothQueueLoads: [response.data.tag_queue, response.data.embedding_queue]
+        .every(queue => Number.isFinite(queue?.pending) && Number.isFinite(queue?.processing)),
+    }
     return true
   } catch {
-    // 静默降级：失败保留旧值 + 退避（由 fire 的调度逻辑处理），不转错误态
+    // 旧请求失败也不能清掉新成功样本；只有接受的失败才走退避。
+    if (!acceptResult(request)) return null
+    s.failed.value = true
+    s.sample.value = null
     return false
   }
 }
@@ -194,6 +250,7 @@ async function reconcile(): Promise<boolean> {
 async function fire(): Promise<void> {
   fireTimestamps.push(Date.now())
   const ok = await reconcile()
+  if (ok === null) return
   if (ok) {
     consecutiveFailures = 0
   } else {
@@ -241,6 +298,8 @@ export function usePollBundle() {
   return {
     /** 调度器状态列表（分发目标，供热态判定与消费点读取） */
     schedulers: s.schedulers,
+    /** 最近一次对账是否失败（分发目标，键 `poll:failed`） */
+    failed: s.failed,
     reconcile,
     reconcileNow,
     ensureStarted,
@@ -257,6 +316,7 @@ export function usePollBundle() {
       }
       fireTimestamps = []
       consecutiveFailures = 0
+      lastSettledRequest = ++requestSequence
     },
   }
 }

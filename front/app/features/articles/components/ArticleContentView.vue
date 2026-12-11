@@ -3,6 +3,9 @@ import { Icon } from '@iconify/vue'
 import type { Article } from '~/types'
 import { useNuxtApp } from '#app'
 import { useAI } from '~/composables/useAI'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import { useArticleContentView } from '~/features/articles/composables/useArticleContentView'
 import type { ArticleStatusMenuProps } from './ArticleStatusMenu.vue'
 import ArticleContentToolbar from './ArticleContentToolbar.vue'
@@ -29,7 +32,7 @@ const props = withDefaults(defineProps<Props>(), {
   article: null,
   articles: () => [],
   highlightedTagSlugs: () => [],
-  fullscreenZIndex: 100,
+  fullscreenZIndex: Z_INDEX.inplaceFullscreen,
 })
 
 const emit = defineEmits<{
@@ -40,20 +43,21 @@ const emit = defineEmits<{
 
 const {
   viewMode, iframeLoading, isFullscreen,
-  selectedContentSource,
-  manualFirecrawlLoading, manualSummaryLoading, manualTaggingLoading, manualDetectionLoading, manualRecheckLoading,
-  manualActionError, taggingError,
+  manualFirecrawlLoading, manualSummaryLoading, manualTaggingLoading, manualTranslationLoading,
+  manualDetectionLoading, manualRecheckLoading,
+  manualActionError, taggingError, translationActionError,
   scrollProgress, scrollTop, contentContainer, fullscreenContentContainer,
   showBackTop,
   feed, hasPrev, hasNext, mergedArticle, currentIndex,
   actionBusy,
   manualFirecrawlLabel, manualSummaryLabel, manualTaggingLabel,
-  showContentSourceToggle, displayContent, showDescription,
-  detailLines, renderedStoredSummary,
+  showContentSourceToggle, displayContent, displayTitle, showDescription,
+  detailLines, renderedStoredSummary, showTranslationDetail,
   activeContentSource,
   onContentScroll, scrollToTop,
-  handleManualFirecrawl, handleManualSummary, handleManualTagging, handleManualAiDetection,
-  handleRecheckAiDetection,
+  handleManualFirecrawl, handleManualSummary, handleManualTagging, handleManualTranslation,
+  handleManualAiDetection, handleRecheckAiDetection,
+  setContentSource,
   handleTagWatchToggle, openOriginal, toggleViewMode, toggleFullscreen,
   handleIframeLoad, handleIframeError,
   readingTime, trackEvent, uploadEvents, lastScrollDepth,
@@ -84,10 +88,6 @@ function handleFavorite() {
 
 const hasMultipleArticles = computed(() => (props.articles?.length ?? 0) > 1)
 
-function setContentSource(source: string) {
-  selectedContentSource.value = source as any
-}
-
 /** 工具栏状态/菜单数据（design D3：从 composable 直取，不经 PreviewPanel 转发） */
 const statusMenuProps = computed<ArticleStatusMenuProps>(() => ({
   article: mergedArticle.value,
@@ -100,6 +100,7 @@ const statusMenuProps = computed<ArticleStatusMenuProps>(() => ({
   manualFirecrawlLoading: Boolean(manualFirecrawlLoading.value),
   manualSummaryLoading: Boolean(manualSummaryLoading.value),
   manualTaggingLoading: Boolean(manualTaggingLoading.value),
+  manualTranslationLoading: Boolean(manualTranslationLoading.value),
   manualDetectionLoading: Boolean(manualDetectionLoading.value),
   manualRecheckLoading: Boolean(manualRecheckLoading.value),
   manualFirecrawlLabel: manualFirecrawlLabel.value,
@@ -107,7 +108,9 @@ const statusMenuProps = computed<ArticleStatusMenuProps>(() => ({
   manualTaggingLabel: manualTaggingLabel.value,
   manualActionError: manualActionError.value,
   taggingError: taggingError.value,
+  translationActionError: translationActionError.value,
   detailLines: detailLines.value,
+  showTranslationDetail: Boolean(showTranslationDetail.value),
   showContentSourceToggle: Boolean(showContentSourceToggle.value),
   activeContentSource: (activeContentSource.value ?? 'original') as string,
 }))
@@ -128,7 +131,7 @@ const previewProps = computed(() => ({
   articlePubDate: props.article?.pubDate ?? '',
   articleAuthor: props.article?.author ?? null,
   articleRead: Boolean(props.article?.read),
-  articleTitleFull: props.article?.title ?? '',
+  articleTitleFull: displayTitle.value,
   handleManualTagging: handleManualTagging,
   handleTagWatchToggle: handleTagWatchToggle,
   openOriginal: openOriginal,
@@ -157,7 +160,8 @@ const previewProps = computed(() => ({
       @toggle-fullscreen="toggleFullscreen" @navigate-prev="handleNavigatePrev"
       @navigate-next="handleNavigateNext" @open-original="openOriginal"
       @manual-firecrawl="handleManualFirecrawl" @manual-summary="handleManualSummary"
-      @manual-tagging="handleManualTagging" @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
+      @manual-tagging="handleManualTagging" @manual-translation="handleManualTranslation"
+      @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
       @set-content-source="setContentSource"
     />
 
@@ -174,11 +178,15 @@ const previewProps = computed(() => ({
       :loading="iframeLoading" @iframe-load="handleIframeLoad"
       @iframe-error="handleIframeError" @open-original="openOriginal" />
 
-    <button v-if="viewMode === 'preview'"
-      class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
-      @click="scrollToTop">
-      <Icon icon="mdi:chevron-up" width="20" height="20" />
-    </button>
+    <AppTooltip v-if="viewMode === 'preview'" content="回到顶部" placement="left">
+      <AppButton
+        class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
+        variant="primary" size="sm" icon-only aria-label="回到顶部"
+        @click="scrollToTop"
+      >
+        <Icon icon="mdi:chevron-up" width="20" height="20" />
+      </AppButton>
+    </AppTooltip>
   </div>
 
   <!-- Fullscreen mode -->
@@ -194,7 +202,8 @@ const previewProps = computed(() => ({
         @toggle-fullscreen="toggleFullscreen" @navigate-prev="handleNavigatePrev"
         @navigate-next="handleNavigateNext" @open-original="openOriginal"
         @manual-firecrawl="handleManualFirecrawl" @manual-summary="handleManualSummary"
-        @manual-tagging="handleManualTagging" @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
+        @manual-tagging="handleManualTagging" @manual-translation="handleManualTranslation"
+        @manual-ai-detection="handleManualAiDetection" @recheck-ai-detection="handleRecheckAiDetection"
         @set-content-source="setContentSource"
       />
 
@@ -211,11 +220,15 @@ const previewProps = computed(() => ({
         :loading="iframeLoading" @iframe-load="handleIframeLoad"
         @iframe-error="handleIframeError" @open-original="openOriginal" />
 
-      <button v-if="viewMode === 'preview'"
-        class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
-        @click="scrollToTop">
-        <Icon icon="mdi:chevron-up" width="20" height="20" />
-      </button>
+      <AppTooltip v-if="viewMode === 'preview'" content="回到顶部" placement="left">
+        <AppButton
+          class="back-to-top-btn" :class="{ 'back-to-top-btn--visible': showBackTop }"
+          variant="primary" size="sm" icon-only aria-label="回到顶部"
+          @click="scrollToTop"
+        >
+          <Icon icon="mdi:chevron-up" width="20" height="20" />
+        </AppButton>
+      </AppTooltip>
     </div>
   </Teleport>
 </template>

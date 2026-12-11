@@ -238,7 +238,7 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 
 | 调度器 | 间隔 | 清理对象与条件 |
 | ------ | ---- | -------------- |
-| `log_cleanup` | 86400s（每日，启动延迟5min） | `DELETE FROM ai_call_logs WHERE created_at < now()-7天`；`DELETE FROM otel_spans WHERE start_time_unix_nano < now()-7天`。**保留 7 天**。另：`DELETE FROM ai_embedding_cache WHERE created_at < now()-14天`（embedding 结果缓存，仅白名单 operation 落行；存储格式为 bytea 二进制 float32 小端字节流，~10KB/条，见 `models/embedding_codec.go`——optimize-pg-storage：原 jsonb 文本形式 ~31.5KB/条，2026-08-28 起 pre-migrate 非破坏转换）；`DELETE FROM embedding_queues WHERE status='completed' AND created_at < now()-1天`（add-notification-center：30 天收紧为 1 天，每天重置）；`DELETE FROM tag_jobs / firecrawl_jobs WHERE status='completed' AND created_at < now()-1天`（每日重置）；`DELETE FROM tag_jobs / firecrawl_jobs / embedding_queues WHERE status='failed' AND created_at < now()-30天`（failed 保留 30 天，保面板重试）。支撑索引见迁移 20260917_0003（五部分索引）+ 既有 idx_embedding_queues_completed_created。 |
+| `log_cleanup` | 86400s（每日，启动延迟5min） | `DELETE FROM ai_call_logs WHERE created_at < now()-7天`；`DELETE FROM otel_spans WHERE start_time_unix_nano < now()-7天`。**保留 7 天**。另：`DELETE FROM ai_embedding_cache WHERE created_at < now()-14天`（embedding 结果缓存，仅白名单 operation 落行；存储格式为 bytea 二进制 float32 小端字节流，~10KB/条，见 `models/embedding_codec.go`——optimize-pg-storage：原 jsonb 文本形式 ~31.5KB/条，2026-08-28 起 pre-migrate 非破坏转换）；`DELETE FROM embedding_queues WHERE status='completed' AND created_at < now()-1天`（add-notification-center：30 天收紧为 1 天，每天重置）；`DELETE FROM tag_jobs / translation_jobs / firecrawl_jobs WHERE status='completed' AND created_at < now()-1天`（每日重置）；`DELETE FROM tag_jobs / translation_jobs / firecrawl_jobs / embedding_queues WHERE status='failed' AND created_at < now()-30天`（failed 保留 30 天，保面板重试；`translation_jobs` 为 add-feed-auto-translate 并入的翻译作业，无面板但要与 `failed` 行保 30 天供排查）。支撑索引见迁移 20260917_0003（五部分索引）+ 既有 idx_embedding_queues_completed_created。 |
 | `aux_label_cleanup` | 3600s（每时，启动延迟10min） | 软禁用「无活跃引用」的辅助标签：`semantic_labels` 中 `label_type='auxiliary' AND status='active' AND protected=false AND created_at < now()-1天` 且无 `topic_tag_semantic_labels` 引用且不在 `board_composition` 中 → `status='disabled'`（并删其 board_composition 行）。**不硬删**，模式为 disable、宽限1天。 |
 | `blocked_article_recovery` | 3600s（每时） | 恢复卡在 `articles.firecrawl_status IN ('waiting_for_firecrawl','blocked')` 且其 `feed.firecrawl_enabled=true` 的文章 → 置回 `pending` 重试。另含 STAT-05 告警（阻塞数>50 时 WARN）。 |
 | ~~`preference_update`~~ | ~~1800s（每30min）~~ | **已废弃（无此调度器）**：聚合 `reading_behaviors`→`user_preferences` 的旧偏好体系已随 preference-vector-feed-discovery 整体拆除（代码零引用）；`user_preferences` 表本身也可能仍残留在未开启 `MIGRATIONS_ALLOW_DESTRUCTIVE` 的环境。现状：行为数据仅作偏好**向量画像**的权重源，无此调度器。 |
@@ -254,6 +254,7 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 - `articles.firecrawl_status: processing → pending`
 - `firecrawl_jobs.status: leased → pending`（清 leased_at / lease_expires_at）
 - `tag_jobs.status: leased → pending`（清 leased_at / lease_expires_at）
+- `translation_jobs.status: leased → pending`（清 leased_at / lease_expires_at，add-feed-auto-translate）
 
 同一启动阶段（`StartRuntime`，`internal/app/runtime.go`）还会做**自增序列漂移自愈**（fix-feed-delete-and-sequence-drift，2026-09-28）：扫描「有 `id` 列且存在 `<table>_id_seq`」的表，凡「下一次 `nextval` 分配值 ≤ 表内 `max(id)`」即执行 `setval(seq, max(id)+1, false)` 并打 WARN 日志（无漂移时不写入；单表失败不阻塞启动）。漂移成因与手工核对/兜底见 [deployment.md](../deployment.md#序列漂移与启动自愈sequence-drift)。
 
@@ -267,6 +268,12 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 - Claim 时先回收过期租约（`lease_expires_at <= now`）→ pending；再把 `attempt_count >= max_attempts(默认5)` 的 pending 置为 failed；然后按 `priority DESC, available_at ASC, id ASC` 领取 → `leased` 并 `attempt_count++`。
 - 失败重试：`MarkFailed` 以退避时间重置为 `pending`（`available_at = now+backoff`）；`attempt_count` 达到 `max_attempts` 后转 `failed`。**租约到期自动回收**即自动重试。
 - **行级清除（add-notification-center 起）**：completed 行保留 1 天（每日重置）、failed 行保留 30 天，由 `log_cleanup` 每日删除（打标结果固化在 `article_tags`，队列行只是处理痕迹，删除不丢数据）。
+
+**translation_jobs**（同 lease 租约模型，`reader/repository/translation_job_queue.go` + `reader/service/translation_queue.go`，add-feed-auto-translate）：
+
+- 状态机：`pending → leased → completed / failed`；租约 10 分钟、1 秒轮询、批量 1、并发 1（打标有活时让路）。
+- 重试：`max_attempts` 默认 3，可重试失败按 1 / 2 / 4… 分钟退避（帽 30 分钟）重置为 `pending`；文案/截断/空输出等不可重试错误直接 `failed`。
+- 启动收敛：`leased → pending`（同 `firecrawl_jobs` / `tag_jobs`）；**行级清除**：completed 保留 1 天、failed 保留 30 天，由 `log_cleanup` 每日删除（译文已固化在 `articles.translated_*`）。
 
 **embedding_queues / merge_reembedding_queues**（SELECT FOR UPDATE SKIP LOCKED，`core/embedding_queue.go`）：
 

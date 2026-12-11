@@ -86,7 +86,7 @@ func TestSelectAnchorableTopics_AgreementWithAssignment(t *testing.T) {
 		{ClusterLabel: "hits in-window-3", Embedding: vecStr(0.79, 0.49, 0), MatchedTopicID: &id3, LaneTier: "l2_llm"},
 	}
 
-	decisions := planTopicAssignments(sections, selected, cfg, reportDate)
+	decisions := planTopicAssignments(sections, selected, cfg, reportDate, nil)
 	require.Len(t, decisions, 2)
 
 	for _, d := range decisions {
@@ -112,7 +112,7 @@ func TestSelectAnchorableTopics_AgreementWithAssignment(t *testing.T) {
 	sectionForStale := []DailyReportSection{{
 		ClusterLabel: "misses stale", Embedding: vecStr(0.89, 0.39, 0), MatchedTopicID: &id4, LaneTier: "l2_llm",
 	}}
-	decisionsForStale := planTopicAssignments(sectionForStale, filteredSelected, cfg, reportDate)
+	decisionsForStale := planTopicAssignments(sectionForStale, filteredSelected, cfg, reportDate, nil)
 	require.Len(t, decisionsForStale, 1)
 	assert.Equal(t, TopicConfAutoNew, decisionsForStale[0].confidence,
 		"pointing at a filtered candidate must trigger auto_new, not anchor hit")
@@ -150,7 +150,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorHit_L1(t *testing.T) {
 		ClusterLabel: "AI 编程竞争", Embedding: vecStr(0.99, 0.01, 0),
 		MatchedTopicID: &mit, LaneTier: "l1_direct",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAnchorHit, dec[0].confidence)
 	assert.Equal(t, uint(12), dec[0].topicID)
@@ -176,7 +176,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorHit_L2(t *testing.T) {
 		MatchedTopicID: &mit,
 		LaneTier:       "l2_llm",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAnchorHit, dec[0].confidence, "must anchor, not open new candidate")
 	assert.Equal(t, uint(13), dec[0].topicID, "anchor to the lane-chosen topic, not the nearest")
@@ -193,7 +193,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorUsesEmbeddingFallback(t *testing.
 		ClusterLabel: "AI", Embedding: vecStr(0.99, 0.01, 0),
 		MatchedTopicID: &mit, LaneTier: "l1_direct",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAnchorHit, dec[0].confidence)
 	assert.Equal(t, uint(12), dec[0].topicID)
@@ -210,7 +210,7 @@ func TestPlanTopicAssignments_LaneDriven_AnchorTopicAbsentBecomesNew(t *testing.
 		ClusterLabel: "ghost", Embedding: vecStr(0.99, 0.01, 0),
 		MatchedTopicID: &missing, LaneTier: "l2_llm",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAutoNew, dec[0].confidence)
 	assert.Equal(t, "l3_new", dec[0].laneTier)
@@ -224,7 +224,7 @@ func TestPlanTopicAssignments_LaneDriven_L3New(t *testing.T) {
 	sections := []DailyReportSection{{
 		ClusterLabel: "量子计算商用", Embedding: vecStr(0, 1, 0), LaneTier: "l3_new",
 	}}
-	dec := planTopicAssignments(sections, topics, cfg, time.Now())
+	dec := planTopicAssignments(sections, topics, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfAutoNew, dec[0].confidence)
 	assert.Equal(t, "l3_new", dec[0].laneTier)
@@ -236,7 +236,7 @@ func TestPlanTopicAssignments_LaneDriven_L3New(t *testing.T) {
 func TestPlanTopicAssignments_LaneDriven_Unmatched_EmptyEmbedding(t *testing.T) {
 	cfg := DefaultPersistentTopicConfig()
 	sections := []DailyReportSection{{ClusterLabel: "no embedding", Embedding: "", LaneTier: "l1_direct"}}
-	dec := planTopicAssignments(sections, nil, cfg, time.Now())
+	dec := planTopicAssignments(sections, nil, cfg, time.Now(), nil)
 	require.Len(t, dec, 1)
 	assert.Equal(t, TopicConfUnmatched, dec[0].confidence)
 	assert.Equal(t, "l1_direct", dec[0].laneTier)
@@ -533,11 +533,12 @@ func TestSetSectionTopicAssignment_AttachWritesManualSnapshot(t *testing.T) {
 	assert.Nil(t, snapshot.Status, "topic_status_at_report → NULL")
 }
 
-// TestSetSectionTopicAssignment_FlagsAffectedTopicForRecompute covers task 3.3
-// + spec「加回后质心窗口重新纳入」: the affected lane (the one the node left /
-// the one it joined) is flagged centroid_pending_recompute, and the centroid
-// column itself is NOT written (task 3.7 / spec「归属变更不立即重算质心」).
-func TestSetSectionTopicAssignment_FlagsAffectedTopicForRecompute(t *testing.T) {
+// TestSetSectionTopicAssignment_RefreshesAffectedTopicCentroid covers task 3.3
+// + spec「移除后质心立即按窗口收缩」/「加回后质心窗口重新纳入」: the affected lane
+// (the one the node left / the one it joined) has its centroid recomputed right
+// after the commit and its pending flag cleared; the untouched lane keeps both
+// its centroid and its flag state.
+func TestSetSectionTopicAssignment_RefreshesAffectedTopicCentroid(t *testing.T) {
 	repo := setupManualTopicTestDB(t)
 	boardID := seedTestBoard(t, repo.db)
 	reportID := seedAssignmentReport(t, repo.db, boardID, "2026-11-10")
@@ -545,27 +546,34 @@ func TestSetSectionTopicAssignment_FlagsAffectedTopicForRecompute(t *testing.T) 
 	oldTopic := seedAssignmentTopic(t, repo.db, boardID, "lane A", TopicStatusActive, []float64{1, 0, 0}, []float64{0, 0, 1})
 	newTopic := seedAssignmentTopic(t, repo.db, boardID, "lane B", TopicStatusActive, []float64{0, 1, 0}, []float64{0, 1, 0})
 	sec := seedAssignmentSection(t, repo.db, reportID, "s1", []float64{1, 0, 0}, &oldTopic.ID)
+	// 目标泳道已有一个成员（阈值 2 条以上才走滚动均值，否则退化回首义）。
+	seedAssignmentSection(t, repo.db, reportID, "s2", []float64{0, 1, 0}, &newTopic.ID)
 
-	// 移除 → 被移除时所属话题被置位。
+	// 移除 → 被移除时所属话题立即重算（窗口里再无该节点）。
 	_, err := repo.SetSectionTopicAssignment(sec.ID, nil)
 	require.NoError(t, err)
 
 	var reloadedOld BoardPersistentTopic
 	require.NoError(t, repo.db.First(&reloadedOld, oldTopic.ID).Error)
-	assert.True(t, reloadedOld.CentroidPendingRecompute, "移除 → 原话题置待重算")
-	assertVecEqual(t, FloatsToPgVector([]float64{0, 0, 1}), reloadedOld.Centroid)
+	assert.False(t, reloadedOld.CentroidPendingRecompute, "移除后立即重算成功 → 待重算标记已清")
+	// 窗口里已无可用 section（<2）→ 退化回首义向量，不再是旧质心。
+	assertVecEqual(t, FloatsToPgVector([]float64{1, 0, 0}), reloadedOld.Centroid)
 
 	var reloadedNew BoardPersistentTopic
 	require.NoError(t, repo.db.First(&reloadedNew, newTopic.ID).Error)
 	assert.False(t, reloadedNew.CentroidPendingRecompute, "未受影响的话题不置位")
+	assertVecEqual(t, FloatsToPgVector([]float64{0, 1, 0}), reloadedNew.Centroid)
 
-	// 加回 → 目标话题被置位。
+	// 加回 → 目标话题立即重算。
 	_, err = repo.SetSectionTopicAssignment(sec.ID, &newTopic.ID)
 	require.NoError(t, err)
 
 	require.NoError(t, repo.db.First(&reloadedNew, newTopic.ID).Error)
-	assert.True(t, reloadedNew.CentroidPendingRecompute, "加回 → 目标话题置待重算")
-	assertVecEqual(t, FloatsToPgVector([]float64{0, 1, 0}), reloadedNew.Centroid)
+	assert.False(t, reloadedNew.CentroidPendingRecompute, "加回后立即重算成功 → 待重算标记已清")
+	alpha := LoadPersistentTopicConfig(repo.db).CentroidAnchorWeight
+	want, ok := blendCentroidWithAnchor([]float64{0.5, 0.5, 0}, []float64{0, 1, 0}, alpha)
+	require.True(t, ok)
+	assertVecEqual(t, FloatsToPgVector(want), reloadedNew.Centroid)
 }
 
 // TestSetSectionTopicAssignment_LeavesHitCountersAndStatusUntouched covers
@@ -664,12 +672,12 @@ func TestSetSectionTopicAssignment_ReassignFromCandidateLane(t *testing.T) {
 	require.NotNil(t, reloaded.PersistentTopicID)
 	assert.Equal(t, target.ID, *reloaded.PersistentTopicID)
 
-	// 两条泳道的滚动窗口都变了 → 都置待重算。
+	// 两条泳道的滚动窗口都变了 → 提交后两条都立即重算并清标记。
 	var reloadedTarget, reloadedSource BoardPersistentTopic
 	require.NoError(t, repo.db.First(&reloadedTarget, target.ID).Error)
 	require.NoError(t, repo.db.First(&reloadedSource, source.ID).Error)
-	assert.True(t, reloadedTarget.CentroidPendingRecompute, "目标泳道置待重算")
-	assert.True(t, reloadedSource.CentroidPendingRecompute, "来源泳道置待重算")
+	assert.False(t, reloadedTarget.CentroidPendingRecompute, "目标泳道提交后立即重算并清标记")
+	assert.False(t, reloadedSource.CentroidPendingRecompute, "来源泳道提交后立即重算并清标记")
 
 	// 留痕行：来源 → 目标。
 	history, err := repo.ListSectionAssignmentHistory(sec.ID)
@@ -848,10 +856,11 @@ func TestDetachTopicSectionsByDate_ReleasesOnlyThatDay(t *testing.T) {
 	assert.Nil(t, reloadedFree.PersistentTopicID)
 	assert.Nil(t, reloadedFree.ManualAssignmentAt)
 
-	// 受影响话题置待重算。
+	// 受影响话题提交后立即重算并清掉待重算标记（s4/s5 仍在窗口里）。
 	var reloadedTopic BoardPersistentTopic
 	require.NoError(t, repo.db.First(&reloadedTopic, topic.ID).Error)
-	assert.True(t, reloadedTopic.CentroidPendingRecompute)
+	assert.False(t, reloadedTopic.CentroidPendingRecompute)
+	assert.NotEmpty(t, reloadedTopic.Centroid, "批量移除后质心已重算")
 }
 
 // TestDetachTopicSectionsByDate_UnknownTopicAndEmptyDay covers the

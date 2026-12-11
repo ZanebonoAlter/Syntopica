@@ -12,8 +12,7 @@ import type { LaneCorrectionNode } from '~/features/tags/composables/useLaneCorr
  * - 点节点只改选中态（**不改成员数**：画布不抛任何归属事件）；
  * - 节点卡跟随选中节点；缩放后卡片位置不塌扁；
  * - 「更早」折叠带：虚线分隔 +「更早 · N」+ 首义虚线圆点纵向堆叠（非比例），上限 6 +「+M」；
- * - 折叠带勾选与左栏「更早」分组同一份选择集（emit toggleAnchor）；
- * - 确认条在画布内（不叠弹窗）；
+ * - 折叠带可聚焦窗外首义节点，不修改首义；
  * - 状态矩阵：loading 骨架 / error 行内错误 + 重试（**首次加载失败不呈现业务空态**）/ empty 空态；
  * - 图例只 4 个符号，工具条 / 图例 / 节点卡无解说性长句（A-9）。
  */
@@ -67,13 +66,10 @@ function mountCanvas(overrides: Record<string, unknown> = {}) {
       readonlyNodes: READONLY,
       removedNodes: [],
       foldNodes: FOLD,
-      anchorSelection: [],
       focusId: null,
       loading: false,
       error: null,
       emptyNote: null,
-      confirmVisible: false,
-      sourceLabel: '自动（创建话题时写入）',
       ...overrides,
     },
   })
@@ -266,13 +262,15 @@ describe('LaneCorrectionCanvas · 更早折叠带（A-12）', () => {
     expect(band.find('.lcc-fold-sep').exists()).toBe(true)
   })
 
-  it('带内节点可勾选（与左栏「更早」分组同一份选择集）', async () => {
+  it('带内节点可聚焦，但折叠带没有首义编辑控件', async () => {
     const w = mountCanvas()
-    await w.find('[data-testid="lane-fold-check-f1"]').trigger('click')
-    expect(w.emitted('toggleAnchor')).toEqual([['f1']])
+    const band = w.get('[data-testid="lane-fold-band"]')
+    await band.get('[data-testid="lane-fold-node-f1"]').trigger('click')
+    expect(w.emitted('focus')).toEqual([['f1']])
+    expect(band.find('[role="checkbox"]').exists()).toBe(false)
   })
 
-  it('上限 6 个 + 「+M」溢出标记（全量在左栏「更早」分组）', () => {
+  it('上限 6 个 + 「+M」溢出标记', () => {
     const many = Array.from({ length: 8 }, (_, index) => node(`f${index}`, '2026-10-21', `更早节点 ${index}`, { outsideWindow: true }))
     const w = mountCanvas({ foldNodes: many })
     expect(w.find('[data-testid="lane-fold-node-f0"]').exists()).toBe(true)
@@ -323,31 +321,17 @@ describe('LaneCorrectionCanvas · 节点标题可读性（D-1）', () => {
   })
 })
 
-describe('LaneCorrectionCanvas · 确认条与文字纪律', () => {
-  it('确认条在画布内（不叠弹窗），带当前首义来源', async () => {
-    const w = mountCanvas({ confirmVisible: true })
-    const bar = w.find('[data-testid="lane-anchor-confirm"]')
-    expect(bar.exists()).toBe(true)
-    expect(bar.text()).toContain('自动（创建话题时写入）')
-    expect(w.find('.app-dialog').exists()).toBe(false)
-    await w.find('[data-testid="lane-anchor-confirm-ok"]').trigger('click')
-    expect(w.emitted('confirmApply')).toHaveLength(1)
-    await w.find('[data-testid="lane-anchor-confirm-cancel"]').trigger('click')
-    expect(w.emitted('cancelApply')).toHaveLength(1)
-  })
-
-  it('图例按新契约：候选大小=接近度（成员固定尺寸）+ 已生效首义/待提交勾选分立 + 相关标志；无解说长句（align-lane-correction-workface A-9）', () => {
-    const w = mountCanvas({ focusId: 'm1' })
-    const legend = w.find('.lcc-legend')
-    expect(legend.text().replace(/\s+/g, '')).toBe(
-      '成员候选大小=接近度已生效首义待提交勾选⊘已移出相关',
-    )
-    // 尺寸图例：候选以「小圆—大圆」表达分档，不再用单一固定圆冒充
-    expect(legend.findAll('.lcc-lg--scale-sm').length).toBe(1)
-    expect(legend.findAll('.lcc-lg--scale-lg').length).toBe(1)
-    // 两种首义标记互斥可辨
-    expect(legend.findAll('.lcc-lg--anchor-effective').length).toBe(1)
-    expect(legend.findAll('.lcc-lg--anchor-pending').length).toBe(1)
+describe('LaneCorrectionCanvas · 图例与文字纪律', () => {
+  it('图例用大小表达接近度，并区分草稿首义和已生效首义', async () => {
+    const w = mountCanvas({ focusId: 'm1', anchorIds: ['m1'] })
+    const legend = w.get('.lcc-legend')
+    expect(legend.text().replace(/\s+/g, '')).toBe('成员候选大小=接近度已生效首义⊘已移出相关')
+    expect(legend.find('.lcc-lg--scale-sm').exists()).toBe(true)
+    expect(legend.find('.lcc-lg--scale-lg').exists()).toBe(true)
+    expect(w.get('.lcc-anchor-ring').classes()).toContain('lcc-anchor-ring--effective')
+    await w.setProps({ anchorDirty: true })
+    expect(legend.get('.lcc-lg--anchor-draft').element.parentElement?.textContent).toBe('首义草稿')
+    expect(w.get('.lcc-anchor-ring').classes()).not.toContain('lcc-anchor-ring--effective')
     const banned = ['不是置信度', '点节点', '勾选 =', '重心 =', 'α']
     for (const text of banned) {
       expect(w.text()).not.toContain(text)
@@ -642,15 +626,14 @@ describe('LaneCorrectionCanvas · 成员区行距按节点占高（fix-lane-row-
 // ── 拖拽改归属（align-lane-correction-workface 第 4 节 ADDED） ────────────────
 
 describe('LaneCorrectionCanvas · 拖拽改归属（align-lane-correction-workface 4.1）', () => {
-  it('4.1-a 候选拖入成员区 → emit add（松手即落库，无草稿态）', async () => {
+  it('4.1-a 候选拖入成员区 → emit add（记入草稿）', async () => {
     const w = mountCanvas()
     await dragNode(w, 'c1', { x: 400, y: zoneY(w, 'member') })
     expect(w.emitted('add')).toEqual([['c1']])
     expect(w.emitted('remove')).toBeUndefined()
     expect(w.emitted('restore')).toBeUndefined()
-    // 即时落库：没有「应用 / 取消」草稿态，也不叠弹窗
+    // 拖拽只发出编辑意图，不叠弹窗。
     expect(w.find('.app-dialog').exists()).toBe(false)
-    expect(w.find('[data-testid="lane-anchor-confirm"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -663,7 +646,7 @@ describe('LaneCorrectionCanvas · 拖拽改归属（align-lane-correction-workfa
     w.unmount()
   })
 
-  it('4.1-c 已移出节点拖回成员区 → emit restore（与左栏「加回来」同一路径）', async () => {
+  it('4.1-c 已移出节点拖回成员区 → emit restore（与右栏「加回来」同一路径）', async () => {
     const removed = [node('rm1', '2026-11-11', '本次移出节点', { topicId: '7' })]
     const w = mountCanvas({ removedNodes: removed })
     await dragNode(w, 'rm1', { x: 400, y: zoneY(w, 'member') })
@@ -717,25 +700,13 @@ describe('LaneCorrectionCanvas · 拖拽改归属（align-lane-correction-workfa
     w.unmount()
   })
 
-  it('4.5 落库失败：节点回原分区 + 内联标错，不弹窗、不给去处选择器', async () => {
-    const w = mountCanvas()
-    const before = Number(w.find('[data-testid="lane-node-c1"] .lcc-point').attributes('cy'))
-    await dragNode(w, 'c1', { x: 400, y: zoneY(w, 'member') })
-    expect(w.emitted('add')).toEqual([['c1']])
-    // 写请求期间：节点进 pendingIds（半透明 + 不可再拖）
-    await w.setProps({ pendingIds: ['c1'] })
-    expect(w.find('[data-testid="lane-node-c1"]').classes()).toContain('is-pending')
-    // 写失败：props 未变 → 分区回滚；pending 结束 → 就地标错
-    await w.setProps({ pendingIds: [] })
-    const node = w.find('[data-testid="lane-node-c1"]')
-    expect(node.classes()).toContain('is-error')
-    expect(Number(node.find('.lcc-point').attributes('cy'))).toBe(before) // 仍在候选区
-    expect(node.find('title').text()).toContain('落库失败')
-    expect(w.find('[data-testid="lane-node-error-live"]').text()).toContain('落库失败')
-    // 内联标错＝就地红描边 + 文案，不弹窗、不中断后续拖拽
+  it('4.5 保存失败仍按草稿分区展示，并从回执标错，不打断后续拖拽', async () => {
+    const w = mountCanvas({ draftIds: ['m1'], assignmentErrors: { m1: '写入被拒' } })
+    const member = w.get('[data-testid="lane-node-m1"]')
+    expect(member.classes()).toContain('is-member')
+    expect(member.classes()).toContain('is-error')
+    expect(member.find('title').text()).toContain('未保存 · 写入被拒')
     expect(w.find('.app-dialog').exists()).toBe(false)
-    expect(w.find('select').exists()).toBe(false)
-    // 失败后仍可继续拖其它节点（不整块禁用）
     await dragNode(w, 'm1', { x: 400, y: zoneY(w, 'candidate') })
     expect(w.emitted('remove')).toEqual([['m1']])
     w.unmount()

@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getMock, postMock, patchMock, deleteMock, buildQueryParamsMock } = vi.hoisted(() => ({
+const { getMock, postMock, putMock, patchMock, deleteMock, buildQueryParamsMock } = vi.hoisted(() => ({
   getMock: vi.fn(),
   postMock: vi.fn(),
+  putMock: vi.fn(),
   patchMock: vi.fn(),
   deleteMock: vi.fn(),
   buildQueryParamsMock: vi.fn(() => 'days=7'),
@@ -12,6 +13,7 @@ vi.mock('./client', () => ({
   apiClient: {
     get: getMock,
     post: postMock,
+    put: putMock,
     patch: patchMock,
     delete: deleteMock,
     buildQueryParams: buildQueryParamsMock,
@@ -19,6 +21,108 @@ vi.mock('./client', () => ({
 }))
 
 import { useDailyReportsApi } from './dailyReports'
+
+it('GET 和 PUT 的辅助标签响应保留锚来源、裸词提示、主体词与反馈', async () => {
+  getMock.mockResolvedValueOnce({
+    success: true,
+    data: {
+      constraints: [{ term: '芯片', mode: 'required', anchor_source: 'term', anchor_hint: '未找到可用向量' }],
+      subject_terms: ['DeepSeek'],
+      subject_aliases: ['深度求索'],
+    },
+  })
+  const feedback = {
+    hit_sections: 12,
+    decidable_sections: 40,
+    hit_rate: 0.3,
+    state: 'low',
+    hint: '术语可能与标签用词不一致',
+    window: 30,
+    terms: [],
+  }
+  putMock.mockResolvedValueOnce({
+    success: true,
+    data: {
+      constraints: [{ term: '芯片', mode: 'required', anchor_source: 'tag' }],
+      subject_terms: ['DeepSeek'],
+      subject_aliases: ['深度求索'],
+      term_feedback: feedback,
+    },
+  })
+  const api = useDailyReportsApi()
+  const loaded = await api.getTopicLaneConstraints(7)
+  const saved = await api.putTopicLaneConstraints(
+    7,
+    [{ term: '芯片', mode: 'required' }],
+    { subject_terms: ['DeepSeek'], subject_aliases: ['深度求索'] },
+  )
+  expect(loaded.data?.constraints[0]).toMatchObject({ anchor_source: 'term', anchor_hint: '未找到可用向量' })
+  expect(loaded.data?.subject_terms).toEqual(['DeepSeek'])
+  expect(loaded.data?.subject_aliases).toEqual(['深度求索'])
+  expect(saved.data?.constraints[0]).toMatchObject({ anchor_source: 'tag' })
+  expect(saved.data?.subject_terms).toEqual(['DeepSeek'])
+  expect(saved.data?.term_feedback).toEqual(feedback)
+  expect(putMock).toHaveBeenCalledWith('/daily-reports/topics/7/constraints', {
+    constraints: [{ term: '芯片', mode: 'required', margin: null, max_distance: null }],
+    subject_terms: ['DeepSeek'],
+    subject_aliases: ['深度求索'],
+  })
+})
+
+it('旧约束响应缺少主体词字段时回空数组，未传主体词时不发这两列', async () => {
+  getMock.mockResolvedValueOnce({ success: true, data: { constraints: [] } })
+  putMock.mockResolvedValueOnce({ success: true, data: { constraints: [] } })
+  const api = useDailyReportsApi()
+  const loaded = await api.getTopicLaneConstraints(7)
+  const saved = await api.putTopicLaneConstraints(7, [])
+  expect(loaded.data?.subject_terms).toEqual([])
+  expect(loaded.data?.subject_aliases).toEqual([])
+  expect(saved.data?.subject_terms).toEqual([])
+  expect(saved.data?.subject_aliases).toEqual([])
+  expect(saved.data?.term_feedback).toBeUndefined()
+  expect(putMock).toHaveBeenCalledWith('/daily-reports/topics/7/constraints', { constraints: [] })
+})
+
+it('约束按 snake_case 归一化：行内覆写、向量空间与外键都不丢', async () => {
+  getMock.mockResolvedValueOnce({
+    success: true,
+    data: {
+      constraints: [{
+        id: 6, topic_id: 2888, term: 'DeepSeek', mode: 'required', margin: 0.12, max_distance: 0.4,
+        embedding_model: 'qwen3-embedding', anchor_source: 'tag',
+        created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+      }],
+    },
+  })
+  const api = useDailyReportsApi()
+  const loaded = await api.getTopicLaneConstraints(2888)
+  expect(loaded.data?.constraints[0]).toEqual({
+    id: 6, topicId: 2888, term: 'DeepSeek', mode: 'required', margin: 0.12, maxDistance: 0.4,
+    embeddingModel: 'qwen3-embedding', anchor_source: 'tag', anchor_hint: undefined,
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-02T00:00:00Z',
+  })
+})
+
+it('只改主体词时整套约束连同距离覆写原样回传', async () => {
+  // 读回的行当作基线 → 只动主体词再保存（修正工作面的保存路径）：
+  // 请求体里的 margin / max_distance 必须与读回的一致，不能被归一化吞成 null。
+  const stored = { id: 6, topic_id: 2888, term: 'DeepSeek', mode: 'required', margin: 0.12, max_distance: 0.4 }
+  getMock.mockResolvedValueOnce({ success: true, data: { constraints: [stored] } })
+  putMock.mockResolvedValueOnce({ success: true, data: { constraints: [stored] } })
+  const api = useDailyReportsApi()
+  const baseline = (await api.getTopicLaneConstraints(2888)).data?.constraints ?? []
+  const saved = await api.putTopicLaneConstraints(
+    2888,
+    baseline.map(row => ({ term: row.term, mode: row.mode, margin: row.margin, maxDistance: row.maxDistance })),
+    { subject_terms: ['DeepSeek'], subject_aliases: ['dsh'] },
+  )
+  expect(putMock).toHaveBeenCalledWith('/daily-reports/topics/2888/constraints', {
+    constraints: [{ term: 'DeepSeek', mode: 'required', margin: 0.12, max_distance: 0.4 }],
+    subject_terms: ['DeepSeek'],
+    subject_aliases: ['dsh'],
+  })
+  expect(saved.data?.constraints[0]).toMatchObject({ topicId: 2888, margin: 0.12, maxDistance: 0.4 })
+})
 
 describe('useDailyReportsApi — active watch summaries', () => {
   beforeEach(() => {
@@ -127,7 +231,7 @@ describe('useDailyReportsApi — 人工修正三个写端点（lane-manual-corre
     getMock.mockReset()
     getMock.mockResolvedValue({
       success: true,
-      data: { topic_id: 42, source: 'manual', section_ids: [7, 9], override_count: 2, effective_from: 'next_report' },
+      data: { topic_id: 42, source: 'manual', section_ids: [7, 9], override_count: 2, effective_from: 'immediate' },
     })
     const api = useDailyReportsApi()
     const res = await api.getTopicAnchor(42)

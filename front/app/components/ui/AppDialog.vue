@@ -186,11 +186,11 @@ onUnmounted(() => {
 /* Transition */
 .dialog-enter-active,
 .dialog-leave-active {
-  transition: opacity 0.2s ease;
+  transition: opacity var(--duration-base) ease;
 }
 .dialog-enter-active .app-dialog,
 .dialog-leave-active .app-dialog {
-  transition: transform 0.2s ease, opacity 0.2s ease;
+  transition: transform var(--duration-base) ease, opacity var(--duration-base) ease;
 }
 .dialog-enter-from {
   opacity: 0;

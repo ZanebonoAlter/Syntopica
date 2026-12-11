@@ -1,6 +1,4 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
-import tailwindcss from "@tailwindcss/vite";
-
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
   ssr: false,
@@ -18,16 +16,20 @@ export default defineNuxtConfig({
       apiBase: process.env.NUXT_PUBLIC_API_BASE || 'http://localhost:5100/api',
     },
   },
-  vite: {
-    plugins: [
-      tailwindcss(),
-    ],
-  },
   components: [
     { path: '~/components', pathPrefix: false },
   ],
   css: ['~/assets/css/main.css'],
-  modules: ['motion-v/nuxt', '@pinia/nuxt'],
+  modules: ['@nuxt/ui', 'motion-v/nuxt', '@pinia/nuxt'],
+  ui: { fonts: false, colorMode: false },
+  icon: {
+    fallbackToApi: false,
+    clientBundle: {
+      scan: {
+        globInclude: ['app/app.config.ts', 'app/components/ui/**'],
+      },
+    },
+  },
   app: {
     head: {
       title: 'Syntopica',

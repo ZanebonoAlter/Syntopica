@@ -19,10 +19,12 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$HERE/../.." && pwd)"
-DIGEST="$HERE/constraint-digest.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# 临时消费仓只放文档和配置，脚本与扩展从包中加载。
+REPO_ROOT="$TMP/repo"
+DIGEST="$HERE/constraint-digest.sh"
+bash "$HERE/../../.pi/extensions/tests/fixtures/harness-script-repo.sh" "$REPO_ROOT"
 
 pass=0
 failn=0
@@ -141,8 +143,10 @@ const ext = require(process.argv[2]);
 const scriptOut = fs.readFileSync(process.argv[3], "utf8");
 const ROOT = process.argv[4];
 const paths = process.argv.slice(5);
+const profile = JSON.parse(fs.readFileSync(ROOT + "/.pi/project.json", "utf8"));
+const constraint = JSON.parse(fs.readFileSync(ROOT + "/.pi/constraint-injection.json", "utf8"));
 
-const tags = ext.scanAppliesTags(ROOT);
+const tags = ext.scanAppliesTags(ROOT, constraint.domainDir, profile.harness.docs.standardDir);
 const expected = new Map();
 for (const p of paths) {
 	const hits = [];
@@ -205,8 +209,8 @@ rc=$?
 check "B1 无命中退出码 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)" "实际 exit=$rc"
 check "B1 输出「未命中任何 doc-impact-applies 标签」" \
 	"$(printf '%s' "$out" | grep -q '未命中任何 doc-impact-applies 标签' && echo 0 || echo 1)"
-check "B1 输出 constraints-index.md 回退指引" \
-	"$(printf '%s' "$out" | grep -q 'docs/reference/constraints-index.md' && echo 0 || echo 1)"
+check "B1 输出项目约束索引回退指引" \
+	"$(printf '%s' "$out" | grep -q '按项目约束索引查域表' && echo 0 || echo 1)"
 check "B1 未命中时不输出空红线块" \
 	"$(printf '%s' "$out" | grep -q '^### ' && echo 1 || echo 0)"
 
@@ -237,7 +241,7 @@ check "C1 输出可用业务域清单" \
 # ---------------------------------------------------------------------------
 # D1 红线逐字节对账（10 篇 flow 文档）
 # ---------------------------------------------------------------------------
-"${ESBUILD_ARGS[@]}" .pi/extensions/lib/constraint-redlines.ts --bundle --platform=node \
+"${ESBUILD_ARGS[@]}" "$HERE/../../.pi/extensions/lib/constraint-redlines.ts" --bundle --platform=node \
 	--format=cjs --outfile="$TMP/redlines.cjs" >"$TMP/d1.esbuild.log" 2>&1
 if [ ! -f "$TMP/redlines.cjs" ]; then
 	bad "D1 红线提取实现 bundle 失败（无法对账）"
@@ -262,7 +266,7 @@ cat >"$TMP/typebox-stub.cjs" <<'STUB'
 const Type = new Proxy({}, { get: () => () => ({}) });
 module.exports = { Type };
 STUB
-"${ESBUILD_ARGS[@]}" .pi/extensions/constraint-injection.ts --bundle --platform=node --format=cjs \
+"${ESBUILD_ARGS[@]}" "$HERE/../../.pi/extensions/constraint-injection.ts" --bundle --platform=node --format=cjs \
 	--alias:typebox="$TMP/typebox-stub.cjs" --outfile="$TMP/ci.cjs" >"$TMP/e1.esbuild.log" 2>&1
 if [ ! -f "$TMP/ci.cjs" ]; then
 	bad "E1 extension bundle 失败（无法对账）"
@@ -295,12 +299,12 @@ fi
 cat >"$TMP/parse-brief.cjs" <<'CJS'
 const fs = require("node:fs");
 const { parseConstraintBrief } = require(process.argv[2]);
-const brief = parseConstraintBrief(fs.readFileSync(process.argv[3], "utf8"));
+const brief = parseConstraintBrief(fs.readFileSync(process.argv[3], "utf8"), "docs/reference/flow");
 console.log("DIGEST " + brief.digest);
 for (const d of brief.domains) console.log("DOMAIN " + d);
 CJS
 
-"${ESBUILD_ARGS[@]}" .pi/extensions/harness-telemetry.ts --bundle --platform=node --format=cjs \
+"${ESBUILD_ARGS[@]}" "$HERE/../../.pi/extensions/harness-telemetry.ts" --bundle --platform=node --format=cjs \
 	--outfile="$TMP/tel.cjs" >"$TMP/f1.esbuild.log" 2>&1
 if [ ! -f "$TMP/tel.cjs" ]; then
 	bad "F1 telemetry bundle 失败（无法做端到端契约对账）"
@@ -434,58 +438,37 @@ check "G 探针 5 条路径按输入顺序命中预期业务域（逐条等于�
 	"$([ "$probe_hits" = "$EXPECTED_PROBE" ] && echo 0 || echo 1)" \
 	"实际：$(printf '%s' "$probe_hits" | tr '\n' '；')"
 
-# ---------------------------------------------------------------------------
-# H 覆盖盘点脚本（enable-unbound-jit-injection 任务 2.1 / 4.4）
-#   H1 临时夹具矩阵输出（稳定；不依赖仓内标签现状）
-#   H2 仓内真实盘点：样本清单全部命中且期望域集合一致（标签改动必须同步改期望）
-# ---------------------------------------------------------------------------
-COV="$HERE/constraint-coverage.sh"
-COV_ROOT="$TMP/cov-docs"
-mkdir -p "$COV_ROOT/flow" "$COV_ROOT/standard"
-cat >"$COV_ROOT/flow/covdom.md" <<'MD'
-# covdom
+# H 覆盖盘点属消费方专有脚本 constraint-coverage.sh（D2 不随包），其用例留消费方。
 
-<!-- doc-impact-applies: backend-go/internal/covmod/ | section=业务约束与不变量 -->
-
-## 业务约束与不变量
-
-覆盖盘点夹具域。
-MD
-cat >"$COV_ROOT/standard/covstd.md" <<'MD'
-# covstd
-
-<!-- doc-impact-applies: front/app/features/covfeat/ | section=Requirements -->
-
-## Requirements
-
-req.
-MD
-printf '%s\n' \
-	"backend-go/internal/covmod/|covdom" \
-	"front/app/features/covfeat/|" \
-	"backend-go/internal/covnomod/|" >"$TMP/cov-samples"
-out="$(CONSTRAINT_COVERAGE_DOC_ROOT="$COV_ROOT" CONSTRAINT_COVERAGE_SAMPLES="$TMP/cov-samples" \
-	bash "$COV" 2>"$TMP/h.err")"
+R="$TMP/config-repo"
+mkdir -p "$R"/{.pi,handbook/flows,handbook/standards,env/flow,env/standard,cli/flows}
+git -C "$R" init -q
+if [ -d "$REPO_ROOT/node_modules" ]; then ln -s "$REPO_ROOT/node_modules" "$R/node_modules"; fi
+printf '%s\n' '{"domainDir":"handbook/flows","redlineSection":"Fixture policies"}' >"$R/.pi/constraint-injection.json"
+printf '%s\n' '{"harness":{"docs":{"standardDir":"handbook/standards"}}}' >"$R/.pi/project.json"
+{
+	printf '# Fixture\n\n## Fixture policies\n\n'
+	for i in {1..12}; do printf '%s. **Keep configured evidence %s when a policy fixture is read.**\n' "$i" "$i"; done
+} >"$R/handbook/flows/fixture.md"
+printf '<!-- doc-impact-applies: marker-standard/ -->\n# Fixture standard\n' >"$R/handbook/standards/rule.md"
+cp "$R/handbook/flows/fixture.md" "$R/env/flow/fixture.md"
+cp "$R/handbook/flows/fixture.md" "$R/cli/flows/fixture.md"
+configured_digest() { (cd "$R" && bash "$DIGEST" "$@"); }
+out="$(configured_digest --brief --domains fixture)"
 rc=$?
-check "H1 覆盖盘点夹具退出码 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)" "实际 exit=$rc"
-check "H1 覆盖盘点夹具矩阵含样本路径" \
-	"$(printf '%s' "$out" | grep -q 'backend-go/internal/covmod/' && echo 0 || echo 1)"
-check "H1 覆盖盘点夹具命中 flow 域" \
-	"$(printf '%s' "$out" | grep -q 'covdom' && echo 0 || echo 1)"
-check "H1 覆盖盘点夹具负样本标「预期未覆盖」" \
-	"$(printf '%s' "$out" | grep -q '预期未覆盖' && echo 0 || echo 1)"
-check "H1 覆盖盘点夹具输出覆盖率汇总行" \
-	"$(printf '%s' "$out" | grep -q '覆盖率：' && echo 0 || echo 1)"
+[ "$rc" -eq 0 ] && [[ "$out" == *'handbook/flows/fixture.md'* && "$out" == *'Keep configured evidence 1'* && "$out" == *'Fixture policies'* ]]
+check '配置 domainDir + redlineSection 生效' "$?" "$out"
+out="$(configured_digest --paths marker-standard/example)"
+[[ "$out" == *'handbook/standards/rule.md'* && "$out" == *'该文档不属业务域'* ]]
+check 'harness.docs.standardDir 生效' "$?" "$out"
+out="$(configured_digest --flow-dir cli/flows --brief --domains fixture)"
+[[ "$out" == *'cli/flows/fixture.md'* ]]
+check 'argv flow root 覆盖配置' "$?" "$out"
+out="$(CONSTRAINT_DIGEST_DOC_ROOT="$R/env" configured_digest --flow-dir cli/flows --brief --domains fixture)"
+[[ "$out" == *"$R/env/flow/fixture.md"* && "$out" != *'cli/flows/fixture.md'* ]]
+check '原有 env 接缝优先于 argv 和配置' "$?" "$out"
 
-out="$(bash "$COV" --quiet 2>"$TMP/h2.err")"
-rc=$?
-check "H2 仓内覆盖盘点退出码 0（未覆盖 0 + 期望不符 0）" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)" "实际 exit=$rc"
-check "H2 仓内覆盖盘点输出覆盖率汇总行" \
-	"$(printf '%s' "$out" | grep -q '覆盖率：' && echo 0 || echo 1)" "实际：$(printf '%s' "$out" | tail -n 3)"
-
-# ---------------------------------------------------------------------------
 # 汇总
-# ---------------------------------------------------------------------------
 echo
 echo "constraint-digest smoke：$pass 通过 / $failn 失败"
 [ "$failn" -eq 0 ] || exit 1

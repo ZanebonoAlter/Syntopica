@@ -19,7 +19,7 @@ export interface QueueStatus {
 export interface QueueApi<T> {
   getStatus(): Promise<ApiResponse<QueueStatus>>
   getTasks(params?: { status?: string; limit?: number; offset?: number }): Promise<ApiResponse<{ tasks: T[]; total: number }>>
-  retryFailed(): Promise<ApiResponse<{ message: string }>>
+  retryFailed(): Promise<ApiResponse<void>>
 }
 
 /**
@@ -37,8 +37,8 @@ export function createQueueApi<T>(endpoint: string): QueueApi<T> {
       return apiClient.get<{ tasks: T[]; total: number }>(`/${endpoint}/tasks${qs}`)
     },
 
-    retryFailed(): Promise<ApiResponse<{ message: string }>> {
-      return apiClient.post<{ message: string }>(`/${endpoint}/retry`)
+    retryFailed(): Promise<ApiResponse<void>> {
+      return apiClient.post<void>(`/${endpoint}/retry`)
     },
   }
 }

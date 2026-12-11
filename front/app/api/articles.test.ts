@@ -47,6 +47,11 @@ describe('useArticlesApi.getArticle — 判定字段在 API 模块归一', () =>
         ai_detection_score: 0.91,
         ai_detection_source: 'llm',
         ai_detection_at: '2026-11-20T10:05:00+08:00',
+        translated_title: '中文标题',
+        translated_content: '# 中文正文',
+        translation_status: 'complete',
+        translation_error: null,
+        translated_at: '2026-11-20T10:06:00+08:00',
       },
     })
 
@@ -58,6 +63,11 @@ describe('useArticlesApi.getArticle — 判定字段在 API 模块归一', () =>
       aiDetectionScore: 0.91,
       aiDetectionSource: 'llm',
       aiDetectionAt: '2026-11-20T10:05:00+08:00',
+      translatedTitle: '中文标题',
+      translatedContent: '# 中文正文',
+      translationStatus: 'complete',
+      translationError: null,
+      translatedAt: '2026-11-20T10:06:00+08:00',
     })
   })
 
@@ -100,5 +110,24 @@ describe('useArticlesApi.recheckAIDetection', () => {
 
     expect(postMock).toHaveBeenCalledWith('/articles/42/ai-detection/recheck')
     expect(response.data?.job_id).toBe(12)
+  })
+})
+
+/** 手动翻译 / 重译入口：路径与载荷镜像手动打标签。 */
+describe('useArticlesApi.translateArticle', () => {
+  beforeEach(() => {
+    postMock.mockReset()
+  })
+
+  it('POST /articles/:id/translate，返回入队的 job_id', async () => {
+    postMock.mockResolvedValue({
+      success: true,
+      data: { job_id: 13, article_id: 42, status: 'pending' },
+    })
+
+    const response = await useArticlesApi().translateArticle(42)
+
+    expect(postMock).toHaveBeenCalledWith('/articles/42/translate')
+    expect(response.data?.job_id).toBe(13)
   })
 })

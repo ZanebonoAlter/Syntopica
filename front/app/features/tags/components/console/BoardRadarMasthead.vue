@@ -8,6 +8,7 @@
  * 治理动作经 advanced 事件交 BoardRadarGovernance 承接，本组件零数据依赖。
  */
 import { Icon } from '@iconify/vue'
+import { useBackNavigation } from '~/composables/useBackNavigation'
 import type { RadarSubKind } from '~/features/tags/composables/useBoardRadarOverview'
 
 type AdvancedKind = 'upgrade' | 'backfill' | 'matching' | 'merge' | 'labels'
@@ -30,6 +31,9 @@ const emit = defineEmits<{
   (e: 'advanced', kind: AdvancedKind): void
   (e: 'add-board'): void
 }>()
+
+// 返回键：有来源回上一处，无来源停在 /tags 自己（1.6）。
+const { href: backHref, goBack } = useBackNavigation('/tags')
 
 function pick(kind: AdvancedKind, event: MouseEvent): void {
   emit('advanced', kind)
@@ -70,10 +74,10 @@ function pick(kind: AdvancedKind, event: MouseEvent): void {
         <span>热点 <b>{{ hotCount ?? '—' }}</b></span>
         <span v-if="todayClueTotal !== null || sub === 'partial'">今日线索 <b>{{ todayClueTotal ?? '—' }}</b></span>
       </div>
-      <NuxtLink to="/" class="rd-home rd-action-btn" aria-label="返回主页" data-testid="radar-home">
-        <Icon icon="mdi:home-outline" width="14" />
-        <span>主页</span>
-      </NuxtLink>
+      <a :href="backHref" class="rd-home rd-action-btn" aria-label="返回上一处" data-testid="radar-home" @click="goBack">
+        <Icon icon="mdi:arrow-left" width="14" />
+        <span>返回</span>
+      </a>
       <details class="rd-more" data-testid="radar-more">
         <summary class="rd-action-btn">全局治理</summary>
         <div class="rd-more-menu">

@@ -12,7 +12,8 @@
 - Iconify
 - Day.js
 - marked
-- motion-v
+- gsap（侦探墙 3D 动画、日报 Peel 翻页转场）
+- @nuxt/ui 4（底层 reka-ui；外壳组件 `App*` 的内胆，`@nuxt/icon` 强制离线）
 - echarts（模块化按需引入，见 §图表库选型）
 - Vitest
 
@@ -268,7 +269,7 @@ detective-wall/
 
 ### 动画库分工
 
-3D 场景用 **gsap**（对 `THREE.Object3D`/材质属性的逐帧补间 + `timeline()` 多轨编排），2D overlay 用项目已装的 **motion-v**（Vue 组件声明式过渡）。案件详情是普通 Vue 右侧抽屉（非 CSS2DRenderer），样式必须使用项目 semantic token（`--color-dialog-bg`、`--color-text-*`、`--color-border-*`、`--color-accent*`），跟随 editorial/dark 主题；仅卡片悬停 tooltip 用 CSS2DRenderer（跟随 3D 坐标）。
+3D 场景用 **gsap**（对 `THREE.Object3D`/材质属性的逐帧补间 + `timeline()` 多轨编排）；日报阅读层的 Peel 翻页转场（`composables/usePeelTransition.ts` + `components/PeelTransition.vue`，`DailyReportReader` 使用）同样用 gsap 时间线，是 CSS 动效 token 之外唯一登记在册的例外。其余 2D 过渡（含侦探墙案件详情抽屉的进出、公用外壳的 hover / 按压 / 浮层进出场）一律走 CSS：时长与缓动只引用 `main.css` 的动效 token（`--duration-fast` / `--duration-base` / `--duration-slow`，见 [theming.md](../standard/frontend/theming.md)「动效 token」），SHALL NOT 写死时长。案件详情是普通 Vue 右侧抽屉（非 CSS2DRenderer），样式必须使用项目 semantic token（`--color-dialog-bg`、`--color-text-*`、`--color-border-*`、`--color-accent*`），跟随 editorial/dark 主题；仅卡片悬停 tooltip 用 CSS2DRenderer（跟随 3D 坐标）。（`motion-v` 模块仍注册在 `nuxt.config.ts`，`app/` 下零使用；卸载另开 change。）
 
 ### 视觉对象语义
 
@@ -348,20 +349,20 @@ surgical 边界：不改相机坐标系/布局算法/交互/BFS/红线/全局迷
 
 ### 统一组件库
 
-统一组件位于 `components/ui/`，提供一致的交互和视觉体验：
+统一组件位于 `components/ui/`（基元）与 `components/common/`（提示、toast），对外只暴露 `App*` 外壳；页面不直接用 Nuxt UI 的 `U*`（`@nuxt/ui` 4.3 起经 `app.config.ts` 提供主题槽位与 `--ui-*` → 语义 token 映射，`reka-ui` 提供无障碍交互原语；组件表与规则见 `docs/reference/standard/frontend/theming.md`「统一组件」）：
 
-- **AppDialog** - 统一对话框外壳，含 Teleport、Transition、overlay、关闭行为
-- **AppButton** - 统一按钮组件，支持 primary/secondary/ghost/danger 变体和 sm/md/lg 尺寸
-- **AppToggle** - 统一开关组件，响应主题 token
-- **AppInput** - 统一输入框组件，响应主题 token，支持 type="number"
-- **AppSectionHeader** - 统一 section 标题组件，可选 icon box + 标题 + 描述
+- **按钮 / 输入 / 开关**：`AppButton`（内胆 `UButton`，对外 props 不变）、`AppInput`、`AppToggle`（reka Switch）
+- **下拉 / 日历**：`AppSelect`（`USelect`）、`AppDatePicker`（`UCalendar`，内嵌或弹层，对外一律 `YYYY-MM-DD`）
+- **分区 / 筛选**：`AppTabs`（reka Tabs，只渲染触发器）、`AppSegmentedControl`（reka RadioGroup，选中项 `aria-checked`）
+- **浮层**：`AppDialog`、`AppPopover`、`AppDropdownMenu`、`AppTooltip`、`AppSidebarDrawer`、`AppConfirmDialog` + `useConfirm`
+- **反馈**：`AppSkeleton`、`AppPagination`、`AppSaveStatus`、`useNotify` + `NotifyContainer`
+- **布局**：`AppPageShell`、`AppSectionHeader`、`layout-contract.ts`（`Z_INDEX` 层级档位表）
 
 **使用约束：**
 
-- 所有对话框必须使用 AppDialog，禁止自建对话框模式
-- 所有按钮必须使用 AppButton，禁止使用原生 button 样式类
-- 所有开关必须使用 AppToggle，禁止使用原生 checkbox 或手写 toggle
-- 所有输入框必须使用 AppInput，禁止使用原生 input 样式类
+- 页面与功能组件必须只经 `App*` 外壳使用控件，禁止新写裸 `<button>` / `<select>` / 原生日期输入，禁止各写一套下拉 / 菜单 / 骨架屏 / 分页（`primitives-contract.test.ts` 按基线只降不升地守着）
+- 只含图标的按钮必须有 `aria-label`；层级与时长只取 `layout-contract.ts` 与 `main.css` 的 token，样式表里不写数字
+- 外壳组件里的 `U*` 走 Nuxt 自动导入（不显式 import `@nuxt/ui`），单测用 `test/stubs/nuxt-ui.ts` 的全局桩
 
 ### 设计约束
 

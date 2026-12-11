@@ -2,6 +2,8 @@
 import { computed, ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import type { Component } from 'vue'
 import { useTheme } from '~/composables/useTheme'
 import { useOnboarding } from '~/composables/useOnboarding'
@@ -103,36 +105,32 @@ function goHome() {
     <!-- Header -->
     <header class="settings-header">
       <div class="settings-header__left">
-        <button class="settings-header__back" title="返回首页" @click="goHome">
-          <Icon icon="mdi:arrow-left" width="20" height="20" />
-        </button>
+        <AppTooltip content="返回首页">
+          <AppButton variant="ghost" aria-label="返回首页" class="size-9" @click="goHome">
+            <Icon icon="mdi:arrow-left" width="20" height="20" />
+          </AppButton>
+        </AppTooltip>
         <div class="settings-header__title-group">
           <h1 class="settings-header__title">{{ currentMeta.label }}</h1>
           <p class="settings-header__desc">{{ currentMeta.description }}</p>
         </div>
       </div>
       <div class="settings-header__right">
-        <button
-          class="settings-header__mobile-nav"
-          title="切换导航"
-          @click="sidebarOpen = !sidebarOpen"
-        >
-          <Icon icon="mdi:menu" width="20" height="20" />
-        </button>
-        <button
-          class="settings-header__theme"
-          title="设置引导"
-          @click="startSettingsTour"
-        >
-          <Icon icon="mdi:compass-outline" width="20" height="20" />
-        </button>
-        <button
-          class="settings-header__theme"
-          :title="isDark ? '切换为浅色模式' : '切换为深色模式'"
-          @click="toggleTheme"
-        >
-          <Icon :icon="isDark ? 'mdi:white-balance-sunny' : 'mdi:weather-night'" width="20" height="20" />
-        </button>
+        <AppTooltip content="切换导航">
+          <AppButton variant="ghost" aria-label="切换导航" class="settings-header__mobile-nav size-9" @click="sidebarOpen = !sidebarOpen">
+            <Icon icon="mdi:menu" width="20" height="20" />
+          </AppButton>
+        </AppTooltip>
+        <AppTooltip content="设置引导">
+          <AppButton variant="ghost" aria-label="设置引导" class="size-9" @click="startSettingsTour">
+            <Icon icon="mdi:compass-outline" width="20" height="20" />
+          </AppButton>
+        </AppTooltip>
+        <AppTooltip :content="isDark ? '切换为浅色模式' : '切换为深色模式'">
+          <AppButton variant="ghost" :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'" class="size-9" @click="toggleTheme">
+            <Icon :icon="isDark ? 'mdi:white-balance-sunny' : 'mdi:weather-night'" width="20" height="20" />
+          </AppButton>
+        </AppTooltip>
       </div>
     </header>
 
@@ -183,25 +181,6 @@ function goHome() {
   min-width: 0;
 }
 
-.settings-header__back {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  border-radius: 8px;
-  transition: background 0.15s, color 0.15s;
-  flex-shrink: 0;
-}
-
-.settings-header__back:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
-}
 
 .settings-header__title-group {
   min-width: 0;
@@ -234,39 +213,6 @@ function goHome() {
 
 .settings-header__mobile-nav {
   display: none;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  border-radius: 8px;
-  transition: background 0.15s;
-}
-
-.settings-header__mobile-nav:hover {
-  background: var(--color-bg-hover);
-}
-
-.settings-header__theme {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  border-radius: 8px;
-  transition: background 0.15s, color 0.15s;
-}
-
-.settings-header__theme:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
 }
 
 /* Body */
@@ -288,7 +234,7 @@ function goHome() {
 /* Narrow viewport */
 @media (max-width: 767.98px) {
   .settings-header__mobile-nav {
-    display: flex;
+    display: inline-flex;
   }
 
   .settings-header__desc {

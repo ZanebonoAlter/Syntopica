@@ -63,7 +63,7 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <AppDialog :model-value="true" @update:model-value="emit('close')" title="添加分类">
+  <AppDialog :model-value="true" size="md" @update:model-value="emit('close')" title="添加分类">
     <div class="space-y-5">
       <!-- Name -->
       <div class="space-y-2">
@@ -88,15 +88,19 @@ async function handleSubmit() {
             图标
           </label>
           <div class="grid grid-cols-5 gap-2">
-            <button
+            <AppButton
               v-for="iconOption in iconOptions"
               :key="iconOption"
-              class="p-2.5 rounded-xl border-2 transition-all hover:shadow-md"
+              class="p-2.5 rounded-xl border-2 transition hover:shadow-md"
               :class="icon === iconOption ? 'border-[var(--color-border-strong)] bg-[var(--color-bg-hover)] shadow-md scale-105' : 'border-gray-200 hover:border-[var(--color-border-medium)] hover:bg-[var(--color-bg-hover)]/50'"
+              variant="ghost"
+              size="sm"
+              :aria-label="`选择图标 ${iconOption}`"
+              :aria-pressed="icon === iconOption"
               @click="icon = iconOption"
             >
               <Icon :icon="iconOption" width="20" height="20" :class="icon === iconOption ? 'text-[var(--color-text-secondary)]' : 'text-gray-600'" />
-            </button>
+            </AppButton>
           </div>
           <!-- Preview -->
           <div class="flex items-center gap-2 px-3 py-2.5 bg-white/60 rounded-xl border border-gray-200/60">
@@ -114,11 +118,15 @@ async function handleSubmit() {
             颜色
           </label>
           <div class="grid grid-cols-4 gap-2.5">
-            <button
+            <AppButton
               v-for="colorOption in colorOptions"
               :key="colorOption"
-              class="aspect-square rounded-xl border-2 transition-all hover:scale-110 hover:shadow-lg active:scale-100"
+              class="aspect-square rounded-xl border-2 transition hover:scale-110 hover:shadow-lg active:scale-100"
               :class="color === colorOption ? 'border-gray-700 scale-110 shadow-lg ring-4 ring-primary-100' : 'border-transparent hover:border-gray-300'"
+              variant="ghost"
+              size="sm"
+              :aria-label="`选择颜色 ${colorOption}`"
+              :aria-pressed="color === colorOption"
               :style="{ backgroundColor: colorOption }"
               @click="color = colorOption"
             >
@@ -129,7 +137,7 @@ async function handleSubmit() {
                 height="16"
                 class="text-white drop-shadow-md"
               />
-            </button>
+            </AppButton>
           </div>
         </div>
       </div>
@@ -151,10 +159,10 @@ async function handleSubmit() {
 
       <!-- Error -->
       <Transition
-        enter-active-class="transition ease-out duration-200"
+        enter-active-class="transition ease-out duration-(--duration-base)"
         enter-from-class="opacity-0 translate-y-1"
         enter-to-class="opacity-100 translate-y-0"
-        leave-active-class="transition ease-in duration-150"
+        leave-active-class="transition ease-in duration-(--duration-fast)"
         leave-from-class="opacity-100 translate-y-0"
         leave-to-class="opacity-0 translate-y-1"
       >

@@ -47,28 +47,27 @@ export function useSchedulerStatus() {
     try {
       const { triggerScheduler: trigger } = useSchedulerApi()
       const response = await trigger(name)
-      if (response.success) {
-        schedulerTriggerFeedback.value[name] = response.data
-        lastSchedulerTriggerAt.value = Date.now()
-        lastFeedbackAt.value = Date.now()
-        schedulerSuccess.value = response.data?.message || response.message || '任务请求已处理'
-        setTimeout(() => { schedulerSuccess.value = null }, 2000)
-        await loadSchedulersStatus()
-      } else {
-        schedulerTriggerFeedback.value[name] = response.data ?? {
-          name, accepted: false, started: false, reason: 'request_rejected', message: '请求被拒绝',
-        }
-        lastSchedulerTriggerAt.value = Date.now()
-        lastFeedbackAt.value = Date.now()
-        schedulerError.value = response.error || '触发失败'
-      }
-    } catch {
+      const data = response.data
+      const accepted = response.success && data?.accepted === true
       schedulerTriggerFeedback.value[name] = {
-        name, accepted: false, started: false, reason: 'request_failed', message: '请求失败',
+        ...data,
+        name,
+        accepted,
+        started: accepted && data?.started === true,
+        reason: data?.reason ?? (accepted ? undefined : 'request_rejected'),
+        message: accepted
+          ? data?.message || response.message || '已接受请求'
+          : data?.message || (response.success ? '请求被拒绝' : response.error || '触发失败'),
       }
       lastSchedulerTriggerAt.value = Date.now()
       lastFeedbackAt.value = Date.now()
-      schedulerError.value = '触发失败'
+      if (accepted) await loadSchedulersStatus()
+    } catch {
+      schedulerTriggerFeedback.value[name] = {
+        name, accepted: false, started: false, reason: 'request_failed', message: '触发失败',
+      }
+      lastSchedulerTriggerAt.value = Date.now()
+      lastFeedbackAt.value = Date.now()
     } finally {
       schedulerTriggerLoading.value = false
     }

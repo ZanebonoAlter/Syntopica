@@ -5,6 +5,8 @@
  * 模型清单。数据由父层（AIProviderManagement）单实例下发 props，本组件只做
  * 呈现 + 内联测试连接三态 + 删除确认，变更动作全部 emit 回父层。
  */
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
 import { Icon } from '@iconify/vue'
 import { computed, ref } from 'vue'
 import AppToggle from '~/components/ui/AppToggle.vue'
@@ -190,22 +192,18 @@ function onLevelChange(m: AIModel, level: string) {
             <span v-if="isStaleRow(m)" class="stale-tag">stale</span>
           </span>
           <span>
-            <select class="ai-select model-kind-select" :value="m.model_kind"
-              :disabled="isStaleRow(m) || !isLocal"
-              :title="isLocal ? '模型类型' : '仅本地服务供应商可配置 embedding 模型'"
-              @change="onKindChange(m, ($event.target as HTMLSelectElement).value)">
-              <option value="llm">llm</option>
-              <option v-if="isLocal" value="embedding">embedding</option>
-            </select>
+            <AppSelect class="model-kind-select" :model-value="m.model_kind"
+              :items="isLocal ? ['llm', 'embedding'] : ['llm']"
+              :disabled="isStaleRow(m) || !isLocal" size="sm"
+              :aria-label="isLocal ? '模型类型' : '仅本地服务供应商可配置 embedding 模型'"
+              @change="onKindChange(m, $event)" />
           </span>
           <span>
             <span v-if="m.model_kind === 'embedding'" class="dash" title="embedding 模型不携带思考档">—</span>
-            <select v-else class="ai-select model-level-select" :value="m.thinking_level ?? ''"
-              :disabled="isStaleRow(m)" title="默认思考档（留空继承全局默认 medium）"
-              @change="onLevelChange(m, ($event.target as HTMLSelectElement).value)">
-              <option value="">默认 (medium)</option>
-              <option v-for="lv in levelsFor(m)" :key="lv" :value="lv">{{ LEVEL_LABELS[lv] }}（{{ lv }}）</option>
-            </select>
+            <AppSelect v-else class="model-level-select" :model-value="m.thinking_level ?? 'inherit'"
+              :items="[{ value: 'inherit', label: '默认 (medium)' }, ...levelsFor(m).map(lv => ({ value: lv, label: `${LEVEL_LABELS[lv]}（${lv}）` }))]"
+              :disabled="isStaleRow(m)" size="sm" aria-label="默认思考档（留空继承全局默认 medium）"
+              @change="onLevelChange(m, $event === 'inherit' ? '' : $event)" />
           </span>
           <span class="col-xhigh">
             <input v-if="m.model_kind !== 'embedding'" type="checkbox" class="xhigh-check" :checked="m.supports_xhigh_max"
@@ -217,16 +215,16 @@ function onLevelChange(m: AIModel, level: string) {
 
       <!-- 操作行 -->
       <div class="panel-actions">
-        <button class="panel-btn" type="button" :disabled="refreshing" @click="emit('refresh')">
+        <AppButton variant="ghost" size="sm" class="panel-btn" type="button" :disabled="refreshing" @click="emit('refresh')">
           <Icon v-if="refreshing" icon="mdi:loading" width="12" height="12" class="animate-spin" />
           {{ refreshing ? '刷新中…' : '刷新模型列表' }}
-        </button>
-        <button class="panel-btn" type="button" :disabled="testState === 'testing'" @click="onTest">
+        </AppButton>
+        <AppButton variant="ghost" size="sm" class="panel-btn" type="button" :disabled="testState === 'testing'" @click="onTest">
           <Icon v-if="testState === 'testing'" icon="mdi:loading" width="12" height="12" class="animate-spin" />
           {{ testState === 'testing' ? '测试中…' : '测试连接' }}
-        </button>
-        <button class="panel-btn" type="button" @click="emit('edit')">编辑</button>
-        <button class="panel-btn panel-btn--danger" type="button" @click="onDelete">删除</button>
+        </AppButton>
+        <AppButton variant="ghost" size="sm" class="panel-btn" type="button" @click="emit('edit')">编辑</AppButton>
+        <AppButton variant="ghost" size="sm" class="panel-btn panel-btn--danger" type="button" @click="onDelete">删除</AppButton>
       </div>
 
       <!-- 测试连接三态内联结果 -->
@@ -434,7 +432,7 @@ function onLevelChange(m: AIModel, level: string) {
   background: transparent;
   color: var(--color-text-primary);
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color var(--duration-fast), background var(--duration-fast);
 }
 .panel-btn:hover {
   border-color: var(--color-text-primary);
@@ -479,7 +477,7 @@ function onLevelChange(m: AIModel, level: string) {
   background: var(--color-input-bg);
   color: var(--color-text-primary);
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color var(--duration-fast);
 }
 .ai-select:focus {
   border-color: var(--color-input-focus);

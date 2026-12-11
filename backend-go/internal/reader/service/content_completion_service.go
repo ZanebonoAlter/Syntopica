@@ -134,7 +134,7 @@ func (s *ContentCompletionService) CompleteArticleWithMetadata(ctx context.Conte
 		article.SummaryStatus = "failed"
 		article.CompletionError = "Max retries exceeded"
 		article.SummaryProcessingStartedAt = nil
-		repository.Repo.DB().Save(&article)
+		_ = persistSummaryColumns(&article)
 		return fmt.Errorf("max completion retries exceeded")
 	}
 
@@ -206,7 +206,7 @@ func (s *ContentCompletionService) CompleteArticleWithMetadata(ctx context.Conte
 	article.SummaryGeneratedAt = &now
 	article.SummaryProcessingStartedAt = nil
 
-	if err := repository.Repo.DB().Save(&article).Error; err != nil {
+	if err := persistSummaryColumns(&article); err != nil {
 		return fmt.Errorf("failed to save article: %w", err)
 	}
 
@@ -432,7 +432,22 @@ func (s *ContentCompletionService) persistCompletionFailure(article *models.Arti
 	} else {
 		article.SummaryStatus = "incomplete"
 	}
-	return repository.Repo.DB().Save(article).Error
+	return persistSummaryColumns(article)
+}
+
+// Don't overwrite the translation or other article fields written during the model call.
+func persistSummaryColumns(article *models.Article) error {
+	return repository.Repo.DB().Model(&models.Article{}).
+		Where("id = ?", article.ID).
+		Updates(map[string]any{
+			"summary_status":                article.SummaryStatus,
+			"summary_generated_at":          article.SummaryGeneratedAt,
+			"summary_processing_started_at": article.SummaryProcessingStartedAt,
+			"completion_attempts":           article.CompletionAttempts,
+			"completion_error":              article.CompletionError,
+			"content_form":                  article.ContentForm,
+			"ai_content_summary":            article.AIContentSummary,
+		}).Error
 }
 
 func completionRetryLimit(feed *models.Feed) int {

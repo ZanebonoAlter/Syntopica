@@ -27,12 +27,16 @@ const props = withDefaults(defineProps<{
   reportMetaStale?: boolean
   refreshing?: boolean
   isNarrow?: boolean
+  /** 当前选中日期（矩阵/事件视图的列头或日格），空 = 未选中。 */
+  selectedDate?: string | null
+  regenerateBlockedReason?: string
 }>(), {
   latestReportTitle: '',
   reportMetaUnavailable: false,
   reportMetaStale: false,
   refreshing: false,
   isNarrow: false,
+  selectedDate: null,
 })
 
 const emit = defineEmits<{
@@ -43,6 +47,8 @@ const emit = defineEmits<{
   manage: [kind: 'settings' | 'composition' | 'topics']
   newLane: []
   openContext: []
+  /** 按当前选中日期重生成该板块日报（壳层复用既有生成对话框）。 */
+  generate: []
 }>()
 
 function shortDate(date: string | null): string {
@@ -128,6 +134,20 @@ function pickManage(kind: 'settings' | 'composition' | 'topics', event: MouseEve
           研究工作台
         </button>
       </div>
+
+      <button
+        v-if="selectedDate"
+        type="button"
+        class="console-report"
+        data-testid="console-generate"
+        :disabled="!!regenerateBlockedReason"
+        :title="regenerateBlockedReason || `重生成 ${selectedDate} 的日报（整份覆盖，页边注可能错位）`"
+        :aria-label="regenerateBlockedReason ? `重生成 ${shortDate(selectedDate)}：${regenerateBlockedReason}` : undefined"
+        @click="emit('generate')"
+      >
+        <Icon icon="mdi:file-refresh-outline" width="14" />
+        重生成 {{ shortDate(selectedDate) }}
+      </button>
 
       <button
         type="button"

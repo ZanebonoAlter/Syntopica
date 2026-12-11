@@ -19,6 +19,9 @@
  *    最终行高取两者较大值；
  *  - `keyEventLabelsCollapsed`：收起判据只看**该行标签层数是否超上限**（4 层，口径 =
  *    上带 + 下带合计），与观察窗天数无关——天数多只是列更宽更稀，不是更挤（design D7/D14）；
+ *  - `layoutKeyEventBandsWithDegrade`：空间不足时**逐组**降级（key-event-group-degrade）——
+ *    按组占用成本从大到小把同日组降为「节点 + 计数点阵」，放得下的组照常出标签；降级组
+ *    就地展开事件列表（`layoutDegradedLists`，D7/D8），列表矩形并入下带障碍区；
  *  - `computeKeyEventRequestDays`：事件批量读的请求窗口天数（MUST NOT 封顶 365，
  *    见函数注释「为什么不能封顶 365」）。
  *
@@ -427,12 +430,16 @@ function placeBandGroup(group: KeyEventBandGroup, bodyWidth: number): KeyEventGr
  * @param cardRect 日聚焦卡片矩形；无卡片时传 null
  * @param selectedDate 选中日（可选）：该日不出药丸（由卡片承接，design D3）；
  *   不传则不跳过任何分组
+ * @param extraObstacles 下带的额外障碍区（可选，key-event-group-degrade D8）：降级组就地展开的
+ *   事件列表矩形——下带组与**任一**矩形横向相交即改走上带（MUST NOT 让标签压住列表文字）。
+ *   默认空数组 = 既有行为零变化
  */
 export function layoutKeyEventBands(
   groups: readonly KeyEventBandGroup[],
   bodyWidth: number,
   cardRect: KeyEventCardRect | null,
   selectedDate?: string | null,
+  extraObstacles: readonly KeyEventCardRect[] = [],
 ): KeyEventBandLayout {
   const up: (KeyEventBandLayer | null)[] = []
   const down: (KeyEventBandLayer | null)[] = []
@@ -449,7 +456,10 @@ export function layoutKeyEventBands(
     const groupWidth = placed.width
 
     const upResult = evalBandSide(up, left, group)
-    const downBlocked = cardRect !== null && left < cardRect.right && left + groupWidth > cardRect.left
+    const right = left + groupWidth
+    // 下带障碍区：卡片矩形 + 降级列表矩形，与任一矩形横向相交即改走上带（D8）
+    const downBlocked = (cardRect !== null && left < cardRect.right && right > cardRect.left)
+      || extraObstacles.some(rect => left < rect.right && right > rect.left)
     const downResult = downBlocked ? null : evalBandSide(down, left, group)
 
     let band: KeyEventBand
@@ -625,4 +635,306 @@ export function projectKeyEventDays(
     groups.push({ date, events: events ? [...events] : [] })
   }
   return groups
+}
+
+// ── 逐组降级（key-event-group-degrade：整行收起改为逐组让位）────────────────
+
+// ── 降级组就地展开列表（key-event-group-degrade D7/D8/D9）────────────────────
+
+/** 列表左缘相对所在列左缘的内缩（px）。 */
+export const KEY_EVENT_DEGRADED_LIST_INSET = 4
+
+/** 列表与相邻障碍（上一列表 / 卡片列）的间隙（px；横向错开与纵向堆叠同值）。 */
+export const KEY_EVENT_DEGRADED_LIST_GAP = 8
+
+/** 列表宽度余量（px）：加在最长标题自然宽上（内边距 + 描边 + 呼吸）。 */
+export const KEY_EVENT_DEGRADED_LIST_WIDTH_SLACK = 20
+
+/** 单条标题的估算行高（px；与 `.kev-degraded-item` 的 line-height 同值，折行后以组件实测高为准）。 */
+export const KEY_EVENT_DEGRADED_LIST_LINE_HEIGHT = 18
+
+/** 列表条目间距 / 内边距（px；与 `.kev-degraded-list` 样式同值，只用于估算高）。 */
+export const KEY_EVENT_DEGRADED_LIST_ITEM_GAP = 2
+export const KEY_EVENT_DEGRADED_LIST_PADDING = 4
+
+/** 卡片列高度的估算兜底（px；一张日聚焦卡的量级）。组件会传实测值。 */
+export const KEY_EVENT_CARD_HEIGHT_ESTIMATE = 116
+
+/** 列表压在哪个障碍的正下方：null = 就在下带顶（轴带下缘 + 8）。 */
+export type KeyEventDegradedStackAnchor = { kind: 'card' } | { kind: 'list'; date: string }
+
+/** 一个降级组的列表矩形（行体坐标系）。 */
+export interface KeyEventDegradedListRect {
+  date: string
+  left: number
+  top: number
+  width: number
+  /** 最小可读宽（列宽 − 8）：右移错开时至少要放得下它，放不下改纵向堆叠。 */
+  minWidth: number
+  /** 列表高：调用方给了实测值用实测，否则按条数估算（折行标题会偏小，由组件实测回填）。 */
+  height: number
+  stackAfter: KeyEventDegradedStackAnchor | null
+}
+
+/** 列表布局选项。 */
+export interface KeyEventDegradedListOptions {
+  /** 下带顶（轴带下缘 + 8）；默认 0 = 调用方自己加。 */
+  topOffset?: number
+  /**
+   * 该行的卡片矩形：选中日的卡片列占着下带顶部，与它横向相交的列表压到卡片列下方
+   * （卡片与列表可同帧共存，MUST NOT 重叠）。
+   */
+  cardRect?: KeyEventCardRect | null
+  /** 已知高度（组件实测回填）：卡片堆叠高 / 各日期列表高；缺省用估算。 */
+  heights?: {
+    card?: number
+    lists?: ReadonlyMap<string, number>
+  }
+}
+
+/** 列表估算高 = 条数 × 行高 + 间距 × (条数 − 1) + 内边距 × 2。 */
+export function keyEventDegradedListEstimateHeight(count: number): number {
+  const items = Math.max(0, Math.floor(count) || 0)
+  if (items === 0) return 2 * KEY_EVENT_DEGRADED_LIST_PADDING
+  return items * KEY_EVENT_DEGRADED_LIST_LINE_HEIGHT
+    + (items - 1) * KEY_EVENT_DEGRADED_LIST_ITEM_GAP
+    + 2 * KEY_EVENT_DEGRADED_LIST_PADDING
+}
+
+/** 列表矩形 → 下带障碍区（只取横向范围：归带判定只看横向相交）。 */
+export function degradedListObstacles(rects: readonly KeyEventDegradedListRect[]): KeyEventCardRect[] {
+  return rects.map(rect => ({ left: rect.left, right: rect.left + rect.width }))
+}
+
+/** 该组所在列的左缘：由圆点 x 反推（节点恒在本列内，floor(dotX / 列宽) 即列序）。 */
+function columnLeftOf(group: KeyEventBandGroup, columnWidth: number): number {
+  const dotX = group.items.reduce((acc, item) => Math.max(acc, item.dotX), 0)
+  return Math.floor(dotX / columnWidth) * columnWidth
+}
+
+/**
+ * 降级组就地展开列表的矩形（design D7/D8）。
+ *
+ * - 位置：左缘 = 所在列左缘 + 4、顶 = 轴带下缘 + 8（`topOffset`）——节点正下方；
+ * - 宽度：`max(列宽 − 8, 最长标题自然宽 + 20)`，封顶 `行体宽 − 左缘`（触顶折行、行高随实测高
+ *   增长，MUST NOT 省略号截断）；
+ * - 多列表：按 x 升序，与已放列表横向重叠时右移 `left = prev.right + 8`；右移后连最小可读宽
+ *   （列宽 − 8）都放不下就改为纵向堆叠 `top = prev.bottom + 8`；
+ * - 卡片列：选中日的卡片列占着下带顶部，列表与它横向相交时**直接压到卡片列下方**（不右移——
+ *   右移会让引线横段埋进卡片列、列表看起来和节点断开）。
+ *
+ * 高度：给了实测用实测，否则按条数估算（折行标题估算偏小，组件回填实测后同一轮重算）。
+ */
+export function layoutDegradedLists(
+  degradedDates: readonly string[],
+  groups: readonly KeyEventBandGroup[],
+  columnWidth: number,
+  bodyWidth: number,
+  options: KeyEventDegradedListOptions = {},
+): KeyEventDegradedListRect[] {
+  const body = Math.max(0, bodyWidth)
+  const col = Math.max(1, columnWidth)
+  const topOffset = Math.max(0, options.topOffset ?? 0)
+  const listHeights = options.heights?.lists
+  const byDate = new Map(groups.map(group => [group.date, group]))
+
+  interface Obstacle {
+    left: number
+    right: number
+    top: number
+    bottom: number
+    anchor: KeyEventDegradedStackAnchor
+  }
+  const obstacles: Obstacle[] = []
+  const card = options.cardRect ?? null
+  if (card) {
+    const cardHeight = Math.max(0, options.heights?.card ?? KEY_EVENT_CARD_HEIGHT_ESTIMATE)
+    obstacles.push({
+      left: card.left, right: card.right, top: topOffset, bottom: topOffset + cardHeight, anchor: { kind: 'card' },
+    })
+  }
+
+  const ordered = [...new Set(degradedDates)]
+    .filter(date => byDate.has(date))
+    .sort((a, b) => columnLeftOf(byDate.get(a)!, col) - columnLeftOf(byDate.get(b)!, col)
+      || (a < b ? -1 : a > b ? 1 : 0))
+
+  const out: KeyEventDegradedListRect[] = []
+  for (const date of ordered) {
+    const group = byDate.get(date)!
+    const colLeft = columnLeftOf(group, col)
+    const minWidth = Math.max(0, col - 2 * KEY_EVENT_DEGRADED_LIST_INSET)
+    const natural = group.items.reduce((acc, item) => Math.max(acc, Math.max(0, item.width)), 0)
+    const desired = Math.max(minWidth, natural + KEY_EVENT_DEGRADED_LIST_WIDTH_SLACK)
+    const height = Math.max(0, listHeights?.get(date) ?? keyEventDegradedListEstimateHeight(group.items.length))
+    const home = colLeft + KEY_EVENT_DEGRADED_LIST_INSET
+    const dotX0 = group.items.reduce((acc, item) => Math.max(acc, item.dotX), 0)
+    let left = home
+    let top = topOffset
+    let stackAfter: KeyEventDegradedStackAnchor | null = null
+    // 卡片冲突只允许左移一次（否则「左移 ↔ 撞列表右移」会来回震荡）
+    let shiftedLeftForCard = false
+    // 逐个消解与障碍的冲突：每轮只做一种位移（左移 / 右移 / 下移），轮数有界
+    for (let round = 0; round <= 4 * (obstacles.length + 1); round += 1) {
+      const conflict = obstacles.find(obstacle =>
+        left < obstacle.right && left + minWidth > obstacle.left
+        && top < obstacle.bottom && top + height > obstacle.top)
+      if (!conflict) break
+      // ① 与卡片列相交：**先左移到卡片左侧**——节点仍落在列表横向范围内，引线竖直直达；
+      //    原来无条件下移，会把列表挤到离节点 300px 以外、中间还隔着整列卡片（用户
+      //    2026-12-04 反馈「卡片把列表的空间都占了」）。左侧连完整宽都放不下才下移。
+      if (conflict.anchor.kind === 'card' && !shiftedLeftForCard) {
+        const width0 = Math.min(desired, body)
+        // 右缘尽量对齐节点（`dotX + inset`）：卡片左缘更近时以卡片左缘为准，
+        // 保证引线要么竖直直达、要么只补一小段横线（不是把列表甩到别列）。
+        const dotX = dotX0
+        const rightEdge = Math.min(conflict.left - KEY_EVENT_DEGRADED_LIST_GAP, dotX + KEY_EVENT_DEGRADED_LIST_INSET)
+        const leftShifted = rightEdge - width0
+        if (leftShifted >= 0) {
+          left = leftShifted
+          shiftedLeftForCard = true
+          continue
+        }
+      }
+      // ② 与另一个列表相交：右移错开；右移后连最小可读宽都放不下则下移。
+      const shifted = conflict.right + KEY_EVENT_DEGRADED_LIST_GAP
+      if (conflict.anchor.kind !== 'card' && shifted + minWidth <= body) {
+        left = shifted
+        continue
+      }
+      // ③ 兜底：压到障碍下方（卡片或列表），回到本列左缘。
+      top = conflict.bottom + KEY_EVENT_DEGRADED_LIST_GAP
+      stackAfter = conflict.anchor
+      left = home
+    }
+    const width = Math.max(0, Math.min(desired, body - left))
+    out.push({ date, left, top, width, minWidth, height, stackAfter })
+    obstacles.push({ left, right: left + width, top, bottom: top + height, anchor: { kind: 'list', date } })
+  }
+  return out
+}
+
+/**
+ * 降级组的横向占用成本：组内标签自然宽之和 + 每条引线的水平接线长。
+ *
+ * 成本越大越先降级——「3 条挤在一天」的组一次让出 3 层，单条窄标签的组得以保留标题。
+ */
+export function keyEventGroupCost(group: KeyEventBandGroup): number {
+  return group.items.reduce((acc, item) => acc + Math.max(0, item.width), 0)
+    + KEY_EVENT_LEADER_ELBOW * group.items.length
+}
+
+/** 逐组降级选项。 */
+export interface KeyEventDegradeOptions {
+  /** 单行层数上限（上带 + 下带合计），默认 `KEY_EVENT_MAX_LABEL_LAYERS`。 */
+  maxLayers?: number
+  /**
+   * 选中日：该日组**不参与降级**——它本来就不出标签（名称由日聚焦卡片承接），
+   * 降级它既省不出层数，又会把该日的节点误标成计数盒。
+   */
+  selectedDate?: string | null
+  /** 搜索轮数上限（防御性；默认 = 候选组数）。 */
+  maxRounds?: number
+  /**
+   * 列宽：降级列表的宽度口径（`max(列宽 − 8, 最长标题 + 20)`，D7）。缺省按 `行体宽 / 组数`
+   * 近似——只影响列表矩形（下带障碍区）的横向范围，组件应传真实列宽。
+   */
+  columnWidth?: number
+}
+
+/** 逐组降级结果。 */
+export interface KeyEventDegradeResult {
+  /** 剩余组跑出来的双带布局（已扣除降级组）。 */
+  layout: KeyEventBandLayout
+  /** 被降级为「节点 + 计数」的日期（升序）。 */
+  degradedDates: string[]
+  /** 降级到无可降仍放不下 → 整行收起兜底。 */
+  collapsed: boolean
+  /** 降级组就地展开的列表矩形（估算高；组件按实测高重算，这里只保证横向范围与归带时一致）。 */
+  lists: KeyEventDegradedListRect[]
+}
+
+/** 布局是否已经「放得下」：无溢出、无引线穿组内标签、不越行体、层数不超上限。 */
+function keyEventBandLayoutFits(layout: KeyEventBandLayout, maxLayers: number, bodyWidth: number): boolean {
+  if (layout.overflowed) return false
+  if (layout.placements.some(placement => placement.crossesGroupLabel === true)) return false
+  // 右/左缘越界（review R-2）：标签自然宽超过可用横向空间时**不算放得下**——
+  // 否则它会「不降级但越出行体」，比降级更糟（MUST NOT 用省略号缩短标题）。
+  if (layout.placements.some(placement => placement.left < 0 || placement.left + placement.width > bodyWidth)) return false
+  return layout.upLayers + layout.downLayers <= maxLayers
+}
+
+/**
+ * 该组**单独一个人**时是否放不下（review R-1）。
+ *
+ * 两层含义都算「必败」：① 几何放不下（溢出 / 引线穿组内标签 / 超出行体）；
+ * ② 自身条数就超层数上限（5 条组在 4 层上限下永远放不下）。这类组必须先降级——
+ * 若按成本跟其它组一起竞争，它会先拖走「本来放得下」的高成本组，最后整行收起。
+ */
+function keyEventGroupFailsAlone(group: KeyEventBandGroup, bodyWidth: number, maxLayers: number): boolean {
+  const solo = layoutKeyEventBands([group], bodyWidth, null, undefined)
+  return !keyEventBandLayoutFits(solo, maxLayers, bodyWidth)
+}
+
+/**
+ * 逐组降级：空间不足时按「组占用成本」从大到小整组降级，放得下的组照常出标签。
+ *
+ * 与 `layoutKeyEventBands` 的关系（design D1/D3）：后者仍是纯归带函数（R-15/R-16 语义
+ * 零改动），本函数在它外面套一层「试跑 → 降一组 → 重跑」的搜索。整行收起只在候选耗尽
+ * 仍不通过时返回 `collapsed = true`（兜底），MUST NOT 因单组放不下就撤掉整行标题。
+ *
+ * 降级顺序（design D2）：成本降序；`selectedDate` 组不参与（它不出标签）。按日期新旧
+ * 降级被否——那会让最早日期的单条事件永远先被牺牲，正是本 change 要修的现象。
+ *
+ * @param groups 同日分组（与 `layoutKeyEventBands` 同口径，含未实测宽 = 0 的首帧）
+ * @param bodyWidth 行体宽
+ * @param cardRect 日聚焦卡片矩形（无卡片传 null）
+ * @param options 层数上限 / 选中日 / 轮数上限
+ */
+export function layoutKeyEventBandsWithDegrade(
+  groups: readonly KeyEventBandGroup[],
+  bodyWidth: number,
+  cardRect: KeyEventCardRect | null,
+  options: KeyEventDegradeOptions = {},
+): KeyEventDegradeResult {
+  const maxLayers = Math.max(1, Math.floor(options.maxLayers ?? KEY_EVENT_MAX_LABEL_LAYERS) || 1)
+  const selectedDate = options.selectedDate ?? null
+  const candidates = groups
+    .filter(group => group.items.length > 0 && !(selectedDate != null && group.date === selectedDate))
+    .sort((a, b) => {
+      // 独排即失败的组排最前（先降）：它们永远放不下，留着只会拖垮其它组（review R-1）。
+      const failA = keyEventGroupFailsAlone(a, bodyWidth, maxLayers) ? 1 : 0
+      const failB = keyEventGroupFailsAlone(b, bodyWidth, maxLayers) ? 1 : 0
+      if (failA !== failB) return failB - failA
+      return keyEventGroupCost(b) - keyEventGroupCost(a)
+        || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)
+    })
+
+  let layout = layoutKeyEventBands(groups, bodyWidth, cardRect, selectedDate)
+  if (keyEventBandLayoutFits(layout, maxLayers, bodyWidth)) {
+    return { layout, degradedDates: [], collapsed: false, lists: [] }
+  }
+
+  const columnWidth = Math.max(1, options.columnWidth ?? (groups.length > 0 ? bodyWidth / groups.length : bodyWidth))
+  const maxRounds = Math.max(1, Math.min(candidates.length, Math.floor(options.maxRounds ?? candidates.length) || 1))
+  const degraded: string[] = []
+  let lists: KeyEventDegradedListRect[] = []
+  for (const candidate of candidates.slice(0, maxRounds)) {
+    degraded.push(candidate.date)
+    const kept = groups.filter(group => !degraded.includes(group.date))
+    // 已确定降级的组就地展开列表（D7）：列表矩形并入下带障碍区再重跑归带（D8）——
+    // 标签 MUST NOT 压住列表文字
+    lists = layoutDegradedLists(degraded, groups, columnWidth, bodyWidth, { cardRect })
+    layout = layoutKeyEventBands(kept, bodyWidth, cardRect, selectedDate, degradedListObstacles(lists))
+    if (keyEventBandLayoutFits(layout, maxLayers, bodyWidth)) break
+  }
+  // 两条路径都算「整行收起」：① 所有非选中日组都降完了（行内只剩计数节点，无标签可显示）；
+  // ② 降完最后一组仍放不下（几何无解兜底）。candidates 为空（只有选中日组）时不算收起。
+  const allDegraded = candidates.length > 0 && degraded.length === candidates.length
+  return {
+    layout,
+    degradedDates: [...degraded].sort(),
+    collapsed: allDegraded || !keyEventBandLayoutFits(layout, maxLayers, bodyWidth),
+    lists,
+  }
 }

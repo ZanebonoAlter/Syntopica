@@ -5,6 +5,11 @@ import FeedIcon from '~/components/feed/FeedIcon.vue'
 import { proxiedImageUrl } from '~/utils/imageProxy'
 import { AI_SUSPECT_LABEL, isAiSuspect } from '~/utils/aiDetection'
 import RowStatusPopover from './RowStatusPopover.vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppDropdownMenu from '~/components/ui/AppDropdownMenu.vue'
+import { useArticlesApi } from '~/api/articles'
+import AppPopover from '~/components/ui/AppPopover.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
 import {
   getArticlePipelineState,
   getFirecrawlStatusMeta,
@@ -18,6 +23,7 @@ import '~/components/article/ArticleCard.css'
 interface Props {
   article: Article
   compact?: boolean
+  showRetagMenu?: boolean
   selected?: boolean
   /** 单 feed 视图传 false：行内省略来源名（头部已示） */
   showFeedTitle?: boolean
@@ -29,6 +35,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   compact: false,
+  showRetagMenu: false,
   selected: false,
   showFeedTitle: true,
   hitReasons: () => [],
@@ -41,6 +48,36 @@ const emit = defineEmits<{
 }>()
 
 const feedsStore = useFeedsStore()
+const articlesApi = props.showRetagMenu ? useArticlesApi() : undefined
+const retagMenuOpen = ref(false)
+const retagPending = ref(false)
+const retagFeedback = ref('')
+let feedbackTimer: ReturnType<typeof setTimeout> | undefined
+let active = true
+
+const retagItems = computed(() => [{
+  label: '重新打标',
+  disabled: retagPending.value,
+  onSelect: retag,
+}])
+
+async function retag() {
+  if (!articlesApi || retagPending.value) return
+  retagPending.value = true
+  clearTimeout(feedbackTimer)
+  retagFeedback.value = ''
+  let success = false
+  try {
+    success = (await articlesApi.retagArticle(Number(props.article.id))).success
+  } catch {
+    success = false
+  } finally {
+    retagPending.value = false
+  }
+  if (!active) return
+  retagFeedback.value = success ? '已提交打标' : '打标提交失败'
+  feedbackTimer = setTimeout(() => { retagFeedback.value = '' }, 2000)
+}
 
 const feed = computed(() => feedsStore.feeds.find((f: RssFeed) => f.id === props.article.feedId))
 
@@ -67,7 +104,7 @@ function onDocMouseDown(event: MouseEvent) {
   const target = event.target as HTMLElement
   if (rootRef.value?.contains(target)) {
     if (target.closest('.row-status-popover')) return
-    if (target.closest('.row-state-icon, .row-state-spin')) return
+    if (target.closest('.row-state-icon, .row-state-trigger, .row-state-spin')) return
     closePopover()
     return
   }
@@ -83,6 +120,8 @@ watch(popoverOpen, (open) => {
 })
 
 onUnmounted(() => {
+  active = false
+  clearTimeout(feedbackTimer)
   document.removeEventListener('mousedown', onDocMouseDown)
 })
 
@@ -114,9 +153,6 @@ const popoverLines = computed<PipelineLine[]>(() => [
   { label: '标签', value: props.article.tagCount ? `已标记 ${props.article.tagCount}` : '待打标签', tone: props.article.tagCount ? 'success' : 'neutral' },
 ])
 
-function togglePopover() {
-  popoverOpen.value = !popoverOpen.value
-}
 function closePopover() {
   popoverOpen.value = false
 }
@@ -177,43 +213,90 @@ function hitChipLabel(reason: SearchHitReason): string {
           <b v-if="reason.type === 'semantic' && reason.score != null" class="hit-chip-score">{{ reason.score.toFixed(2) }}</b>
         </span>
         <span class="row-meta-grow"></span>
-        <span
-          v-if="stateMeta.spinning"
-          class="row-state-spin"
-          role="status"
-          :title="stateMeta.title"
-          @click.stop="togglePopover"
-        ></span>
-        <button
-          v-else
-          class="row-state-icon"
-          :class="`row-state-${pipelineState}`"
-          :title="stateMeta.title"
-          :aria-label="stateMeta.title"
-          @click.stop="togglePopover"
-        >
-          <Icon :icon="stateMeta.icon" width="15" height="15" />
-        </button>
+        <AppPopover v-model:open="popoverOpen">
+          <template #default>
+            <AppTooltip :content="stateMeta.title">
+              <AppButton
+                v-if="stateMeta.spinning"
+                variant="ghost"
+                size="sm"
+                class="row-state-trigger"
+                :aria-label="stateMeta.title"
+              >
+                <span class="row-state-spin" role="status"></span>
+              </AppButton>
+              <AppButton
+                v-else
+                variant="ghost"
+                size="sm"
+                class="row-state-icon"
+                :class="`row-state-${pipelineState}`"
+                :aria-label="stateMeta.title"
+              >
+                <Icon :icon="stateMeta.icon" width="15" height="15" />
+              </AppButton>
+            </AppTooltip>
+          </template>
+          <template #content>
+            <RowStatusPopover
+              :title="popoverTitle"
+              :title-tone="pipelineState === 'failed' ? 'error' : 'neutral'"
+              :lines="popoverLines"
+              :error="popoverError"
+              :hint="popoverHint"
+              @close="closePopover"
+            />
+          </template>
+        </AppPopover>
       </div>
     </div>
 
-    <button
+    <AppButton
+      variant="ghost"
+      size="sm"
       class="row-favorite"
       :class="{ active: article.favorite }"
       :aria-label="article.favorite ? '取消收藏' : '收藏'"
       @click.stop="emit('favorite', article.id)"
     >
       <Icon :icon="article.favorite ? 'mdi:star' : 'mdi:star-outline'" width="17" height="17" />
-    </button>
+    </AppButton>
 
-    <RowStatusPopover
-      v-if="popoverOpen"
-      :title="popoverTitle"
-      :title-tone="pipelineState === 'failed' ? 'error' : 'neutral'"
-      :lines="popoverLines"
-      :error="popoverError"
-      :hint="popoverHint"
-      @close="closePopover"
-    />
+    <template v-if="showRetagMenu">
+      <AppDropdownMenu v-model:open="retagMenuOpen" :items="retagItems">
+        <AppButton
+          variant="ghost" size="sm" class="reader-row-menu" :class="{ 'is-open': retagMenuOpen }"
+          aria-label="文章操作" aria-haspopup="menu" @click.stop
+        >
+          <Icon icon="mdi:dots-horizontal" width="17" height="17" />
+        </AppButton>
+      </AppDropdownMenu>
+      <span class="reader-row-feedback" role="status">{{ retagFeedback }}</span>
+    </template>
   </article>
 </template>
+
+<style scoped>
+.reader-row-menu {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  min-width: 1.75rem;
+  padding: 0.25rem;
+}
+@media (hover: hover) {
+  .reader-row-menu { opacity: 0; }
+  .article-row:hover .reader-row-menu,
+  .article-row:focus-within .reader-row-menu,
+  .reader-row-menu.is-open { opacity: 1; }
+}
+.reader-row-feedback:not(:empty) {
+  position: absolute;
+  inset: auto 2.5rem 0.25rem auto;
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font-size: 0.75rem;
+}
+</style>

@@ -59,7 +59,6 @@
 .action-btn {
   padding: 0.5rem;
   border-radius: 0.5rem;
-  transition: all 0.2s ease;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -79,12 +78,14 @@
   background: var(--color-accent-subtle);
 }
 
-/* ===== 阅读滚动区：暖米色纵向微渐变（无噪点纹理），reader 版式 token ===== */
+/* ===== 阅读滚动区 ===== */
 .preview-mode {
   /* 宋体展示栈仅作用于阅读上下文（design D6），不进全局主题 */
   --font-serif-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
-  /* breakout：图片/表格可略宽于阅读列（design D2），窄于 900px 归零 */
+  /* breakout：图片/表格/大标题可略宽于阅读列（design D2），空间不够时按可用宽度收敛 */
   --breakout-extra: 200px;
+  /* 查询容器：--breakout-effective 用 100cqw 取本面板内容宽 */
+  container-type: inline-size;
   flex: 1;
   overflow-y: auto;
   padding: 2.6rem 2rem 4.5rem;
@@ -96,10 +97,22 @@
   );
 }
 
-/* 阅读列：reader 语义，max 760px 居中（面板窄于 760 取可用宽） */
+.feed-layout .content-panel .preview-mode {
+  background: var(--panel-paper);
+}
+
+/* 阅读列：max 840px 居中，窄面板取可用宽 */
 .reading-col {
   max-width: 840px;
   margin: 0 auto;
+}
+
+/* 实际可用的 breakout 额度 = 面板内容宽 − 阅读列宽（≤840px），上限 --breakout-extra。
+   三栏阅读层下正文面板会窄到 814px（1440 视口），固定 200px 会把标题/图片顶出面板被 overflow 裁掉（R-12）。 */
+.article-title-full,
+.preview-mode .markdown-article img,
+.preview-mode .markdown-article table {
+  --breakout-effective: clamp(0px, calc(100cqw - min(840px, 100cqw)), var(--breakout-extra));
 }
 
 /* Kicker：红色小标 + 细线（编辑签名元素） */
@@ -142,11 +155,11 @@
   color: var(--color-success);
 }
 
-/* 大标题：宋体、紧凑行距（spec：1.7–2.25rem，禁恢复通栏大标题） */
+/* 大标题：紧凑行距（spec：1.7–2.25rem，禁恢复通栏大标题） */
 .article-title-full {
-  /* 标题 breakout：与图片/表格同机制，比正文列宽出 --breakout-extra（用户反馈：标题不必受限在阅读列内） */
-  width: calc(100% + var(--breakout-extra));
-  margin: 0 calc(var(--breakout-extra) / -2) 1rem;
+  /* 标题 breakout：与图片/表格同机制，空间够时比正文列宽出 --breakout-effective（用户反馈：标题不必受限在阅读列内） */
+  width: calc(100% + var(--breakout-effective));
+  margin: 0 calc(var(--breakout-effective) / -2) 1rem;
   font-family: var(--font-serif-display);
   font-size: clamp(1.7rem, 2.8vw, 2.25rem);
   font-weight: 700;
@@ -154,6 +167,10 @@
   line-height: 1.32;
   letter-spacing: 0.01em;
   text-wrap: balance;
+}
+
+.feed-layout .content-panel :is(.article-title-full, .lede) {
+  font-family: var(--font-sans);
 }
 
 .tag-row {
@@ -164,7 +181,7 @@
   margin-bottom: 1.7rem;
 }
 
-/* 导语：宋体、次要色、细左线无边框（description 有实质内容时） */
+/* 导语：次要色、细左线无边框（description 有实质内容时） */
 .lede {
   margin: 0 0 2rem;
   padding-left: 16px;
@@ -462,6 +479,10 @@ img[src*="Base64-Image-Removed"] {
   color: var(--color-text-secondary);
 }
 
+.feed-layout .content-panel .preview-mode .markdown-body {
+  font-family: var(--font-serif-display);
+}
+
 /* 正文 h2/h3 衬线标题（spec：衬线标题同样适用于正文） */
 .preview-mode .markdown-article h2 {
   margin: 2.4rem 0 0.9rem;
@@ -479,20 +500,20 @@ img[src*="Base64-Image-Removed"] {
   letter-spacing: 0.01em;
 }
 
-/* 图片 breakout：略宽于阅读列（≤ --breakout-extra，窄面板归零） */
+/* 图片 breakout：略宽于阅读列（≤ --breakout-extra，窄面板按可用宽度收敛） */
 .preview-mode .markdown-article img {
-  width: calc(100% + var(--breakout-extra));
+  width: calc(100% + var(--breakout-effective));
   max-width: none;
-  margin-left: calc(-1 * var(--breakout-extra) / 2);
-  margin-right: calc(-1 * var(--breakout-extra) / 2);
+  margin-left: calc(-1 * var(--breakout-effective) / 2);
+  margin-right: calc(-1 * var(--breakout-effective) / 2);
 }
 
 /* 表格 breakout + 容器内横向滚动（display:block 响应式表格模式） */
 .preview-mode .markdown-article table {
   display: block;
-  width: calc(100% + var(--breakout-extra));
-  margin-left: calc(-1 * var(--breakout-extra) / 2);
-  margin-right: calc(-1 * var(--breakout-extra) / 2);
+  width: calc(100% + var(--breakout-effective));
+  margin-left: calc(-1 * var(--breakout-effective) / 2);
+  margin-right: calc(-1 * var(--breakout-effective) / 2);
   overflow-x: auto;
 }
 
@@ -524,7 +545,6 @@ img[src*="Base64-Image-Removed"] {
 .reading-progress-bar__fill {
   height: 100%;
   background: var(--color-accent);
-  transition: width 0.15s ease-out;
   border-radius: 0 1px 1px 0;
 }
 .back-to-top-btn {
@@ -545,7 +565,8 @@ img[src*="Base64-Image-Removed"] {
   opacity: 0;
   transform: translateY(8px);
   pointer-events: none;
-  transition: opacity 0.25s ease, transform 0.25s ease, background-color 0.2s ease;
+  transition: opacity var(--duration-base) var(--ease-spring), transform var(--duration-base) var(--ease-spring),
+    box-shadow var(--duration-fast) var(--ease-standard);
   z-index: 10;
 }
 .back-to-top-btn:hover {
@@ -554,8 +575,12 @@ img[src*="Base64-Image-Removed"] {
 }
 .back-to-top-btn--visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: none;
   pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .back-to-top-btn { transition: none; transform: none; }
 }
 
 .iframe-mode {

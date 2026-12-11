@@ -195,6 +195,24 @@ export function useDailyReportReader(boardId: Ref<number>, options: UseDailyRepo
     return ensureDetail(report.id)
   }
 
+  /**
+   * 丢弃缓存并重取当前选中日报的详情。
+   *
+   * 同日重生成是**整份覆盖**（报告 id 不变，sections/threads 全换 new id）：只调
+   * loadReports() 只能换列表元信息，正文与页边注仍读旧缓存，屏幕上会留着上一版的
+   * section id（悬空锚点）。
+   */
+  async function refreshSelectedReport() {
+    const current = selectedReport.value
+    if (!current) return undefined
+    if (detailCache.value.has(current.id)) {
+      detailCache.value.delete(current.id)
+      detailCache.value = new Map(detailCache.value)
+    }
+    detailError.value = ''
+    return ensureDetail(current.id)
+  }
+
   async function retryArticle(articleId: number) {
     return articleCache.load(articleId, true)
   }
@@ -242,5 +260,6 @@ export function useDailyReportReader(boardId: Ref<number>, options: UseDailyRepo
     ensureArticleTitles,
     retryDetail,
     retryArticle,
+    refreshSelectedReport,
   }
 }

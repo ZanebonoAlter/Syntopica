@@ -45,7 +45,14 @@ func updateSectionAssignment(c *gin.Context) {
 	result, err := repository.Repo.SetSectionTopicAssignment(uint(sectionID), target)
 	if err != nil {
 		logging.Errorf("change assignment of section %d: %v", sectionID, err)
-		c.JSON(assignmentErrorStatus(err), gin.H{"success": false, "error": err.Error()})
+		message := err.Error()
+		switch {
+		case errors.Is(err, repository.ErrSectionNotFound):
+			message = "该节点已被日报重生成替换"
+		case errors.Is(err, repository.ErrTopicOnOtherBoard):
+			message = "目标泳道不属于当前版块"
+		}
+		c.JSON(assignmentErrorStatus(err), gin.H{"success": false, "error": message})
 		return
 	}
 

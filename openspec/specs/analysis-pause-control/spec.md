@@ -4,7 +4,9 @@
 
 ## Purpose
 TBD - created by archiving change pause-analysis. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: 全局分析暂停开关
 
 系统 SHALL 提供全局"分析暂停"**用户开关**（`analysis_paused`，true=用户主动暂停），其值 SHALL 持久化到数据库，服务重启后 SHALL 保持用户上次设置不变。开关的读取（`GET /api/analysis/pause`）与切换（`POST /api/analysis/pause`）API、前端按钮行为 SHALL NOT 因 AI 模型健康状态而改变。
@@ -61,6 +63,7 @@ firecrawl（正文抓取）SHALL NOT 属于分析类管制（见「入库与维�
 - **GIVEN** analysis_paused 为 true，某文章 firecrawl 抓取完成且所属 feed tagging_enabled=true
 - **WHEN** 抓取完成事件处理
 - **THEN** 该文章 tag_jobs 照常入队（pending 等待），SHALL NOT 因此发起任何 LLM 调用；恢复后由 worker 按消费顺序消化
+
 ### Requirement: 入库与维护类不受暂停影响
 当 analysis_paused 为 true 时，auto_refresh（RSS 入库）、firecrawl（正文抓取，纯抓取算力、零 LLM 调用）及维护类调度（log_cleanup、aux_label_cleanup、blocked_article_recovery、rsshub_catalog_sync、preference_profile_update）SHALL 继续正常运行。
 
@@ -76,6 +79,7 @@ firecrawl（正文抓取）SHALL NOT 属于分析类管制（见「入库与维�
 - **GIVEN** analysis_paused 为 true（含模型 NOT 健康的常态白天），存在 firecrawl_status=pending 的文章
 - **WHEN** firecrawl 调度器触发 tick
 - **THEN** 照常抓取正文并写回 firecrawl 状态字段；SHALL NOT 因暂停跳过
+
 ### Requirement: 优雅停——不强杀在跑任务
 暂停 SHALL 只阻断新的 tick/lease，当前正在执行（已 lease）的任务 SHALL 自然执行完成，系统 SHALL NOT 强制中断在跑任务。
 
@@ -89,6 +93,7 @@ firecrawl（正文抓取）SHALL NOT 属于分析类管制（见「入库与维�
 #### Scenario: 恢复后消化堆积任务
 - **WHEN** 暂停期间 tag_jobs 堆积了 50 条 pending，用户触发恢复
 - **THEN** TagQueue 在后续周期按新任务优先顺序逐步处理这 50 条，无需手动操作
+
 ### Requirement: 总闸与分闸共存
 全局分析暂停（总闸）与 feed.tagging_enabled（分闸）SHALL 共存。当全局暂停生效时，即使 feed.tagging_enabled 为 true，该 feed 的文章 SHALL NOT 进入 tag 处理；全局恢复后，分闸重新生效。
 
@@ -169,9 +174,12 @@ firecrawl（正文抓取）SHALL NOT 属于分析类管制（见「入库与维�
 
 - **WHEN** 用户点击恢复（POST /api/analysis/pause { paused:false }）
 - **THEN** 系统 SHALL 在更新用户开关后异步触发一次 RunStartupProbe，使健康门能自愈（启动探活曾失败、或模型后来才就绪时，点恢复即重新评估）；pause=true 时 SHALL NOT 触发。响应仍只反映用户意图
+
 ### Requirement: 前端健康未就绪提示
 
 前端 SHALL 在「用户意图为运行（analysis_paused=false）但 AI 模型未就绪（NOT 健康）」时，通过通知中心展示健康未就绪提示：通知铃铛进入警示态（警示图标/配色，与未读数角标正交叠加），且通知面板列表顶部展示置顶系统状态条，告知用户 LLM/Embedding 未连通、分析暂停运行，并提供「重新检测」与跳转至模型配置页的入口。该提示 SHALL NOT 修改或禁用既有的暂停/启动按钮，SHALL NOT 在页面顶部悬浮 banner 形式展示。设置页 SHALL 提供「AI 健康状态」面板，展示各路由主 provider 的可达性明细、是否被后端拉起、上次检测时间，以及 `auto_start_models` 总开关。
+
+首页改为脉络地图（`/`）后，顶栏控制条 SHALL NOT 常驻 AI 健康指示图标（「同一件事不在两处说」）：AI 未就绪在首页 SHALL 由 ③ 打标车间 / ④ 向量炉 / ⑨ 订阅咨询处的站名徽章（琥珀底、无符号）与各自 hover 小卡 / 完整卡的因果句 + 「去配 AI」动作承载（见 `home-pipeline-map`「诊断两层归属：站点层」）。通知中心的健康未就绪警示保持不变；非首页页面若仍渲染原顶栏，其常驻健康指示行为不变。
 
 #### Scenario: 意图运行但不健康时展示 banner
 
@@ -198,12 +206,21 @@ firecrawl（正文抓取）SHALL NOT 属于分析类管制（见「入库与维�
 
 #### Scenario: 顶部栏常驻健康指示
 
-- **WHEN** 顶部栏渲染
-- **THEN** SHALL 常驻显示当前 AI 健康状态（健康/不健康二态，如 mdi:heart-pulse 绿/红），点击跳 AI 健康设置 section；与通知中心的健康未就绪警示（铃铛警示 + 面板置顶条）并存，二者 SHALL NOT 互斥
+- **WHEN** 渲染原顶栏（`AppHeaderView`）的非首页页面
+- **THEN** SHALL 常驻显示当前 AI 健康状态（健康/不健康二态，如 mdi:heart-pulse 绿/红），点击跳 AI 健康设置 section；与通知中心的健康未就绪警示（铃铛警示 + 面板置顶条）并存
 
 #### Scenario: 面板空列表时置顶条仍可见
 
-- **GIVEN** analysis_paused=false，ai_healthy=false，通知列表为空
+- **GIVEN** 通知中心处于 AI 未就绪警示态，通知列表为空
 - **WHEN** 用户打开通知面板
-- **THEN** 置顶系统状态条 SHALL 显示在空列表占位之上（系统状态与通知列表内容正交）
+- **THEN** 健康未就绪置顶条 SHALL 仍显示在空列表之上，不被空态遮挡
 
+#### Scenario: 首页地图模式不再常驻健康图标
+
+- **WHEN** 用户在 `/` 地图模式，且 `analysis_paused=false` 但 AI 模型 NOT 健康（核心能力不可达）
+- **THEN** 顶栏控制条不出现 AI 健康图标；③④⑨ 站名徽章琥珀底，hover 小卡给出「引擎不可达 · …」因果句，完整卡给出「去配 AI」动作；通知铃铛仍按原规则进入健康警示态
+
+#### Scenario: 用户主动暂停时徽章仍标能力可达性
+
+- **WHEN** `analysis_paused=true`（用户主动暂停）且 AI 模型 NOT 健康
+- **THEN** ③④⑨ 徽章仍按「站点层」规则标注引擎不可达（这是能力可达性事实，不是健康 banner）；顶栏态势按「顶栏层」第 2 条显示「分析已暂停」——两者条件独立，不互斥

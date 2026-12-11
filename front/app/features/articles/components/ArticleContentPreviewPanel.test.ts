@@ -63,16 +63,6 @@ function mountPanel(over: Partial<Article> = {}, props: Record<string, unknown> 
       openOriginal: vi.fn(),
       ...props,
     },
-    global: {
-      components: {
-        // vitest 环境无 Nuxt auto-import，显式注册 AppButton 替身（未注册组件 VTU 无法 stub）
-        AppButton: {
-          name: 'AppButton',
-          props: ['variant', 'disabled'],
-          template: '<button type="button" class="app-btn-stub"><slot /></button>',
-        },
-      },
-    },
   })
 }
 
@@ -184,7 +174,7 @@ describe('ArticleContentPreviewPanel', () => {
     expect(wrapper.find('.markdown-article').exists()).toBe(false)
     const empty = wrapper.find('.empty-content')
     expect(empty.exists()).toBe(true)
-    expect(empty.find('.app-btn-stub').text()).toContain('前往原文阅读')
+    expect(empty.get('button').text()).toBe('前往原文阅读')
   })
 
   it('renders mermaid fence in article body as diagram (render-mermaid-diagrams)', async () => {

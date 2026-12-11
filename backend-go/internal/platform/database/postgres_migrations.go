@@ -2492,7 +2492,26 @@ ON CONFLICT (route_id, param_name, value) DO NOTHING`,
 	migrations = append(migrations, boardSignalMigration(), boardSignalResearchProgressMigration(), dropProfileTablesMigration(), boardHealthSnapshotMigration(), signalDispositionMigration(), questionResearchBriefMigration(), searchSemanticHalfvecIndexMigration(), intraLaneBucketColumnsMigration(), auxiliaryDescriptionRepairMigration(), embeddingModelColumnWidthMigration(), embeddingModelNotNullMigration(), storyHeatTablesMigration())
 	migrations = append(migrations, laneManualCorrectionPendingMigration(), laneManualCorrectionOverridesTableMigration(), laneManualCorrectionAssignmentTraceMigration(), laneManualCorrectionAssignmentOverridesTableMigration())
 	migrations = append(migrations, dailyReportBackfillRunsMigration())
-	return append(migrations, storySignalContentKeyMigration(), unifyVectorColumnDimensionMigration(), ensureTopicTagHalfvecIndexMigration(), aiDetectionSchemaMigration(), tagJobUniqueMigration(), detectionJobUniqueMigration(), topicLaneConstraintMigration(), ensureSemanticLabelMergeHalfvecIndexMigration())
+	migrations = append(migrations, articlesCreatedAtIndexMigration()) // 20261205_0001
+	migrations = append(migrations, translationJobUniqueMigration())   // 20261209_0001
+	migrations = append(migrations, translationJobFKMigration())       // 20261210_0001
+	return append(migrations, storySignalContentKeyMigration(), unifyVectorColumnDimensionMigration(), ensureTopicTagHalfvecIndexMigration(), aiDetectionSchemaMigration(), tagJobUniqueMigration(), detectionJobUniqueMigration(), topicLaneConstraintMigration(), ensureSemanticLabelMergeHalfvecIndexMigration(), laneRecallConfigMigration(), confirmBoardAuxHitsMigration(), laneSubjectEvidenceMigration(), laneConstraintAnchorSourceMigration())
+}
+
+func confirmBoardAuxHitsMigration() Migration {
+	return Migration{
+		Version:     "20261201_0001",
+		Description: "confirm-board-mount-by-corroboration: add topic_tag_board_labels.aux_hits and aux_hits_backfilled",
+		Up: func(db *gorm.DB) error {
+			if !tableExists(db, "topic_tag_board_labels") {
+				return nil
+			}
+			if err := db.Exec("ALTER TABLE topic_tag_board_labels ADD COLUMN IF NOT EXISTS aux_hits integer NOT NULL DEFAULT 0").Error; err != nil {
+				return err
+			}
+			return db.Exec("ALTER TABLE topic_tag_board_labels ADD COLUMN IF NOT EXISTS aux_hits_backfilled boolean NOT NULL DEFAULT false").Error
+		},
+	}
 }
 
 // intraLaneBucketColumnsMigration implements 20261024_0001

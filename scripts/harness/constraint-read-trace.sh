@@ -15,23 +15,28 @@
 #   ④ 逐域核对事实库 .pi/harness/events.db 的 constraint.read 事件：按**路径 + 归属**
 #      判定（json_extract(payload,'$.path') = docs/reference/flow/<域>.md 且 change 列 =
 #      本 change——他会话/未绑定会话的读取不算本 change 证据，review R-2）；读取时间须
-#      落在该 change 的**实现期窗**内（起点 = 首条 implementation 族 stage.set（implement/
-#      verify/archive）的 ts 与生命周期起点（created: 日期 UTC 零点 vs 目录 mtime 取更早者）
-#      中**更晚**者——规划期的读取不算证据；无 implementation 族记录时回退生命周期起点，
-#      宽松避免误红；终点 = 当前时刻）。写入侧保证只有成功 read（tool_execution_end 且
-#      非 error）才记账，失败/局部读取语义见扩展（review R-4）
-#   ⑤ 全部读过 → 退出码 0（一行绿）；任一未读 → 退出码 1，逐条列出「域名 + 文档路径 +
-#      取数指引 bash scripts/harness/constraint-digest.sh --brief --domains <域>」
+#      落在该 change 的**实现期窗**内（终点 = 当前时刻，按**秒**比较：同一秒内记的行算窗内，晚于当前秒的
+#      行不算证据；起点按「实例边界 + 精确阶段枚举 + implement 档收窄」三步算——实例边界 = 该 change 名
+#      最近一次 change.archive 的 ts，边界前的阶段行与读账属旧实例不参与；本实例内存在 stage 值精确等于
+#      `implement` 的 stage.set 时，起点 = 本实例内 implementation 族（implement/verify/archive）最早一条的
+#      ts；无 implement 档时**不收窄**，起点 = 生命周期起点（created: 日期 UTC 零点 vs 目录 mtime 取更早者），
+#      避免归档前才翻 verify 的 change 窗口只剩几十秒（fix-constraint-read-gate-deadlock D3/D4/D8/D9/D10）。
+#      起点规则与写侧 harness-log.queryImplWindowStart 逐字等价（两处同改））。写入侧保证只有成功 read
+#      （tool_execution_end 且非 error）才记账，失败/局部读取语义见扩展（review R-4）
+#   ⑤ 全部读过 → 退出码 0（一行绿 + 时间窗与起点来源）；任一未读 → 退出码 1，逐条列出
+#      「域名 + 文档路径 + 窗外既有记账行（若有，按早于起点 / 晚于终点 / 属旧实例分流）+ 取数指引 + 补救指引」，
+#      末尾给时间窗（起点 ~ 终点）、实例边界（若有）与未读域清单
 #
 # 退出码：0 通过 / 豁免；1 有未读域（或事实库不可用无法取证）；2 用法错误 / change 目录不存在。
 # POSIX bash（Linux / macOS / WSL）可跑。
 #
 # 测试缝（仅 smoke 用，判定逻辑与真实运行零差异）：
 #   CONSTRAINT_READ_TRACE_DB       事实库路径（缺省 <repo>/.pi/harness/events.db）
-#   CONSTRAINT_READ_TRACE_FLOW_DIR 业务域目录（缺省 <repo>/docs/reference/flow）
+#   CONSTRAINT_READ_TRACE_FLOW_DIR 业务域目录（优先于 --flow-dir <dir> 和配置）
+# 域文档目录由消费方指定；账本默认 <repo>/.pi/harness/events.db。
 set -u
 
-# 自身路径（解符号链接——smoke 用 symlink 旁置被测脚本时仓库根仍解析到真仓库）
+# 解析脚本的符号链接，只用于定位包内 lib/config.sh。
 SELF="${BASH_SOURCE[0]}"
 while [ -L "$SELF" ]; do
 	link="$(readlink "$SELF")"
@@ -40,10 +45,16 @@ while [ -L "$SELF" ]; do
 		*) SELF="$(dirname "$SELF")/$link" ;;
 	esac
 done
-REPO_ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+REPO_ROOT="$(cfg_repo_root)"
+cd "$REPO_ROOT" || exit 1
 
-FLOW_DIR="${CONSTRAINT_READ_TRACE_FLOW_DIR:-$REPO_ROOT/docs/reference/flow}"
+if [ "${1:-}" = --flow-dir ]; then
+	[ "$#" -ge 2 ] && [ -n "$2" ] || { echo "$1 需要一个目录参数" >&2; exit 2; }
+	flow_arg="$2"
+	shift 2
+fi
 DB_PATH="${CONSTRAINT_READ_TRACE_DB:-$REPO_ROOT/.pi/harness/events.db}"
 
 CHANGE_DIR="${1:-}"
@@ -175,33 +186,38 @@ extract_domains() {
 	' "$1"
 }
 
-# 合法业务域名（唯一真相源 = docs/reference/flow/*.md basename，README 除外）
-VALID_DOMAINS=" "
-for f in "$FLOW_DIR"/*.md; do
-	[ -e "$f" ] || continue
-	b="${f##*/}"
-	[ "$b" = "README.md" ] && continue
-	VALID_DOMAINS="$VALID_DOMAINS${b%.md} "
-done
+declared="$(extract_domains "$PROPOSAL_MD"; extract_domains "$STAGE_MD")"
+if [ -z "$declared" ]; then
+	echo "✓ 通过：无业务域声明（proposal.md / stage.md 均无有效 constraint-domains）——无对账义务"
+	exit 0
+fi
+
+# 账本使用仓库相对路径；仓外夹具只替换扫描目录，账本路径仍取项目配置。
+FLOW_REL="$(cfg_domain_dir "$REPO_ROOT")"
+FLOW_DIR="${CONSTRAINT_READ_TRACE_FLOW_DIR:-${flow_arg:-${FLOW_REL:+$REPO_ROOT/$FLOW_REL}}}"
+case "$FLOW_DIR" in
+"$REPO_ROOT"/*) FLOW_REL="${FLOW_DIR#"$REPO_ROOT"/}" ;;
+/*) ;;
+*) FLOW_REL="$FLOW_DIR" ;;
+esac
+if ! FLOW_REL="$(cfg_repo_dir "$FLOW_REL")" || ! domains="$(cfg_consumer_domains "$FLOW_DIR" "$REPO_ROOT")"; then
+	echo '✗ 无法读取业务域文档；请配置 .pi/project.json 的 harness.docs.root 或指定 --flow-dir <dir>。' >&2
+	exit 1
+fi
+VALID_DOMAINS=" ${domains//$'\n'/ } "
 
 DOMAINS=""
 UNKNOWN_DOMAINS=""
 SEEN_DOMAINS=" "
-add_domains() {
-	local d
-	while IFS= read -r d; do
-		[ -n "$d" ] || continue
-		case "$SEEN_DOMAINS" in *" $d "*) continue ;; esac
-		SEEN_DOMAINS="$SEEN_DOMAINS$d "
-		case "$VALID_DOMAINS" in
-			*" $d "*) DOMAINS="$DOMAINS $d" ;;
-			*) UNKNOWN_DOMAINS="$UNKNOWN_DOMAINS $d" ;;
-		esac
-	done < <(extract_domains "$1")
-}
-
-add_domains "$PROPOSAL_MD"
-add_domains "$STAGE_MD"
+while IFS= read -r d; do
+	[ -n "$d" ] || continue
+	case "$SEEN_DOMAINS" in *" $d "*) continue ;; esac
+	SEEN_DOMAINS="$SEEN_DOMAINS$d "
+	case "$VALID_DOMAINS" in
+		*" $d "*) DOMAINS="$DOMAINS $d" ;;
+		*) UNKNOWN_DOMAINS="$UNKNOWN_DOMAINS $d" ;;
+	esac
+done <<< "$declared"
 
 DOMAIN_LIST="$(trim "$DOMAINS")"
 UNKNOWN_LIST="$(trim "$UNKNOWN_DOMAINS")"
@@ -219,7 +235,11 @@ fi
 
 # ---------- ④ 生命周期基准窗（⑤a 会再收敛到实现期起点） ----------
 
-END_ISO="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+# 终点 = 当前时刻，按**秒**粒度比较（D10）：证据判据用 substr(ts,1,19) <= END_SEC——事实库 ts 带毫秒，
+# 同一秒内刚记的行算窗内（「重读后立刻重跑」不会被 .000 截断误判成窗外）；晚于当前秒的行（时钟偏移）
+# 不算证据。不再进位一秒（进位会接受近一秒的未来读账，且未进契约）。
+END_SEC="$(date -u +%Y-%m-%dT%H:%M:%S)"
+END_ISO="${END_SEC}Z"
 START_ISO=""
 
 created_raw=""
@@ -261,21 +281,50 @@ if [ ! -f "$DB_PATH" ]; then
 	exit 1
 fi
 
-# ⑤a 实现期起点（review R-2）：取本 change 首条 implementation 族 stage.set
-# （implement/verify/archive）的 ts——规划期（explore/propose/design）的读取不算
-# 实现期证据；无记录时回退生命周期起点（宽松，避免 stage.md 后补的 change 误红）。
-IMPL_START=""
-impl_out="$(sqlite3 "file:$DB_PATH?mode=ro" "SELECT MIN(ts) FROM events WHERE kind='stage.set' AND change='$CHANGE_NAME' AND json_extract(payload, '\$.stage') IN ('implement','verify','archive');" 2>/dev/null)" || impl_out=""
-if [ -n "$(trim "$impl_out")" ]; then
-	IMPL_START="$(trim "$impl_out")"
-	if [[ "$IMPL_START" > "$START_ISO" ]]; then
-		START_ISO="$IMPL_START"
-	fi
+# ⑤a 实现期起点（fix-constraint-read-gate-deadlock D3/D4/D8/D9）。与写侧 .pi/extensions/lib/harness-log.ts
+# :queryImplWindowStart **逐字等价**（两处同改，否则会出「补记了但脚本仍判窗外」的二次死锁）：
+#   ① 实例边界 = 该 change 名最近一次 change.archive 的 ts（同名复用隔离；无归档记录则无边界）；
+#   ② 只取边界之后（严格大于）的 stage.set 行——旧实例的阶段行不参与；
+#   ③ 阶段值精确匹配：json_extract 原值 IN ('implement','verify','archive')，` verify ` 等带空白 / 非法值不计入；
+#   ④ 本实例内存在精确 `implement` 档记录才收窄：起点 = 本实例内 implementation 族最早一条的 ts；
+#      无 implement 档 → 不收窄，起点保持生命周期起点（归档前才翻 verify 的 change 不再把窗口收成几十秒）。
+# 一条 SQL 同时取回「实例边界|收窄起点」（空则各为空串），查询失败按 fail-CLOSED 处理（起点不明不取证）。
+START_KIND="change 创建时刻（生命周期起点：created: 零点 / 目录 mtime 取更早者；本实例无 implement 档标记，未收窄）"
+NARROWED=0
+BOUNDARY=""
+IMPL_SQL="WITH b AS (SELECT MAX(ts) AS ts FROM events WHERE kind='change.archive' AND change='$CHANGE_NAME'), s AS (SELECT ts, json_extract(payload, '\$.stage') AS st FROM events WHERE kind='stage.set' AND change='$CHANGE_NAME' AND ((SELECT ts FROM b) IS NULL OR ts > (SELECT ts FROM b))) SELECT COALESCE((SELECT ts FROM b), '') || '|' || COALESCE(MIN(ts), '') FROM s WHERE st IN ('implement','verify','archive') AND EXISTS (SELECT 1 FROM s WHERE st = 'implement');"
+impl_out="$(sqlite3 "file:$DB_PATH?mode=ro" "$IMPL_SQL" 2>&1)"
+impl_rc=$?
+if [ "$impl_rc" -ne 0 ]; then
+	echo "✗ 未通过：事实库查询失败（exit $impl_rc）——无法确定实现期窗起点，不取证（$DB_PATH）"
+	printf '%s\n' "$impl_out" | head -n 3 | sed 's/^/  /'
+	exit 1
+fi
+BOUNDARY="$(trim "${impl_out%%|*}")"
+IMPL_START="$(trim "${impl_out#*|}")"
+if [ -n "$IMPL_START" ]; then
+	START_ISO="$IMPL_START"
+	START_KIND="本实例内首条 implementation 族 stage.set（存在精确 implement 档标记，已收窄）"
+	NARROWED=1
+fi
+# 旧实例隔离过滤（证据 / 诊断两条 SQL 共用）：有边界时边界之前（含）的读账属旧实例，不参与本实例证据判定
+INSTANCE_FILTER=""
+if [ -n "$BOUNDARY" ]; then
+	INSTANCE_FILTER=" AND ts > '$BOUNDARY'"
 fi
 
-# ⑤b 证据只认归属本 change 的成功读取（review R-2/R-4）：change 列 = 本 change；
+# 实现期窗回显（通过 / 未通过两条路径共用）
+print_window() {
+	echo "  实现期窗：$START_ISO ~ $END_ISO（终点按秒比较；起点=$START_KIND）"
+	if [ -n "$BOUNDARY" ]; then
+		echo "  实例边界：$BOUNDARY（最近一次 change.archive；边界前的阶段行属旧实例，不参与起点计算）"
+	fi
+}
+
+# ⑤b 证据只认归属本 change 的成功读取（review R-2/R-4）：change 列 = 本 change；落在实现期窗内
+# （ts >= 起点，且按秒不晚于终点）；有实例边界时边界之前（含）的读账属旧实例，不参与。
 # 失败/局部读取语义由写入侧保证（只在 tool_execution_end 且非 error 时记账）。
-SQL="SELECT json_extract(payload, '\$.path') FROM events WHERE kind='constraint.read' AND change='$CHANGE_NAME' AND ts >= '$START_ISO' AND ts <= '$END_ISO';"
+SQL="SELECT json_extract(payload, '\$.path') FROM events WHERE kind='constraint.read' AND change='$CHANGE_NAME'$INSTANCE_FILTER AND ts >= '$START_ISO' AND substr(ts,1,19) <= '$END_SEC';"
 read_out="$(sqlite3 "file:$DB_PATH?mode=ro" "$SQL" 2>&1)"
 read_rc=$?
 if [ "$read_rc" -ne 0 ]; then
@@ -290,6 +339,15 @@ while IFS= read -r p; do
 	READ_PATHS="$READ_PATHS$p|"
 done <<<"$read_out"
 
+# ⑤c 窗外既有记账行（诊断用，D5）：归属本 change 但不作证据的 constraint.read，按时间方向打标输出
+# 「路径|ts|方向」供未读分支逐域对照：before = 早于起点；after = 晚于当前秒（终点）；old = 仅因落在
+# 实例边界之前（含）而被排除（只在没有 implement 档、窗口未收窄时才可能出现）。排除条件必须整体加括号
+# （AND 优先级高于 OR，否则实例过滤只会粘在「早于起点」一支上）。
+# 只作诊断——查询失败不改变红绿（fail-CLOSED 由 ⑤b 负责）。
+STALE_INSTANCE=""
+[ -n "$BOUNDARY" ] && STALE_INSTANCE=" OR ts <= '$BOUNDARY'"
+stale_out="$(sqlite3 "file:$DB_PATH?mode=ro" "SELECT json_extract(payload, '\$.path') || '|' || ts || '|' || CASE WHEN substr(ts,1,19) > '$END_SEC' THEN 'after' WHEN ts < '$START_ISO' THEN 'before' ELSE 'old' END FROM events WHERE kind='constraint.read' AND change='$CHANGE_NAME' AND (substr(ts,1,19) > '$END_SEC' OR ts < '$START_ISO'$STALE_INSTANCE) ORDER BY ts;" 2>/dev/null)" || stale_out=""
+
 # ---------- ⑥ 逐域判定 ----------
 
 unread=""
@@ -297,7 +355,7 @@ unread_count=0
 total_count=0
 for d in $DOMAIN_LIST; do
 	total_count=$((total_count + 1))
-	doc="docs/reference/flow/$d.md"
+	doc="$FLOW_REL/$d.md"
 	case "$READ_PATHS" in
 		*"|$doc|"*) : ;; # 读过
 		*)
@@ -309,15 +367,53 @@ done
 
 if [ "$unread_count" -eq 0 ]; then
 	echo "✓ 通过：$total_count 个声明域的约束文档均在该 change（stage=$stage_value）的实现期窗内被读过（$(join_commas "$DOMAIN_LIST")）${UNKNOWN_NOTE}"
+	print_window
 	exit 0
 fi
 
 echo "✗ 未通过：$unread_count/$total_count 个声明域的约束文档未在该 change（stage=$stage_value）的实现期窗内被读过："
 for d in $unread; do
-	echo "  - 域 $d：未读到 docs/reference/flow/$d.md（归属本 change 的成功 read）"
+	doc="$FLOW_REL/$d.md"
+	echo "  - 域 $d：未读到 $doc（归属本 change 的成功 read）"
+	# 该文档不作证据的既有记账行（路径 + ts + 方向）：说明「为什么算未读」——不是没读过，是读早了 /
+	# 读在未来 / 属于旧实例；补救指引按方向分流，且必须与写侧记账语义一致（D5 / R-2）
+	stale_before=""
+	stale_after=""
+	stale_old=""
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		case "$line" in
+		"$doc|"*)
+			ts_dir="${line#"$doc|"}"
+			case "$ts_dir" in
+				*'|before') stale_before="$stale_before ${ts_dir%|before}" ;;
+				*'|after') stale_after="$stale_after ${ts_dir%|after}" ;;
+				*'|old') stale_old="$stale_old ${ts_dir%|old}" ;;
+			esac ;;
+		esac
+	done <<<"$stale_out"
+	if [ -n "$stale_after" ]; then
+		# 晚于当前秒：时钟偏移。写侧对既有行按幂等去重（ts >= 起点），重读不会产生新行 → 不承诺补记
+		echo "    窗外既有记账行：$doc ts=${stale_after# }——晚于当前时刻（终点），不作数也不补记（既有行不会被改写或删除）"
+		echo "    补救：请检查系统时间；校正后开新会话 read 该文档并重跑本脚本"
+	elif [ -n "$stale_before" ]; then
+		echo "    窗外既有记账行：$doc ts=${stale_before# }——早于实现期窗起点，不作数（既有行不会被改写或删除）"
+		if [ "$NARROWED" -eq 1 ]; then
+			# 已收窄（本实例有 implement 档）：写侧对早于起点的既有行会追加新行 → 同会话重读即生效
+			echo "    补救：同一会话重新 read 该文档会补记一条新行、旧行不作数；read 后重跑本脚本"
+		else
+			# 未收窄：写侧无窗口概念，同会话重读按幂等去重 → 只能开新会话
+			echo "    补救：开新会话 read 该文档后重跑本脚本（本 change 无 implement 档标记、窗口未收窄：同会话重读按幂等去重，不追加新行）"
+		fi
+	elif [ -n "$stale_old" ]; then
+		echo "    窗外既有记账行：$doc ts=${stale_old# }——早于实例边界，属归档前的旧实例，不参与本实例判定（既有行不会被改写或删除）"
+		echo "    补救：开新会话 read 该文档后重跑本脚本（本 change 无 implement 档标记、窗口未收窄：同会话重读按幂等去重，不追加新行）"
+	else
+		echo "    补救：read 该文档后重跑本脚本（成功整档/局部 read 均算读，记入实现期窗）"
+	fi
 	echo "    取数指引：bash scripts/harness/constraint-digest.sh --brief --domains $d"
-	echo "    读对应 flow 文档后重跑本脚本（成功整档/局部 read 均算读）"
 done
-echo "  时间窗：$START_ISO ~ $END_ISO（事实库 $DB_PATH，kind=constraint.read，归属 change=$CHANGE_NAME）"
+print_window
+echo "  事实库 $DB_PATH，kind=constraint.read，归属 change=$CHANGE_NAME"
 echo "  未读域清单：$(join_commas "$(trim "$unread")")"
 exit 1

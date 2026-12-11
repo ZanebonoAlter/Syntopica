@@ -16,8 +16,8 @@
 # 格式约定详见 openspec/specs/scenario-trace-gate/spec.md（随 change 归档同步）。
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+REPO_ROOT="${HARNESS_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "$REPO_ROOT" || exit 1
 
 CHANGE_DIR="${1:-}"
 if [ -z "$CHANGE_DIR" ]; then

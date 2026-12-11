@@ -34,6 +34,7 @@ function createFeed(overrides: Partial<RssFeed> = {}): RssFeed {
     maxCompletionRetries: 3,
     firecrawlEnabled: true,
     taggingEnabled: true,
+    autoTranslate: false,
     ...overrides,
   } as RssFeed
 }
@@ -70,9 +71,11 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     // 旧名不得再出现
     expect(text).not.toContain('内容补全')
     expect(text).not.toContain('刷新时自动补全')
-    // 四条处理管线开关 + AI 生成检测（add-ai-generated-article-detection）
+    // 四条处理管线开关 + AI 生成检测 + 自动翻译（add-feed-auto-translate）
     expect(text).toContain('AI 生成检测')
-    expect(wrapper.findAll('.feed-detail__toggle-row')).toHaveLength(5)
+    expect(text).toContain('自动翻译')
+    expect(text).toContain('正文就绪后自动翻译成中文，预览里可切回原文；只影响开启后的新文章')
+    expect(wrapper.findAll('.feed-detail__toggle-row')).toHaveLength(6)
   })
 
   it('FE-2: 切换「AI 总结」toggle → update-feed(article_summary_enabled)', async () => {
@@ -118,6 +121,15 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     expect(wrapper.emitted('update-feed')![0]).toEqual(['7', 'url', 'https://example.com/renamed.xml'])
   })
 
+  it('即时保存失败信号回滚分类与 RSS 草稿', async () => {
+    const wrapper = mountEditor()
+    await wrapper.get('input[type="url"]').setValue('https://example.com/draft.xml')
+    await wrapper.setProps({ saveError: '更新失败' })
+
+    expect((wrapper.get('input[type="url"]').element as HTMLInputElement).value)
+      .toBe('https://example.com/feed.xml')
+  })
+
   it('FE-6: 「AI 生成检测」默认关闭、切换即时保存，且与「AI 打标签」互不联动', async () => {
     const wrapper = mountEditor({ taggingEnabled: true })
     const rows = wrapper.findAll('.feed-detail__toggle-row')
@@ -125,7 +137,7 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     const detectionRow = rows.find(row => row.text().includes('AI 生成检测'))!
 
     // 默认关闭（feed 未带 aiDetectionEnabled 也归一为关，不假装已开启）
-    expect(detectionRow.find('.app-toggle').classes()).not.toContain('is-active')
+    expect(detectionRow.find('.app-toggle__track').attributes('data-state')).not.toBe('checked')
 
     // 就地切换即时保存：单字段 PATCH，不弹确认、不需额外保存按钮
     await detectionRow.find('.app-toggle__track').trigger('click')
@@ -133,7 +145,59 @@ describe('FeedDetailEditor 词汇表与字段（unify-feed-summary-toggles）', 
     expect(wrapper.emitted('update-feed')).toHaveLength(1)
 
     // 互不联动：只发检测一个字段，「AI 打标签」保持原态
-    expect(taggingRow.find('.app-toggle').classes()).toContain('is-active')
+    expect(taggingRow.find('.app-toggle__track').attributes('data-state')).toBe('checked')
     expect(wrapper.emitted('update-feed')!.some(args => args[1] === 'tagging_enabled')).toBe(false)
+  })
+
+  it('FE-7: 「自动翻译」默认关闭、受控即时保存，保存失败不自行翻转', async () => {
+    const wrapper = mountEditor({ autoTranslate: false })
+    const row = wrapper.get('[data-testid="feed-toggle-auto-translate"]')
+    const track = row.get('.app-toggle__track')
+
+    expect(track.attributes('data-state')).not.toBe('checked')
+    await track.trigger('click')
+    expect(wrapper.emitted('update-feed')![0]).toEqual(['7', 'auto_translate', true])
+
+    // 组件不乐观写：父级保存成功并回传新 prop 前保持原态
+    expect(track.attributes('data-state')).not.toBe('checked')
+    await wrapper.setProps({ saveError: '保存失败' })
+    expect(track.attributes('data-state')).not.toBe('checked')
+
+    await wrapper.setProps({ feed: createFeed({ autoTranslate: true }) })
+    expect(row.get('.app-toggle__track').attributes('data-state')).toBe('checked')
+  })
+})
+
+describe('FeedDetailEditor 删除入口（align-feed-delete-button）', () => {
+  it('删除按钮走标准危险图标控件，并保留可访问名称', () => {
+    const wrapper = mountEditor()
+    const delBtn = wrapper.get('button[aria-label="删除订阅源"]')
+
+    // 危险实心 + 小尺寸标签透传（AppButton → UButton）
+    expect(delBtn.attributes('data-color')).toBe('error')
+    expect(delBtn.attributes('data-variant')).toBe('solid')
+    expect(delBtn.attributes('data-size')).toBe('sm')
+    // 图标模式 + 固定方形：AppButton 在 iconOnly 下清掉库内边距，图标不被压缩
+    expect(delBtn.classes().join(' ')).toContain('size-[34px]')
+    // 旧自绘样式类不得回归
+    expect(delBtn.classes()).not.toContain('feed-detail__delete-btn')
+  })
+
+  it('刷新中（loading）删除按钮不可用', async () => {
+    const wrapper = mountEditor()
+    expect(wrapper.get('button[aria-label="删除订阅源"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.setProps({ loading: true })
+    expect(wrapper.get('button[aria-label="删除订阅源"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('点击删除只发 delete-feed 事件，不自行删数据', async () => {
+    const wrapper = mountEditor()
+    await wrapper.get('button[aria-label="删除订阅源"]').trigger('click')
+
+    // 独占：只发 delete-feed（`click` 是 trigger 自带的原生事件），不顺带触发保存/刷新事件
+    const customEvents = Object.keys(wrapper.emitted()).filter(name => name !== 'click')
+    expect(customEvents).toEqual(['delete-feed'])
+    expect(wrapper.emitted('delete-feed')![0]).toEqual(['7'])
   })
 })

@@ -25,10 +25,11 @@ type PersistentTopicConfig struct {
 	CandidatePromptLimit int     // persistent_topic_candidate_prompt_limit
 	ClusterThreshold     float64 // persistent_topic_cluster_threshold
 	// Lane-driven clustering params (daily-report-lane-driven-clustering).
-	LaneL1Threshold float64 // persistent_topic_lane_l1_threshold: direct-attach ceiling
-	LaneL2Threshold float64 // persistent_topic_lane_l2_threshold: weak-zone upper bound
-	VacuumRatio     float64 // persistent_topic_vacuum_ratio: is_vacuum trigger
-	CentroidWindow  int     // persistent_topic_centroid_window: # recent sections averaged
+	LaneL1Threshold      float64 // persistent_topic_lane_l1_threshold: direct-attach ceiling
+	LaneL2Threshold      float64 // persistent_topic_lane_l2_threshold: weak-zone upper bound
+	LaneSubjectThreshold float64 // persistent_topic_lane_subject_threshold: minimum literal hit ratio
+	VacuumRatio          float64 // persistent_topic_vacuum_ratio: is_vacuum trigger
+	CentroidWindow       int     // persistent_topic_centroid_window: # recent sections averaged
 	// CentroidAnchorWeight (persistent_topic_centroid_anchor_weight) is the
 	// weight of the topic's 首义向量 in the centroid blend:
 	// centroid = α·首义 + (1-α)·滚动窗口均值. α=0 keeps the legacy pure
@@ -62,6 +63,17 @@ type PersistentTopicConfig struct {
 	// effect on every existing constraint (same 口径 as the lane thresholds).
 	ConstraintMarginDefault      float64 // persistent_topic_constraint_margin_default: relative-preference strictness
 	ConstraintMaxDistanceDefault float64 // persistent_topic_constraint_max_distance_default: absolute ceiling
+	// PreferredTiebreakMargin (persistent_topic_preferred_tiebreak_margin) is the
+	// 同距仲裁 window of the preferred constraints (topic-lane-subject-evidence
+	// D7): when a section's range evidence to two candidate lanes differs by less
+	// than this, the lane whose preferred constraints the section's tags hit
+	// takes the section. It never rewrites a stored distance and never acts
+	// outside the window, so lanes without preferred rows are unaffected.
+	PreferredTiebreakMargin float64
+	// SubjectTermHitRateMin (persistent_topic_subject_term_hit_rate_min) is the
+	// floor of the subject-term hit-rate feedback (D11): below it the write
+	// endpoint hints that the term may not match the tag vocabulary.
+	SubjectTermHitRateMin float64
 }
 
 // DefaultPersistentTopicConfig returns the seed defaults; used when ai_settings
@@ -85,10 +97,11 @@ func DefaultPersistentTopicConfig() PersistentTopicConfig {
 		// (docs/experience/cluster-bias-investigation.md): L1<0.18 lifts
 		// strong-attach from 14% to 62%, L2[0.18,0.30] leaves ~51% to the
 		// LLM, L3>0.30 is the ~1.3% new-narrative tail.
-		LaneL1Threshold: 0.18,
-		LaneL2Threshold: 0.30,
-		VacuumRatio:     0.20,
-		CentroidWindow:  30,
+		LaneL1Threshold:      0.18,
+		LaneL2Threshold:      0.30,
+		LaneSubjectThreshold: 0.4,
+		VacuumRatio:          0.20,
+		CentroidWindow:       30,
 		// anchor-topic-centroid-with-embedding: 首义与滚动均值各占一半，
 		// 话题质心因此只做有界漂移（α=0.5 → 移动幅度 ≤ 纯滚动位移的一半）。
 		CentroidAnchorWeight: 0.5,
@@ -111,6 +124,13 @@ func DefaultPersistentTopicConfig() PersistentTopicConfig {
 		// (measured p50 of pure-Israel tags to the Lebanon anchor: 0.593).
 		ConstraintMarginDefault:      0.05,
 		ConstraintMaxDistanceDefault: 0.55,
+		// 同距仲裁窗口 0.01：spec scenario 以 0.140 / 0.145（差 0.005）为「同距」、
+		// 0.080 / 0.200（差 0.12）为「明显差距」；0.01 落在两者之间且远小于 L1/L2
+		// 阈值间距，不会把仲裁变成第二道准入。
+		PreferredTiebreakMargin: 0.01,
+		// 主体词命中率下限沿用 LaneSubjectThreshold 的量级（0.4）：两者都在回答
+		// 「这段/这批内容有多少在讲这个主体」。真实数据校准留给上线后扫阈值。
+		SubjectTermHitRateMin: 0.4,
 	}
 }
 
@@ -186,6 +206,7 @@ func LoadPersistentTopicConfig(db *gorm.DB) PersistentTopicConfig {
 		"persistent_topic_cluster_threshold",
 		"persistent_topic_lane_l1_threshold",
 		"persistent_topic_lane_l2_threshold",
+		"persistent_topic_lane_subject_threshold",
 		"persistent_topic_vacuum_ratio",
 		"persistent_topic_centroid_window",
 		"persistent_topic_centroid_anchor_weight",
@@ -198,6 +219,8 @@ func LoadPersistentTopicConfig(db *gorm.DB) PersistentTopicConfig {
 		"daily_report_intra_bucket_min_tags",
 		"persistent_topic_constraint_margin_default",
 		"persistent_topic_constraint_max_distance_default",
+		"persistent_topic_preferred_tiebreak_margin",
+		"persistent_topic_subject_term_hit_rate_min",
 	}
 	var rows []models.AISettings
 	if err := db.Where("key IN ?", keys).Find(&rows).Error; err != nil {
@@ -236,6 +259,12 @@ func LoadPersistentTopicConfig(db *gorm.DB) PersistentTopicConfig {
 		case "persistent_topic_lane_l2_threshold":
 			if v, err := strconv.ParseFloat(r.Value, 64); err == nil {
 				cfg.LaneL2Threshold = v
+			}
+		case "persistent_topic_lane_subject_threshold":
+			if v, err := strconv.ParseFloat(r.Value, 64); err == nil && v > 0 && v <= 1 {
+				cfg.LaneSubjectThreshold = v
+			} else {
+				logging.Warnf("persistent-topic: invalid subject threshold %q; using default %g", r.Value, cfg.LaneSubjectThreshold)
 			}
 		case "persistent_topic_vacuum_ratio":
 			if v, err := strconv.ParseFloat(r.Value, 64); err == nil {
@@ -306,6 +335,18 @@ func LoadPersistentTopicConfig(db *gorm.DB) PersistentTopicConfig {
 				cfg.ConstraintMaxDistanceDefault = v
 			} else {
 				logging.Warnf("persistent-topic: invalid constraint max distance default %q; using default %v", r.Value, cfg.ConstraintMaxDistanceDefault)
+			}
+		case "persistent_topic_preferred_tiebreak_margin":
+			if v, err := strconv.ParseFloat(r.Value, 64); err == nil && v >= 0 && v <= 1 {
+				cfg.PreferredTiebreakMargin = v
+			} else {
+				logging.Warnf("persistent-topic: invalid preferred tiebreak margin %q; using default %v", r.Value, cfg.PreferredTiebreakMargin)
+			}
+		case "persistent_topic_subject_term_hit_rate_min":
+			if v, err := strconv.ParseFloat(r.Value, 64); err == nil && v > 0 && v <= 1 {
+				cfg.SubjectTermHitRateMin = v
+			} else {
+				logging.Warnf("persistent-topic: invalid subject term hit rate min %q; using default %v", r.Value, cfg.SubjectTermHitRateMin)
 			}
 		}
 	}
@@ -476,6 +517,10 @@ func (r *TopicGraphRepository) SaveTopics(tx *gorm.DB, topics []BoardPersistentT
 // laneTier records which lane produced the assignment (l1_direct/l2_llm/
 // l3_new); pass "" to leave the column NULL (historical/backfill rows).
 func (r *TopicGraphRepository) UpdateSectionTopicAssignment(tx *gorm.DB, sectionID uint, topicID *uint, distance float64, confidence string, laneTier string, topicStatusAtReport *string) error {
+	return r.updateSectionTopicAssignment(tx, sectionID, topicID, distance, confidence, laneTier, topicStatusAtReport, nil)
+}
+
+func (r *TopicGraphRepository) updateSectionTopicAssignment(tx *gorm.DB, sectionID uint, topicID *uint, distance float64, confidence string, laneTier string, topicStatusAtReport *string, evidence JSON) error {
 	if tx == nil {
 		tx = r.db
 	}
@@ -484,6 +529,9 @@ func (r *TopicGraphRepository) UpdateSectionTopicAssignment(tx *gorm.DB, section
 		"topic_match_distance":   distance,
 		"topic_match_confidence": confidence,
 		"topic_status_at_report": topicStatusAtReport,
+	}
+	if evidence != nil {
+		updates["lane_membership_evidence"] = evidence
 	}
 	// lane_tier: empty string writes NULL (historical rows), a real lane writes
 	// the lane label. Writes happen for every new section so the column reflects
@@ -655,6 +703,9 @@ func (r *TopicGraphRepository) UpdateTopic(topicID uint, label *string, status *
 				if topic.HitCount < threshold {
 					return nil, fmt.Errorf("话题需累计命中至少 %d 次后才能人工确认（当前 %d 次）", threshold, topic.HitCount)
 				}
+				// 转正是用户显式操作：auto 候选的首义在此刻按「选中集均值」重定并留痕
+				// （task 4.3 / design D10），质心随后立即重算。改名与转正同一事务。
+				return r.promoteCandidateTopic(topicID, threshold, label)
 			}
 			updates["status"] = *status
 		default:
@@ -1252,11 +1303,14 @@ func (r *TopicGraphRepository) RecomputeVacuumStats(boardID uint) error {
 // natural-language description is rejected, never vectorized.
 const TopicAnchorSourceSelectedSections = "selected_sections"
 
-// AnchorEffectiveFromNextReport is the effective-time marker returned to the
-// client. The rewrite lands in the fact layer immediately, but the centroid
-// (and therefore the matching behaviour) only moves on the next daily report
-// (D1: there is no "recompute now" endpoint).
-const AnchorEffectiveFromNextReport = "next_report"
+// AnchorEffectiveFromImmediate is the effective-time marker returned to the
+// client. The rewrite lands in the fact layer immediately and the centroid is
+// recomputed right after the write transaction commits, so the very next lane
+// judgement (including a same-day rebuild) already uses the new anchor.
+//
+// 之前的 "next_report" 语义已废弃：那时质心要等下一次日报生成才重算，「改首义
+// → 重生成一次」仍用旧质心判定，用户看到的修正永远慢一拍。
+const AnchorEffectiveFromImmediate = "immediate"
 
 // AnchorOperatorUser is the operator recorded for manual corrections. The
 // deployment is single-user without auth (AGENTS.md), so every manual
@@ -1276,8 +1330,7 @@ var (
 // has to fix — silently skipping a node would make "N nodes selected" a lie.
 type AnchorSelectionError struct {
 	SectionID uint
-	// Reason is a stable machine-readable code: section_not_found /
-	// other_board / not_in_topic / no_embedding / dim_mismatch.
+	// Reason is a stable machine-readable code: other_board / no_embedding / dim_mismatch.
 	Reason  string
 	Message string
 }
@@ -1289,8 +1342,9 @@ type AnchorFromSectionsResult struct {
 	TopicID uint `json:"topic_id"`
 	// Source is the input mode ("selected_sections").
 	Source string `json:"source"`
-	// SectionIDs are the chosen nodes (deduplicated).
-	SectionIDs []uint `json:"selected_sections"`
+	// SectionIDs are the nodes that participated in aggregation (deduplicated).
+	SectionIDs        []uint `json:"selected_sections"`
+	DroppedSectionIDs []uint `json:"dropped_section_ids"`
 	// OverrideCount is how many times the topic's 首义 has been rewritten by
 	// hand (the number of audit rows).
 	OverrideCount int `json:"override_count"`
@@ -1308,13 +1362,14 @@ type AnchorFromSectionsResult struct {
 //     vector, input mode, chosen section ids, operator, timestamp);
 //  3. board_persistent_topics.centroid_pending_recompute ← true.
 //
-// The centroid column is NOT touched: recomputing it belongs to the next
-// daily-report refresh round (D1 — there is no "recompute now" path).
+// The centroid column is NOT touched **inside** the transaction: it needs a
+// cross-table aggregate that must not see this transaction's uncommitted rows.
+// Right after the commit the centroid is recomputed for this topic (see
+// refreshCentroidsAfterCommit), so the correction takes effect on the very
+// next lane judgement instead of the next daily report.
 //
-// Validation is all-or-nothing: every chosen section must belong to this
-// topic, sit on the same board and carry a parseable embedding of a
-// consistent dimension. One bad node rejects the whole write — silently
-// skipping it would make the reported node count a lie.
+// Missing sections are reported and skipped. Existing sections must be on
+// the same board and have usable, same-dimension embeddings. Their current topic assignments are unchanged.
 func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionIDs []uint, operator string) (*AnchorFromSectionsResult, error) {
 	unique := dedupeSectionIDs(sectionIDs)
 	if len(unique) == 0 {
@@ -1332,13 +1387,23 @@ func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionI
 		return nil, ErrTopicArchived
 	}
 
-	vectors, err := r.loadAnchorSectionVectors(topicID, topic.SemanticBoardID, unique)
+	samples, dropped, rejected, err := r.loadAnchorSectionVectors(topic.SemanticBoardID, unique)
 	if err != nil {
 		return nil, err
 	}
+	if len(rejected) > 0 {
+		return nil, &rejected[0]
+	}
 
-	// Mean pooling — the same 口径 as CreateManualTopic (aggregateEmbeddings).
-	mean, skipped := aggregateEmbeddings(vectors)
+	if len(samples) == 0 {
+		return nil, errAllAnchorSectionsStale
+	}
+	selected := make([]uint, 0, len(samples))
+	for _, sample := range samples {
+		selected = append(selected, sample.id)
+	}
+
+	mean, skipped := aggregateAnchorSamples(samples)
 	if len(mean) == 0 || skipped > 0 {
 		// aggregateEmbeddings skips unusable vectors; the validation above
 		// already rejected every one of them, so a skip here means the input
@@ -1360,7 +1425,7 @@ func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionI
 			TopicID:      topicID,
 			NewEmbedding: newEmbedding,
 			Source:       TopicAnchorSourceSelectedSections,
-			InputSummary: anchorInputSummary(unique),
+			InputSummary: anchorInputSummary(selected),
 			Operator:     operator,
 		}
 		if oldEmbedding != "" {
@@ -1375,92 +1440,112 @@ func (r *TopicGraphRepository) SetTopicAnchorFromSections(topicID uint, sectionI
 		return nil, err
 	}
 
+	// 首义已落库，质心必须跟着立刻重算：否则「改首义 → 重生成这一天」仍会用
+	// 旧质心做 lane 判定（topicAnchorVec 优先取 centroid），修正看起来毫无效果。
+	r.refreshCentroidsAfterCommit(topic.SemanticBoardID, topicID)
+
 	var overrideCount int64
 	if err := r.db.Model(&TopicAnchorOverride{}).Where("topic_id = ?", topicID).Count(&overrideCount).Error; err != nil {
 		return nil, fmt.Errorf("count anchor overrides for topic %d: %w", topicID, err)
 	}
 
 	return &AnchorFromSectionsResult{
-		TopicID:       topicID,
-		Source:        TopicAnchorSourceSelectedSections,
-		SectionIDs:    unique,
-		OverrideCount: int(overrideCount),
-		EffectiveFrom: AnchorEffectiveFromNextReport,
+		TopicID:           topicID,
+		Source:            TopicAnchorSourceSelectedSections,
+		SectionIDs:        selected,
+		DroppedSectionIDs: dropped,
+		OverrideCount:     int(overrideCount),
+		EffectiveFrom:     AnchorEffectiveFromImmediate,
 	}, nil
 }
 
-// loadAnchorSectionVectors loads the chosen sections and turns them into
-// vectors, rejecting the whole set as soon as one node breaks a rule
-// (cross-topic / cross-board / missing vector / mismatched dimension).
-func (r *TopicGraphRepository) loadAnchorSectionVectors(topicID, boardID uint, sectionIDs []uint) ([][]float64, error) {
-	type secRow struct {
-		ID                uint
-		Embedding         string
-		PersistentTopicID *uint
-		BoardID           uint
+type anchorSectionSample struct {
+	id       uint
+	vector   []float64
+	laneTier string
+	day      time.Time
+}
+
+func aggregateAnchorSamples(samples []anchorSectionSample) ([]float64, int) {
+	vectors := make([][]float64, len(samples))
+	for i, sample := range samples {
+		vectors[i] = sample.vector
 	}
-	var rows []secRow
+	return aggregateEmbeddings(vectors)
+}
+
+type anchorSectionRow struct {
+	ID        uint
+	Embedding string
+	BoardID   uint
+	LaneTier  string
+	Day       time.Time
+}
+
+var errAllAnchorSectionsStale = errors.New("所选节点已随日报重跑失效，请重新挑选")
+
+// loadAnchorSectionVectors validates samples for both manual creation and reset.
+// Cross-board IDs are fatal. Vector failures are returned separately so manual
+// creation can report its legacy skips while reset rejects the entire selection.
+func (r *TopicGraphRepository) loadAnchorSectionVectors(boardID uint, sectionIDs []uint) ([]anchorSectionSample, []uint, []AnchorSelectionError, error) {
+	var rows []anchorSectionRow
 	if err := r.db.Raw(`
-		SELECT s.id AS id,
-		       s.embedding AS embedding,
-		       s.persistent_topic_id AS persistent_topic_id,
-		       rpt.semantic_board_id AS board_id
+		SELECT s.id, s.embedding, rpt.semantic_board_id AS board_id,
+		       s.lane_tier, rpt.period_date AS day
 		FROM daily_report_sections s
 		JOIN board_daily_reports rpt ON rpt.id = s.report_id
 		WHERE s.id IN ?
 	`, sectionIDs).Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("load anchor sections for topic %d: %w", topicID, err)
+		return nil, nil, nil, fmt.Errorf("load anchor sections for board %d: %w", boardID, err)
 	}
-	byID := make(map[uint]secRow, len(rows))
+	return validateAnchorSectionVectors(boardID, sectionIDs, rows)
+}
+
+func validateAnchorSectionVectors(boardID uint, sectionIDs []uint, rows []anchorSectionRow) ([]anchorSectionSample, []uint, []AnchorSelectionError, error) {
+	byID := make(map[uint]anchorSectionRow, len(rows))
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
 
-	vectors := make([][]float64, 0, len(sectionIDs))
+	samples := make([]anchorSectionSample, 0, len(sectionIDs))
+	dropped := []uint{}
+	var rejected []AnchorSelectionError
 	dim := 0
 	for _, id := range sectionIDs {
 		row, ok := byID[id]
 		if !ok {
-			return nil, &AnchorSelectionError{
-				SectionID: id,
-				Reason:    "section_not_found",
-				Message:   fmt.Sprintf("节点 %d 不存在", id),
-			}
+			dropped = append(dropped, id)
+			continue
 		}
 		if row.BoardID != boardID {
-			return nil, &AnchorSelectionError{
+			return nil, nil, nil, &AnchorSelectionError{
 				SectionID: id,
 				Reason:    "other_board",
 				Message:   fmt.Sprintf("节点 %d 不属于当前版块", id),
 			}
 		}
-		if row.PersistentTopicID == nil || *row.PersistentTopicID != topicID {
-			return nil, &AnchorSelectionError{
-				SectionID: id,
-				Reason:    "not_in_topic",
-				Message:   fmt.Sprintf("节点 %d 不属于该话题", id),
-			}
-		}
 		vec, perr := repoParsePgVector(row.Embedding)
 		if perr != nil || len(vec) == 0 {
-			return nil, &AnchorSelectionError{
+			rejected = append(rejected, AnchorSelectionError{
 				SectionID: id,
 				Reason:    "no_embedding",
 				Message:   fmt.Sprintf("节点 %d 没有可用向量", id),
-			}
+			})
+			continue
 		}
 		if dim == 0 {
 			dim = len(vec)
 		} else if len(vec) != dim {
-			return nil, &AnchorSelectionError{
+			rejected = append(rejected, AnchorSelectionError{
 				SectionID: id,
 				Reason:    "dim_mismatch",
 				Message:   fmt.Sprintf("节点 %d 的向量维度与其它节点不一致", id),
-			}
+			})
+			continue
 		}
-		vectors = append(vectors, vec)
+		samples = append(samples, anchorSectionSample{id: id, vector: vec, laneTier: row.LaneTier, day: row.Day})
 	}
-	return vectors, nil
+	return samples, dropped, rejected, nil
 }
 
 // dedupeSectionIDs removes duplicates while keeping the caller's order.
@@ -1733,8 +1818,10 @@ type BatchDetachResult struct {
 // Both directions run in ONE transaction that ends with RebuildBoardRelations
 // (identity edges are derived from persistent_topic_id, so a membership change
 // necessarily changes edges) and flags the affected topic with
-// centroid_pending_recompute — the centroid itself is NOT recomputed here
-// (D1/D2: 质心只由下一次日报生成统一重算).
+// centroid_pending_recompute. The centroid is NOT recomputed inside the
+// transaction; it is recomputed right after the commit
+// (refreshCentroidsAfterCommit), so the correction lands on the next lane
+// judgement rather than on the next daily report.
 //
 // The topic's hit_count / consecutive_hits / status / first_seen_date /
 // last_seen_date are never touched: hit counters belong to the algorithm
@@ -1812,8 +1899,9 @@ func (r *TopicGraphRepository) detachSection(row *assignmentRow) (*AssignmentCha
 		if err := r.appendAssignmentOverride(tx, row.ID, &previous, nil, ManualAssignmentActionDetach); err != nil {
 			return err
 		}
-		// The lane that lost the node must be recomputed on the next daily
-		// report — its rolling window no longer contains the node.
+		// The lane that lost the node must be recomputed — its rolling window
+		// no longer contains the node. The transaction only marks it pending;
+		// the recompute runs right after the commit (refreshCentroidsAfterCommit).
 		if err := r.markTopicCentroidPending(tx, previous); err != nil {
 			return err
 		}
@@ -1824,6 +1912,9 @@ func (r *TopicGraphRepository) detachSection(row *assignmentRow) (*AssignmentCha
 	}); err != nil {
 		return nil, err
 	}
+
+	// 质心的滚动窗口少了这个节点 → 提交后立即重算，不要等到下一次日报。
+	r.refreshCentroidsAfterCommit(row.BoardID, previous)
 
 	return &AssignmentChangeResult{
 		SectionID:       row.ID,
@@ -1905,6 +1996,9 @@ func (r *TopicGraphRepository) reassignSection(
 	}); err != nil {
 		return nil, err
 	}
+
+	// 来源与目标两条泳道的滚动窗口都变了 → 两条都立即重算。
+	r.refreshCentroidsAfterCommit(row.BoardID, target.ID, source.ID)
 
 	return &AssignmentChangeResult{
 		SectionID:       row.ID,
@@ -2003,6 +2097,9 @@ func (r *TopicGraphRepository) attachSection(row *assignmentRow, targetTopicID u
 		return nil, err
 	}
 
+	// 目标泳道的窗口重新纳入该节点 → 提交后立即重算。
+	r.refreshCentroidsAfterCommit(row.BoardID, topic.ID)
+
 	return &AssignmentChangeResult{
 		SectionID:       row.ID,
 		TopicID:         &topic.ID,
@@ -2078,6 +2175,10 @@ func (r *TopicGraphRepository) DetachTopicSectionsByDate(topicID uint, periodDat
 	if ids == nil {
 		ids = []uint{}
 	}
+	if len(ids) > 0 {
+		// 该泳道当日的节点全部脱离 → 窗口收缩，提交后立即重算。
+		r.refreshCentroidsAfterCommit(topic.SemanticBoardID, topicID)
+	}
 	return &BatchDetachResult{
 		TopicID:    topicID,
 		PeriodDate: day,
@@ -2096,4 +2197,22 @@ func (r *TopicGraphRepository) markTopicCentroidPending(tx *gorm.DB, topicID uin
 		return fmt.Errorf("flag topic %d for centroid recompute: %w", topicID, err)
 	}
 	return nil
+}
+
+// refreshCentroidsAfterCommit recomputes the centroids of the topics a manual
+// correction just touched, right after the write transaction committed.
+//
+// 为什么在提交后而不是事务内：质心重算要读跨表的滚动窗口聚合，事务内算会看不
+// 见同一事务未提交的行（首义/归属刚改），且会把聚合查询钉在写锁上。
+// 为什么失败不回滚：修正本身已是用户的意图结果，重算只是派生值刷新；失败了
+// centroid_pending_recompute 仍然为 true，下一次日报生成会重试（spec「重算
+// 失败保留待重算标记、不中断其余话题」）。
+func (r *TopicGraphRepository) refreshCentroidsAfterCommit(boardID uint, topicIDs ...uint) {
+	if boardID == 0 || len(topicIDs) == 0 {
+		return
+	}
+	updated, failed := r.RefreshBoardCentroids(boardID, topicIDs)
+	if failed > 0 {
+		logging.Warnf("persistent-topic: post-commit centroid refresh on board %d: %d updated, %d failed (pending flag kept)", boardID, updated, failed)
+	}
 }

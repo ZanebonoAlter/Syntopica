@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -67,9 +68,11 @@ func TestCreateManualTopic_NoUsableEmbeddings(t *testing.T) {
 	require.NoError(t, repo.db.Omit("embedding").Create(&sec).Error)
 
 	_, skipped, err := repo.CreateManualTopic(boardID, "test", []uint{sec.ID})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "usable vector", "must reject when no section has a usable embedding")
-	assert.Len(t, skipped, 1, "section without embedding must be skipped")
+	var selectionErr *AnchorSelectionError
+	require.ErrorAs(t, err, &selectionErr)
+	assert.Equal(t, "no_embedding", selectionErr.Reason)
+	assert.Equal(t, sec.ID, selectionErr.SectionID)
+	assert.Equal(t, []uint{sec.ID}, skipped)
 }
 
 // ── GetComposeCandidates PostgreSQL tests ──────────────────────────────────
@@ -105,6 +108,53 @@ func TestGetComposeCandidates_ParsesEmbeddingsAndExcludesEmpty(t *testing.T) {
 	// report_id 随 section 返回（编排态查线索复用，task 11.1）。
 	assert.Equal(t, reportID, resp.Sections[0].ReportID)
 	assert.Equal(t, reportID, resp.Sections[1].ReportID)
+}
+
+func TestAnchorPickerCandidateProjections(t *testing.T) {
+	repo := setupManualTopicTestDB(t)
+	boardID := seedTestBoard(t, repo.db)
+	today := time.Date(2026, 6, 29, 0, 0, 0, 0, time.UTC)
+	old := today.AddDate(0, 0, -400)
+	latestReport := seedTestReport(t, repo.db, boardID, today)
+	oldReport := seedTestReport(t, repo.db, boardID, old)
+	lane := seedAnchorTopic(t, repo.db, boardID, "source lane", TopicStatusActive, []float64{1, 0, 0})
+	assigned := seedAnchorSection(t, repo.db, latestReport, "assigned", []float64{1, 0, 0}, &lane.ID)
+	noVector := seedAnchorSection(t, repo.db, oldReport, "no vector", nil, nil)
+
+	checkJSON := func(node any, wantTitle string, wantDate time.Time, wantEmbedding bool, wantLane string) {
+		t.Helper()
+		payload, err := json.Marshal(node)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(payload, &fields))
+		assert.Equal(t, wantTitle, fields["cluster_label"])
+		assert.Equal(t, wantDate.Format(time.RFC3339), fields["period_date"])
+		assert.Equal(t, wantEmbedding, fields["has_embedding"])
+		assert.NotContains(t, fields, "embedding")
+		if wantLane == "" {
+			assert.NotContains(t, fields, "persistent_topic_id")
+			assert.NotContains(t, fields, "persistent_topic")
+			return
+		}
+		assert.EqualValues(t, lane.ID, fields["persistent_topic_id"])
+		brief, ok := fields["persistent_topic"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, wantLane, brief["label"])
+	}
+
+	window, err := repo.GetComposeCandidates(ComposeCandidatesQuery{BoardID: boardID, Days: 14, OmitEmbeddings: true})
+	require.NoError(t, err)
+	require.Len(t, window.Sections, 1)
+	assert.Equal(t, assigned.ID, window.Sections[0].ID)
+	checkJSON(window.Sections[0], "assigned", today, true, "source lane")
+
+	history, err := repo.GetBoardSectionTimeline(boardID, 0)
+	require.NoError(t, err)
+	require.Len(t, history.Sections, 2)
+	assert.Equal(t, assigned.ID, history.Sections[0].ID)
+	assert.Equal(t, noVector.ID, history.Sections[1].ID)
+	checkJSON(history.Sections[0], "assigned", today, true, "source lane")
+	checkJSON(history.Sections[1], "no vector", old, false, "")
 }
 
 func TestGetComposeCandidates_AttachesTopicBrief(t *testing.T) {

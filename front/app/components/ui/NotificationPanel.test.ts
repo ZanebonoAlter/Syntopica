@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 
@@ -14,14 +14,19 @@ vi.stubGlobal('navigateTo', navigateToSpy)
  * TopicWatchCreateDialog.test.ts 的 emitted 断言同样失败。故本文件全部用
  * 行为断言（mock 调用 / DOM 断言）+ 源码级机械锚（layout.md「样式规则锚」）替代 emitted()。
  *
- * 机械锚（standard/frontend/layout.md「浮层组件展示合理性锚」）：
- * - 样式规则锚：SFC 源码 <style> 含 position:fixed + z-index + 380px 宽约束（下方源码断言）
- * - Teleport 挂载锚：面板渲染在 document.body 而非组件树内
+ * 机械锚：面板由 AppPopover 承载，自身只保留 380px/480px 内容尺寸约束，
+ * 不再自写 Teleport、fixed 定位或 z-index。
  */
 
 const view = ref({ list: [] as never[], total: 0, loading: false, error: null as string | null })
 const unreadCount = ref(0)
 const browsingSessionActive = ref(true)
+
+const confirmDialog = vi.fn(async () => false)
+
+vi.mock('~/composables/useConfirm', () => ({
+  useConfirm: () => ({ confirm: confirmDialog }),
+}))
 
 const notifMocks = {
   markRead: vi.fn(async () => {}),
@@ -103,6 +108,10 @@ function panelEl(): HTMLElement | null {
   return document.body.querySelector('[data-testid="notification-panel"]')
 }
 
+beforeEach(() => {
+  confirmDialog.mockResolvedValue(false)
+})
+
 afterEach(() => {
   document.body.innerHTML = ''
   vi.clearAllMocks()
@@ -113,18 +122,19 @@ afterEach(() => {
   reprobeMocks.reprobing.value = false
 })
 
-describe('NotificationPanel — 机械锚（Teleport + 浮层样式规则锚）', () => {
-  it('Teleport 挂载锚：面板渲染在 document.body 而非组件树内', () => {
+describe('NotificationPanel — AppPopover 内容契约', () => {
+  it('面板挂载可见，层级与定位由宿主 AppPopover 负责', () => {
     mountPanel()
     expect(panelEl()).toBeTruthy()
   })
 
-  it('浮层样式规则锚：源码 <style> 含 position:fixed + z-index + 380px 宽 + 480px 高（防样式重构丢定位）', () => {
+  it('源码只保留内容尺寸约束，不自写 fixed / z-index / Teleport', () => {
     const styleBlock = PANEL_SOURCE.slice(PANEL_SOURCE.indexOf('<style scoped>'))
-    expect(styleBlock).toMatch(/\.notif-panel\s*\{[\s\S]*?position:\s*fixed/)
     expect(styleBlock).toMatch(/\.notif-panel\s*\{[\s\S]*?width:\s*min\(380px,\s*92vw\)/)
     expect(styleBlock).toMatch(/\.notif-panel\s*\{[\s\S]*?max-height:\s*480px/)
-    expect(styleBlock).toMatch(/\.notif-panel\s*\{[\s\S]*?z-index:/)
+    expect(styleBlock).not.toMatch(/position:\s*fixed/)
+    expect(styleBlock).not.toMatch(/z-index:/)
+    expect(PANEL_SOURCE).not.toContain('<Teleport')
   })
 })
 
@@ -191,18 +201,24 @@ describe('NotificationPanel — 浏览与已读语义（白盒 D1/D2）', () => 
     expect(notifMocks.markAllRead).toHaveBeenCalled()
   })
 
-  it('V14：清空先弹 confirm（真实 AppDialog sm 档），未确认不删除；确认后清除', async () => {
+  it('V14：清空走全局 danger confirm，取消不删除；确认后清除', async () => {
     view.value = { list: [...items] as never[], total: 2, loading: false, error: null }
     mountPanel()
     const clearBtn = document.body.querySelector('[data-testid="panel-clear"]') as HTMLButtonElement
     await clearBtn.click()
     await nextTick()
-    // confirm 弹窗已出现，clearAll 未被调用
+    expect(confirmDialog).toHaveBeenCalledWith({
+      title: '清空全部通知',
+      message: '确认清空全部通知？此操作不可恢复。',
+      confirmText: '清空',
+      danger: true,
+    })
     expect(notifMocks.clearAll).not.toHaveBeenCalled()
-    const confirmBtn = document.body.querySelector('[data-testid="panel-clear-confirm"]') as HTMLButtonElement
-    expect(confirmBtn).toBeTruthy()
-    await confirmBtn.click()
-    expect(notifMocks.clearAll).toHaveBeenCalled()
+
+    confirmDialog.mockResolvedValueOnce(true)
+    await clearBtn.click()
+    await flushPromises()
+    expect(notifMocks.clearAll).toHaveBeenCalledTimes(1)
   })
 
   it('单条点击：标已读 + 通知父层关闭（onClose spy 断言 emit 契约）', async () => {
@@ -314,9 +330,9 @@ describe('NotificationPanel — AI 未就绪置顶系统状态条（客户端虚
     schedulerState.aiHealthy.value = false
     view.value = { list: [...items] as never[], total: 2, loading: false, error: null }
     mountPanel()
+    confirmDialog.mockResolvedValueOnce(true)
     await (document.body.querySelector('[data-testid="panel-clear"]') as HTMLButtonElement).click()
-    await nextTick()
-    await (document.body.querySelector('[data-testid="panel-clear-confirm"]') as HTMLButtonElement).click()
+    await flushPromises()
     expect(notifMocks.clearAll).toHaveBeenCalled()
     expect(document.body.querySelector('[data-testid="panel-system-status"]')).toBeTruthy()
   })

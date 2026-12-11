@@ -21,7 +21,7 @@ import (
 // ── signal 专用安全页面适配（add-question-driven-news-research D4）───────────
 //
 // 单独的安全页面适配，不扩改全站 crawler：先经 platform/safefetch 取得有界
-// 响应（逐跳 DNS+固定 IP 拨号、禁私网/metadata、代理置空、2MiB/10s/3跳），
+// 响应（逐跳 DNS、逐连接 IP 校验、禁私网/metadata、2MiB/10s/3跳），
 // 再把 bytes 与 final URL 交既有 readability 依赖解析。禁止先用
 // readability.FromURL 抓完再做 URL 校验——现有 ReaderPageFetcher/旧调查保持
 // 原授权与行为，本适配只服务 question-v1 研究。
@@ -77,6 +77,7 @@ type SignalSafePageFetcher struct {
 // NewSignalSafePageFetcher 构造默认限制（10s/2MiB/3跳，AllowedIPs 空=私网
 // 全拒）的生产适配。
 func NewSignalSafePageFetcher() *SignalSafePageFetcher {
+	// 信号页属于数据增强；不注入抓取域通道，始终直连。
 	return &SignalSafePageFetcher{}
 }
 

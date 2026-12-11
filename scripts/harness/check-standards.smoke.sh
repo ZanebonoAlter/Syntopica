@@ -4,6 +4,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SOURCE="$REPO_ROOT/scripts/harness/check-standards.sh"
+unset HARNESS_REPO_ROOT
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/check-standards-smoke.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -29,56 +30,67 @@ run_capture() {
 	RUN_OUTPUT="$output"
 }
 
-mkdir -p "$TMP/scripts/harness" "$TMP/openspec/changes" \
-	"$TMP/docs/reference/standard/frontend" \
-	"$TMP/docs/reference/standard/backend" \
-	"$TMP/docs/reference/standard/shared" \
-	"$TMP/docs/reference/flow" "$TMP/docs/reference/architecture" \
-	"$TMP/backend-go/internal/models" "$TMP/front/app/assets/css"
+mkdir -p "$TMP/.pi" "$TMP/scripts/harness" "$TMP/openspec/changes" \
+	"$TMP/guide/standard/frontend" \
+	"$TMP/guide/standard/backend" \
+	"$TMP/guide/standard/shared" \
+	"$TMP/guide/flow" "$TMP/guide/architecture" \
+	"$TMP/svc/internal/models" "$TMP/web/app/assets/css"
 cp "$SOURCE" "$TMP/scripts/harness/check-standards.sh"
+mkdir -p "$TMP/scripts/harness/lib"
+cp "$REPO_ROOT/scripts/harness/lib/config.sh" "$TMP/scripts/harness/lib/"
 chmod +x "$TMP/scripts/harness/check-standards.sh"
 
 # A/D/G 所需最小文档结构；AGENTS.md 聚合文件名，避免 fixture 受真实仓库状态影响。
 for f in \
-	docs/reference/standard/README.md \
-	docs/reference/standard/frontend/theming.md \
-	docs/reference/standard/frontend/code-style.md \
-	docs/reference/standard/frontend/lint.md \
-	docs/reference/standard/frontend/testing.md \
-	docs/reference/standard/backend/package-layout.md \
-	docs/reference/standard/backend/code-style.md \
-	docs/reference/standard/backend/lint.md \
-	docs/reference/standard/backend/testing.md \
-	docs/reference/standard/shared/commit-pr.md \
-	docs/reference/flow/README.md \
-	docs/reference/flow/reading.md \
-	docs/reference/flow/content-enrichment.md \
-	docs/reference/flow/ai-summary.md \
-	docs/reference/flow/daily-report.md \
-	docs/reference/flow/topic-graph.md \
-	docs/reference/flow/semantic-board.md \
-	docs/reference/flow/scheduler.md \
-	docs/reference/flow/data-enrichment.md \
-	docs/reference/architecture/map.md \
-	front/eslint.config.js backend-go/.golangci.yml; do
+	guide/standard/README.md \
+	guide/standard/frontend/theming.md \
+	guide/standard/frontend/code-style.md \
+	guide/standard/frontend/lint.md \
+	guide/standard/frontend/testing.md \
+	guide/standard/backend/package-layout.md \
+	guide/standard/backend/code-style.md \
+	guide/standard/backend/lint.md \
+	guide/standard/backend/testing.md \
+	guide/standard/shared/commit-pr.md \
+	guide/flow/README.md \
+	guide/flow/catalog.md \
+	guide/flow/enrichment.md \
+	guide/flow/summary.md \
+	guide/flow/daily.md \
+	guide/flow/graph.md \
+	guide/flow/board.md \
+	guide/flow/scheduler.md \
+	guide/flow/delta.md \
+	guide/architecture/map.md \
+	web/eslint.config.js svc/.golangci.yml; do
 	mkdir -p "$TMP/$(dirname "$f")"
 	: >"$TMP/$f"
 done
-for flow in "$TMP"/docs/reference/flow/*.md; do
+for flow in "$TMP"/guide/flow/*.md; do
 	[ "$(basename "$flow")" = "README.md" ] && continue
 	printf '%s\n' \
 		'## 需求说明' '## 链路设计' '## 业务约束与不变量' '## 代码入口' '## 变更溯源' \
 		>"$flow"
 done
 printf '%s\n' \
-	'--raw-fixture: 0;' '--color-fixture: 0;' '[data-theme="editorial"] {}' '[data-theme="dark"] {}' \
-	>"$TMP/front/app/assets/css/main.css"
+	'--raw-fixture: 0;' '--color-fixture: 0;' '[data-theme="paper"] {}' '[data-theme="night"] {}' \
+	>"$TMP/web/app/assets/css/main.css"
 printf '%s\n' 'theming.md code-style.md lint.md testing.md package-layout.md commit-pr.md' >"$TMP/AGENTS.md"
-for domain in admin dataenrichment reader tagmanagement topicgraph discovery; do
-	mkdir -p "$TMP/backend-go/internal/$domain/handler"
+for domain in core delta catalog graph alpha; do
+	mkdir -p "$TMP/svc/internal/$domain/handler"
 done
-for model in ai_models.go topic_graph.go semantic_label.go; do
-	: >"$TMP/backend-go/internal/models/$model"
+# Flow slugs differ from Go package names; keep the mapping explicit in fixture docs.
+for mapping in summary:core delta:delta catalog:catalog board:catalog graph:graph; do
+	printf '<!-- doc-impact-applies: svc/internal/%s/ -->\n' "${mapping#*:}" >>"$TMP/guide/flow/${mapping%%:*}.md"
+done
+printf '<!-- doc-impact-applies: svc/internal/alpha/ -->\n' >"$TMP/guide/flow/alpha.md"
+for d in "$TMP/guide/flow"/{enrichment,daily,scheduler}.md; do
+	printf '%s\n' '<!-- doc-impact-applies: svc/internal/core/ -->' >>"$d"
+done
+printf '%s\n' '## 需求说明' '## 链路设计' '## 业务约束与不变量' '## 代码入口' '## 变更溯源' >>"$TMP/guide/flow/alpha.md"
+for model in records.go tags.go labels.go; do
+	: >"$TMP/svc/internal/models/$model"
 done
 
 # I 段专用最小主 spec fixture：openspec validate --specs 需「≥1 项且零失败」才判通过
@@ -120,6 +132,40 @@ for name in target-pass unrelated-fail target-fail; do
 	printf '%s\n' '<!-- doc-impact: none(fixture) -->' >"$TMP/openspec/changes/$name/tasks.md"
 done
 
+cat >"$TMP/.pi/project.json" <<'JSON'
+{
+  "stack": { "backend": { "root": "svc" }, "frontend": { "root": "web" } },
+  "harness": {
+    "scripts": { "root": "scripts/harness" },
+    "docs": { "standardDir": "guide/standard" },
+    "checks": {
+      "standardDocs": [
+        "guide/standard/README.md", "guide/standard/frontend/theming.md",
+        "guide/standard/frontend/code-style.md", "guide/standard/frontend/lint.md",
+        "guide/standard/frontend/testing.md", "guide/standard/backend/package-layout.md",
+        "guide/standard/backend/code-style.md", "guide/standard/backend/lint.md",
+        "guide/standard/backend/testing.md", "guide/standard/shared/commit-pr.md",
+        "guide/flow/README.md", "guide/flow/catalog.md", "guide/flow/enrichment.md",
+        "guide/flow/summary.md", "guide/flow/daily.md", "guide/flow/graph.md",
+        "guide/flow/board.md", "guide/flow/scheduler.md", "guide/flow/delta.md",
+        "guide/architecture/map.md"
+      ],
+      "standardReferenceFiles": ["AGENTS.md"],
+      "backendLintFile": "svc/.golangci.yml",
+      "frontendLintFile": "web/eslint.config.js",
+      "frontendStyleFiles": ["web/app/assets/css/main.css"],
+      "frontendThemes": ["paper", "night"],
+      "navigationFiles": ["guide/README.md", "guide/flow/README.md", "guide/architecture/map.md"],
+      "modelTagFiles": ["svc/internal/models/records.go", "svc/internal/models/tags.go", "svc/internal/models/labels.go"],
+      "flowTraceCutoff": "2020-01-01",
+      "flowTraceGraceDays": 3
+    }
+  }
+}
+JSON
+: >"$TMP/guide/README.md"
+printf '%s\n' '{"domainDir":"guide/flow"}' >"$TMP/.pi/constraint-injection.json"
+
 # 无参必须仍遍历全部 active change，因此 unrelated-fail 令 F 段失败。
 run_capture '无参：全仓 F 段仍会报告无关 change 失败' nonzero bash scripts/harness/check-standards.sh
 [[ "$RUN_OUTPUT" == *'doc-impact 失败 unrelated-fail'* ]] || bad '无参输出包含 unrelated-fail 的 F 段失败'
@@ -160,7 +206,7 @@ mkdir -p "$ARCHIVE/${within}-grace-legacy" \
 printf '%s\n' '无 flow 影响' >"$ARCHIVE/${overdue}-exempt-legacy/tasks.md"
 # traced：被 flow 文档变更溯源表引用（fixture flow 文档已含「## 变更溯源」节）
 printf '%s\n' "- [${overdue}-traced-legacy](../openspec/changes/archive/${overdue}-traced-legacy/)" \
-	>>"$TMP/docs/reference/flow/reading.md"
+	>>"$TMP/guide/flow/catalog.md"
 
 # 阶段 1：只放不该 FAIL 的三个（宽限内/已溯源/无 flow 豁免）→ 整体应 zero
 run_capture 'E 段宽限：宽限期内未溯源不 FAIL' zero bash scripts/harness/check-standards.sh --change target-pass
@@ -181,6 +227,60 @@ run_capture 'E 段宽限：超期未溯源仍 FAIL' nonzero bash scripts/harness
 [[ "$RUN_OUTPUT" == *"未溯源 ${overdue}-overdue-legacy"* ]] \
 	&& ok 'E 段超期未溯源输出包含该 change 名' \
 	|| bad 'E 段超期未溯源 FAIL 缺失该 change 名'
+
+rm -rf "$ARCHIVE/${overdue}-overdue-legacy"
+git -C "$TMP" init -q
+mkdir -p "$TMP/.pi" "$TMP/handbook/flow" "$TMP/svc/internal/novel/handler"
+printf '%s\n' '{"domainDir":"handbook/flow"}' >"$TMP/.pi/constraint-injection.json"
+{
+	printf '<!-- doc-impact-applies: svc/internal/alpha/, svc/internal/novel/ -->\n'
+	printf '%s\n' '## 需求说明' '## 链路设计' '## 业务约束与不变量' '## 代码入口' '## 变更溯源'
+	printf '%s\n' "$overdue-traced-legacy"
+} >"$TMP/handbook/flow/business-slug.md"
+: >"$TMP/handbook/flow/README.md"
+run_capture 'B 段使用配置目录和文档映射' zero bash scripts/harness/check-standards.sh --change target-pass
+standards_pkgs="$(printf '%s\n' "$RUN_OUTPUT" | sed -nE 's/.*\[OK\] +([^/]+)\/handler\/ 存在$/\1/p' | sort)"
+impact_pkgs="$(
+	cd "$TMP"
+	for pkg in alpha novel catalog; do
+		mkdir -p "svc/internal/$pkg/service"
+		file="svc/internal/$pkg/service/x.go"
+		: >"$file"
+		impact_out="$(bash "$REPO_ROOT/scripts/harness/doc-impact.sh" suggest --change target-pass)"
+		if [[ "$impact_out" == *'[x] flow'*"$file"* ]]; then printf '%s\n' "$pkg"; fi
+		rm "$file"
+	done
+)"
+[ "$standards_pkgs" = $'alpha\nnovel' ] && [ "$impact_pkgs" = "$standards_pkgs" ] \
+	&& ok '同仓 check-standards 和 doc-impact 命中同一 Go 域集合' \
+	|| bad "域列表不一致：B=[$standards_pkgs] flow=[$impact_pkgs]"
+rm -r "$TMP/svc/internal/novel"
+run_capture '文档仍登记 novel 时删除 Go 包仍失败' nonzero bash scripts/harness/check-standards.sh --change target-pass
+[[ "$RUN_OUTPUT" == *'白名单 domain novel 目录不存在'* ]] || bad 'B 段漏报已删除的文档注册包'
+
+mkdir -p "$TMP/svc/internal/novel" "$TMP/svc/internal/utility"
+printf '<!-- doc-impact-applies: svc/internal/utility/ -->\n' >"$TMP/handbook/flow/helpers.md"
+printf '%s\n' '## 需求说明' '## 链路设计' '## 业务约束与不变量' '## 代码入口' '## 变更溯源' >>"$TMP/handbook/flow/helpers.md"
+node -e '
+	const fs = require("node:fs"), file = process.argv[1], data = require(file);
+	delete data.harness.checks.standardDocs;
+	fs.writeFileSync(file, JSON.stringify(data));
+' -- "$TMP/.pi/project.json"
+run_capture '缺 standardDocs 不跳过其它检查；缺排除表不误判辅助包' zero bash scripts/harness/check-standards.sh --change target-pass
+[[ "$RUN_OUTPUT" == *'[跳过] 未配置 harness.checks.standardDocs'* &&
+	"$RUN_OUTPUT" == *'business-slug.md 五段式齐全'* && "$RUN_OUTPUT" == *'alpha/handler/ 存在'* &&
+	"$RUN_OUTPUT" == *'双主题定义 (paper + night)'* && "$RUN_OUTPUT" == *'已溯源'* &&
+	"$RUN_OUTPUT" == *'labels.go 无 not null'* && "$RUN_OUTPUT" == *'[跳过] utility 无三层结构签名'* ]] \
+	&& ok '缺清单时其它已配置项仍输出检查结果' || bad '缺清单时漏跑其它已配置项'
+: >"$TMP/svc/internal/novel/routes.go"
+run_capture '有业务结构证据的包缺 handler 仍失败' nonzero bash scripts/harness/check-standards.sh --change target-pass
+[[ "$RUN_OUTPUT" == *'[FAIL] novel 缺 handler/ 子包'* ]] || bad 'B 段漏报已登记业务包缺 handler'
+
+printf '%s\n' '{"domainDir":"missing-flow"}' >"$TMP/.pi/constraint-injection.json"
+run_capture 'domainDir 路径不存在时，依赖项明确跳过' zero bash scripts/harness/check-standards.sh --change target-pass
+[[ "$RUN_OUTPUT" == *'missing-flow；跳过 flow 文档结构检查'* && "$RUN_OUTPUT" == *'missing-flow；跳过 domain 白名单检查'* &&
+	"$RUN_OUTPUT" == *'missing-flow；跳过 flow 变更溯源检查'* && "$RUN_OUTPUT" == *'missing-flow；跳过 spec 域声明检查'* ]] \
+	&& ok '各依赖项分别说明缺少 flow 文档' || bad 'flow 文档缺失时未说明全部跳过项'
 
 printf '\ncheck-standards smoke：通过 %d / 失败 %d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && printf 'SMOKE OK\n'

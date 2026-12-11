@@ -122,12 +122,15 @@ const HISTORY_TOPICS = [
   },
 ]
 
-async function setup(confirmResult = true): Promise<Harness> {
+async function setup(confirmResult = true, drafts?: {
+  constraints?: Array<{ term: string, mode: 'required' | 'preferred' }>
+}): Promise<Harness> {
   const confirm = vi.fn(async () => confirmResult)
   const compose = useLaneCompose({
     boardId: ref(1974),
     requestConfirm: confirm as never,
     onSaved: vi.fn(),
+    draftConstraints: drafts?.constraints ? () => drafts.constraints! : undefined,
   })
   await compose.load()
   return { compose, confirm }
@@ -372,6 +375,21 @@ describe('useLaneCompose · 保存与取消', () => {
     const ok = await compose.save('新泳道')
     expect(ok).toBe(true)
     expect(apiMock.createManualLane).toHaveBeenCalledWith(1974, '新泳道', ['1', '2', '3'])
+  })
+
+  it('主体词与别名随建泳道一次提交，不补发第二次请求', async () => {
+    const subject = { subject_terms: ['DeepSeek'], subject_aliases: ['dsh'] }
+    const { compose } = await setup(true, { constraints: [{ term: 'DeepSeek', mode: 'required' }] })
+    compose.setChainSelected('1984:1', true)
+    const ok = await compose.save('新泳道', subject)
+    expect(ok).toBe(true)
+    expect(apiMock.createManualLane).toHaveBeenCalledExactlyOnceWith(
+      1974,
+      '新泳道',
+      ['1', '2', '3'],
+      [{ term: 'DeepSeek', mode: 'required' }],
+      subject,
+    )
   })
 
   it('取消本次：有草稿先确认；取消确认保留草稿', async () => {

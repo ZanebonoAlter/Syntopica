@@ -1,4 +1,4 @@
-// constraint-injection smoke（Syntopica 版）：stub pi API，以真实事件形状回放
+// constraint-injection smoke：stub pi API，以真实事件形状回放
 // 「读实现类 skill → 切档 → 绑定 change → before_agent_start 注入（声明/节级/粘性/JIT）→ pin_finding 三级落点」。
 // 由 run-smoke.sh 调用（先 esbuild 产出 .bundle.cjs）。断言失败 exit 1。
 //
@@ -19,7 +19,44 @@ const ext = require('./.bundle.cjs');
 
 const OPENSPEC_CHANGES_DIR_REL = 'openspec/changes';
 
-const REPO_ROOT = path.resolve(__dirname, '../../..');
+// 全部 fixture 落临时仓；包内独立运行时没有消费方 docs / .pi 配置。
+const REPO_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-repo-'));
+const writeRepoFile = (rel, text) => {
+	const file = path.join(REPO_ROOT, rel);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, text);
+};
+writeRepoFile('.pi/project.json', JSON.stringify({
+	stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+	qualityGate: { sides: {} },
+	harness: { docs: { standardDir: 'docs/reference/standard', researchDir: 'docs/research', constitutionFile: 'AGENTS.md' } },
+}));
+const stageDocs = (required, backend = [], frontend = []) => ({ required, conditional: { backend, frontend } });
+writeRepoFile('.pi/constraint-injection.json', JSON.stringify({
+	domainDir: 'docs/reference/flow', indexDoc: 'docs/reference/constraints-index.md', findingsFile: 'explore-findings.md',
+	keywordDocs: [{ doc: 'docs/reference/flow/daily-report.md', section: '业务约束与不变量', keywords: ['日报'] }], stackSignals: { backend: [], frontend: [] },
+	skillSignals: { implementation: ['openspec-apply-change'], requirements: ['openspec-explore', 'openspec-new-change', 'openspec-propose'] },
+	stages: {
+		explore: { docs: stageDocs([]) }, propose: { docs: stageDocs([]) },
+		design: { docs: stageDocs(['docs/reference/standard/frontend/layout.md', 'docs/reference/standard/frontend/interaction.md']) },
+		implement: { label: '实现', commands: ['/opsx-apply'], docs: stageDocs(['docs/reference/standard/frontend/layout.md', 'docs/reference/standard/frontend/interaction.md'],
+			['docs/reference/standard/backend/code-style.md', 'docs/reference/standard/backend/lint.md', 'docs/reference/standard/backend/package-layout.md', 'docs/reference/standard/backend/testing.md'],
+			['docs/reference/standard/frontend/code-style.md', 'docs/reference/standard/frontend/lint.md', 'docs/reference/standard/frontend/testing.md']) },
+		verify: { docs: stageDocs(['docs/reference/standard/shared/test-design.md', 'docs/reference/standard/shared/commit-pr.md', 'docs/reference/standard/shared/doc-authoring.md']) },
+		archive: { docs: stageDocs(['docs/reference/standard/shared/test-design.md', 'docs/reference/standard/shared/commit-pr.md', 'docs/reference/standard/shared/doc-authoring.md']) },
+	},
+}));
+writeRepoFile('docs/reference/constraints-index.md', '# 约束索引\n');
+fs.mkdirSync(path.join(REPO_ROOT, 'backend-go'), { recursive: true });
+for (const domain of ['semantic-board', 'topic-graph', 'daily-report', 'content-enrichment', 'data-enrichment', 'ai-summary', 'discovery', 'reading', 'scheduler']) {
+	const padRedlines = Array.from({ length: 12 }, (_, i) => `${i + 1}. **域约束句：边界与例外必须同时满足。**`).join('\n');
+	const redlines = domain === 'daily-report'
+		? '1. **同 board 同日重跑必须整份覆盖重建**\n' + padRedlines
+		: padRedlines;
+	writeRepoFile(`docs/reference/flow/${domain}.md`, `# ${domain}\n\n<!-- doc-impact-applies: backend-go/ | section=业务约束与不变量 -->\n\n## 业务约束与不变量\n\n${redlines}`);
+}
+writeRepoFile('docs/reference/standard/backend/ai-logging.md', '# AI 日志\n\n<!-- doc-impact-applies: backend-go/ | section=Requirements -->\n\n## Requirements\n\nAI logging fixture.\n');
+writeRepoFile('docs/reference/standard/shared/test-design.md', '# 测试设计\n\n<!-- doc-impact-applies: openspec/changes/, _test.go, .spec.ts, .test.ts | section=JIT 注入摘要 -->\n\n## JIT 注入摘要\n\nTest design fixture.\n');
 const FIXTURE_NAME = 'smoke-fixture-constraint';
 const FIXTURE = path.join(REPO_ROOT, OPENSPEC_CHANGES_DIR_REL, FIXTURE_NAME);
 const RESEARCH_TOPIC = 'smoke-fixture-research';
@@ -74,6 +111,11 @@ function writeDomainFixtures() {
 function makeTempScenario() {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-smoke-'));
 	fs.mkdirSync(path.join(tmp, '.pi'), { recursive: true });
+	fs.writeFileSync(path.join(tmp, '.pi', 'project.json'), JSON.stringify({
+		stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+		qualityGate: { sides: {} },
+		harness: { docs: { standardDir: 'docs/reference/standard', researchDir: 'docs/research', constitutionFile: 'AGENTS.md' } },
+	}));
 	fs.mkdirSync(path.join(tmp, 'docs/reference/standard/backend'), { recursive: true });
 	fs.mkdirSync(path.join(tmp, OPENSPEC_CHANGES_DIR_REL, 'smoke-fixture-temp'), { recursive: true });
 	fs.writeFileSync(
@@ -85,6 +127,7 @@ function makeTempScenario() {
 			},
 			keywordDocs: [],
 			stackSignals: { frontend: ['.vue'], backend: ['internal/'] },
+			domainDir: 'docs/reference/flow',
 			indexDoc: 'docs/idx.md',
 			findingsFile: 'explore-findings.md',
 			findingsDigestThreshold: 6144,
@@ -392,7 +435,7 @@ const present = (sp, marker, heading) =>
 		await emit('session_start', { reason: 'new' });
 		await emit('tool_execution_start', {
 			toolName: 'read',
-			args: { path: '/mnt/d/project/Syntopica/.agents/skills/openspec-explore/SKILL.md' },
+			args: { path: path.join(os.tmpdir(), 'fixture-project', '.agents/skills/openspec-explore/SKILL.md') },
 		});
 		sp = await systemPrompt();
 		check('planning 族不兜底绑定（阶段未生效）', /阶段：未绑定/.test(sp) && /活跃变更：无/.test(sp));
@@ -502,6 +545,24 @@ const present = (sp, marker, heading) =>
 				.every((p) => typeof p.bytes === 'number' && p.bytes <= 4000),
 		);
 		declDb.close();
+		const profileFile = path.join(tmp, '.pi/project.json');
+		const originalProfile = fs.readFileSync(profileFile, 'utf8');
+		fs.writeFileSync(profileFile, JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, qualityGate: { sides: {} }, harness: {
+			scripts: { root: 'tools/hooks' },
+			commands: { 'constraint-digest': 'bash {scripts}/constraint-digest.sh --domains {domain} --brief' },
+		} }));
+		try {
+			const customCtx = { ...tmpCtx, sessionManager: { getSessionId: () => 'ci-smoke-custom-digest' } };
+			await emit('input', { text: '/opsx-apply smoke-fixture-decl' }, customCtx);
+			const customSp = await systemPrompt(customCtx);
+			const example = 'bash tools/hooks/constraint-digest.sh --domains <域> --brief';
+			const digest = 'bash tools/hooks/constraint-digest.sh --domains redline-nobold --brief';
+			check('decl: 路由总提示、域路由项和红线指引共用自定义取数命令', customSp.includes('取红线摘要用 `' + example + '`')
+				&& customSp.includes(digest + '（红线摘要）') && customSp.includes('红线摘要：`' + digest + '`')
+				&& !customSp.includes('bash scripts/harness/constraint-digest.sh'));
+		} finally {
+			fs.writeFileSync(profileFile, originalProfile);
+		}
 		await emit('input', { text: '/opsx-apply smoke-fixture-temp' }, tmpCtx);
 
 		// 14.6 域声明两处并集（主线程追加契约）：proposal.md（存量位置）+ stage.md（实现期
@@ -689,7 +750,7 @@ const present = (sp, marker, heading) =>
 
 		// 16. 标签扫描（@constraint-domain-declaration 4.4）：9 个 flow 文档标签齐全、
 		//     节指向「业务约束与不变量」、所列路径在仓库真实存在
-		const tags = ext.scanAppliesTags(REPO_ROOT);
+		const tags = ext.scanAppliesTags(REPO_ROOT, 'docs/reference/flow', 'docs/reference/standard');
 		const flowDomains = ['semantic-board', 'topic-graph', 'daily-report', 'content-enrichment', 'data-enrichment', 'ai-summary', 'discovery', 'reading', 'scheduler'];
 		for (const d of flowDomains) {
 			const rel = `docs/reference/flow/${d}.md`;
@@ -739,7 +800,7 @@ const present = (sp, marker, heading) =>
 		await emit('session_start', { reason: 'new' });
 		await emit('tool_execution_start', {
 			toolName: 'read',
-			args: { path: '/mnt/d/project/Syntopica/.agents/skills/openspec-apply-change/SKILL.md' },
+			args: { path: path.join(os.tmpdir(), 'fixture-project', '.agents/skills/openspec-apply-change/SKILL.md') },
 		});
 		await emit('tool_execution_start', {
 			toolName: 'edit',
@@ -780,7 +841,7 @@ const present = (sp, marker, heading) =>
 		check('D7: 关键词域过滤剔除集合外命中', ext.filterKeywordDocs([{ doc: 'a' }, { doc: 'b' }], new Set(['a'])).length === 1);
 		check(
 			'D3: 渲染含宪法尾注 / 空集返回 null',
-			/与 AGENTS.md 优先级宪法冲突时，以宪法为准/.test(ext.renderDynamicMessage([dItem]).content) &&
+			/与项目优先级宪法冲突时，以宪法为准/.test(ext.renderDynamicMessage([dItem]).content) &&
 				ext.renderDynamicMessage([]) === null,
 		);
 		check(
@@ -793,6 +854,21 @@ const present = (sp, marker, heading) =>
 					{ key: 'd', reason: 'change-file' },
 				]);
 				return sp.stable.length === 2 && sp.dynamic.length === 2;
+			})(),
+		);
+		check(
+			'D1: 意图项算动态项——有意图与无意图的稳定集合完全相同（system prompt 零新增字节）',
+			(() => {
+				// 稳定块只由 stable 集合渲染，因此 stable 深度相等 ⇔ system prompt 字节相等
+				const base = [{ key: 'a', reason: 'index' }, { key: 'b', reason: 'routing' }];
+				const withIntent = ext.splitPlanItems([...base, { key: 'i', reason: 'intent' }]);
+				const without = ext.splitPlanItems(base);
+				return (
+					withIntent.stable.length === without.stable.length &&
+					JSON.stringify(withIntent.stable) === JSON.stringify(without.stable) &&
+					withIntent.dynamic.length === 1 &&
+					withIntent.dynamic[0].reason === 'intent'
+				);
 			})(),
 		);
 
@@ -1715,6 +1791,18 @@ const present = (sp, marker, heading) =>
 		);
 		check('R-4: 发起未回执（无 end）不算读', !crPaths.includes('docs/reference/standard/backend/lint.md'));
 
+		console.log('\n—— Scenario: 相对目录写法被规范化 ——');
+		writeCfg({ ...bigCfg, domainDir: './docs//rules/' }, 17);
+		fs.mkdirSync(path.join(tmp, 'docs/rules'), { recursive: true });
+		fs.writeFileSync(path.join(tmp, 'docs/rules/billing.md'), '# Billing\n');
+		for (const [ev, args] of rd('rd-normalized', 'docs/rules/billing.md')) await emit(ev, args, crCtx);
+		const normalizedDb = new EvDb(path.join(tmp, '.pi', 'harness', 'events.db'), { readOnly: true });
+		const normalizedReads = normalizedDb.prepare("SELECT payload FROM events WHERE kind='constraint.read' AND session_id='ci-smoke-read'").all();
+		normalizedDb.close();
+		check('constraint.read: ./docs//rules/ 按规范路径记账',
+			normalizedReads.filter((r) => JSON.parse(r.payload).path === 'docs/rules/billing.md').length === 1);
+		writeCfg(bigCfg, 18);
+
 		// 22. stage 标识与阶段路由清单（stage-driven-constraint-injection 任务组 1：lib/stage.ts 纯函数）
 		//     载体 = change 目录内 stage.md 头部 `<!-- stage: <值> -->` marker，三态 missing/invalid/ok。
 		//     本组只测纯函数与清单装配（扩展管线接入属任务组 3）。
@@ -1801,21 +1889,41 @@ const present = (sp, marker, heading) =>
 			'stage-file-3: stage.md 不存在 → missing 且不抛错（legacy 不阻断）',
 			stage.readStageFile(path.join(tmp, 'no-such-change')).kind === 'missing',
 		);
+		const routingFixture = {
+			domainDir: 'docs/reference/flow',
+			select: {
+				required: [
+					'docs/reference/standard/frontend/layout.md',
+					'docs/reference/standard/frontend/interaction.md',
+					'docs/reference/standard/shared/test-design.md',
+					'docs/reference/standard/shared/commit-pr.md',
+					'docs/reference/standard/shared/doc-authoring.md',
+				],
+				conditional: {
+					backend: ['docs/reference/standard/backend/testing.md'],
+					frontend: ['docs/reference/standard/frontend/code-style.md'],
+				},
+			},
+		};
 		const codeDocPaths = [
-			...stage.ROUTING_CODE_DOCS_BY_STACK.backend.map((d) => d.path),
-			...stage.ROUTING_CODE_DOCS_BY_STACK.frontend.map((d) => d.path),
+			...routingFixture.select.conditional.backend,
+			...routingFixture.select.conditional.frontend,
 		];
 		const exploreRouting = stage.buildStageRouting('explore', {
+			...routingFixture,
 			domainDocs: ['daily-report'],
 		});
 		const designRouting = stage.buildStageRouting('design', {
+			...routingFixture,
 			domainDocs: ['daily-report'],
 		});
 		const implementRouting = stage.buildStageRouting('implement', {
+			...routingFixture,
 			domainDocs: ['daily-report'],
 			stack: 'backend',
 		});
 		const verifyRouting = stage.buildStageRouting('verify', {
+			...routingFixture,
 			domainDocs: ['daily-report'],
 			stack: 'frontend',
 		});
@@ -1842,7 +1950,7 @@ const present = (sp, marker, heading) =>
 		check(
 			'stage-routing-5: implement 族无栈命中 → 不含任何代码规范文档',
 			!stage
-				.buildStageRouting('implement', { domainDocs: [] })
+				.buildStageRouting('implement', { ...routingFixture, domainDocs: [] })
 				.some((i) => codeDocPaths.includes(i.path)),
 		);
 		check(
@@ -1907,11 +2015,340 @@ const present = (sp, marker, heading) =>
 		);
 		check(
 			'read-path-7: 约束文档白名单（flow 顶层 .md + standard 任意层级 .md）',
-			stage.isConstraintDocPath('docs/reference/flow/daily-report.md') === true &&
-				stage.isConstraintDocPath('docs/reference/standard/backend/testing.md') === true &&
-				stage.isConstraintDocPath('front/app.vue') === false &&
-				stage.isConstraintDocPath('docs/reference/flow/diagrams/x.md') === false,
+			stage.isConstraintDocPath('docs/reference/flow/daily-report.md', 'docs/reference/flow', 'docs/reference/standard') === true &&
+				stage.isConstraintDocPath('docs/reference/standard/backend/testing.md', 'docs/reference/flow', 'docs/reference/standard') === true &&
+				stage.isConstraintDocPath('front/app.vue', 'docs/reference/flow', 'docs/reference/standard') === false &&
+				stage.isConstraintDocPath('docs/reference/flow/diagrams/x.md', 'docs/reference/flow', 'docs/reference/standard') === false,
 		);
+
+		const d5 = path.join(tmp, 'd5');
+		const d5Index = 'docs/reference/constraints-index.md';
+		const d5Selected = 'docs/reference/standard/frontend/layout.md';
+		const d5Invalid = 'handbook/invalid-section.md';
+		const oldStd = 'docs/reference/standard/backend/d5-old.md';
+		const newStd = 'handbook/standards/backend/d5-new.md';
+		const constitutionFile = 'handbook/CONSTITUTION.md';
+		const researchDir = 'notes/research';
+		const d5DefaultDocs = { standardDir: 'docs/reference/standard', researchDir: 'docs/research', constitutionFile: 'AGENTS.md' };
+		const d5Change = 'd5-layout';
+		const d5Config = {
+			indexDoc: d5Index,
+			stages: { implement: { docs: { required: [d5Selected, d5Invalid] } } },
+			keywordDocs: [],
+			findingsFile: 'explore-findings.md',
+			findingsDigestThreshold: 6144,
+		};
+		const writeD5 = (rel, text) => {
+			const abs = path.join(d5, rel);
+			fs.mkdirSync(path.dirname(abs), { recursive: true });
+			fs.writeFileSync(abs, text);
+		};
+		const saveD5Config = () => writeD5('.pi/constraint-injection.json', JSON.stringify(d5Config));
+		const saveD5Profile = (docs) => writeD5('.pi/project.json', JSON.stringify({ stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } }, harness: { docs }, qualityGate: { sides: {} } }));
+		const d5Context = (id) => ({ cwd: d5, hasUI: false, sessionManager: { getSessionId: () => `d5-${id}` } });
+		const bindD5 = async (ctx) => {
+			await emit('session_start', { reason: 'new' }, ctx);
+			await emit('input', { text: d5Change }, ctx);
+			markMessages();
+		};
+		const hitD5Standard = (ctx) => emit('tool_execution_start', {
+			toolName: 'edit', args: { path: 'd5-target/example.go' },
+		}, ctx);
+		writeD5(d5Index, '# D5 index\n');
+		writeD5(`${OPENSPEC_CHANGES_DIR_REL}/${d5Change}/stage.md`, '<!-- stage: implement -->\n');
+		writeD5(`${OPENSPEC_CHANGES_DIR_REL}/${d5Change}/explore-findings.md`, '## D5 finding\n\nDynamic content.\n');
+		for (const file of [oldStd, newStd]) writeD5(file, '# Standard\n<!-- doc-impact-applies: d5-target/ | section=JIT -->\nD5 private body');
+		saveD5Config();
+		saveD5Profile(d5DefaultDocs);
+		const missingSections = d5Context('missing');
+		await bindD5(missingSections);
+		const missingRoutes = await systemPromptOnly(missingSections);
+		check('D5 sections 缺失：已选索引和阶段文档退化为整篇指引',
+			[d5Index, d5Selected, d5Invalid].every((p) => missingRoutes.includes(`- \`${p}\`（整篇） — read \`${p}\`（整篇）`)));
+
+		d5Config.sections = {
+			[d5Index]: '定制索引节',
+			[d5Selected]: '定制规范节',
+			[d5Invalid]: 42,
+			'handbook/unselected.md': '未选文档',
+		};
+		saveD5Config();
+		const customSections = d5Context('custom');
+		await bindD5(customSections);
+		const customRoutes = await systemPromptOnly(customSections);
+		check('D5 sections 自定义：命中索引与已选文档，未选项不加入，非法节名退化',
+			customRoutes.includes(`\`${d5Index}\`「定制索引节」`) &&
+			customRoutes.includes(`\`${d5Selected}\`「定制规范节」`) &&
+			customRoutes.includes(`\`${d5Invalid}\`（整篇）`) && !customRoutes.includes('handbook/unselected.md'));
+
+		saveD5Profile({ standardDir: 'handbook/standards', researchDir, constitutionFile });
+		const renamedDocs = d5Context('renamed');
+		await bindD5(renamedDocs);
+		await hitD5Standard(renamedDocs);
+		const stableRenamed = await systemPromptOnly(renamedDocs);
+		const dynamicRenamed = dynamicText();
+		const constitutionLine = `> 与 ${constitutionFile} 优先级宪法冲突时，以宪法为准。`;
+		check('D5 standardDir 改名：只扫到新根的一个 JIT 文档，不送达正文',
+			(stableRenamed.match(/编辑路径命中，自主导入/g) ?? []).length === 1 &&
+			stableRenamed.includes(`\`${newStd}\`「JIT」`) && !stableRenamed.includes(oldStd) &&
+			!`${stableRenamed}${dynamicRenamed}`.includes('D5 private body'));
+		d5Config.channel = 'legacy';
+		saveD5Config();
+		const legacy = d5Context('legacy');
+		await bindD5(legacy);
+		const legacyRenamed = await systemPromptOnly(legacy);
+		check('D5 constitutionFile 改名：legacy、稳定层与动态层都引用新文件',
+			[legacyRenamed, stableRenamed, dynamicRenamed].every((text) => text.includes(constitutionLine) && !text.includes('AGENTS.md')));
+		delete d5Config.channel;
+		saveD5Config();
+
+		const pinCtx = d5Context('research');
+		await emit('session_start', { reason: 'new' }, pinCtx);
+		const poolPin = await invokePin({ title: 'D5 pool', finding: 'pool content' }, pinCtx);
+		const topicPin = await invokePin({ title: 'D5 topic', finding: 'topic content', topic: 'layout' }, pinCtx);
+		check('D5 researchDir 改名：通用池与主题文件实际落到新根，结果同步给出路径',
+			[[poolPin, `${researchDir}/explore-findings.md`], [topicPin, `${researchDir}/layout/explore-findings.md`]]
+				.every(([reply, rel]) => reply.includes(rel) && fs.existsSync(path.join(d5, rel))) &&
+			!fs.existsSync(path.join(d5, 'docs/research')));
+
+		for (const [id, standardDir] of [['absolute', '/outside/standards'], ['traversal', 'handbook/../standards']]) {
+			saveD5Profile({ standardDir, researchDir, constitutionFile });
+			const rejected = d5Context(id);
+			await bindD5(rejected);
+			await hitD5Standard(rejected);
+			const rejectedStable = await systemPromptOnly(rejected);
+			const warnDb = new EvDb(path.join(d5, '.pi', 'harness', 'events.db'), { readOnly: true });
+			let warnings;
+			try {
+				warnings = warnDb.prepare(`SELECT payload FROM events WHERE kind = 'policy.decision' AND session_id = ?
+					AND json_extract(payload, '$.policy') = 'project-profile' AND json_extract(payload, '$.reasonCode') = 'invalid-harness'`)
+					.all(`d5-${id}`).map(({ payload }) => JSON.parse(payload));
+			} finally {
+				warnDb.close();
+			}
+			check(`D5 非法 standardDir (${id})：丢弃该项、回落中性不扫描并提示一次`,
+				!rejectedStable.includes(oldStd) && !rejectedStable.includes(newStd) &&
+				rejectedStable.includes(constitutionLine) &&
+				warnings.length === 1 && warnings[0].target === 'harness.docs.standardDir');
+		}
+
+		saveD5Profile({ researchDir: 'docs/experience/research' });
+		const forbiddenPin = await invokePin({ title: 'D5 forbidden', finding: 'must not write' }, pinCtx);
+		check('D5 researchDir 不得将 pin 写进 docs/experience/',
+			forbiddenPin.startsWith('⚠️') && !fs.existsSync(path.join(d5, 'docs/experience')));
+
+		saveD5Profile({});
+		const neutralDocs = d5Context('neutral-docs');
+		await bindD5(neutralDocs);
+		await hitD5Standard(neutralDocs);
+		const neutralStable = await systemPromptOnly(neutralDocs);
+		const neutralResearch = d5Context('neutral-research');
+		const neutralPin = await invokePin({ title: 'D5 neutral', finding: 'must not write' }, neutralResearch);
+		const neutralDb = new EvDb(path.join(d5, '.pi', 'harness', 'events.db'), { readOnly: true });
+		let neutralWarnings;
+		try {
+			neutralWarnings = neutralDb.prepare(`SELECT payload FROM events WHERE kind = 'policy.decision' AND session_id = ?
+				AND json_extract(payload, '$.policy') = 'project-profile' AND json_extract(payload, '$.reasonCode') = 'invalid-harness'`)
+				.all('d5-neutral-research').map(({ payload }) => JSON.parse(payload));
+		} finally {
+			neutralDb.close();
+		}
+		check('D11 docs 缺失：不扫标准树、宪法头通用、research 不写且零非法提示',
+			!neutralStable.includes(oldStd) && !neutralStable.includes(newStd) &&
+			neutralStable.includes('> 与项目优先级宪法冲突时，以宪法为准。') &&
+			neutralPin.startsWith('⚠️') && !fs.existsSync(path.join(d5, 'docs/research')) && neutralWarnings.length === 0);
+
+		// 23. 用户意图稳定块（add-intent-pin-checkpoints 2.1）+ pin goal 标签（2.2）+ intent.read 记账（2.3）
+		//     夹具：独立临时仓 intent-repo，真实形状的 intent.md（含原话 / 来源 / 3 目标 / 2 不做）
+		const intentRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-intent-'));
+		const writeIntentRepo = (rel, text) => {
+			const abs = path.join(intentRepo, rel);
+			fs.mkdirSync(path.dirname(abs), { recursive: true });
+			fs.writeFileSync(abs, text);
+		};
+		writeIntentRepo('.pi/project.json', JSON.stringify({
+			stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+			qualityGate: { sides: {} },
+			harness: { docs: { standardDir: 'docs/reference/standard', researchDir: 'docs/research', constitutionFile: 'AGENTS.md' } },
+		}));
+		writeIntentRepo('.pi/constraint-injection.json', JSON.stringify({
+			indexDoc: 'docs/reference/constraints-index.md', findingsFile: 'explore-findings.md', findingsDigestThreshold: 6144,
+			keywordDocs: [], stackSignals: { frontend: [], backend: [] }, skillSignals: { implementation: [], requirements: [] },
+			stages: { explore: { docs: { required: [] } }, propose: { docs: { required: [] } }, design: { docs: { required: [] } }, implement: { docs: { required: [] } }, verify: { docs: { required: [] } }, archive: { docs: { required: [] } } },
+		}));
+		writeIntentRepo('docs/reference/constraints-index.md', '# 约束索引\n');
+		const INTENT_CHANGE = 'smoke-fixture-intent';
+		// 名字不得是 INTENT_CHANGE 的超串（detectMentionedChange 按目录名子串匹配，取首个命中）
+		const INTENT_NOFILE_CHANGE = 'smoke-fx-nointent';
+		const intentDir = (name) => path.join(intentRepo, OPENSPEC_CHANGES_DIR_REL, name);
+		const setStage = (name, stage) => writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${name}/stage.md`, `<!-- stage: ${stage} -->\n`);
+		const INTENT_QUOTES = 'QUOTE-ONLY-原话-不得进块';
+		const INTENT_SOURCE = 'SOURCE-ONLY-来源-不得进块';
+		const intentMd = (goals, nonGoals) =>
+			`<!-- intent: pinned -->\n\n# 意图\n\n## 原话\n\n- U1 「${INTENT_QUOTES}」（2026-12-01，本会话）\n\n## 目标\n\n| 编号 | 目标 | 你怎么复核 | 原话 |\n| --- | --- | --- | --- |\n${goals}\n\n## 不做\n\n${nonGoals}\n\n## 来源\n\n${INTENT_SOURCE}\n`;
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md`, intentMd(
+			'| G1 | 目标一：INTENT-GOAL-ONE | 看文件一 | U1 |\n| G2 | 目标二：INTENT-GOAL-TWO | 数次数 ≤1 | U1 |\n| G3 | 目标三：INTENT-GOAL-THREE | 看第一屏 | U1 |',
+			'- N1 不做 INTENT-NONGOAL-ONE（U1）\n- N2 不做 INTENT-NONGOAL-TWO（U1）',
+		));
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/explore-findings.md`,
+			'## 旧 pin 无标记\n\n旧内容。\n\n## 新 pin 标 G1\n<!-- goal: G1 -->\n\n新内容 G1。\n\n## 新 pin 标 none\n<!-- goal: none -->\n\n新内容 none。\n');
+		setStage(INTENT_CHANGE, 'propose');
+		setStage(INTENT_NOFILE_CHANGE, 'implement');
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_NOFILE_CHANGE}/proposal.md`, '# 无意图文件\n');
+		const intentCtx = { cwd: intentRepo, hasUI: false, sessionManager: { getSessionId: () => 'ci-smoke-intent' } };
+		const intentEventsDb = path.join(intentRepo, '.pi', 'harness', 'events.db');
+		const intentReadRows = () => {
+			if (!fs.existsSync(intentEventsDb)) return [];
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT payload FROM events WHERE kind='intent.read' AND session_id='ci-smoke-intent'").all().map((r) => JSON.parse(r.payload));
+			} finally {
+				db.close();
+			}
+		};
+		const INTENT_HEADING = '### 🎯 用户意图（intent.md）';
+		const intentBlockOf = (text) => {
+			const i = text.indexOf(INTENT_HEADING);
+			if (i === -1) return '';
+			const rest = text.slice(i + INTENT_HEADING.length);
+			const m = rest.match(/^\n\n([\s\S]*?)(?:\n\n---\n|\n$|$)/);
+			return m ? m[1] : '';
+		};
+		await emit('session_start', { reason: 'new' }, intentCtx);
+		await emit('input', { text: `/opsx-propose ${INTENT_CHANGE}` }, intentCtx);
+		const intentProposeSp = await systemPromptOnly(intentCtx);
+		const intentProposeBlock = intentBlockOf(dynamicText());
+		check('intent: planning（propose）阶段稳定层不含意图块、动态层含', !intentProposeSp.includes(INTENT_HEADING) && dynamicText().includes(INTENT_HEADING));
+		check('intent: 稳定块字节不含意图标题与目标文字', !intentProposeSp.includes(INTENT_HEADING) && !intentProposeSp.includes('INTENT-GOAL-ONE') && !intentProposeSp.includes('INTENT-GOAL-TWO') && !intentProposeSp.includes('INTENT-GOAL-THREE'));
+		check('intent: 意图块含三条目标与两条不做', intentProposeBlock.includes('INTENT-GOAL-ONE') && intentProposeBlock.includes('INTENT-GOAL-TWO') && intentProposeBlock.includes('INTENT-GOAL-THREE') && intentProposeBlock.includes('INTENT-NONGOAL-ONE') && intentProposeBlock.includes('INTENT-NONGOAL-TWO'));
+		check('intent: 原话与来源不入块', !intentProposeBlock.includes(INTENT_QUOTES) && !intentProposeBlock.includes(INTENT_SOURCE) && !intentProposeBlock.includes('## 原话') && !intentProposeBlock.includes('## 来源'));
+		check('intent: 意图块正文 ≤ 6 行', intentProposeBlock.trim().split('\n').length <= 6 && intentProposeBlock.trim().length > 0);
+		check('intent: 首次实际送达记一条 intent.read（路径 + 两类条数，不含正文）', (() => {
+			const rows = intentReadRows();
+			const p = rows[0];
+			return rows.length === 1 && p.path === `${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md` && p.goalCount === 3 && p.nonGoalCount === 2 &&
+				Object.keys(p).sort().join(',') === 'goalCount,nonGoalCount,path';
+		})());
+		// 同快照内编辑：只补原话 → 零投递；修订目标 → 只走动态层差异（不重建稳定块、不重记）
+		const stableBefore = await systemPromptOnly(intentCtx);
+		markMessages();
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md`, intentMd(
+			'| G1 | 目标一：INTENT-GOAL-ONE | 看文件一 | U1 |\n| G2 | 目标二：INTENT-GOAL-TWO | 数次数 ≤1 | U1 |\n| G3 | 目标三：INTENT-GOAL-THREE | 看第一屏 | U1 |',
+			'- N1 不做 INTENT-NONGOAL-ONE（U1）\n- N2 不做 INTENT-NONGOAL-TWO（U1）',
+		).replace('## 原话\n\n- U1 「', `## 原话\n\n- U2 「另一句 ${INTENT_QUOTES}」\n- U1 「`));
+		const afterQuote = await systemPromptOnly(intentCtx);
+		check('intent: 只补原话 → 零投递、稳定层不变', dynamicText().trim() === '' && afterQuote === stableBefore);
+		markMessages();
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/intent.md`, intentMd(
+			'| G1 | 目标一：INTENT-GOAL-ONE-REVISED | 看文件一 | U1 |\n| G2 | 目标二：INTENT-GOAL-TWO | 数次数 ≤1 | U1 |\n| G3 | 目标三：INTENT-GOAL-THREE | 看第一屏 | U1 |',
+			'- N1 不做 INTENT-NONGOAL-ONE（U1）\n- N2 不做 INTENT-NONGOAL-TWO（U1）',
+		));
+		const afterRevise = await systemPromptOnly(intentCtx);
+		const reviseDiff = dynamicText();
+		check('intent: 修订目标 → 稳定层快照不重建（system prompt 字节不变）', afterRevise === stableBefore);
+		check('intent: 修订目标经动态层送达一次（含修订后内容，不含原话）', reviseDiff.includes(INTENT_HEADING) && reviseDiff.includes('INTENT-GOAL-ONE-REVISED') && !reviseDiff.includes(INTENT_QUOTES));
+		check('intent: 差异重送不重复记 intent.read', intentReadRows().length === 1);
+		markMessages();
+		await emit('session_compact', {}, intentCtx);
+		const afterCompactSp = await systemPromptOnly(intentCtx);
+		check('intent: compact 后稳定层不重发（system prompt 不变），动态层补偿重送目标内容', afterCompactSp === stableBefore && dynamicText().includes(INTENT_HEADING) && dynamicText().includes('INTENT-GOAL-ONE-REVISED') && !dynamicText().includes(INTENT_QUOTES));
+		markMessages();
+		// implement / verify（implementation 族）：阶段族切换动态层补投意图块；explore-findings 标签送达；不重记 intent.read
+		setStage(INTENT_CHANGE, 'implement');
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
+		const intentImplSpOnly = await systemPromptOnly(intentCtx);
+		const intentImplDyn = dynamicText();
+		const intentImplSp = intentImplDyn ? `${intentImplSpOnly}\n\n${intentImplDyn}` : intentImplSpOnly;
+		check('intent: implement 阶段稳定层不含意图块、动态层含', !intentImplSpOnly.includes(INTENT_HEADING) && intentImplDyn.includes(INTENT_HEADING) && intentImplSp.includes('阶段：implement（族：implementation）'));
+		check('intent: planning → implementation 阶段族切换后动态层补投意图块', intentImplDyn.includes(INTENT_HEADING) && intentImplDyn.includes('INTENT-GOAL-ONE-REVISED'));
+		check('intent: 旧 pin（无标记）与 none 都显示「未标目标 · 不进 tasks」', (intentImplSp.match(/> 未标目标 · 不进 tasks/g) ?? []).length === 2);
+		check('intent: 标 G1 的 pin 显示目标编号且注明不自动进 tasks', intentImplSp.includes('> 目标：G1（不自动进 tasks）'));
+		check('intent: implementation 族意图块仍不含原话', !intentBlockOf(intentImplDyn).includes(INTENT_QUOTES));
+		setStage(INTENT_CHANGE, 'verify');
+		markMessages();
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
+		const intentVerifySp = await systemPromptOnly(intentCtx);
+		// 同族内阶段切换：快照不重建（既有设计），意图块不在稳定层；目标未变 → 零动态重投
+		check('intent: review（verify）阶段意图块不在稳定层；目标未变不重投动态层', !intentVerifySp.includes(INTENT_HEADING) && !dynamicText().includes(INTENT_HEADING));
+		check('intent: 同会话同 change 不重复记 intent.read', intentReadRows().length === 1);
+		markMessages();
+		// digest 路径：超阈值 → 摘要里同样带标签
+		writeIntentRepo(`${OPENSPEC_CHANGES_DIR_REL}/${INTENT_CHANGE}/explore-findings.md`,
+		// 阈值按字符数比较（buildChangeFileItem：raw.length > threshold），填充需 > 6144 字符
+			'## 旧 pin 无标记\n\n旧内容。\n\n## 新 pin 标 G1\n<!-- goal: G1 -->\n\n新内容 G1。\n\n## 新 pin 标 none\n<!-- goal: none -->\n\n新内容 none。\n' + '## 填充\n\n' + '填充正文。'.repeat(2000) + '\n');
+		const digestCtx = { ...intentCtx, sessionManager: { getSessionId: () => 'ci-smoke-intent-digest' } };
+		await emit('session_start', { reason: 'new' }, digestCtx);
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, digestCtx);
+		const digestSp = await systemPrompt(digestCtx);
+		check('intent: 超阈值 → digest 摘要同样带目标标签（旧 pin 与 none 均标未标目标）', (() => {
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT payload FROM events WHERE kind='constraint.inject' AND session_id='ci-smoke-intent-digest' AND json_extract(payload, '$.path') LIKE '%explore-findings.md'").all()
+					.some((r) => JSON.parse(r.payload).mode === 'digest');
+			} finally {
+				db.close();
+			}
+		})() && (digestSp.match(/> 未标目标 · 不进 tasks/g) ?? []).length === 3 /* 旧 pin + none + 填充节 */ && digestSp.includes('> 目标：G1（不自动进 tasks）'));
+		// 无 intent.md 的 change：不渲染该条目（不报错 / 不占位）
+		const noFileCtx = { ...intentCtx, sessionManager: { getSessionId: () => 'ci-smoke-intent-none' } };
+		await emit('session_start', { reason: 'new' }, noFileCtx);
+		await emit('input', { text: `/opsx-apply ${INTENT_NOFILE_CHANGE}` }, noFileCtx);
+		const noFileSp = await systemPromptOnly(noFileCtx);
+		check('intent: 无 intent.md 的 change 不渲染意图条目', noFileSp.includes(`活跃变更：${INTENT_NOFILE_CHANGE}`) && !noFileSp.includes('用户意图'));
+		check('intent: 无 intent.md 不记 intent.read', !fs.existsSync(intentEventsDb) || (() => {
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='intent.read' AND session_id='ci-smoke-intent-none'").get().n === 0;
+			} finally {
+				db.close();
+			}
+		})());
+		// pin_finding goal 参数：合法（G1 / none / 省略）落盘标记；非法报错不落盘
+		await emit('session_start', { reason: 'new' }, intentCtx);
+		await emit('input', { text: `/opsx-apply ${INTENT_CHANGE}` }, intentCtx);
+		const pinGoalA = await invokePin({ title: 'pin-goal-g1', finding: '服务 G1。', goal: 'G1', change: INTENT_CHANGE }, intentCtx);
+		const pinGoalB = await invokePin({ title: 'pin-goal-none', finding: '未标目标。', goal: 'none', change: INTENT_CHANGE }, intentCtx);
+		const pinGoalC = await invokePin({ title: 'pin-goal-omit', finding: '省略按 none。', change: INTENT_CHANGE }, intentCtx);
+		const findingsNow = fs.readFileSync(path.join(intentDir(INTENT_CHANGE), 'explore-findings.md'), 'utf8');
+		check('pin goal: 合法 G1 / none 落盘标题紧下一行写标记', pinGoalA.startsWith('✅') && pinGoalB.startsWith('✅') &&
+			findingsNow.includes('## pin-goal-g1\n<!-- goal: G1 -->\n') && findingsNow.includes('## pin-goal-none\n<!-- goal: none -->\n'));
+		check('pin goal: 省略按 none 落盘', pinGoalC.startsWith('✅') && findingsNow.includes('## pin-goal-omit\n<!-- goal: none -->\n'));
+		const findingsBeforeBad = fs.readFileSync(path.join(intentDir(INTENT_CHANGE), 'explore-findings.md'), 'utf8');
+		const pinGoalBad = await invokePin({ title: 'pin-goal-bad', finding: '非法。', goal: 'G10', change: INTENT_CHANGE }, intentCtx);
+		check('pin goal: 非法值明确报错且不落盘', pinGoalBad.includes('⚠️') && pinGoalBad.includes('G1–G9') &&
+			fs.readFileSync(path.join(intentDir(INTENT_CHANGE), 'explore-findings.md'), 'utf8') === findingsBeforeBad);
+		const pinDb = new EvDb(intentEventsDb, { readOnly: true });
+		const pinGoalPayloads = pinDb.prepare("SELECT payload FROM events WHERE kind='pin.write' AND session_id='ci-smoke-intent' AND json_extract(payload, '$.title') LIKE 'pin-goal-%'").all().map((r) => JSON.parse(r.payload));
+		pinDb.close();
+		check('pin goal: pin.write payload 带 goal（G1 / none / none）',
+			pinGoalPayloads.find((p) => p.title === 'pin-goal-g1')?.goal === 'G1' &&
+			pinGoalPayloads.find((p) => p.title === 'pin-goal-none')?.goal === 'none' &&
+			pinGoalPayloads.find((p) => p.title === 'pin-goal-omit')?.goal === 'none');
+		// 子线程通道：session_start 投递稳定层（含意图块）→ 只记首次；before_agent_start 不重投不重记
+		const intentChild = {
+			cwd: intentRepo, hasUI: false,
+			sessionManager: {
+				getSessionId: () => 'ci-smoke-intent-child',
+				getHeader: () => ({ parentSession: '/home/x/.pi/agent/sessions/dir/2026-12-01T00-00-00-000Z_ci-smoke-intent.jsonl' }),
+			},
+		};
+		markMessages();
+		await emit('session_start', { reason: 'startup' }, intentChild);
+		const childInit = dynamicText();
+		check('intent: 子线程 session_start 稳定层投递含意图块', childInit.includes(INTENT_HEADING) && !childInit.includes(INTENT_QUOTES));
+		check('intent: 子线程渠道不重复投递、不重复记', (() => {
+			const db = new EvDb(intentEventsDb, { readOnly: true });
+			try {
+				return db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='intent.read' AND session_id='ci-smoke-intent-child'").get().n === 1 &&
+					db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='intent.read'").get().n === 3;
+			} finally {
+				db.close();
+			}
+		})());
+		markMessages();
+		await systemPromptOnly(intentChild);
+		check('intent: 子线程 before_agent_start 不重投稳定层（防双投）', !dynamicText().includes(INTENT_HEADING));
+		fs.rmSync(intentRepo, { recursive: true, force: true });
 
 		let fail = 0;
 		for (const [name, ok] of checks) {
@@ -1925,6 +2362,7 @@ const present = (sp, marker, heading) =>
 			console.log('\nSMOKE OK');
 		}
 	} finally {
+		fs.rmSync(REPO_ROOT, { recursive: true, force: true });
 		fs.rmSync(FIXTURE, { recursive: true, force: true });
 		fs.rmSync(DOM_UNION_FIXTURE, { recursive: true, force: true });
 		fs.rmSync(DOM_PROP_FIXTURE, { recursive: true, force: true });

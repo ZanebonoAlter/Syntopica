@@ -1,12 +1,12 @@
 /**
- * dev-process-scan — 孤儿 dev 进程扫描库：纯函数判定 + /proc IO 默认实现 @Syntopica
+ * dev-process-scan — 孤儿 dev 进程扫描库：纯函数判定 + /proc IO 默认实现 @harness
  *
  * change: dev-process-guard（design D2/D3/D8；用例契约 openspec/changes/dev-process-guard/test-cases.md §0）。
  * 分层（D8）：纯函数全部 export（esbuild bundle 成 .cjs 后直接 require 白盒断言）；
  * IO 给默认实现，扩展层经依赖注入缝（readStat/readCmdline/readCwd/listProcDir/...）整体替换为桩。
  *
  * 泄漏五条件（D3，合取缺一不杀）：
- *   ① cmdline 命中 dev 服务特征八模式；② cwd 在仓库根之下（含根本身）；
+ *   ① cmdline 命中项目 dev 进程模式；② cwd 在仓库根之下（含根本身）；
  *   ③ tty_nr == 0（无控制终端——用户在真实终端手起的服务永不自动杀，对「人」的豁免）；
  *   ④ PGID 不在 pidfile 白名单（经 start-dev.sh 起的 = 合法长驻，永不杀）；
  *   ⑤ PGID ≠ 扩展自身进程组。
@@ -24,6 +24,7 @@
 import { execSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
+import { getProjectProfile, warnProjectProfileOnce } from "./project-profile";
 
 /* ---------- 类型 ---------- */
 
@@ -44,7 +45,8 @@ export interface DecideEnv {
 	repoRoot: string;
 	/** 会话窗口起点（epoch 秒）；无 session_start 记录 = undefined */
 	window: { start: number } | undefined;
-	/** .pi/run/{backend,front}.pgid 解析出的白名单 */
+	cmdlinePatterns: readonly RegExp[];
+	/** 项目 PID 文件解析出的白名单 */
 	pidfilePgids: Set<number>;
 	/** 扩展自身进程组 */
 	ownPgid: number;
@@ -66,31 +68,49 @@ export interface ProcStatFields {
 	starttimeTicks: number;
 }
 
-/* ---------- 纯函数：cmdline 六模式 ---------- */
+const compiledByRepo = new Map<
+	string,
+	{ sources: readonly string[]; patterns: readonly RegExp[] }
+>();
 
-/**
- * 八模式窄匹配（正则形状以 test-cases.md §2 给定为准；K 行邻界命中是回归锚点——
- * 防实现「顺手收紧/放宽」造成静漂移，要排除 K 类形状须另开 change 改模式）。
- * m2 的 `$` 锚定串尾（带参不命中，由父 go run m1 命中后整组清除兜底）；
- * m7/m8 治理 agent-browser 浏览器自动化残留（2026-09-17 实测：CLI + 无头 chromium
- * 整树 ~1.3GB 会话后残留）——m8 只锚 --user-data-dir=/tmp/agent-browser-chrome-
- * 临时 profile 前缀，用户自起 chromium 不带此标志，永不命中（N-15）。
- */
-const DEV_CMDLINE_PATTERNS: readonly RegExp[] = [
-	/go run .*cmd\/server\/main\.go/, // m1：go run 后端
-	/\.cache\/go-build\/.*\/main$/, // m2：go run 编译产物子进程
-	/\bsh -c nuxt dev\b/, // m3：nuxt dev 经 sh -c
-	/nuxt\.mjs dev\b/, // m4：nuxt 入口
-	/@nuxt\+cli.*dev\/index\.mjs/, // m5：@nuxt+cli dev worker
-	/\bpnpm dev\b/, // m6：pnpm dev
-	/\bagent-browser\b/, // m7：agent-browser CLI（AI 浏览器自动化）
-	/--user-data-dir=\/tmp\/agent-browser-chrome-/, // m8：agent-browser 无头 chromium 临时 profile 窄锚点
-];
+/** 每轮扫描取一次；profile 返回副本，因此只在有序的有效模式源变化时重编译。 */
+export function getDevCmdlinePatterns(
+	repoRoot: string,
+	sources: readonly string[],
+	sessionId?: string,
+): readonly RegExp[] {
+	let entry = compiledByRepo.get(repoRoot);
+	if (
+		!entry ||
+		entry.sources.length !== sources.length ||
+		!entry.sources.every((source, i) => source === sources[i])
+	) {
+		const patterns: RegExp[] = [];
+		for (const source of sources) {
+			try {
+				patterns.push(new RegExp(source));
+			} catch {
+				// profile 已逐项校验并提示；这里也不能让单条异常挡住其余模式。
+			}
+		}
+		entry = { sources: [...sources], patterns };
+		compiledByRepo.set(repoRoot, entry);
+	}
+	if (entry.patterns.length !== entry.sources.length) {
+		warnProjectProfileOnce(
+			repoRoot,
+			sessionId,
+			"invalid-dev-process",
+			"devProcess.patterns",
+		);
+	}
+	return entry.patterns;
+}
 
 /** cmdline 是否命中 dev 服务特征（空串/非字符串一律 false，B-14 僵尸空 cmdline） */
-export function isDevCmdline(cmdline: string): boolean {
+export function isDevCmdline(cmdline: string, patterns: readonly RegExp[]): boolean {
 	if (typeof cmdline !== "string" || cmdline.length === 0) return false;
-	return DEV_CMDLINE_PATTERNS.some((re) => re.test(cmdline));
+	return patterns.some((re) => re.test(cmdline));
 }
 
 /**
@@ -179,7 +199,7 @@ export function isInsideRepo(cwd: string, repoRoot: string): boolean {
 export function decide(procs: ProcSnapshot[], env: DecideEnv): DecideResult {
 	const leaks = procs.filter(
 		(p) =>
-			isDevCmdline(p.cmdline) &&
+			isDevCmdline(p.cmdline, env.cmdlinePatterns) &&
 			isInsideRepo(p.cwd, env.repoRoot) &&
 			p.ttyNr === 0 &&
 			!env.pidfilePgids.has(p.pgid) &&
@@ -277,17 +297,17 @@ export function listProcDirDefault(): string[] {
 	}
 }
 
-/**
- * .pi/run/{backend,front}.pgid 白名单（D5 pidfile 契约：start-dev.sh 起的服务 =
- * 合法长驻）。读不到/损坏 → 不贡献成员（fail-open，绝不把 pidfile 服务误判为泄漏）。
- * 死组白名单值无副作用（B-10：白名单只是排除名单，命中不了就无影响）。
- */
-export function readPidfilesDefault(repoRoot: string): Set<number> {
+/** 读不到/损坏的 PID 文件不贡献白名单；死组不会匹配存活进程快照（B-10）。 */
+export function readPidfilesDefault(
+	repoRoot: string,
+	pidfiles = getProjectProfile(repoRoot).devProcess.pidfiles,
+): Set<number> {
 	const out = new Set<number>();
-	for (const name of ["backend.pgid", "front.pgid"]) {
+	if (pidfiles === null) return out;
+	for (const name of pidfiles.names) {
 		try {
 			const v = parsePidfileContent(
-				readFileSync(join(repoRoot, ".pi", "run", name), "utf8"),
+				readFileSync(join(repoRoot, pidfiles.dir, name), "utf8"),
 			);
 			if (v !== null) out.add(v);
 		} catch {

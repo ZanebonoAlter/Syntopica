@@ -17,15 +17,23 @@
 #   J1 diag 含 command not found 归环境族（先于 %lint% 关键词族）/ J2 真实 lint 失败仍归 lint 族（两族并存各归各族）
 #   P1 派发带域比例：全 present / 全 absent / 混合历史（未知剔除分母）/ 无派发不除零 + JSON 键值
 #     （add-dispatch-constraint-digest 5.2）
+#   R1 干净增量按闭合快照归因（A→B→A）/ R2 Δturns=21 判重读 / R3 Δturns=20 过 + 累计回落判重置 / R4 窗口前基线不套 --change
+#   R5 窗口内诞生会话首条整个算入 / R6 tokens 三分键可复算 / R7 --lifecycle 成本卡按干净增量归因 / R8 首条快照 turns>20 判重读（重启换 id 重读历史）/ R8b 首条 turns=20 过 / R9 --change 下交织会话不串账（review R-1）（fix-retro-cost-window）
 #
 # 用法：bash scripts/harness/harness-retro.smoke.sh   退出码：0 全过；1 有失败
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RETRO="$SCRIPT_DIR/harness-retro.sh"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# 从临时消费仓调用包内脚本。
+REPO_ROOT="$TMP/repo"
+RETRO="$SCRIPT_DIR/harness-retro.sh"
+bash "$SCRIPT_DIR/../../.pi/extensions/tests/fixtures/harness-script-repo.sh" "$REPO_ROOT"
+# N 段要验证仓内文件和符号落点；这份副本不执行。
+mkdir -p "$REPO_ROOT/scripts/harness"
+cp "$RETRO" "$REPO_ROOT/scripts/harness/"
+cd "$REPO_ROOT" || exit 1
 
 # 归档目录锚点隔离：缺省指向空 fixture 目录，防止 B' 段误读真实 openspec/changes/archive
 # （K 段用带内容的 $TMP/arch，K6 用不存在路径验证兑底）
@@ -128,7 +136,7 @@ echo "== harness-retro.smoke =="
 FA="$TMP/a.db"
 mk_db "$FA"
 for i in 1 2 3 4 5 6; do
-	ins "$FA" gate.check cA "{\"cmd\":\"go test -short ./internal/foo/...\",\"phase\":\"turn_end\",\"ok\":false,\"ms\":10,\"diag\":\"FAIL syntopica-backend/internal/foo [build failed]\"}"
+	ins "$FA" gate.check cA "{\"cmd\":\"go test -short ./internal/foo/...\",\"phase\":\"turn_end\",\"ok\":false,\"ms\":10,\"diag\":\"FAIL fixture-backend/internal/foo [build failed]\"}"
 done
 ins "$FA" gate.check cA '{"cmd":"go test -short ./internal/foo/...","phase":"turn_end","ok":true,"flip":true}'
 ins "$FA" gate.check cA '{"cmd":"go test -short ./internal/foo/...","phase":"turn_end","ok":true,"sampled":true,"n":5}'
@@ -140,8 +148,8 @@ mk_db "$FB"
 ins "$FB" gate.check probe-A '{"cmd":"golangci-lint","phase":"turn_end","ok":false,"ms":900,"diag":"internal/x.go:3:1: commentFormatting: put a space between `//` and comment text"}'
 ins "$FB" gate.check probe-A '{"cmd":"go vet","phase":"turn_end","ok":false,"ms":120,"diag":"internal/admin/service/a.go:323:33: missing '','' in composite literal"}'
 ins "$FB" gate.check probe-A '{"cmd":"go vet","phase":"turn_end","ok":true,"flip":true}'
-ins "$FB" gate.check probe-A '{"cmd":"go vet","phase":"turn_end","ok":false,"ms":130,"diag":"# syntopica-backend/internal/admin/service"}'
-ins "$FB" gate.check probe-B '{"cmd":"go test -short ./internal/admin/...","phase":"turn_end","ok":false,"ms":300,"diag":"FAIL syntopica-backend/internal/admin/service [setup failed]"}'
+ins "$FB" gate.check probe-A '{"cmd":"go vet","phase":"turn_end","ok":false,"ms":130,"diag":"# fixture-backend/internal/admin/service"}'
+ins "$FB" gate.check probe-B '{"cmd":"go test -short ./internal/admin/...","phase":"turn_end","ok":false,"ms":300,"diag":"FAIL fixture-backend/internal/admin/service [setup failed]"}'
 for i in 1 2 3; do
 	ins "$FB" policy.decision probe-A '{"policy":"quality-gate","action":"fail-open","reasonCode":"interop-down","durationMs":6}'
 done
@@ -199,6 +207,15 @@ ins "$FG" edit.map chg-x '{"paths":["backend-go/internal/topicgraph/model.go"],"
 ins "$FG" edit.map chg-w '{"paths":["backend-go/internal/topicgraph/model.go"],"n":1}' s-roll
 ins "$FG" edit.map chg-w '{"paths":["backend-go/internal/topicgraph/model.go"],"n":1}' s-n1
 ins "$FG" edit.map chg-w '{"paths":["backend-go/internal/topicgraph/model.go"],"n":1}' s-n2
+
+# ---------- fixture S：子线程 token 占比（子会话 session.rollup parentSessionId 归父） ----------
+FS="$TMP/s.db"
+mk_db "$FS"
+# 主会话 rollup：tokens.total=4000 无 parentSessionId；子会话 rollup：tokens.total=1000 归父（s-main-sub）
+ins "$FS" session.rollup chg-sub '{"turns":4,"tokens":{"total":4000},"cost":0.4,"durationSec":400,"final":true}' s-main-sub
+ins "$FS" session.rollup '' '{"turns":1,"tokens":{"total":1000},"cost":0.1,"durationSec":100,"parentSessionId":"s-main-sub","final":true}' s-child-sub
+# 后台派发行存在但无任何 complete 事件（D4：占比改由子会话 rollup 归父，不再 join subagent.complete）
+ins "$FS" subagent.dispatch chg-sub '{"type":"general-purpose","background":true,"status":"running","agentId":"aaa-bbb-ccc","tokens":999}' s-main-sub
 
 # ---------- fixture H：测试欠账巡检（test-debt-patrol：patrol.check 流水 + test_debt 台账） ----------
 FH="$TMP/h.db"
@@ -293,6 +310,9 @@ for i in 1 2 3 4 5; do
 done
 for i in 1 2 3 4 5 6; do
 	ins "$FL" policy.decision probe-L '{"policy":"test-scope-guard","action":"warn","reasonCode":"full-go-test"}'
+done
+for i in 1 2 3 4 5 6 7; do
+	ins "$FL" policy.decision "probe-L-context-$i" '{"policy":"subagent-context-guard","action":"warn","reasonCode":"context-high"}'
 done
 
 # ---------- fixture P：派发约束摘要三态（add-dispatch-constraint-digest 5.2） ----------
@@ -407,6 +427,30 @@ else
 	failn=$((failn + 1))
 fi
 check_absent "G8 无综合分措辞" "综合分" "综合评分"
+
+# ---------- S. 子线程 token 占比（子会话 session.rollup parentSessionId 归父） ----------
+run_retro --db "$FS" --days 7
+check 0 "S1 子线程 token 占比 20%（分子=子会话 rollup 1000，分母=全部 rollup 5000）" \
+	"子线程 token 占比 : 20%（子线程 1000 / 合计 5000；非空样本 1 条"
+"$RETRO" --db "$FS" --days 7 --json >"$TMP/fs.json" 2>/dev/null
+if python3 - "$TMP/fs.json" <<'FSPY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+sub = d['effectiveness']['subagent']
+assert sub['tokens'] == 1000, sub
+assert sub['samples'] == 1, sub
+assert sub['rollup_tokens'] == 5000, sub
+m = d['metrics']
+assert m['m7.sub_samples'] == 1, m.get('m7.sub_samples')
+assert m['m7.sub_tokens'] == 1000, m.get('m7.sub_tokens')
+FSPY
+then
+	echo "  ✓ S2 JSON effectiveness.subagent 与 m7.sub_samples/m7.sub_tokens 可复算"
+	pass=$((pass + 1))
+else
+	echo "  ✗ S2 JSON effectiveness.subagent 断言失败"
+	failn=$((failn + 1))
+fi
 
 # ---------- H. 测试欠账巡检（test-debt-patrol：patrol.check 流水 + test_debt 台账） ----------
 run_retro --db "$FH" --days 7
@@ -529,28 +573,33 @@ check_absent "B4 低于阈值 warn 不产生噪声" "ui-impact-mismatch"
 # ---------- L. 情报型/纠正型分开统计（split-retro-warn-classes） ----------
 
 run_retro --db "$FL" --days 7
-check 0 "L1 失效名单只含纠正型（full-go-test 6 次；标题含纠正型；情报型单列计数含 attribution-degraded）" \
+check 0 "L1 失效名单只含纠正型，情报型单列计数含 context-high" \
 	"④ 软提醒失效（纠正型；同 policy+reasonCode 的 warn 计数 ≥ 5）" \
 	"test-scope-guard / full-go-test : 6 次" \
-	"情报型 warn（归属/状态告知，不计失效）: 11 条（quality-gate/concurrent-mixed 6 / quality-gate/attribution-degraded 5）"
+	"情报型 warn（归属/状态告知，不计失效）: 18 条（subagent-context-guard/context-high 7 / quality-gate/concurrent-mixed 6 / quality-gate/attribution-degraded 5）"
 check_absent "L2 情报型不进失效名单（失效行格式不含 concurrent-mixed）" "quality-gate / concurrent-mixed"
 check_absent "L2b attribution-degraded 情报型登记不吸入失效名单（恰在阈值 5 上仍单列）" "quality-gate / attribution-degraded : 5 次"
+check_absent "L2c context-high 不进失效名单" "subagent-context-guard / context-high"
 "$RETRO" --db "$FL" --days 7 --json >"$TMP/fl.json" 2>/dev/null
 if python3 - "$TMP/fl.json" <<'FLPY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 m = d['metrics']
 s = d['soft']
-assert m['soft.warn_total'] == 17, m['soft.warn_total']
+assert m['soft.warn_total'] == 24, m['soft.warn_total']
 assert m['soft.warn_total_corrective'] == 6, m['soft.warn_total_corrective']
-assert m['soft.warn_total_informative'] == 11, m['soft.warn_total_informative']
-assert m['soft.informative_groups'] == 2, m['soft.informative_groups']
+assert m['soft.warn_total_informative'] == 18, m['soft.warn_total_informative']
+assert m['soft.informative_groups'] == 3, m['soft.informative_groups']
 assert m['soft.stale_groups'] == 1, m['soft.stale_groups']
 assert [it['reason'] for it in s['items']] == ['full-go-test'], s['items']
-assert [it['reason'] for it in s['informative']] == ['concurrent-mixed', 'attribution-degraded'], s['informative']
+assert [(it['policy'], it['reason'], it['n']) for it in s['informative']] == [
+    ('subagent-context-guard', 'context-high', 7),
+    ('quality-gate', 'concurrent-mixed', 6),
+    ('quality-gate', 'attribution-degraded', 5),
+], s['informative']
 FLPY
 then
-	echo "  ✓ L3 JSON soft 键=fixture 复算值（12=6+6、stale 1、informative 1 组）"
+	echo "  ✓ L3 JSON soft 键=fixture 复算值（24=6+18、stale 1、informative 3 组）"
 	pass=$((pass + 1))
 else
 	echo "  ✗ L3 JSON soft 键断言失败"
@@ -677,10 +726,15 @@ ins "$FM" policy.decision life-ui '{"policy":"ui-design-gate","action":"pass","r
 ins "$FM" policy.decision life-ui '{"policy":"spec-gate","action":"block","reasonCode":"archive-check-failed","target":"doc-impact"}' s-m1 "$(MT '-35 min')"
 ins "$FM" policy.decision life-ui '{"policy":"quality-gate","action":"fail-open","reasonCode":"interop-down"}' s-m1 "$(MT '-60 min')"
 ins "$FM" subagent.dispatch life-ui '{"type":"explore","model":"glm-5.3","ms":100,"status":"completed","isError":false}' s-m1 "$(MT '-10 min')"
-# review 覆盖段 fixture（add-review-trace-gate）：带归属 dispatch 四条——explore(other)/
-# change-review-glm + change-review(新旧两代 review 档名，均 review 类)/desc 含「修复」(repair 类优先，desc 含 review 不误计)
+# review 覆盖段 fixture（add-review-trace-gate；split-review-tiers 补新档名）：带归属 dispatch
+# 七条——explore(other) / change-review-glm + change-review（历史档名）/ code-review + ui-review
+# （新档名，type 含 review 即归 review 类）/ desc 含「修复」(repair 类优先，desc 含 review 不误计) /
+# impl-light + desc「截图」(type 不含 review、desc 不含 review/审查，不得误计 review)
 ins "$FM" subagent.dispatch life-ui '{"type":"change-review-glm","model":"zai-coding-cn/glm-5.3","desc":"change-review-glm 审查","ms":5000,"status":"completed","isError":false}' s-m1 "$(MT '-9 min')"
 ins "$FM" subagent.dispatch life-ui '{"type":"change-review","model":"minimax-cn/MiniMax-M3.1-Flash","desc":"change-review 审查","ms":4000,"status":"completed","isError":false}' s-m1 "$(MT '-9 min')"
+ins "$FM" subagent.dispatch life-ui '{"type":"code-review","model":"zai-coding-cn/glm-5.4","desc":"代码审查","ms":5000,"status":"completed","isError":false}' s-m1 "$(MT '-9 min')"
+ins "$FM" subagent.dispatch life-ui '{"type":"ui-review","model":"zai-coding-cn/glm-5.4","desc":"UI 验收","ms":4000,"status":"completed","isError":false}' s-m1 "$(MT '-9 min')"
+ins "$FM" subagent.dispatch life-ui '{"type":"impl-light","desc":"截图取证","ms":2000,"status":"completed","isError":false}' s-m1 "$(MT '-9 min')"
 ins "$FM" subagent.dispatch life-ui '{"type":"general-purpose","desc":"修复 review R-1 并归档","ms":3000,"status":"completed","isError":false}' s-m1 "$(MT '-8 min')"
 ins "$FM" session.rollup life-ui '{"turns":8,"toolCalls":30,"cost":1.0,"durationSec":600,"models":{"glm-5.3":{"tokens":{"total":8000},"cost":1.0}},"final":true}' s-m1 "$(MT '-6 min')"
 ins "$FM" session.rollup '' '{"turns":3,"toolCalls":10,"cost":0.5,"durationSec":200,"models":{"glm-5.3":{"tokens":{"total":3000},"cost":0.5}},"parentSessionId":"s-m1","final":true}' s-c1 "$(MT '-5 min')"
@@ -785,7 +839,7 @@ check 0 "L1b 流程规范段指标（档位/注入/pin/编辑/门禁）" \
 check 0 "L1c UI 工作流：卡点链 + pass 直读口径" \
 	"卡点链          : ui-prototype-missing ×2" "放行态          : 已放行（pass ui-design-satisfied"
 check 0 "L1d 成本卡：主+子归因合计 + 模型分桶" \
-	"归因会话        : 2 个 rollup 终值会话" "合计            : cost ¥1.50 / turns 11 / toolCalls 40" "按模型分桶      : glm-5.3" "¥1.50"
+	"归因会话        : 2 个干净增量会话" "合计            : cost ¥1.50 / turns 11 / toolCalls 40" "按模型分桶      : glm-5.3" "¥1.50"
 check 0 "L1e 健康度：催修时距中位 2min（lifecycle 限定本 change：[1,2,30,40] rn=2）+ 回归/波次" \
 	"催修时距        : 中位 2.0 min（n=4" "回归翻转        : 0 次" "返工波次        : 1 个文件 ≥2 session" "backend-go/a.go" "×2 session"
 
@@ -838,8 +892,8 @@ assert hf['bad'] == 0, hf
 rv = d['review']
 assert rv['state'] == 'review_md' and rv['entries'] == 2, rv
 assert rv['waived'] is False and rv['no_finding'] is False, rv
-assert rv['dispatch']['dispatch_total'] == 4, rv
-assert rv['dispatch']['review_disp'] == 2 and rv['dispatch']['repair_disp'] == 1, rv
+assert rv['dispatch']['dispatch_total'] == 7, rv
+assert rv['dispatch']['review_disp'] == 4 and rv['dispatch']['repair_disp'] == 1, rv
 FMLPY
 then
 	echo "  ✓ L9 lifecycle --json 结构与数值可复算（terminal/cost 1.5/repair 30min/反馈 3 条）"
@@ -878,7 +932,7 @@ fi
 Menv --lifecycle life-ui
 check 0 "L15 建账 change 覆盖段展示（archive 路径 + 条目计数 + 派发分类参考口径）" \
 	"六、review 覆盖段" "痕迹形态        : review.md 建账（2 条）" \
-	"review 类派发   : 2 次（参考口径" "修复类派发      : 1 次（参考口径"
+	"review 类派发   : 4 次（参考口径" "修复类派发      : 1 次（参考口径"
 
 Menv --lifecycle c-q
 check 0 "L16 waived 形态 + 无带归属派发 → 归属改造前无数据（不输出误导性 0）" \
@@ -1272,6 +1326,268 @@ then
 	pass=$((pass + 1))
 else
 	echo "  ✗ P6 JSON 无可判定派发断言失败"
+	failn=$((failn + 1))
+fi
+
+# ================= R. 成本口径：窗口内干净增量（fix-retro-cost-window design D1–D4） =================
+# 窗口内行用默认 now；窗口前基线用 -10 day（--days 7 之外）。多快照会话一律带 steps（干净判据含 Δsteps ≥ 0）。
+
+# ---------- R1/R5：A→B→A 交织会话按闭合快照归因 + 窗口内诞生会话首条整个算入 ----------
+FR="$TMP/r.db"
+mk_db "$FR"
+# s-r1：A(0.5) → B(1.0) → A(1.5)：三条干净增量各 0.5，归到闭合它的快照 → rA=1.0、rB=0.5（终值口径会把 rA 记成 1.5）
+ins "$FR" session.rollup rA '{"turns":1,"steps":2,"tokens":{"input":100,"output":10,"cacheRead":400,"total":510},"cost":0.5,"durationSec":60}' s-r1
+ins "$FR" session.rollup rB '{"turns":2,"steps":4,"tokens":{"input":150,"output":20,"cacheRead":600,"total":770},"cost":1.0,"durationSec":120}' s-r1
+ins "$FR" session.rollup rA '{"turns":3,"steps":6,"tokens":{"input":200,"output":30,"cacheRead":800,"total":1030},"cost":1.5,"durationSec":180}' s-r1
+# s-r5：窗口内诞生（无窗口前快照），首条整个算作干净增量 → rC=0.7
+ins "$FR" session.rollup rC '{"turns":3,"steps":3,"tokens":{"input":300,"output":30,"cacheRead":1000,"total":1330},"cost":0.7,"durationSec":90}' s-r5
+run_retro --db "$FR" --days 7
+check 0 "R1 干净增量按闭合快照归因（A→B→A：rA=¥1.00 / rB=¥0.50，终值口径会把 rA 记成 1.5）+ R5 窗口内诞生会话首条整个算入（rC=¥0.70）" \
+	"快照重置          : 0 次，跳变 ¥0.00 未归因" "无窗口前基线会话 2 个（首条快照整个算入）" \
+	"cost ¥1.00" "cost ¥0.50" "cost ¥0.70"
+"$RETRO" --db "$FR" --days 7 --json >"$TMP/fr.json" 2>/dev/null
+if python3 - "$TMP/fr.json" <<'FRPY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = d['effectiveness']
+tc = {c['change']: c['cost'] for c in e['top_changes']}
+assert abs(tc.get('rA', 0) - 1.0) < 1e-6, tc
+assert abs(tc.get('rB', 0) - 0.5) < 1e-6, tc
+assert abs(tc.get('rC', 0) - 0.7) < 1e-6, tc
+tok = {c['change']: c['tokens'] for c in e['top_changes']}
+assert tok == {'rA': 770, 'rB': 260, 'rC': 1330}, tok  # rA=510+(1030-770)；rB=770-510
+assert e['rebase']['n'] == 0 and e['rebase']['cost'] == 0, e['rebase']
+assert e['rebase']['nobase_sessions'] == 2 and e['rebase']['nobase_suspect_n'] == 0, e['rebase']
+assert d['metrics']['m7.rebase_n'] == 0 and d['metrics']['m7.rebase_cost'] == 0
+assert e['sess_dist']['n'] == 2 and e['sess_dist']['tok_p50'] == 1030, e['sess_dist']  # per-session = 全部干净增量之和（510+260+260），per-change 才按闭合快照拆
+FRPY
+then
+	echo "  ✓ R1b/R5b JSON top_changes 增量可复算（rA 1.0 / rB 0.5 / rC 0.7；rebase 全 0；无基线会话 2）"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R1b/R5b JSON 增量归因断言失败"
+	failn=$((failn + 1))
+fi
+
+# ---------- R2：Δturns=21 判重读（超过 telemetry turn%20 必写节流上界） ----------
+FR2="$TMP/r2.db"
+mk_db "$FR2"
+ins "$FR2" session.rollup rA '{"turns":1,"steps":2,"tokens":{"input":100,"output":10,"cacheRead":400,"total":510},"cost":0.2,"durationSec":60}' s-r2
+ins "$FR2" session.rollup rA '{"turns":22,"steps":44,"tokens":{"input":1000,"output":100,"cacheRead":9000,"total":10100},"cost":5.2,"durationSec":600}' s-r2
+run_retro --db "$FR2" --days 7
+check 0 "R2 Δturns=21 判重读：不归因，rebase.n=1、rebase.cost=跳变 ¥5.00（rA 只剩首条 ¥0.20）" \
+	"快照重置          : 1 次，跳变 ¥5.00 未归因" "cost ¥0.20"
+check_absent "R2b 跳变量不进任何 change（不出现 ¥5.20）" "¥5.20"
+"$RETRO" --db "$FR2" --days 7 --json >"$TMP/fr2.json" 2>/dev/null
+if python3 - "$TMP/fr2.json" <<'FR2PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = d['effectiveness']
+tc = {c['change']: c['cost'] for c in e['top_changes']}
+assert abs(tc.get('rA', 0) - 0.2) < 1e-6, tc
+assert tc.get('rA') is not None and {c['change']: c['tokens'] for c in e['top_changes']}['rA'] == 510, e['top_changes']
+assert e['rebase']['n'] == 1 and abs(e['rebase']['cost'] - 5.0) < 1e-6, e['rebase']
+assert e['sess_dist']['n'] == 1 and e['sess_dist']['tok_p50'] == 510, e['sess_dist']
+assert d['metrics']['m7.rebase_n'] == 1 and abs(d['metrics']['m7.rebase_cost'] - 5.0) < 1e-6
+FR2PY
+then
+	echo "  ✓ R2c JSON rebase.n=1 / rebase.cost=5.0，tokens 也只计首条 510"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R2c JSON 重读断言失败"
+	failn=$((failn + 1))
+fi
+
+# ---------- R3：Δturns=20 过（上界含 20）；累计回落（cost / steps）判重置 ----------
+FR3="$TMP/r3.db"
+mk_db "$FR3"
+ins "$FR3" session.rollup rA '{"turns":1,"steps":5,"tokens":{"total":100},"cost":0.3,"durationSec":60}' s-r3a
+ins "$FR3" session.rollup rA '{"turns":21,"steps":105,"tokens":{"total":2100},"cost":1.3,"durationSec":600}' s-r3a  # Δturns=20 → 干净 +1.0
+ins "$FR3" session.rollup rA '{"turns":22,"steps":110,"tokens":{"total":2200},"cost":0.9,"durationSec":660}' s-r3a   # Δcost=-0.4 → 重置（跳变计 0）
+ins "$FR3" session.rollup rA '{"turns":23,"steps":115,"tokens":{"total":2300},"cost":1.1,"durationSec":720}' s-r3a   # 从 0.9 起算 +0.2 → 干净
+ins "$FR3" session.rollup rB '{"turns":1,"steps":5,"tokens":{"total":100},"cost":0.1,"durationSec":60}' s-r3b
+ins "$FR3" session.rollup rB '{"turns":2,"steps":3,"tokens":{"total":200},"cost":0.3,"durationSec":120}' s-r3b    # Δsteps=-2 → 重置（跳变 0.2）
+run_retro --db "$FR3" --days 7
+check 0 "R3 Δturns=20 过 / 累计回落判重置：rA=¥1.50（0.3+1.0+0.2）、rB=¥0.10；重置 2 次 ¥0.20" \
+	"快照重置          : 2 次，跳变 ¥0.20 未归因" "cost ¥1.50" "cost ¥0.10"
+"$RETRO" --db "$FR3" --days 7 --json >"$TMP/fr3.json" 2>/dev/null
+if python3 - "$TMP/fr3.json" <<'FR3PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = d['effectiveness']
+tc = {c['change']: c['cost'] for c in e['top_changes']}
+assert abs(tc.get('rA', 0) - 1.5) < 1e-6 and abs(tc.get('rB', 0) - 0.1) < 1e-6, tc
+assert e['rebase']['n'] == 2 and abs(e['rebase']['cost'] - 0.2) < 1e-6, e['rebase']
+# per-session：s-r3a turns=1+20+1=22、tok=100+2000+100=2200、cost=1.5；s-r3b turns=1、cost=0.1
+sd = e['sess_dist']
+assert sd['n'] == 2 and sd['turns_p50'] == 1 and sd['tok_p50'] == 100 and abs(sd['cost_p50'] - 0.1) < 1e-6, sd
+FR3PY
+then
+	echo "  ✓ R3b JSON 上界 20 通过、回落两次各计跳变（0 + 0.2）"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R3b JSON 回落断言失败"
+	failn=$((failn + 1))
+fi
+
+# ---------- R4：窗口前基线直读 events、不套 CHANGE_PRED（基线 change=rZ ≠ 过滤 change） ----------
+FR4="$TMP/r4.db"
+mk_db "$FR4"
+ins "$FR4" session.rollup rZ '{"turns":5,"steps":50,"tokens":{"input":1000,"output":100,"cacheRead":9000,"total":10100},"cost":10.0,"durationSec":600}' s-r4 "$(date -u -d '-10 day' +%Y-%m-%dT%H:%M:%S.000Z)"
+ins "$FR4" session.rollup rA '{"turns":6,"steps":55,"tokens":{"input":1100,"output":110,"cacheRead":9900,"total":11110},"cost":10.3,"durationSec":660}' s-r4
+run_retro --db "$FR4" --days 7 --change rA
+check 0 "R4 窗口前基线：窗口前 10.0 → 窗口内 10.3 只计 ¥0.30（基线 change=rZ，--change rA 过滤不作用于基线）" \
+	"cost ¥0.30" "无窗口前基线会话 0 个" "快照重置          : 0 次"
+"$RETRO" --db "$FR4" --days 7 --json >"$TMP/fr4.json" 2>/dev/null
+if python3 - "$TMP/fr4.json" <<'FR4PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = d['effectiveness']
+tc = {c['change']: (c['cost'], c['tokens']) for c in e['top_changes']}
+assert abs(tc['rA'][0] - 0.3) < 1e-6 and tc['rA'][1] == 1010, tc  # tokens 11110-10100
+sd = e['sess_dist']
+assert sd['tok_p50'] == 1010 and sd['tok_in_p50'] == 100 and sd['tok_cache_p50'] == 900 and sd['turns_p50'] == 1, sd
+assert e['rebase']['nobase_sessions'] == 0, e['rebase']
+FR4PY
+then
+	echo "  ✓ R4b JSON 增量 tokens 三分（100/10/900）均为窗口内差值而非终值"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R4b JSON 基线断言失败"
+	failn=$((failn + 1))
+fi
+
+# ---------- R9：--change 过滤下交织会话不把别 change 的花销记到目标 change（review R-1 回归） ----------
+# s-r9：A(0.5) → B(1.5) → A(1.7)，--change rA：B 行被 win 过滤，但序列（ru_all 直读 events）仍含 B
+#   → A→B 不产增量（cur=B 不在窗口过滤集）；B→A 产 0.2 归 rA；首条 0.5 归 rA ⇒ rA=0.7（旧实现 1.2）
+FR9="$TMP/r9.db"
+mk_db "$FR9"
+ins "$FR9" session.rollup rA '{"turns":1,"steps":2,"cost":0.5,"durationSec":10}' s-r9
+ins "$FR9" session.rollup rB '{"turns":2,"steps":4,"cost":1.5,"durationSec":20}' s-r9
+ins "$FR9" session.rollup rA '{"turns":3,"steps":6,"cost":1.7,"durationSec":30}' s-r9
+run_retro --db "$FR9" --days 7 --change rA
+check 0 "R9 --change 下交织会话：rA=¥0.70（首条 0.5 + 切回后 0.2），B 的 1.0 不记到 rA；无假重置" \
+	"cost ¥0.70" "快照重置          : 0 次"
+if printf '%s' "$out" | grep -qF -- "cost ¥1.20"; then
+	echo "  ✗ R9b --change 把 B 的花销记到了 rA（¥1.20）"
+	failn=$((failn + 1))
+else
+	echo "  ✓ R9b ¥1.20 未出现"
+	pass=$((pass + 1))
+fi
+"$RETRO" --db "$FR9" --days 7 --json >"$TMP/fr9.json" 2>/dev/null
+if python3 - "$TMP/fr9.json" <<'FR9PY'
+import json, sys
+e = json.load(open(sys.argv[1]))['effectiveness']
+assert abs(e['sess_dist']['total_cost'] - 1.7) < 1e-6, e['sess_dist']  # 无过滤：0.5 + 1.0 + 0.2 = 1.7
+tc = {c['change']: c['cost'] for c in e['top_changes']}
+assert abs(tc['rA'] - 0.7) < 1e-6 and abs(tc['rB'] - 1.0) < 1e-6, tc
+FR9PY
+then
+	echo "  ✓ R9c JSON 无过滤口径 rA 0.7 / rB 1.0 与 --change 一致"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R9c JSON 断言失败"
+	failn=$((failn + 1))
+fi
+
+# ---------- R6：tokens 三分 JSON 键存在且可复算（缓存读占大头；有基线，证明是增量不是终值） ----------
+FR6="$TMP/r6.db"
+mk_db "$FR6"
+ins "$FR6" session.rollup rD '{"turns":5,"steps":50,"tokens":{"input":1000,"output":100,"cacheRead":9000,"cacheWrite":50,"total":10100},"cost":10.0,"durationSec":600}' s-r6 "$(date -u -d '-10 day' +%Y-%m-%dT%H:%M:%S.000Z)"
+ins "$FR6" session.rollup rD '{"turns":6,"steps":55,"tokens":{"input":1250,"output":130,"cacheRead":11000,"cacheWrite":60,"total":12380},"cost":10.3,"durationSec":660}' s-r6
+run_retro --db "$FR6" --days 7
+check 0 "R6 tokens 三分渲染（真输入 250 / 输出 30 / 缓存读 2000 = 相邻快照差值，终值 1250/130/11000 不出现）" \
+	"tokens 中位 2280 / P75 2280（真输入 250 / 输出 30 / 缓存读 2000）"
+"$RETRO" --db "$FR6" --days 7 --json >"$TMP/fr6.json" 2>/dev/null
+if python3 - "$TMP/fr6.json" <<'FR6PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = d['effectiveness']
+for sec in ('sess_dist', 'chg_dist'):
+	x = e[sec]
+	assert x['tok_in_p50'] == 250 and x['tok_out_p50'] == 30 and x['tok_cache_p50'] == 2000 and x['tok_p50'] == 2280, (sec, x)
+	assert x['tok_cache_p50'] > x['tok_in_p50'] * 5, (sec, '缓存读应占大头')
+assert e['subagent']['rollup_tokens'] == 2280 and e['subagent']['rollup_cache_tokens'] == 2000, e['subagent']
+assert d['metrics']['m7.tok_cache_pct'] == 88, d['metrics']['m7.tok_cache_pct']  # 2000/2280 半进位
+FR6PY
+then
+	echo "  ✓ R6b JSON sess_dist/chg_dist 三分键 + m7.tok_cache_pct=88 可复算"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R6b JSON 三分断言失败"
+	failn=$((failn + 1))
+fi
+
+# ---------- R7：--lifecycle 成本卡按干净增量归因（切走再切回不把中间花销记回；重读跳变单列） ----------
+FR7="$TMP/r7.db"
+mk_db "$FR7"
+ins "$FR7" session.rollup life-r7 '{"turns":1,"steps":2,"toolCalls":5,"cost":0.5,"durationSec":60}' s-r7 "$(date -u -d '-2 day' +%Y-%m-%dT%H:%M:%S.000Z)"
+ins "$FR7" session.rollup life-r7 '{"turns":2,"steps":4,"toolCalls":10,"cost":1.0,"durationSec":120}' s-r7
+ins "$FR7" session.rollup other-r7 '{"turns":3,"steps":6,"toolCalls":15,"cost":1.2,"durationSec":180}' s-r7  # 中间切走：0.2 归 other-r7
+ins "$FR7" session.rollup life-r7 '{"turns":4,"steps":8,"toolCalls":20,"cost":1.7,"durationSec":240,"models":{"m":{"cost":1.7}}}' s-r7
+# 子会话（change 列空）归父：父会话干净增量里 Δcost 最大的 change = life-r7（三条 0.5，取最新）
+ins "$FR7" session.rollup '' '{"turns":1,"steps":1,"toolCalls":2,"cost":0.3,"durationSec":30,"parentSessionId":"s-r7","models":{"m":{"cost":0.3}}}' s-r7c
+# 同 change 另一会话：首条 0.1 干净；第二条 Δturns=24 重读跳变 ¥4.0 → 不计入合计、单列披露
+ins "$FR7" session.rollup life-r7 '{"turns":1,"steps":1,"toolCalls":1,"cost":0.1,"durationSec":10}' s-r7d
+ins "$FR7" session.rollup life-r7 '{"turns":25,"steps":25,"toolCalls":25,"cost":4.1,"durationSec":250}' s-r7d
+run_retro --db "$FR7" --lifecycle life-r7
+check 0 "R7 lifecycle 成本卡按干净增量归因：life-r7 = 主 1.5 + 子 0.3 + 另会话 0.1 = ¥1.90（终值口径会把 other-r7 段记回）；重读跳变单列" \
+	"合计            : cost ¥1.90 / turns 5 / toolCalls 18 / 时长 0.1 h" \
+	"快照重置        : 1 次，跳变 ¥4.00 未归因" \
+	"¥2.00；(未分模型) ¥1.10"
+HARNESS_RETRO_CHANGES_DIR="$TMP/chg-empty" "$RETRO" --db "$FR7" --lifecycle life-r7 --json >"$TMP/fr7.json" 2>/dev/null
+HARNESS_RETRO_CHANGES_DIR="$TMP/chg-empty" "$RETRO" --db "$FR7" --lifecycle other-r7 --json >"$TMP/fr7b.json" 2>/dev/null
+if python3 - "$TMP/fr7.json" "$TMP/fr7b.json" <<'FR7PY'
+import json, sys
+c = json.load(open(sys.argv[1]))['cost']
+assert c['sessions'] == 3, c  # s-r7 + s-r7c + s-r7d（s-r7d 首条干净增量也归 life-r7）
+assert abs(c['cost'] - 1.9) < 1e-6 and c['turns'] == 5 and c['toolCalls'] == 18 and c['durationSec'] == 220, c
+assert c['rebase_n'] == 1 and abs(c['rebase_cost'] - 4.0) < 1e-6, c
+assert [(m['model'], m['cost']) for m in c['by_model']] == [('m', 2.0)], c['by_model']  # 终值 models：1.7 + 0.3
+assert c['by_model_scope'] == 'clean_delta', c  # R-3：逐模型也走增量
+assert abs(c['unmodel_cost'] - 1.1) < 1e-6, c  # 无 models 的干净增量：t1 0.5 + t2 0.5 + s-r7d 首条 0.1（窗口内增量口径）
+ob = json.load(open(sys.argv[2]))['cost']
+assert ob['sessions'] == 1 and abs(ob['cost'] - 0.2) < 1e-6 and ob['turns'] == 1, ob
+FR7PY
+then
+	echo "  ✓ R7b lifecycle --json：life-r7 1.9（3 会话）/ other-r7 0.2 / rebase 1 次 ¥4.0 / by_model 终值 2.0"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R7b lifecycle JSON 断言失败"
+	failn=$((failn + 1))
+fi
+
+# ---------- R8：无前驱的首条 turns>20 = 重启换 session_id 后从 jsonl 头重读 → 判重读（实现期发现，design D1 补丁） ----------
+# s-r8a：新 id 首条就 turns=64 / ¥44（真实账本 01a21e0f 等的形态）→ 不归因、rebase.n=1、cost=44
+# s-r8b：新 id 首条 turns=20 / ¥0.5（上界）→ 干净，整条算入 rB
+FR8="$TMP/r8.db"
+mk_db "$FR8"
+ins "$FR8" session.rollup rA '{"turns":64,"steps":977,"tokens":{"input":1000,"output":100,"cacheRead":5000,"total":6100},"cost":44.0,"durationSec":600}' s-r8a
+ins "$FR8" session.rollup rB '{"turns":20,"steps":100,"tokens":{"input":500,"output":50,"cacheRead":2000,"total":2550},"cost":0.5,"durationSec":300}' s-r8b
+run_retro --db "$FR8" --days 7
+check 0 "R8 首条快照 turns>20 判重读：rA 不归因（¥44 剔除），rB=¥0.50（turns=20 上界过）；重置 1 次 ¥44.00" \
+	"快照重置          : 1 次，跳变 ¥44.00 未归因" "无窗口前基线会话 1 个（首条快照整个算入）；其中 1 个首条快照 turns>20" "cost ¥0.50"
+if printf '%s' "$out" | grep -qF -- "cost ¥44.00"; then
+	echo "  ✗ R8b ¥44 被归因到某 change（应被剔除）"
+	failn=$((failn + 1))
+else
+	echo "  ✓ R8b ¥44 未出现在任何 change 成本行"
+	pass=$((pass + 1))
+fi
+"$RETRO" --db "$FR8" --days 7 --json >"$TMP/fr8.json" 2>/dev/null
+if python3 - "$TMP/fr8.json" <<'FR8PY'
+import json, sys
+e = json.load(open(sys.argv[1]))['effectiveness']
+assert [c['change'] for c in e['top_changes']] == ['rB'], e['top_changes']
+assert e['rebase']['n'] == 1 and abs(e['rebase']['cost'] - 44.0) < 1e-6, e['rebase']
+assert e['rebase']['nobase_sessions'] == 1 and e['rebase']['nobase_suspect_n'] == 1, e['rebase']
+FR8PY
+then
+	echo "  ✓ R8c JSON 首条 turns>20 的会话进了 rebase 而非 top_changes"
+	pass=$((pass + 1))
+else
+	echo "  ✗ R8c JSON 断言失败"
 	failn=$((failn + 1))
 fi
 

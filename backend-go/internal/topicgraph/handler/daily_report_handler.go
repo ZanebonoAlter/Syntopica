@@ -1589,13 +1589,9 @@ func timeoutCtx(d time.Duration) (context.Context, context.CancelFunc) {
 }
 
 // createManualTopic handles POST /api/semantic-boards/:id/persistent-topics/manual.
-// Body: {"label": "...", "section_ids": [1,2,3], "constraints": [{"term":"以色列","mode":"required"}]}
-// Creates a new persistent topic with source=manual from the selected sections'
-// mean embedding, then reassigns those sections to the new topic.
-//
-// `constraints` 可选（topic-lane-auxiliary-label-constraint）：提供时与建话题**同事务**
-// 写入（锚向量在开事务前算好）；任一约束非法或锚算不出 → 整个建话题拒绝，
-// SHALL NOT 留下「有泳道、无约束」的半成品。
+// Creates a manual topic from the selected sections' mean embedding and
+// reassigns those sections. Optional constraints and subject lists are saved
+// in the same transaction as the topic.
 func createManualTopic(c *gin.Context) {
 	boardID, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
@@ -1604,9 +1600,11 @@ func createManualTopic(c *gin.Context) {
 	}
 
 	var req struct {
-		Label       string                          `json:"label"`
-		SectionIDs  []uint                          `json:"section_ids"`
-		Constraints []service.LaneConstraintRequest `json:"constraints"`
+		Label          string                          `json:"label"`
+		SectionIDs     []uint                          `json:"section_ids"`
+		Constraints    []service.LaneConstraintRequest `json:"constraints"`
+		SubjectTerms   *[]string                       `json:"subject_terms"`
+		SubjectAliases *[]string                       `json:"subject_aliases"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid body"})
@@ -1617,9 +1615,19 @@ func createManualTopic(c *gin.Context) {
 		return
 	}
 
+	var subject *repository.LaneSubjectTermsInput
+	if req.SubjectTerms != nil || req.SubjectAliases != nil {
+		subject = &repository.LaneSubjectTermsInput{}
+		if req.SubjectTerms != nil {
+			subject.Terms = *req.SubjectTerms
+		}
+		if req.SubjectAliases != nil {
+			subject.Aliases = *req.SubjectAliases
+		}
+	}
+
 	// 锚向量必须在开事务前算完（embedding 是网络调用，不能进 DB 事务）。
-	// 失败分三类：载荷非法 400 / 锚算不出 503（带可读原因）/ 其余 500。
-	constraints, err := service.PrepareManualLaneConstraints(c.Request.Context(), req.Constraints)
+	constraints, err := service.PrepareManualLaneConstraints(c.Request.Context(), uint(boardID), req.Constraints, subject)
 	if err != nil {
 		respondLaneConstraintError(c, err,
 			fmt.Sprintf("prepare manual lane constraints: board=%d label=%q", boardID, req.Label),
@@ -1627,7 +1635,7 @@ func createManualTopic(c *gin.Context) {
 		return
 	}
 
-	topic, skipped, err := repository.Repo.CreateManualTopicWithConstraints(uint(boardID), req.Label, req.SectionIDs, constraints)
+	topic, skipped, err := repository.Repo.CreateManualTopicWithConstraints(uint(boardID), req.Label, req.SectionIDs, constraints, subject)
 	if err != nil {
 		logging.Errorf("create manual topic: board=%d label=%q: %v", boardID, req.Label, err)
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
@@ -1642,7 +1650,10 @@ func createManualTopic(c *gin.Context) {
 		},
 	}
 	if len(skipped) > 0 {
-		resp["message"] = fmt.Sprintf("%d 条 section 因无向量被跳过", len(skipped))
+		// 成因中性：skipped 里既有「无可用向量 / 维度不一致」的，也有「已随日报重跑失效」的
+		// （loadAnchorSectionVectors 现在把查无此行的 id 也算 skipped）。写死「因无向量」会把
+		// 失效引用说成向量问题，与服务端「失效引用与选错不混为一谈」的口径相反。
+		resp["message"] = fmt.Sprintf("%d 条 section 不可用（节点已不存在或无可用向量），已跳过", len(skipped))
 	}
 	c.JSON(http.StatusOK, resp)
 }

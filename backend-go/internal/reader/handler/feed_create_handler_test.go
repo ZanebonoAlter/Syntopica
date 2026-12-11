@@ -18,6 +18,7 @@ import (
 
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/database"
+	"syntopica-backend/internal/platform/httpclient"
 	"syntopica-backend/internal/platform/safefetch"
 	"syntopica-backend/internal/reader/repository"
 	"syntopica-backend/internal/reader/service"
@@ -72,10 +73,12 @@ func TestCreateFeedHandlerCreatesVerifiedFeed(t *testing.T) {
 	db := setupCreateFeedHandlerTestDB(t)
 	gin.SetMode(gin.TestMode)
 	calls := mockHandlerFetch(t, 200, handlerValidRSS, nil)
+	refreshes := stubRefreshFeedWorker(t) // 建源成功会触发首刷 goroutine，必须换装并等它送达
 
 	rec := callCreateFeed(t, `{"url":"HTTPS://Feeds.Example.com:443/tech.xml","title":"Tech"}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	require.Equal(t, 1, *calls)
+	refreshes.waitFor(t, 1)
 
 	var feed models.Feed
 	require.NoError(t, db.Where("url = ?", "https://feeds.example.com/tech.xml").First(&feed).Error)
@@ -90,6 +93,76 @@ func TestCreateFeedHandlerCreatesVerifiedFeed(t *testing.T) {
 	require.Equal(t, int64(1), count)
 }
 
+// stubRefreshFeedWorker 换装创建后首刷的后台 worker 为无副作用收集器（复用 opml_test.go 的
+// refreshedFeedIDs）：真实 worker 走网络 + 全局 repository，goroutine 会在用例结束后继续写库。
+func stubRefreshFeedWorker(t *testing.T) *refreshedFeedIDs {
+	t.Helper()
+	collector := &refreshedFeedIDs{}
+	prev := refreshFeedWorker
+	refreshFeedWorker = collector.record
+	t.Cleanup(func() { refreshFeedWorker = prev })
+	return collector
+}
+
+// 创建成功后异步首刷（spec「创建后自动有内容」「URL 重复不触发首刷」）：走手动刷新同一条
+// worker 恰好一次、feed 先被置为 refreshing；响应仍是 201 且结构不变（success/data/
+// message）；同地址再建 → 409，不再触发、既有行状态不动。
+func TestCreateFeedHandlerTriggersFirstRefreshOnce(t *testing.T) {
+	db := setupCreateFeedHandlerTestDB(t)
+	gin.SetMode(gin.TestMode)
+	mockHandlerFetch(t, 200, handlerValidRSS, nil)
+	refreshes := stubRefreshFeedWorker(t)
+
+	rec := callCreateFeed(t, `{"url":"https://feeds.example.com/a.xml"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	var body struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID    uint   `json:"id"`
+			Title string `json:"title"`
+		} `json:"data"`
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.True(t, body.Success)
+	require.Equal(t, "H", body.Data.Title, "探测标题随创建响应返回（D3）")
+	require.Equal(t, "Feed created successfully", body.Message)
+	require.NotZero(t, body.Data.ID)
+
+	ids := refreshes.waitFor(t, 1)
+	require.Equal(t, []uint{body.Data.ID}, ids, "首刷应针对刚创建的 feed 触发恰好一次")
+
+	var feed models.Feed
+	require.NoError(t, db.First(&feed, body.Data.ID).Error)
+	require.Equal(t, "refreshing", feed.RefreshStatus, "首刷期间状态与手动刷新一致")
+	require.NotNil(t, feed.LastRefreshAt)
+	require.Equal(t, "", feed.RefreshError)
+
+	// 同地址重复建源 → 409：不触发首刷，既有行状态不动。
+	dup := callCreateFeed(t, `{"url":"https://feeds.example.com/a.xml"}`)
+	require.Equal(t, http.StatusConflict, dup.Code, dup.Body.String())
+	require.Len(t, refreshes.snapshot(), 1, "409 路径不得再触发首刷")
+	require.NoError(t, db.First(&feed, body.Data.ID).Error)
+	require.Equal(t, "refreshing", feed.RefreshStatus)
+}
+
+// 验证失败不建源也不首刷（spec「验证失败不创建」）：400、零 worker 调用、零落库。
+func TestCreateFeedHandlerVerificationFailureDoesNotRefresh(t *testing.T) {
+	db := setupCreateFeedHandlerTestDB(t)
+	gin.SetMode(gin.TestMode)
+	mockHandlerFetch(t, 0, "", safefetch.ErrTimeout)
+	refreshes := stubRefreshFeedWorker(t)
+
+	rec := callCreateFeed(t, `{"url":"https://example.com/slow"}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Empty(t, refreshes.snapshot(), "验证失败路径不得触发首刷")
+
+	var count int64
+	require.NoError(t, db.Model(&models.Feed{}).Count(&count).Error)
+	require.Equal(t, int64(0), count)
+}
+
 // HTTP 200 但非 RSS → 400，不建源。
 func TestCreateFeedHandlerRejectsNonRSSBody(t *testing.T) {
 	db := setupCreateFeedHandlerTestDB(t)
@@ -98,7 +171,7 @@ func TestCreateFeedHandlerRejectsNonRSSBody(t *testing.T) {
 
 	rec := callCreateFeed(t, `{"url":"https://example.com/page"}`)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "not a parseable RSS/Atom")
+	require.Contains(t, rec.Body.String(), `"error_code":"not_a_feed"`)
 
 	var count int64
 	require.NoError(t, db.Model(&models.Feed{}).Count(&count).Error)
@@ -136,5 +209,21 @@ func TestCreateFeedHandlerMapsVerificationError(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.False(t, body.Success)
-	require.Contains(t, body.Error, "feed verification failed")
+	// 未配代理时的超时一律提示「可能需要代理」：境外站点被丢包表现为超时而不是
+	// ENETUNREACH，只认 errno 会让这一类实际不可达（review R-1）。
+	require.Contains(t, body.Error, "可能需要在设置 → 代理中配置出站代理")
+	require.Contains(t, rec.Body.String(), `"error_code":"proxy_required"`)
+}
+
+// 已配代理时的超时仍归类为目标不可达（代理已在用，不是缺代理）。
+func TestCreateFeedHandlerTimeoutWithProxyIsTargetUnreachable(t *testing.T) {
+	setupCreateFeedHandlerTestDB(t)
+	gin.SetMode(gin.TestMode)
+	mockHandlerFetch(t, 0, "", safefetch.ErrTimeout)
+	require.NoError(t, httpclient.SetProxy("http://127.0.0.1:1"))
+	t.Cleanup(func() { require.NoError(t, httpclient.SetProxy("")) })
+
+	rec := callCreateFeed(t, `{"url":"https://example.com/slow"}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"error_code":"target_unreachable"`)
 }

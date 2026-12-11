@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	discmodels "syntopica-backend/internal/discovery/models"
+	"syntopica-backend/internal/platform/httpclient"
 	"syntopica-backend/internal/platform/safefetch"
 	readersvc "syntopica-backend/internal/reader"
 )
@@ -193,6 +194,9 @@ func (s *CandidateCheckService) CheckCandidate(ctx context.Context, candidateID 
 		return nil, newCandidateValidationError(fmt.Sprintf("candidate %d private endpoint resolution failed", candidateID))
 	}
 
+	if fetchOpts.Channel == nil {
+		fetchOpts.Channel = httpclient.CrawlRoundTrip
+	}
 	res, fetchErr := currentCandidateCheckFetcher()(ctx, endpoint, fetchOpts)
 	next := Evaluate(state, classifyCheckOutcome(res, fetchErr, now), s.cfg)
 

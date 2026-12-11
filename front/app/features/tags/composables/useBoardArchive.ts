@@ -38,6 +38,37 @@ export interface ArchiveStats {
   weak: number
 }
 
+/**
+ * 待确认行拆分结果（confirm-board-mount-by-corroboration task 4.1）。
+ *
+ * `tentativeRows` / `tentativeCount` **只在真有待确认行时存在**：没有待确认行时
+ * 返回对象与改动前的形状逐字一致（不新增恒为 0 的字段，既有深等 / 快照不动）。
+ */
+export interface TentativeSplit<Row> {
+  rows: Row[]
+  tentativeRows?: Row[]
+  tentativeCount?: number
+}
+
+/**
+ * 把当天的行拆成「普通行 + 待确认行」（纯分组，不判确认状态）。
+ *
+ * 确认状态是后端随文章下发的只读字段：前端 MUST NOT 用 `aux_hits` /
+ * `match_reason` 自行组合推导「这对是否已确认」（ui-design: 前端不重算）。
+ *  - 普通行保持原序；
+ *  - `tentative` 非布尔（旧响应 / 脏数据）按 false 处理。
+ */
+export function splitTentativeRows<Row extends { tentative: boolean }>(rows: Row[]): TentativeSplit<Row> {
+  const normal: Row[] = []
+  const tentative: Row[] = []
+  for (const row of rows) {
+    if (row.tentative === true) tentative.push(row)
+    else normal.push(row)
+  }
+  if (tentative.length === 0) return { rows: normal }
+  return { rows: normal, tentativeRows: tentative, tentativeCount: tentative.length }
+}
+
 /** 规则语义（spec: 匹配证据展示的一句话解释）。 */
 export const RULE_META: Record<string, { label: string; semantics: string }> = {
   direct_hit: {
@@ -199,6 +230,9 @@ export function useBoardArchive(
         ...(feedId.value ? { feed_id: feedId.value } : {}),
         ...(labelId.value ? { auxiliary_label_id: labelId.value } : {}),
         ...(showDirectionMismatch.value ? { show_direction_mismatch: 'true' } : {}),
+        // 固定服务端不折叠：待确认文章照常下发，由前端放进日分组的「待确认」折叠组
+        // （spec: 归档视图保留 tentative；tentative_count 因此恒 0）。
+        tentative: 'include',
         page,
         per_page: ARCHIVE_PER_PAGE,
         sort: sortMode.value,

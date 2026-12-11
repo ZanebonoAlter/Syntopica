@@ -232,6 +232,12 @@ SQLite 内存测试每次新建**空库**，迁移在有数据时的行为（回
 
 `testutil.go` 的容器清理**完全委托 Ryuk**（代码显式不调 `TerminateContainer`）。若 Ryuk 镜像拉不下来，testcontainers 会先建好 pgvector 容器、再在启动 Ryuk 时失败返回——**已建的容器无人回收**。
 
+> **泄漏有三类，不是只有 `exited`**：`created`（建了没跑）/ `exited`（跑完没回收）/ **`running`（测试进程已死、容器还在跑，解着一个空转的 postgres）**。2026-12-10 排查时就撞到 8 个 `running` 的残留（已跑 7~8 小时），而当时的清理命令只挑 `exited`，这一类永远清不到。
+>
+> 判据：带 `org.testcontainers` 标签 ∧（`exited` ∨ `created` ∨（`running` 且创建超过 2 小时））。**不带该标签的容器一律不算泄漏物。**
+>
+> 日常巡检：`bash scripts/harness/sd-card-io-guard.sh`（默认 dry-run）会把三类都列出来；确认后加 `--apply` 才真删。
+
 **症状与判定**：
 
 ```bash
@@ -239,11 +245,14 @@ docker ps -aq | wc -l          # 跑几轮集成测试后只增不减
 docker ps -a --filter name=ryuk # 无输出（sidecar 根本没起来）= 命中本節
 ```
 
-**清理**：只删随机名测试容器，**不要**动 compose 管理的生产库与数据目录：
+**清理**：只删带 `org.testcontainers` 标签的测试容器，**不要**动 compose 管理的生产库与数据目录：
 
 ```bash
-docker ps -a --format '{{.Names}}' | grep -v '^syntopica-postgres$' | xargs -r docker rm -f
+# 先看清单（含状态与创建时间），确认没有活跃测试容器再动手
+docker ps -a --filter label=org.testcontainers=true --format '{{.Names}}\t{{.Status}}\t{{.CreatedAt}}'
 ```
+
+> 更推荐直接用巡检脚本而不是手敲 `docker rm`：它自带「生产容器与回收器永不入候选」的硬保护（`bash scripts/harness/sd-card-io-guard.sh --apply`）。
 
 > `syntopica-postgres` 是 `docker-compose.pg.yml` 的持久化容器（数据在 `./data/`），MUST NOT 被当泄漏物删除。
 

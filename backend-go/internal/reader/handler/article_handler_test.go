@@ -776,3 +776,104 @@ func TestGetArticle_AIDetectionFields(t *testing.T) {
 	require.Equal(t, "", blankData["ai_detection_source"])
 	require.Nil(t, blankData["ai_detection_at"])
 }
+
+func TestGetArticleReturnsTranslationFields(t *testing.T) {
+	setupArticlesHandlerTestDB(t)
+	gin.SetMode(gin.TestMode)
+
+	feed := models.Feed{Title: "Translation Feed", URL: "https://example.com/translation"}
+	require.NoError(t, database.DB.Create(&feed).Error)
+	translatedAt := time.Date(2026, 12, 9, 12, 30, 0, 0, models.ShanghaiTZ)
+	article := models.Article{
+		FeedID:            feed.ID,
+		Title:             "Original title",
+		Content:           "Original body",
+		Link:              "https://example.com/translation/article",
+		TranslatedTitle:   "译文标题",
+		TranslatedContent: "译文正文",
+		TranslationStatus: models.TranslationStatusComplete,
+		TranslationError:  "",
+		TranslatedAt:      &translatedAt,
+	}
+	require.NoError(t, database.DB.Create(&article).Error)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Params = gin.Params{{Key: "article_id", Value: fmt.Sprintf("%d", article.ID)}}
+	ctx.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/articles/%d", article.ID), http.NoBody)
+	GetArticle(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+	var body struct {
+		Success bool                   `json:"success"`
+		Data    map[string]interface{} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.True(t, body.Success)
+	require.Equal(t, "译文标题", body.Data["translated_title"])
+	require.Equal(t, "译文正文", body.Data["translated_content"])
+	require.Equal(t, models.TranslationStatusComplete, body.Data["translation_status"])
+	require.Equal(t, "", body.Data["translation_error"])
+	require.Equal(t, models.FormatDatetimeCST(translatedAt), body.Data["translated_at"])
+	require.Equal(t, "Original title", body.Data["title"])
+	require.Equal(t, "Original body", body.Data["content"])
+}
+
+func TestArticleTranslationFieldsStayOutOfListAndUpdateResponses(t *testing.T) {
+	setupArticlesHandlerTestDB(t)
+	gin.SetMode(gin.TestMode)
+
+	feed := models.Feed{Title: "Translation Projection Feed", URL: "https://example.com/translation-projection"}
+	require.NoError(t, database.DB.Create(&feed).Error)
+	article := models.Article{
+		FeedID:            feed.ID,
+		Title:             "Original title",
+		Content:           "Original body",
+		Link:              "https://example.com/translation-projection/article",
+		TranslatedTitle:   "译文标题",
+		TranslatedContent: "译文正文",
+		TranslationStatus: models.TranslationStatusComplete,
+	}
+	require.NoError(t, database.DB.Create(&article).Error)
+
+	assertNoTranslationFields := func(data map[string]interface{}) {
+		t.Helper()
+		for _, key := range []string{
+			"translated_title",
+			"translated_content",
+			"translation_status",
+			"translation_error",
+			"translated_at",
+		} {
+			require.NotContains(t, data, key)
+		}
+	}
+
+	listRecorder := httptest.NewRecorder()
+	listCtx, _ := gin.CreateTestContext(listRecorder)
+	listCtx.Request = httptest.NewRequest(http.MethodGet, "/api/articles", http.NoBody)
+	GetArticles(listCtx)
+	require.Equal(t, http.StatusOK, listRecorder.Code, listRecorder.Body.String())
+	var listBody struct {
+		Success bool                     `json:"success"`
+		Data    []map[string]interface{} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(listRecorder.Body.Bytes(), &listBody))
+	require.True(t, listBody.Success)
+	require.NotEmpty(t, listBody.Data)
+	assertNoTranslationFields(listBody.Data[0])
+
+	updateRecorder := httptest.NewRecorder()
+	updateCtx, _ := gin.CreateTestContext(updateRecorder)
+	updateCtx.Params = gin.Params{{Key: "article_id", Value: fmt.Sprintf("%d", article.ID)}}
+	updateCtx.Request = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/articles/%d", article.ID), bytes.NewBufferString(`{"read":true}`))
+	UpdateArticle(updateCtx)
+	require.Equal(t, http.StatusOK, updateRecorder.Code, updateRecorder.Body.String())
+	var updateBody struct {
+		Success bool                   `json:"success"`
+		Data    map[string]interface{} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(updateRecorder.Body.Bytes(), &updateBody))
+	require.True(t, updateBody.Success)
+	assertNoTranslationFields(updateBody.Data)
+}

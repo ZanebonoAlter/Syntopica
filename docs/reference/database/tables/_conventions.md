@@ -86,7 +86,7 @@
 | -------- | ------ | ------ | ------ |
 | `fk_feeds_articles` | `articles.feed_id → feeds(id)` | CASCADE | 删 feed 行 → 其全部文章行消失（日报 `related_article_ids` 悬空的根因之一） |
 | `fk_categories_feeds` | `feeds.category_id → categories(id)` | CASCADE | 删 category 行 → 其下全部 feed 连文章一起消失（**第三条删行路径**） |
-| `fk_article_topic_tags_article` / `fk_tag_jobs_article` / `fk_firecrawl_jobs_article` | 各自 `article_id → articles(id)` | CASCADE | 文章消失时依赖行随之消失（无需手工清理） |
+| `fk_article_topic_tags_article` / `fk_tag_jobs_article` / `fk_firecrawl_jobs_article` / `fk_translation_jobs_article` | 各自 `article_id → articles(id)` | CASCADE | 文章消失时依赖行随之消失（无需手工清理）；`fk_translation_jobs_article` 由迁移 `20261210_0001` 幂等补齐（AutoMigrate 全局关 FK，模型 tag 不生效） |
 | `fk_reading_behaviors_article` / `fk_reading_behaviors_feed` / `fk_user_preferences_feed` / `fk_user_preferences_category` | 各自 → `articles` / `feeds` / `categories` | **NO ACTION** | 被引用行有这些子行时删除会 **FK 报错**——删除路径据此必须在**同一事务内先清引用行**：`DeleteFeedCascade` 清 `reading_behaviors`（按 `feed_id`）与 `user_preferences`（按 `feed_id`）；`DeleteCategoryCascade` 清 `reading_behaviors`（按分类下 feed 集合）与 `user_preferences`（feed 集合或 `category_id`），均在删文章之前（补全于 2026-09-28 fix-feed-delete-and-sequence-drift；此前 `user_preferences` 无人清理，导致删源/删分类必然失败）。`user_preferences` 已废弃但可能残留（见 B-2），其清理按表存在性探测容错（表不在则跳过不报错） |
 
 **推论（约束）**：任何删除 `articles` 行的路径都必须同事务维护按 ID 引用文章的 jsonb 数组（`daily_report_threads.related_article_ids`，维护器 `internal/platform/articlerefs`）。删行路径全量清单（2026-09-17 实测）：去重归并迁移、`DeleteFeedCascade`（删 feed）、`DeleteCategoryCascade`（删分类，两级到文章）、以及仓库删行原语。**删除实现必须显式删行、不依赖上述 FK 是否存在**（存量 FK 不进新建库，靠级联会得到环境相关的行为）；被删文章的依赖行（`article_topic_tags`/`tag_jobs`/`firecrawl_jobs`）由删除路径显式清理，孤儿 `topic_tags` 仍交 `aux_label_cleanup` 回收。语义见 `flow/daily-report.md` 约束 21。
@@ -166,9 +166,9 @@ embedding 模型名只有一个来源语义：`airouter.EmbeddingResult.Model` =
 
 以下关联由 GORM struct 的 `foreignKey` tag 定义，是**业务引用关系**，**DB 层无对应外键约束**。按是否声明 `OnDelete:CASCADE` 分组。
 
-#### B-1. 声明了 OnDelete:CASCADE 的逻辑关联（14 条）
+#### B-1. 声明了 OnDelete:CASCADE 的逻辑关联（15 条）
 
-> 即便声明了 CASCADE，也只是 GORM 在应用层操作时的语义约定；DB 层仍无物理 FK。
+> 即便声明了 CASCADE，也只是 GORM 在应用层操作时的语义约定；DB 层仍无物理 FK。**例外**：`translation_jobs.article_id` 已由迁移 `20261210_0001` 显式补齐物理外键 `fk_translation_jobs_article`（`ON DELETE CASCADE`，见上方「DB 级外键」），因为 AutoMigrate 在 `DisableForeignKeyConstraintWhenMigrating=true` 下不会建 FK。
 
 | source_table | column | target_table | target_column | gorm 关联定义出处 |
 | --- | --- | --- | --- | --- |
@@ -176,6 +176,7 @@ embedding 模型名只有一个来源语义：`airouter.EmbeddingResult.Model` =
 | `articles` | `feed_id` | `feeds` | `id` | `Feed.Articles` (feed.go:29) |
 | `firecrawl_jobs` | `article_id` | `articles` | `id` | `FirecrawlJob.Article` (job_queue.go:28) |
 | `tag_jobs` | `article_id` | `articles` | `id` | `TagJob.Article` (job_queue.go:52) |
+| `translation_jobs` | `article_id` | `articles` | `id` | `TranslationJob.Article` (job_queue.go:93) |
 | `topic_tag_embeddings` | `topic_tag_id` | `topic_tags` | `id` | `TopicTagEmbedding.TopicTag` (topic_graph.go:130) |
 | `article_topic_tags` | `article_id` | `articles` | `id` | `ArticleTopicTag.Article` (topic_graph.go:166) |
 | `article_topic_tags` | `topic_tag_id` | `topic_tags` | `id` | `ArticleTopicTag.TopicTag` (topic_graph.go:167) |

@@ -18,8 +18,8 @@
 # POSIX bash（Linux / macOS / WSL）可跑。不执行任何测试、不改任何文件。
 set -u
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO_ROOT"
+REPO_ROOT="${HARNESS_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "$REPO_ROOT" || exit 1
 
 CAP="${1:-}"
 if [ -z "$CAP" ]; then

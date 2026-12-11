@@ -3,9 +3,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import AppButton from '~/components/ui/AppButton.vue'
-import AppDialog from '~/components/ui/AppDialog.vue'
 import AppInput from '~/components/ui/AppInput.vue'
 import AppPageShell from '~/components/ui/AppPageShell.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import { useConfirm } from '~/composables/useConfirm'
 import { useSemanticBoardsApi, type SemanticBoard } from '~/api/semanticBoards'
 import { useMarginNoteAdmin } from '../composables/useMarginNoteAdmin'
 import type { MarginNoteAdminRow } from '~/api/marginNotes'
@@ -18,21 +19,18 @@ import type { MarginNoteAdminRow } from '~/api/marginNotes'
  */
 const router = useRouter()
 const { getBoards } = useSemanticBoardsApi()
+const { confirm } = useConfirm()
 const admin = useMarginNoteAdmin()
 
 const boards = ref<SemanticBoard[]>([])
 const boardFilter = ref<number | null>(null)
 const keyword = ref('')
-const confirmTarget = ref<MarginNoteAdminRow | null>(null)
+const deletingId = ref<number | null>(null)
 
-const confirmOpen = computed({
-  get: () => confirmTarget.value != null,
-  set: (open: boolean) => {
-    if (!open) confirmTarget.value = null
-  },
-})
-
-const confirmQaCount = computed(() => confirmTarget.value?.qas.length ?? 0)
+const boardItems = computed(() => [
+  { label: '全部版块', value: '' },
+  ...boards.value.map(board => ({ label: board.label, value: String(board.id) })),
+])
 
 async function loadBoards() {
   const response = await getBoards()
@@ -67,11 +65,20 @@ function jumpToReport(row: MarginNoteAdminRow) {
   })
 }
 
-async function confirmDelete() {
-  if (!confirmTarget.value) return
-  const target = confirmTarget.value
-  confirmTarget.value = null
-  await admin.remove(target.id)
+async function requestDelete(row: MarginNoteAdminRow) {
+  const confirmed = await confirm({
+    title: '删除这条批注？',
+    message: `将连带删除其下全部 ${row.qas.length} 轮问答（含已生成的回答、引用与术语记录）。此操作不可恢复。`,
+    confirmText: '删除',
+    danger: true,
+  })
+  if (!confirmed) return
+  deletingId.value = row.id
+  try {
+    await admin.remove(row.id)
+  } finally {
+    deletingId.value = null
+  }
 }
 
 function formatDate(periodDate?: string): string {
@@ -90,10 +97,15 @@ function formatDate(periodDate?: string): string {
           </p>
         </div>
         <div class="mg-section__filters" data-testid="mg-filters">
-          <select v-model.number="boardFilter" class="mg-section__board" data-testid="mg-board-filter" aria-label="按版块筛选">
-            <option :value="null">全部版块</option>
-            <option v-for="board in boards" :key="board.id" :value="board.id">{{ board.label }}</option>
-          </select>
+          <AppSelect
+            :model-value="boardFilter === null ? '' : String(boardFilter)"
+            class="mg-section__board"
+            data-testid="mg-board-filter"
+            :items="boardItems"
+            size="sm"
+            aria-label="按版块筛选"
+            @update:model-value="boardFilter = $event === '' ? null : Number($event)"
+          />
           <AppInput
             v-model="keyword"
             type="search"
@@ -121,7 +133,7 @@ function formatDate(periodDate?: string): string {
           v-for="row in admin.rows.value"
           :key="row.id"
           class="mg-row"
-          :class="{ 'mg-row--deleting': confirmTarget?.id === row.id }"
+          :class="{ 'mg-row--deleting': deletingId === row.id }"
           :data-annotation-id="row.id"
         >
           <div class="mg-row__head">
@@ -134,12 +146,12 @@ function formatDate(periodDate?: string): string {
               <span v-for="term in row.terms" :key="term" class="mg-row__term">{{ term }}</span>
             </span>
             <span class="mg-row__ops">
-              <button type="button" class="mg-row__op" data-testid="mg-jump" title="打开原日报并定位该批注" @click="jumpToReport(row)">
+              <AppButton variant="ghost" size="sm" class="mg-row__op" data-testid="mg-jump" aria-label="打开原日报并定位该批注" @click="jumpToReport(row)">
                 <Icon icon="mdi:arrow-top-right" width="12" /> 原日报
-              </button>
-              <button type="button" class="mg-row__op mg-row__op--danger" data-testid="mg-delete" title="删除批注（连带问答）" @click="confirmTarget = row">
+              </AppButton>
+              <AppButton variant="ghost" size="sm" class="mg-row__op mg-row__op--danger" data-testid="mg-delete" @click="requestDelete(row)">
                 ✕ 删除
-              </button>
+              </AppButton>
             </span>
           </div>
           <p class="mg-row__quote">{{ row.quoted_text }}</p>
@@ -164,16 +176,6 @@ function formatDate(periodDate?: string): string {
           <p v-else class="mg-row__noqa" data-testid="mg-row-noqa">尚无提问（仅标记）</p>
         </li>
       </ul>
-
-      <AppDialog v-model="confirmOpen" title="删除这条批注？" size="sm" :show-close="false">
-        <p class="mg-section__confirm-text" data-testid="mg-confirm-text">
-          将连带删除其下全部 <strong>{{ confirmQaCount }}</strong> 轮问答（含已生成的回答、引用与术语记录）。此操作不可恢复。
-        </p>
-        <div class="mg-section__confirm-actions">
-          <AppButton variant="secondary" data-testid="mg-cancel-delete" @click="confirmTarget = null">取消</AppButton>
-          <AppButton variant="danger" data-testid="mg-confirm-delete" @click="confirmDelete">删除</AppButton>
-        </div>
-      </AppDialog>
     </div>
   </AppPageShell>
 </template>
@@ -231,7 +233,7 @@ function formatDate(periodDate?: string): string {
   border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-bg-active);
-  animation: mgPulse 1.3s ease-in-out infinite;
+  animation: mgPulse calc(var(--duration-slow) * 4) ease-in-out infinite;
 }
 
 .mg-section__error {
@@ -409,19 +411,6 @@ function formatDate(periodDate?: string): string {
   margin: 0.4rem 0 0;
   color: var(--color-text-muted);
   font-size: 0.7rem;
-}
-
-.mg-section__confirm-text {
-  margin: 0 0 1rem;
-  color: var(--color-text-secondary);
-  font-size: 0.8rem;
-  line-height: 1.7;
-}
-
-.mg-section__confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.6rem;
 }
 
 @keyframes mgPulse {

@@ -2,7 +2,7 @@
 /* telemetry-dispatch.smoke — subagent.dispatch change 归属记账白盒（add-review-trace-gate 2.2）
  *
  * 设计 D2：dispatch 落账补 change 列（与 session.rollup 快照同源 detectActiveChange，
- * 一次判定两用 agentChangeBindings + 事件 change 列）；既有行不可变（追加不改写）。
+ * 派发落账时刻判定）；既有行不可变（追加不改写）。
  *
  * 集成（仿 telemetry-archive.smoke.cjs）：mock pi 挂 tool_call/tool_result 钩子 →
  * 临时 cwd 落真库（events.db）→ 断言 change 列与行序：
@@ -45,7 +45,7 @@ const ok = (name, fn) => {
 
 /* 现场 bundle（相对导入无扩展名，直接 require 会失败）
  * esbuild 解析离线优先（review R-13）：本仓已装 → npx 缓存 → 最后才 npx -y（需联网） */
-const REPO_ROOT = path.resolve(__dirname, "../../..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 const cmdWorks = (c) => {
 	try {
 		execSync(c, { stdio: "ignore" });
@@ -95,6 +95,9 @@ const dispatchAgent = (handlers, ctx, id, prompt = "x".repeat(10)) => {
 };
 
 const makeTelemetry = (cwd) => {
+	fs.mkdirSync(path.join(cwd, '.pi'), { recursive: true });
+	const configFile = path.join(cwd, '.pi', 'constraint-injection.json');
+	if (!fs.existsSync(configFile)) fs.writeFileSync(configFile, JSON.stringify({ domainDir: 'docs/reference/flow' }));
 	const handlers = {};
 	const pi = { on: (name, fn) => (handlers[name] = fn) };
 	telemetry.default(pi);
@@ -170,13 +173,13 @@ ok("既有行不可变：先无归属（null）→ 后带值，追加不改写�
 	}
 });
 
-ok("后台派发 agentChangeBindings 复用同一次判定（complete 回填 change 与 dispatch 同源）", () => {
+ok("后台派发 get_subagent_result 不再产生 subagent.complete（D4：完成回填已下线）", () => {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tdisp-d-"));
 	try {
 		fs.mkdirSync(path.join(tmp, "openspec", "changes", "bind-change"), { recursive: true });
 		fs.writeFileSync(path.join(tmp, "openspec", "changes", "bind-change", "proposal.md"), "<!-- ui-impact: none -->\n");
 		const { handlers, ctx } = makeTelemetry(tmp);
-		// 后台派发（run_in_background=true + agentId）→ dispatch 带 change；complete 回填同值
+		// 后台派发（run_in_background=true + agentId）→ dispatch 带 change
 		handlers["tool_call"](
 			{ toolName: "Agent", toolCallId: "tc-bg", input: { subagent_type: "general-purpose", description: "后台任务", prompt: "y", run_in_background: true } },
 			ctx,
@@ -204,10 +207,10 @@ ok("后台派发 agentChangeBindings 复用同一次判定（complete 回填 cha
 		const { DatabaseSync } = require("node:sqlite");
 		const db = new DatabaseSync(dbFile);
 		const disp = db.prepare("SELECT change FROM events WHERE kind='subagent.dispatch'").get();
-		const comp = db.prepare("SELECT change FROM events WHERE kind='subagent.complete'").get();
+		const comp = db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='subagent.complete'").get();
 		db.close();
 		assert.equal(disp.change, "bind-change", "dispatch 行带 change");
-		assert.equal(comp.change, "bind-change", "complete 回填与 dispatch 同源同值");
+		assert.equal(comp.n, 0, "不再产生 subagent.complete 事件");
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
@@ -224,6 +227,7 @@ ok("parseConstraintBrief：带约束段 → present + 域名数组", () => {
 			"- 日报生成必须幂等：同日重复触发不得产生重复记录",
 			"- 生成失败必须落失败态并保留原因，禁止静默吞错",
 		].join("\n"),
+		"docs/reference/flow",
 	);
 	assert.equal(brief.digest, "present");
 	assert.deepEqual(brief.domains, ["daily-report"]);
@@ -252,7 +256,7 @@ ok("parseConstraintBrief：多域去重 + 顺序稳定 + 段边界（下一个 #
 		"## 任务",
 		"- 下面这段不在约束段内：docs/reference/flow/topic-graph.md",
 	].join("\n");
-	const brief = telemetry.parseConstraintBrief(text);
+	const brief = telemetry.parseConstraintBrief(text, "docs/reference/flow");
 	assert.equal(brief.digest, "present");
 	assert.deepEqual(
 		brief.domains,
@@ -260,7 +264,7 @@ ok("parseConstraintBrief：多域去重 + 顺序稳定 + 段边界（下一个 #
 		"去重 + 字典序稳定 + 不越过段边界",
 	);
 	// 顺序稳定：同输入重复解析结果一致
-	assert.deepEqual(telemetry.parseConstraintBrief(text), brief);
+	assert.deepEqual(telemetry.parseConstraintBrief(text, "docs/reference/flow"), brief);
 });
 
 ok("parseConstraintBrief：空/非字符串输入 → absent + []（不抛异常）", () => {
@@ -283,6 +287,7 @@ ok("parseConstraintBrief：brief 形态（constraint-digest.sh --brief 真实输
 			"细节层：read `docs/reference/flow/scheduler.md`「业务约束与不变量」",
 			"> 目标路径与本清单冲突时以 `--paths <你的目标>` 输出为准",
 		].join("\n"),
+		"docs/reference/flow",
 	);
 	assert.equal(brief.digest, "present");
 	assert.deepEqual(brief.domains, ["daily-report", "scheduler"]);
@@ -328,6 +333,29 @@ ok("dispatch 落 constraintDigest/constraintDomains（append-only 派生值）",
 		assert.equal(p1.isError, false);
 		assert.ok(!("prompt" in p1), "payload 不落任务正文");
 		assert.ok(!JSON.stringify(p1).includes("日报生成必须幂等"), "payload 不含 prompt 原文");
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+ok("D5 domainDir 改名后，真实 dispatch 账本仍记 present 和正确的域", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tdisp-d5-"));
+	try {
+		const config = path.join(tmp, ".pi", "constraint-injection.json");
+		fs.mkdirSync(path.dirname(config), { recursive: true });
+		fs.writeFileSync(config, JSON.stringify({ domainDir: "./handbook//rules.v2/" }));
+		const { handlers, ctx } = makeTelemetry(tmp);
+		dispatchAgent(handlers, ctx, 1, [
+			"## 约束（红线，源 handbook/rules.v2/billing.md）",
+			"- 旧路径 docs/reference/flow/daily-report.md、相似路径 handbook/rulesXv2/wrong.md 与备份路径 backup/handbook/rules.v2/stale.md 不算。",
+		].join("\n"));
+		fs.writeFileSync(config, JSON.stringify({ domainDir: "handbook/rules" }));
+		dispatchAgent(handlers, ctx, 2, "## 约束（红线，源 handbook/rules/reading.md）");
+
+		assert.deepEqual(dispatchRows(tmp).map(({ payload }) => {
+			const { constraintDigest, constraintDomains } = JSON.parse(payload);
+			return [constraintDigest, constraintDomains];
+		}), [["present", ["billing"]], ["present", ["reading"]]]);
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

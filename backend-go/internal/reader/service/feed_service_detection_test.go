@@ -95,7 +95,7 @@ func TestEnqueueArticleProcessingAIDetectionMatrix(t *testing.T) {
 			}
 			require.NoError(t, db.Create(&article).Error)
 
-			require.NoError(t, NewFeedService().enqueueArticleProcessing(feed, article))
+			require.NoError(t, NewFeedService().enqueueArticleProcessing(feed, article, models.TranslationReasonArticleCreated))
 
 			require.Equal(t, tt.wantDetectionJobs, countJobs[models.DetectionJob](t, db, article.ID))
 			require.Equal(t, tt.wantFirecrawlJobs, countJobs[models.FirecrawlJob](t, db, article.ID))

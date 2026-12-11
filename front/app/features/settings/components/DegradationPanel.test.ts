@@ -38,6 +38,10 @@ function reportFixture(partial: Partial<DegradationReport> = {}): DegradationRep
   }
 }
 
+function windowAction(wrapper: Awaited<ReturnType<typeof mountPanel>>, label: string) {
+  return wrapper.findAll('button').find(button => button.text() === label)!
+}
+
 async function mountPanel() {
   const wrapper = mount(DegradationPanel, { global: { stubs } })
   await flushPromises()
@@ -62,13 +66,12 @@ describe('DegradationPanel（U6）', () => {
     expect(stats.text()).toContain('3')
     expect(stats.text()).toContain('失败')
 
-    await wrapper.findAll('.obs-seg__btn').find(b => b.text() === '7d')!.trigger('click')
+    await windowAction(wrapper, '7d').trigger('click')
     await flushPromises()
 
     expect(apiMocks.getDegradations).toHaveBeenCalledWith('7d')
     expect(apiMocks.getDegradations).toHaveBeenCalledTimes(2)
-    // 选中态跟随窗口
-    expect(wrapper.findAll('.obs-seg__btn').find(b => b.text() === '7d')!.classes()).toContain('obs-seg__btn--on')
+    expect(windowAction(wrapper, '7d').attributes('data-color')).toBe('primary')
   })
 
   it('事件行渲染：时间形态/能力/顺位迁移（from→to）全链失败标记/模型/错误码 + title', async () => {
@@ -107,8 +110,8 @@ describe('DegradationPanel（U6）', () => {
     const wrapper = await mountPanel()
     const rows = wrapper.findAll('.evt-row')
 
-    await rows[1]!.find('.evt-row__locate').trigger('click')
-    await rows[2]!.find('.evt-row__locate').trigger('click')
+    await rows[1]!.findAll('button').find(button => button.text() === '定位')!.trigger('click')
+    await rows[2]!.findAll('button').find(button => button.text() === '定位')!.trigger('click')
 
     expect(wrapper.emitted('locate')).toHaveLength(2)
     expect(wrapper.emitted('locate')![0]).toEqual(['digest_polish'])
@@ -134,15 +137,15 @@ describe('DegradationPanel（U6）', () => {
 
     // 挂载后请求未返回：骨架行可见、无事件行
     await wrapper.vm.$nextTick()
-    expect(wrapper.find('.obs-skeleton').exists()).toBe(true)
+    expect(wrapper.findAll('.app-skeleton')).toHaveLength(3)
     expect(wrapper.find('.evt-row').exists()).toBe(false)
 
     resolve({ success: true, data: reportFixture() })
     await flushPromises()
-    expect(wrapper.find('.obs-skeleton').exists()).toBe(false)
+    expect(wrapper.find('.app-skeleton').exists()).toBe(false)
 
     apiMocks.getDegradations.mockResolvedValueOnce({ success: false, error: 'window must be 24h or 7d' })
-    await wrapper.findAll('.obs-seg__btn').find(b => b.text() === '7d')!.trigger('click')
+    await windowAction(wrapper, '7d').trigger('click')
     await flushPromises()
 
     const errorBar = wrapper.find('.obs-error')
@@ -151,7 +154,7 @@ describe('DegradationPanel（U6）', () => {
     expect(wrapper.find('.evt-row').exists()).toBe(true)
 
     apiMocks.getDegradations.mockResolvedValueOnce({ success: true, data: reportFixture({ window: '7d' }) })
-    await errorBar.find('.obs-error__retry').trigger('click')
+    await errorBar.findAll('button').find(button => button.text() === '重试')!.trigger('click')
     await flushPromises()
     expect(apiMocks.getDegradations).toHaveBeenLastCalledWith('7d')
     expect(wrapper.find('.obs-error').exists()).toBe(false)

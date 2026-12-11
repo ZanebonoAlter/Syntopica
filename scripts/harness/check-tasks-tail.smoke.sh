@@ -31,8 +31,10 @@ trap 'rm -rf "$TMP"' EXIT
 pass=0
 failn=0
 
+mkdir -p "$TMP/openspec"
+printf 'schema: fixture-ui\n' > "$TMP/openspec/config.yaml"
 run_tail() { # $1 = change 目录（含 tasks.md）；输出进 out，退出码进 rc
-	out="$("$TAIL" "$1" 2>&1)"
+	out="$(HARNESS_REPO_ROOT="$TMP" "$TAIL" "$1" 2>&1)"
 	rc=$?
 }
 
@@ -123,7 +125,7 @@ mk_tasks() { printf '## 1. 任务\n%s\n\n## 2. 测试\n\n## 3. 文档\n<!-- doc-
 mk_yamls() { printf 'schema: %s\ncreated: 2026-10-14\n' "$1"; }
 mkdir -p "$TMP/c12"
 printf '<!-- ui-impact: major -->\n\n## Why\n验收建账见 ui-verification/report.md 说明（无勾选框不算任务行）。\n' > "$TMP/c12/proposal.md"
-mk_yamls syntopica-ui > "$TMP/c12/.openspec.yaml"
+mk_yamls fixture-ui > "$TMP/c12/.openspec.yaml"
 mk_tasks '- [ ] 1.1 干活' > "$TMP/c12/tasks.md"
 run_tail "$TMP/c12"
 check 1 "⑫ major+新 schema 缺 UI 任务行 → 报缺行" "UI 验收任务行"
@@ -131,7 +133,7 @@ check 1 "⑫ major+新 schema 缺 UI 任务行 → 报缺行" "UI 验收任务�
 # ⑬ major+新 schema 含 UI 任务行 → pass
 mkdir -p "$TMP/c13"
 printf '<!-- ui-impact: major -->\n' > "$TMP/c13/proposal.md"
-mk_yamls syntopica-ui > "$TMP/c13/.openspec.yaml"
+mk_yamls fixture-ui > "$TMP/c13/.openspec.yaml"
 mk_tasks '- [x] 4.4 人工/agent-browser 验收：走 ui-design.md 主故事，判定建账 ui-verification/report.md' > "$TMP/c13/tasks.md"
 run_tail "$TMP/c13"
 check 0 "⑬ major 含 UI 任务行 → 通过" "齐全"
@@ -147,7 +149,7 @@ check 0 "⑭ major+旧 schema 缺行 → 不受影响" "齐全"
 # ⑮ none/new schema 缺 UI 任务行 → 不受影响（仅 major 启用）
 mkdir -p "$TMP/c15"
 printf '<!-- ui-impact: none -->\n' > "$TMP/c15/proposal.md"
-mk_yamls syntopica-ui > "$TMP/c15/.openspec.yaml"
+mk_yamls fixture-ui > "$TMP/c15/.openspec.yaml"
 mk_tasks '- [ ] 1.1 干活' > "$TMP/c15/tasks.md"
 run_tail "$TMP/c15"
 check 0 "⑮ none 档缺行 → 不受影响" "齐全"

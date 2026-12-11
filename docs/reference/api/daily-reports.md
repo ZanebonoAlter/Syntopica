@@ -12,10 +12,10 @@
 | GET | `/daily-reports/gaps?days=7` | 日报缺口清单：窗口内「该板块当天有候选内容、但没有报告」的格子（只读，不写库、不触发生成） |
 | POST | `/daily-reports/backfill-gaps` | 日报缺档异步补填：受理即返 `job_id`，服务端后台旧到新只补空（add-daily-report-gap-backfill） |
 | GET | `/daily-reports/today?date=YYYY-MM-DD` | 阅读台队列：指定日期已有日报的版块清单（每板一行轻量投影） |
-| GET | `/daily-reports/:id` | 查询单篇日报详情 |
+| GET | `/daily-reports/:id` | 查询单篇日报详情（section 带 `lane_membership_evidence` 归属依据快照） |
 | POST | `/daily-reports/:id/rebucket` | 重新分桶：对某 section 所在的泳道内主题桶组重跑两阶段分桶 |
 | GET | `/semantic-boards/:id/daily-reports` | 查询板块日报列表 |
-| GET | `/semantic-boards/:id/section-timeline` | 板块 section 时间线 |
+| GET | `/semantic-boards/:id/section-timeline` | 板块 section 时间线（节点带 `has_embedding`） |
 | GET | `/semantic-boards/:id/topics` | 列出板块全部持久话题（含归档/孤儿）+ section 计数 |
 | GET | `/semantic-boards/:id/lane-dynamics?days=14` | 板块泳道动态聚合（活跃泳道卡+发展时间线+候选栏，单请求；事件线数/lane_heat 口径，add-event-story-heat） |
 | GET | `/semantic-boards/overview` | 今日雷达：全部活跃版块的事件线密度、story_heat 升温口径与最新日报摘要（单请求，5s 降级；add-event-story-heat 起关注度=lane_heat；surface-story-events-in-radar 起顶层 `stories` 段为跨版块事件线清单；matrix-clue-fallback-and-rail-merge 起收敛为单清单「今日该读」（≤8）+ 行内徽标） |
@@ -26,9 +26,11 @@
 | DELETE | `/daily-reports/topics/:id` | 硬删话题（解绑 section） |
 | POST | `/daily-reports/topics/:id/merge` | 合并源话题到目标 |
 | POST | `/daily-reports/topics/:id/split` | 拆分 section 为新话题 |
-| PATCH | `/daily-reports/topics/:id/anchor` | 人工重设泳道首义（选定节点范围；lane-manual-correction-loop） |
+| PATCH | `/daily-reports/topics/:id/anchor` | 人工重设泳道首义（选定节点范围 = 同版块有向量的段落，不限本话题成员；不改被选段落归属；lane-manual-correction-loop / topic-lane-subject-evidence） |
 | GET | `/daily-reports/topics/:id/anchor` | 读当前泳道首义状态（来源 + 节点集；纯读） |
 | GET | `/daily-reports/topics/:id/anchor/history` | 首义改写完整历史（append-only 留痕，按时间升序；纯读） |
+| GET | `/daily-reports/topics/:id/constraints` | 话题辅助标签约束列表 + 主体词 / 别名（只回元信息，不回锚向量；topic-lane-auxiliary-label-constraint / topic-lane-subject-evidence） |
+| PUT | `/daily-reports/topics/:id/constraints` | 批量替换话题辅助标签约束，可选同时覆盖主体词 / 别名（幂等；返回主体词命中率反馈；锚算失败 503 不落库） |
 | PATCH | `/daily-reports/sections/:id/assignment` | 泳道节点归属变更（`topic_id` 为 null = 移除，为 id = 加回） |
 | GET | `/daily-reports/sections/:id/assignment/history` | 节点归属变更完整历史（append-only 留痕，按时间升序；纯读） |
 | POST | `/daily-reports/topics/:id/detach-date` | 批量移除某泳道某一天的全部归属 |
@@ -349,6 +351,7 @@ Response `data`：
       "cluster_label": "...",
       "status": "continuing",
       "article_count": 5,
+      "has_embedding": true,
       "thread_count": 2,
       "image_url": "https://...",
       "persistent_topic_id": 9,
@@ -370,6 +373,8 @@ Response `data`：
 ```
 
 `image_url` 始终回传；无可用图片时为空字符串。后端优先从该 section 的线程关联文章中选择第一张非空图片，找不到时再从该 section 的 cluster tags 当天文章里选择第一张非空图片。
+
+`has_embedding`（topic-lane-subject-evidence）：该节点是否有可用向量（`ds.embedding IS NOT NULL`）。首义挑选池 / 编排画布只收有向量的段落，前端用它过滤可选节点并标注「无向量」原因；timeline 不回向量本体。
 
 ## GET `/daily-reports/sections/:id/lifecycle`
 
@@ -470,11 +475,11 @@ Response `data`：新建的话题对象（结构同 PATCH）。
 
 ## 泳道人工修正（lane-manual-correction-loop）
 
-> 四个写 / 读端点 + 两个只读历史端点共同构成「人工修正闭环」：首义只由**选定节点范围**定义（不收自然语言描述），归属变更是双向的（移除 / 加回，不接受改挂），一切修正只写**事实层**，派生缓存（质心 / 吸尘器标记 / 泳道快照）由算法在**下一次日报生成**统一重算——不存在「立即重算」端点。
+> 四个写 / 读端点 + 两个只读历史端点共同构成「人工修正闭环」：首义只由**选定节点范围**定义（不收自然语言描述），归属变更是双向的（移除 / 加回，不接受改挂），一切修正只写**事实层**；质心在写入事务提交后**立即重算**（不再等下一次日报生成），吸尘器标记与泳道快照仍由算法在下一次日报生成统一刷新——不新增「立即重算某话题」的人工触发端点（既有存量入口 `POST /daily-reports/recompute-topic-centroids` 保留）。
 
 ### PATCH `/daily-reports/topics/:id/anchor`
 
-人工重设泳道首义（`board_persistent_topics.embedding`）：把用户选定的节点范围按 mean pooling 聚合（与手动建话题同口径）写成新首义。
+人工重设泳道首义（`board_persistent_topics.embedding`）：把用户选定的节点范围按 mean pooling 聚合（与手动建话题同口径）写成新首义。topic-lane-subject-evidence 起可选范围从「本话题成员」放开到「同版块段落」（design D2）。
 
 Request：
 
@@ -484,7 +489,11 @@ Request：
 
 - `section_ids` 必填：选定的泳道节点（section）id 列表；空数组 → `400`。
 - **只接受节点 id 列表**：传自然语言描述字符串 → `400`（首义只有一种输入模式，不做向量化）。
-- 每个选中节点必须同时满足：属于同一 board、当前归属该话题、embedding 存在且维度一致；任一不满足 → **整体拒绝**（不静默跳过、不落库）。
+- 每个选中节点必须同时满足：属于同一 board、embedding 存在且维度一致；除「节点已不存在」外，任一不满足 → **整体拒绝**（不静默跳过、不落库）。
+- **失效引用例外**（fix-lane-anchor-stale-section-ids）：节点 id 若已随日报重跑被删除（`daily_report_sections` 里已无此行），系统 SHALL 把它当**失效引用**剔除后照常写入其余节点，并在响应里回报剔除清单；全部节点都失效 → `400` 可读拒绝（不写空首义）。跨版块 / 无可用向量 / 维度不一致**不适用**本例外，仍整体拒绝。
+- **不要求当前归属该话题**（topic-lane-subject-evidence D2）：本话题成员、同版块别的泳道的段落、同版块无归属段落都可选——首义表达「我认为哪些内容属于这条泳道」，不是「只能从已收进来的段落里挑」。建泳道与重设首义两处范围规则一致。
+- **定首义不改归属**：被选段落的 `persistent_topic_id` 保持原样，本接口只写首义向量 + 留痕；把别的话题的段落选进首义 ≠ 把它收进本话题。
+- **跨版块仍拒绝**：节点属其它版块 → `400`（文案「节点 N 不属于当前版块」），整体不落库。
 
 Response `data`：
 
@@ -493,23 +502,25 @@ Response `data`：
   "topic_id": 7,
   "source": "selected_sections",
   "selected_sections": [101, 105, 110],
+  "dropped_section_ids": [9931],
   "override_count": 2,
-  "effective_from": "next_report"
+  "effective_from": "immediate"
 }
 ```
 
 - `source` 恒为 `selected_sections`（首义的输入模式）。
-- `selected_sections` = 去重后的选定节点 id。
+- `selected_sections` = 去重后**实际参与聚合**的节点 id（失效引用已剔除）。
+- `dropped_section_ids` = 本次被剔除的**失效引用** id 列表（已随日报重跑被删除的节点）；无则为空数组。新留痕的输入摘要也只记 `selected_sections`，不会把失效 id 再写进去。
 - `override_count` = 该话题首义被人工改写的累计次数（`topic_anchor_overrides` 行数）。
-- `effective_from` 恒为 `next_report`：事实层立即改，匹配锚点（质心）由下一次日报生成重算。
+- `effective_from` 恒为 `immediate`：事实层（首义向量）在事务内立即改；质心在**事务提交成功后立即重算**并清 `centroid_pending_recompute`（复用 `RefreshBoardCentroids` 单话题路径，失败保留标记供下一次日报生成重试），因此随后触发的同板块日报重生成会直接使用新锚点。
 
-副作用（单事务）：写 `board_persistent_topics.embedding` + 追加一行 `topic_anchor_overrides` 留痕（改前向量 / 改后向量 / 输入模式 / 选定节点 id / 操作者 / 时间，只追加）+ 置 `centroid_pending_recompute=true`。**不改写质心**（`centroid` 列只由下一次日报生成刷新）。
+副作用（单事务）：写 `board_persistent_topics.embedding` + 追加一行 `topic_anchor_overrides` 留痕（改前向量 / 改后向量 / 输入模式 / 选定节点 id / 操作者 / 时间，只追加）+ 置 `centroid_pending_recompute=true`。**事务内不改写质心**；提交成功后由 `refreshCentroidsAfterCommit` 立即重算 `centroid` 并清标记（失败仅记日志并保留标记，不回滚首义写入、不中断响应）。
 
 错误码：
 
 | 状态 | 条件 |
 | ---- | ---- |
-| 400 | body 不是 id 数组 / `section_ids` 缺失或为空 / 节点不存在 / 节点属其它版块 / 节点不属该话题 / 节点无可用向量 / 节点向量维度与其它节点不一致 |
+| 400 | body 不是 id 数组 / `section_ids` 缺失或为空 / **选中的节点全部已失效**（文案点明「已随日报重跑失效」）/ 节点属其它版块 / 节点无可用向量 / 节点向量维度与其它节点不一致（**不再要求节点属该话题**；**部分**节点不存在不再是错误，剔除后照常写入并在 `dropped_section_ids` 回报） |
 | 404 | 话题不存在 |
 | 409 | 话题已归档（archived 泳道不可改首义） |
 
@@ -525,7 +536,7 @@ Response `data`：
   "source": "manual",
   "section_ids": [101, 109],
   "override_count": 2,
-  "effective_from": "next_report",
+  "effective_from": "immediate",
   "anchor_origin": {
     "resolved": true,
     "section_id": 101,
@@ -547,10 +558,12 @@ Response `data`：
 ```
 
 - `source`：`auto` = 首义是创建话题时写入的（无节点集）/ `manual` = 首义由人工选定的节点范围定义，**或由手动建泳道在创建时留痕**（align-lane-correction-workface 起：建话题事务内追加一行留痕，故手动建的泳道读出来是 `manual` 且节点集可解）。
-- `section_ids`：当前首义节点集（取 `topic_anchor_overrides` 最新一行反解，可能含当前取数窗口之外的节点）；`source=auto` 时**恒为空数组**——自动首义只有一条向量，没有对应节点列表，接口不得虚构。
+- `section_ids`：当前首义节点集（取 `topic_anchor_overrides` 最新一行反解，可能含当前取数窗口之外的节点；**只含当前仍然存在的节点**——已随日报重跑被删除的节点被剔除，见 `dropped_section_ids`）；`source=auto` 时为空数组——自动首义只有一条向量，没有对应节点列表，接口不得虚构；**唯一例外**是转正时按成员均值重定过首义的 auto 话题（`anchor_origin.reason=promotion_members`），此时 `source` 仍是 `auto` 但 `section_ids` 给出转正时参与聚合的成员。
+- `dropped_section_ids`：**失效引用**清单（留痕里引用了、但已被日报重跑删除的节点 id）；无则为空数组。消费方据此提示用户「N 个节点已随日报重生成失效」并可一键剔除。
 - `override_count`：**该话题的首义留痕条数**（`topic_anchor_overrides` 行数，含手动建泳道时那一条）；0 行即 `auto`。
-- `effective_from`：`manual` 为 `next_report`；`auto` 为空串（已在用）。
+- `effective_from`：`manual` 为 `immediate`；`auto` 为空串（已在用）。
 - `anchor_origin`：**首义来源节点**（只读）。`resolved=true` 时给出 `section_id` / `title` / `period_date`，取最新留痕行里第一个仍存在的节点；`resolved=false` 时三者**均为 `null`**（`source=auto` 且无留痕、或留痕节点已被删除）——**接口不得用「最早成员」等推测值顶替**。`source` 与 `anchor_origin.resolved` 是两件事：前者说「谁写的」，后者说「写的是哪条节点、现在还查得到吗」。
+- `anchor_origin.reason`（topic-lane-subject-evidence 4.3）：首义是怎么定的——缺省（空）= 常规（创建写入 / 人工重设）；`promotion_members` = auto 候选被用户转正时按「转正时归属成员的向量均值」重定过首义，`section_id` 是当时参与聚合的成员之一（查得到则 `resolved=true`）；`promotion_untraceable` = 转正时没有任何向量可用的成员、首义保留原值，`resolved=false`、三个节点字段为 `null`（终态，不用「最早成员」顶替）。
 - `centroid`：**当前质心的口径与输入**（只读）。`window_size` = 滚动窗口大小（`persistent_topic_centroid_window`，默认 30）、`anchor_weight` = 首义权重 α（`persistent_topic_centroid_anchor_weight`，默认 0.5）、`section_ids` / `members[]` = 参与滚动均值计算的 section（与质心计算**同一份取数实现**，谓词/排序/上限完全等价）、`degraded` = 当前质心是否处于退化口径（可解析向量 < 2 → 退回首义向量；首义不可用 → 退化为纯滚动均值）。**`degraded` 是单一布尔标记，两种退化分支的落点不同，消费方 MUST NOT 把它断言为「退回首义向量」。**
 - **纯读边界**：本端点 SHALL NOT 写表、SHALL NOT 触碰 `centroid` / `embedding`、SHALL NOT 置 `centroid_pending_recompute`、SHALL NOT 触发重算或回填快照。
 
@@ -643,7 +656,7 @@ Response `data`：
 | 状态 | 条件 |
 | ---- | ---- |
 | 400 | body 非法（`topic_id` 缺失 / 非数字 / 非正数 / 字符串）/ 目标泳道属其它版块 |
-| 404 | section 不存在 / 目标话题不存在 |
+| 404 | section 不存在（**文案点明「该节点已被日报重生成替换」**，与「目标话题不存在」区分）/ 目标话题不存在 |
 | 409 | 该节点无归属可移除 / 该节点已属其它泳道（改挂被拒）/ 目标泳道已归档 |
 | 500 | 其它失败（含关系重建失败 → 整体回滚） |
 
@@ -716,6 +729,114 @@ Response `data`：
 - `section_ids` = 被释放的节点 id（升序）。
 
 错误码：`400` `period_date` 格式非法；`404` 话题不存在；`500` 其它失败（含关系重建失败 → 整体回滚）。
+
+## 话题辅助标签约束（topic-lane-auxiliary-label-constraint）
+
+话题（泳道）上的**人工准入约束**：用户只输入若干主体短词（如「以色列」「黎巴嫩」），后端用当前 embedding 顺位（`ai_routes` 的 `ordered_failover`）算出锚向量并落库。日报生成时 section 必须先过这道门才允许锚定到该话题（闸门语义见 [`flow/daily-report.md`](../flow/daily-report.md) 约束 74）。
+
+约束以**向量**承载而非 tag id 集合：tag 边按 `tag_edge_retention_days`（默认 7 天）回收，任何基于 tag id 的约束会在 7 天后自行失效，向量与 GC 无关。表结构见 [`database/tables/daily-report-watch.md`](../database/tables/daily-report-watch.md) §9.16。
+
+### GET `/daily-reports/topics/:id/constraints`
+
+读取某话题的约束列表（纯读，不回锚向量本体）。
+
+Response `data`：
+
+```json
+{
+  "constraints": [
+    {
+      "id": 12,
+      "topic_id": 2,
+      "term": "以色列",
+      "mode": "required",
+      "margin": null,
+      "max_distance": null,
+      "embedding_model": "<embedding model>",
+      "anchor_source": "tag",
+      "created_at": "2026-11-24T10:00:00+08:00",
+      "updated_at": "2026-11-24T10:00:00+08:00"
+    }
+  ],
+  "subject_terms": ["DeepSeek"],
+  "subject_aliases": ["深度求索", "dsh"]
+}
+```
+
+- `subject_terms` / `subject_aliases`：泳道的**主体词**与别名（topic-lane-subject-evidence）——日报归属时用「有效标签里字面命中主体词的标签占比」判「这段是不是在讲这个泳道的主角」，与向量距离并列（口径见 [`flow/daily-report.md`](../flow/daily-report.md) 约束 77）。恒为数组（没配就是 `[]`，不是 null）；可经 `PUT /daily-reports/topics/:id/constraints` 或 `POST /semantic-boards/:id/persistent-topics/manual` 写入，`GET /semantic-boards/:id/topics` 不透出这两个字段。
+
+- `term`：用户输入的短词（≤100 字符），同一话题内唯一。
+- `mode`：`required`（硬门，AND 语义）| `preferred`（不拦截，距离接近时优先；仍进 L2 提示词）。
+- `margin` / `max_distance`：`null` = 沿用 `ai_settings` 全局默认（`persistent_topic_constraint_margin_default` 默认 `0.05`、`persistent_topic_constraint_max_distance_default` 默认 `0.55`）；非空即该行覆写（取值 `[0,1]`）。注意：(a) **全局 `margin` 默认设 `0` 会被当作未设置回退到内置 `0.05`**——想表达「无余量」只能逐行把 `margin` 写成 `0`；(b) **行内 `max_distance` 写 `0` 表示不设绝对上限**；(c) **只有一条可比约束时（自身向量空间内没有其它约束锚）按标签文字字面命中判定，`margin` / `max_distance` 与标签向量都不参与**——本组全部有效标签里至少一个的文字含约束词才算覆盖；约束词同时是主体词时，同名主体词的别名也算字面写法。有两条及以上可比约束时仍按相对偏好与绝对上限判定。锚向量维度只在同一 `embedding_model` 已有存量 tag 向量时校验；新模型名首次使用时不做比对（约束可能落库但永远判 `undecided`，属已知限制）。取值实测与标定见 change `topic-lane-auxiliary-label-constraint` 的 `effect-check.md`。
+- `embedding_model`：锚向量的**向量空间标识**——与 tag 向量的 `model` 不同或维度不同时该 tag 被跳过（既不判满足也不判违反）。主体词 / 别名不走向量：它们是标签文字的字面匹配（大小写不敏感），不算锚、不占向量空间。
+- `anchor_source`：锚来源，`tag` = 复用本版块匹配标签的 semantic 向量；`term` = 没有可用标签向量时的「裸词 + event」近似。`anchor_hint` 仅 `term` 返回，提醒命中可能偏移；历史行默认 `term`，不做向量回填。
+
+错误码：`404` 话题不存在；`500` 其它失败。
+
+### PUT `/daily-reports/topics/:id/constraints`
+
+**批量替换**某话题的全部约束（幂等）：列表里没出现的旧约束会被删除，同一 `{term, mode, margin, max_distance}` 重复提交结果一致。topic-lane-subject-evidence 起，同一请求可**选择性覆盖**主体词 / 别名（不带这两个字段 = 不动它们）。
+
+Request：
+
+```json
+{
+  "constraints": [
+    { "term": "以色列", "mode": "required" },
+    { "term": "黎巴嫩", "mode": "required", "margin": 0.08 }
+  ],
+  "subject_terms": ["DeepSeek"],
+  "subject_aliases": ["深度求索"]
+}
+```
+
+- `mode` 缺省 = `required`；`margin` / `max_distance` 缺省 `null`（沿用全局默认）。
+- `subject_terms` / `subject_aliases`（可选，topic-lane-subject-evidence）：每个字段**缺省 = 不动**（只提交 `constraints` 不会清掉已配的主体词或别名），**出现 = 全量覆盖**（传 `[]` 即清空该字段），与约束**同一事务**落库。每条去首尾空白、丢空串、按大小写不敏感去重（原样存用户输入的大小写）；单条 ≤100 字符、每个列表 ≤30 条，越界 → `400` 且不落库。主体词要落到标签体系实际用的词形或别名上——自然语言短语（如「模型发布」）往往字面命中极低，看下面的 `term_feedback`。
+- **锚优先复用标签向量**：按本版块 `topic_tag_board_labels` 范围内的标签查找，先 label 精确匹配、再 aliases 精确匹配（均忽略大小写与首尾空白）；命中且 semantic 向量可用时直接复用该向量与模型，不调用 embedding。标签没有 semantic 向量、向量非法、模型或维度与当前存活标签空间不符时，退回裸词近似并返回 `anchor_source=term` 与 `anchor_hint`。
+- **短词未变且现在仍无匹配标签时，复用已落库锚向量**（幂等，不依赖 embedding 可用）；一旦该词能匹配到可用标签，同词重提会覆盖为标签向量。只更新本次保存的泳道，不批量回填历史约束。
+
+事务语义：校验 → **事务外**算锚（embedding 是网络调用，不在事务内长时间占行锁）→ 单事务整体替换。任一步失败**整体回滚**，不留「删了旧的、没写新的」半状态。
+
+Response `data` 与 GET 同形（返回替换后的 `constraints` / `subject_terms` / `subject_aliases`），另带 `term_feedback`：
+
+```json
+{
+  "constraints": [ "...同 GET..." ],
+  "subject_terms": ["DeepSeek"],
+  "subject_aliases": ["深度求索"],
+  "term_feedback": {
+    "hit_sections": 9,
+    "decidable_sections": 30,
+    "hit_rate": 0.3,
+    "state": "low",
+    "hint": "术语可能与标签用词不一致：当前窗口内命中段落过少，请改用标签实际使用的词形或别名",
+    "window": 30,
+    "terms": [
+      { "term": "DeepSeek", "source": "subject", "hit_sections": 9, "decidable_sections": 30, "hit_rate": 0.3, "state": "low", "hint": "术语可能与标签用词不一致：当前窗口内命中段落过少，请改用标签实际使用的词形或别名" },
+      { "term": "深度求索", "source": "alias", "hit_sections": 2, "decidable_sections": 30, "hit_rate": 0.0667, "state": "low", "hint": "术语可能与标签用词不一致：当前窗口内命中段落过少，请改用标签实际使用的词形或别名" }
+    ]
+  }
+}
+```
+
+- `term_feedback`（**只是建议，永远不拒绝写入**）：按该泳道滚动窗口（与质心 / 首义读端点同一份取数，`persistent_topic_centroid_window` 默认 30 条，回显在 `window`）统计「命中段落数 / 可判定段落数」。顶层 = 主体词 ∪ 别名的合计；`terms[]` = 每个词一条（主体词 `source=subject`、别名 `source=alias`、本次提交的约束短词 `source=constraint`）。
+- `state`：`ok` = 命中率 ≥ `persistent_topic_subject_term_hit_rate_min`（默认 0.4，`ai_settings` 可调）；`low` = 低于阈值，带 `hint`（「术语可能与标签用词不一致…」，客户端原样展示）；`undecidable` = 窗口内没有可判定段落（有效标签集全空），带 `hint`（「无法评估…」）。
+- `hit_rate`：**可判定段落为 0 时是 `null`**（不是 0、也不是 0%），界面必须按「无法评估」展示，MUST NOT 据此说术语无效；可判定段落 > 0 时恒为数字，0 也是数字（`hit_rate: 0` + `state: low`）。
+- 命中只看标签文字字面含该词（大小写不敏感）；SHALL NOT 用「到术语向量的距离阈值」补命中。
+
+错误码：
+
+| 状态 | 触发 |
+| --- | --- |
+| `400` | 载荷非法：`term` 为空或超长、`mode` 非 `required`/`preferred`、`margin` / `max_distance` 越界（`[0,1]`）、同一请求内 `term` 重复；`subject_terms` / `subject_aliases` 单条超长或列表超过 30 条 |
+| `404` | 话题不存在 |
+| `503` | **锚向量算不出**：embedding 服务不可用 / 返回空向量或非有限值 / 缺模型名 / 维度与既有向量空间不一致。文案含**具体短词 + 可操作中文原因**（如「约束「以色列」锚向量计算失败：embedding 服务暂不可用，请确认服务启动后重试」），原始网络错误只进日志、不透内部地址；**失败不落库** |
+
+### 与手动建泳道的关系
+
+`POST /semantic-boards/:id/persistent-topics/manual` 接受可选的 `constraints`（同形）与 `subject_terms` / `subject_aliases`，与建话题**同一事务**写入（锚向量在事务外预计算），避免「先建泳道、再重开修正面配约束或主体词」的空窗期。主体词校验与 `PUT /daily-reports/topics/:id/constraints` 相同（trim、去空、忽略大小写去重、单条 ≤100 字符、单列 ≤30 条）；缺省不写，传 `[]` 写入空数组。任一约束或主体词非法时拒绝整个请求（`400`），锚算失败答 `503`，均**不建话题**（严格拒绝，不留半成品）。手动建话题仍直接落 `active`、归属置信 `manual`；约束不改变这一语义，也不改命中计数与话题状态。
+
+界面入口：修正工作面右栏「辅助标签与主体词」弹窗与新建泳道面板都可编辑主体词 / 别名；弹窗保存主体词时请求必须同时携带当前完整约束集（该路由对 `constraints` 是全量覆盖，漏带即清空）。命中率反馈只在保存成功后返回；新建泳道时一次提交，不补发第二次保存。
 
 ## GET `/semantic-boards/:id/topics`
 
@@ -974,6 +1095,18 @@ Response `data`：
         },
         "topic_status_at_report": "active",
         "lane_tier": "l1_direct",
+        "lane_membership_evidence": {
+          "candidate_topic_id": 5,
+          "section": {
+            "range_distance": 0.12,
+            "range_passed": true,
+            "subject": {
+              "state": "established",
+              "ratio": 0.5,
+              "matched_tags": [{ "id": 77, "label": "DeepSeek 发布新模型" }]
+            }
+          }
+        },
         "bucket_title": "工具调用与编排",
         "bucket_index": 0,
         "threads": []
@@ -991,6 +1124,10 @@ Response `data`：
 > **`related_article_ids` 的折叠语义（dedupe-thread-article-copies）**：本端点返回的每条 thread 的 `related_article_ids` 是**读路径投影**——同一篇内容被两个 feed 各抓一份（同 `link`）时只保留**首个出现**的一条，数组顺序不变；`link` 为空（或归一后为空）、以及库里查不到的 id **不参与折叠**、原样保留。归一口径 = `textutil.NormalizeArticleLink`（去 fragment、去 query、scheme/host 小写），只认「归一 link 相同」这一条信号——同标题不同 URL 的多源转载**不折叠**。落库值 `daily_report_threads.related_article_ids` 不变（仍是该 thread `tag_ids` 对应文章的并集），故响应数组长度可能短于落库值；折叠所需的 link 取不到时降级为原样返回（本端点仍 200）。详见 `flow/daily-report.md` 约束 45。
 
 > **线索文章的判定投影 `threads[].articles`（add-ai-generated-article-detection 4.6）**：每条 thread 额外带 `articles` 数组——`related_article_ids` 的只读投影，元素为 `{ "id", "title", "ai_detection_status", "ai_detection_score" }`。顺序与折叠后的 `related_article_ids` 完全一致，**不增删成员**（数组长度 = 「N 篇」计数，集合仍受红线 45 约束不变）；库里查不到的越界 id 仍保留投影项（`title` 空、`ai_detection_status=unknown`）不丢弃；成员查询失败时整条投影缺席（详情接口照常 200，前端不渲染标记），只有 `related_article_ids` 为空数组的 thread 不带该字段。`ai_detection_status` 取值 `unknown` / `suspect` / `not_ai`；本端点**不**给判定来源与判定时间（需要时走 `GET /api/articles/:article_id`）。疑似文章在数组末尾是本 change 服务端稳定分区（非疑似保序在前）的结果，前端按此顺序展开即可。
+
+> **`lane_membership_evidence`（topic-lane-subject-evidence）**：段落归属依据的**写入时快照**，回答「这条新闻为什么属于 / 不属于这条泳道」。字段：`candidate_topic_id`（当时判定的候选泳道）、`section.range_distance` / `range_passed`（范围证据：到泳道匹配锚点的距离、是否 ≤ L2 上限）、`section.subject.state|ratio|matched_tags|reason|title_hit|diluted`（主体证据；`state=established` 的判据是「命中 ≥1 个主体词标签」，`ratio` 只是诊断值，低于阈值时 `diluted=true` 表示命中被无关标签稀释、不影响结论）、`rejected_at`（`section` = 段级复核没过 / `group` = 随组被拒，此时带 `rejected_group` 的组级证据）、`landing`（未锚定时的最终落点：`board_channel` / `other_lane` / `candidate` / `none`；锚定成功的段落没有这个字段）、`tiebreak`（同距仲裁留痕）。主体证据 `state` 取 `established` / `not_established` / `indeterminate`；**`indeterminate` 时 `ratio` 为 `null`**（有效标签集为空 `no_valid_tags`、全部跨向量空间 `cross_vector_space`，或泳道未配主体词 `subject_not_configured`），界面要显示「不可判定」而不是 0%。快照只在写入时生成、不事后重算（标签会被保留期回收）；本能力上线前的历史段落没有这个字段。`lane_tier` 是召回层级，**不要拿它当落点**——回落到版块通道 / 别的泳道的段落 `lane_tier` 原样保留，看 `landing`。
+>
+> **`tiebreak`（同距仲裁）**：段落对两条候选泳道范围证据差距 < `preferred_tiebreak_margin`（默认 0.01）且赢家命中 `preferred` 约束时写入，含 `winner_topic_id` / `loser_topic_id` / 双方原始距离 / `margin` / `preferred_terms`。**挑战者必须同时满足范围通过且主体 `established` 才能赢**；主体不可判定或不成立的泳道不会出现在 `winner_topic_id`（除非它本身就是主泳道——主泳道命中自身 preferred 时照常保留内容，此时 `tiebreak` 只作留痕）。仲裁实际改变归属时后端记 `daily_report_lane_preferred_tiebreak` 日志。
 
 ### 消费方 ②：L1 版块态势页右轨「当日日报」（console-rails-live-signals，2026-11-19）
 
@@ -1113,6 +1250,7 @@ Response `data`：
       "period_date": "2026-07-01T12:00:00Z",
       "cluster_label": "...",
       "embedding": [0.0123, -0.0456],
+      "has_embedding": true,
       "persistent_topic_id": 9,
       "topic_match_confidence": "anchor_hit",
       "persistent_topic": { "id": 9, "label": "美伊谈判", "status": "active", "color": "#60a5fa" },
@@ -1152,6 +1290,7 @@ Response `data`：
 - `candidate_chains`：**服务端唯一实现**的候选链口径（见 `flow/daily-report.md` 业务约束）；前端只渲染不重算。
 - `window.days`：**生效**窗口天数（闭区间）。`days` 档：`>90` 回显 90、`<=0` 回显 0；`from`/`to` 档：回显 `to-from+1`。
 - `window.from` / `window.to`：**可能为 `null`**（无已完成日报、或 `days<=0` 全历史档），表示开边界；`window.latest_completed_date` 在该板块**没有已完成日报**时为 `null`。
+- `sections[].has_embedding`（topic-lane-subject-evidence）：本端点只返回有可用向量的 section，因此恒为 `true`；带 `omit_embeddings=1` 轻量取数时 `embedding` 省略但 `has_embedding` 仍在——首义挑选池改用它判可用性，不再靠「看 `embedding` 长度」。
 
 ## POST `/semantic-boards/:id/persistent-topics/embed-query`
 

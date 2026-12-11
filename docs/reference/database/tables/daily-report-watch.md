@@ -137,7 +137,13 @@
 
 **候选展示门槛**：`consecutive_hits < upgrade_threshold`（默认 3）的 candidate（"observing"）在话题管理 UI 中隐藏，但仍持久化并参与可锚定集合。达门槛后自动可见。
 
+**泳道召回（lane-first-recall，本表只读）**：日报生成时，每条 `status='active'` 的泳道以本表 `centroid`（NULL 则退化 `embedding`）为锚，在 `topic_tag_embeddings`（`embedding_type='semantic'`）上做 halfvec HNSW ANN 召回并逐条用原列 float32 距离复核（表达式写成 `(embedding)::halfvec(2560) <=> $1::halfvec(2560)` 以匹配 `idx_topic_tag_embeddings_semantic_halfvec_hnsw`；当日池仅千级时实测 EXPLAIN 走 Sort、索引不参与，`ef_search` 实际不生效——这是预期，不是配置错误）。两个参数进 `ai_settings`（迁移 `20261126_0001` 播种，在线可调、缺失/非法回退默认并告警）：`lane_recall_top_k`（默认 `8`）、`lane_recall_max_distance`（默认 `0.16`，标签级余弦距离）。
+
+> **关键口径：泳道召回不写本表、也不写挂载表**。`embedding` / `centroid` / `hit_count` / `status` 均不被召回修改；召回的标签也**不会**新增 `topic_tag_board_labels` 行（挂载是永久事实，召回是单日行为）。泳道向量缺失或维度不可用（`IS NULL` / 非有限值 / 超 halfvec 4000 维）时跳过该泳道并记日志，不中断日报生成。详见 [`flow/daily-report.md`](../../flow/daily-report.md) 约束 71/72 与 [`flow/topic-graph.md`](../../flow/topic-graph.md)「泳道召回参数」。
+
 **一次性清理迁移 `20260628_0001`**：幂等硬删所有 `status=candidate AND consecutive_hits < upgrade_threshold` 的历史 candidate。删除采用 `DeleteTopic` 语义：先将引用 section 的 `persistent_topic_id` / `topic_match_distance` / `topic_match_confidence` / `topic_status_at_report` 置 NULL（section 内容保留，仍可渲染为"其他动态"独立节点），再硬删 candidate 行，最后按 board 重建 relations 以清除指向已删 topic 的 identity/similarity 边。不可逆但 section 内容完整保留。第二次执行是 no-op。
+
+**准入约束**：话题可绑定辅助标签约束（`required` 硬门 / `preferred` 软提示），日报生成时 section 须先过闸门才允许锚定到本话题；表结构见 §9.16，判定口径见 [`flow/daily-report.md`](../../flow/daily-report.md) 约束 74。约束不写本表任何列。
 
 ### 9.6 board_topic_watches（用户声明的话题 Watch 标签）
 
@@ -353,6 +359,30 @@ CHECK 约束第三条：`ck_daily_report_backfill_runs_window` — `window_end >
 
 > **同迁移播种的设置项**：`20261125_0001` 同时向 `ai_settings` 播种 `daily_report_backfill_budget_minutes` = `60`（描述「日报缺档补填整轮预算（分钟）」）——整轮补填的分钟预算可在设置里在线调；读不到 / 非法值时回退默认 60。键值属 AI 路由域（见 [`ai-routing.md`](ai-routing.md)），此处只记它与本表同迁移落地。
 
+### 9.16 board_persistent_topic_constraints（话题辅助标签约束，topic-lane-auxiliary-label-constraint）
+
+话题上的人工准入约束：用户输入主体短词（如「以色列」），后端算成**约束锚向量**落库；日报生成时 section 的标签集合必须**分腿覆盖**全部 `required` 约束才允许锚定到该话题（判定口径见 [`flow/daily-report.md`](../../flow/daily-report.md) 约束 74、[`flow/topic-graph.md`](../../flow/topic-graph.md) 红线 26）。以**向量**而非 tag id 承载——tag 边按 `tag_edge_retention_days`（默认 7 天）回收，id 集合会自行失效，向量与 GC 无关。
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | bigserial PK | |
+| `topic_id` | bigint NOT NULL | → `board_persistent_topics.id`，**真实 DB FK** `fk_board_persistent_topic_constraints_topic`，`ON DELETE CASCADE`（话题删则约束随删） |
+| `term` | varchar(100) NOT NULL | 用户输入的短词本体（前端原样回显） |
+| `term_embedding` | vector NOT NULL | 约束锚向量，**不限维度**（与 `unify-vector-column-dimension` 终态一致）；写入时校验与存量 tag 向量同空间同维度 |
+| `embedding_model` | varchar(100) NOT NULL | 向量空间标识：与 tag 向量的 `model` 不同或维度不同时该 tag 被跳过（既不判满足也不判违反） |
+| `mode` | varchar(16) NOT NULL DEFAULT `required` | CHECK `mode IN ('required','preferred')`；`preferred` 只进 L2 提示词、不拦截也不进相对偏好参照集 |
+| `margin` | numeric NULL | 相对偏好严格度覆写，CHECK `NULL 或 0≤margin≤1`；NULL = 取 `ai_settings.persistent_topic_constraint_margin_default`（默认 `0.05`） |
+| `max_distance` | numeric NULL | 绝对距离上限覆写，CHECK `NULL 或 0≤max_distance≤1`；NULL = 取 `persistent_topic_constraint_max_distance_default`（默认 `0.55`） |
+| `created_at` / `updated_at` | timestamptz NOT NULL | |
+
+约束与索引（迁移 `20261124_0001`，幂等重跑安全）：
+
+- `uq_board_persistent_topic_constraints_topic_term` UNIQUE `(topic_id, term)`——同一话题内短词唯一；
+- `idx_board_persistent_topic_constraints_topic` `(topic_id)`；
+- 锚向量是短词的纯函数：PUT 批量替换时**短词未变即复用存量向量**（不依赖 embedding 可用），要重算则先删后加。
+
+> **不参与生命周期**：约束不改 `hit_count` / `consecutive_hits` / `status` / `centroid`，也不参与质心计算；锚算失败严格拒绝写入（503），不留「有话题无约束」的半成品。
+
 ---
 
 
@@ -390,6 +420,8 @@ CHECK 约束第三条：`ck_daily_report_backfill_runs_window` — `window_end >
 | `story_signals_story_content_idx` | story_signals | `(story_id, content_key)` | `20261110_0001` |
 | `uq_daily_report_backfill_runs_run_id` | daily_report_backfill_runs | UNIQUE `(run_id)` | `20261125_0001` |
 | `idx_daily_report_backfill_runs_started` | daily_report_backfill_runs | `(started_at DESC)` | `20261125_0001` |
+| `uq_board_persistent_topic_constraints_topic_term` | board_persistent_topic_constraints | UNIQUE `(topic_id, term)` | `20261124_0001` |
+| `idx_board_persistent_topic_constraints_topic` | board_persistent_topic_constraints | `(topic_id)` | `20261124_0001` |
 
 
 ## 域 ER 图

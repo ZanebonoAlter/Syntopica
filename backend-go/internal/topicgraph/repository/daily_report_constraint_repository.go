@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -31,6 +32,21 @@ type LaneConstraintInput struct {
 	MaxDistance    *float64
 	TermEmbedding  string
 	EmbeddingModel string
+	AnchorSource   string
+	AnchorHint     *string
+}
+
+// LaneTagAnchorCandidate is a board tag matched by label or alias, together
+// with its semantic embedding when one exists. Exact label matches sort before
+// alias matches; the service skips unusable candidates and keeps searching.
+type LaneTagAnchorCandidate struct {
+	TagID      uint
+	Label      string
+	Aliases    string
+	Embedding  *string
+	Model      string
+	Dimension  int
+	LabelMatch bool
 }
 
 // LaneLabelVector is one tag vector available for constraint judgement
@@ -42,6 +58,48 @@ type LaneLabelVector struct {
 	// Vector is the parsed identity/semantic vector; nil when the stored
 	// literal could not be parsed (treated as "no usable vector").
 	Vector []float64
+}
+
+// FindLaneTagAnchorCandidates finds tags in one board whose label or aliases
+// match term (case-insensitive, surrounding whitespace ignored). Label matches
+// are returned before alias matches. Alias filtering is repeated in Go against
+// the JSON array so a substring prefilter can never become a false match.
+func (r *TopicGraphRepository) FindLaneTagAnchorCandidates(boardID uint, term string) ([]LaneTagAnchorCandidate, error) {
+	var rows []LaneTagAnchorCandidate
+	if err := r.db.Raw(`
+		SELECT tt.id AS tag_id, tt.label AS label, tt.aliases AS aliases,
+			e.embedding AS embedding, COALESCE(e.model, '') AS model,
+			COALESCE(e.dimension, 0) AS dimension,
+			lower(btrim(tt.label)) = lower(?) AS label_match
+		FROM topic_tags tt
+		JOIN topic_tag_board_labels tb ON tb.topic_tag_id = tt.id
+		LEFT JOIN topic_tag_embeddings e ON e.topic_tag_id = tt.id AND e.embedding_type = 'semantic'
+		WHERE tb.semantic_board_id = ?
+			AND (lower(btrim(tt.label)) = lower(?) OR tt.aliases ILIKE ?)
+		ORDER BY label_match DESC, tt.id ASC, e.id ASC`, strings.TrimSpace(term), boardID, strings.TrimSpace(term), "%"+strings.TrimSpace(term)+"%").Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("find lane tag anchor candidates for %q: %w", term, err)
+	}
+	key := strings.ToLower(strings.TrimSpace(term))
+	out := rows[:0]
+	for _, row := range rows {
+		if row.LabelMatch || laneTagAliasMatches(row.Aliases, key) {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func laneTagAliasMatches(raw, key string) bool {
+	var aliases []string
+	if json.Unmarshal([]byte(raw), &aliases) != nil {
+		aliases = []string{raw}
+	}
+	for _, alias := range aliases {
+		if strings.ToLower(strings.TrimSpace(alias)) == key {
+			return true
+		}
+	}
+	return false
 }
 
 // GetTopic loads one persistent topic by id. Returns gorm.ErrRecordNotFound
@@ -97,81 +155,187 @@ func (r *TopicGraphRepository) ListTopicLaneConstraintsByTopicIDs(topicIDs []uin
 // 不会留下半套写入。非法判定由 DB 的 CHECK / 唯一索引兜底（服务层先做一次
 // 快速校验给出可读错误，DB 约束是最后一道闸）。
 func (r *TopicGraphRepository) ReplaceTopicLaneConstraints(topicID uint, inputs []LaneConstraintInput) error {
+	return r.ReplaceTopicLaneConfiguration(topicID, inputs, nil)
+}
+
+// LaneSubjectTermsInput is the subject-term half of a lane configuration
+// write: the lane's 主体词 and their 别名 (lane-membership-evidence「主体证据」
+// 的字面模式集). A nil input leaves both columns untouched.
+type LaneSubjectTermsInput struct {
+	Terms   []string
+	Aliases []string
+}
+
+const (
+	// LaneSubjectTermMaxLen mirrors the constraint term ceiling: a subject
+	// term is a tag-vocabulary word form, not a phrase.
+	LaneSubjectTermMaxLen = LaneConstraintTermMaxLen
+	// LaneSubjectTermMaxCount bounds each list so the literal pattern set
+	// stays reviewable (every entry is judged against every tag label).
+	LaneSubjectTermMaxCount = 30
+)
+
+// ValidateLaneSubjectTermsInput normalises the subject-term input (trim, drop
+// empty entries, dedupe case-insensitively — matching is case-insensitive, so
+// two casings of one word are one term) and validates it. Normalisation is
+// in place so the service and the DB write the very same list.
+func ValidateLaneSubjectTermsInput(in *LaneSubjectTermsInput) error {
+	normalise := func(items []string, label string) ([]string, error) {
+		seen := make(map[string]struct{}, len(items))
+		out := make([]string, 0, len(items))
+		for _, raw := range items {
+			item := strings.TrimSpace(raw)
+			if item == "" {
+				continue
+			}
+			if len([]rune(item)) > LaneSubjectTermMaxLen {
+				return nil, fmt.Errorf("lane subject %s %q: exceeds %d characters", label, item, LaneSubjectTermMaxLen)
+			}
+			key := strings.ToLower(item)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, item)
+		}
+		if len(out) > LaneSubjectTermMaxCount {
+			return nil, fmt.Errorf("lane subject %s: at most %d entries", label, LaneSubjectTermMaxCount)
+		}
+		return out, nil
+	}
+	terms, err := normalise(in.Terms, "term")
+	if err != nil {
+		return err
+	}
+	aliases, err := normalise(in.Aliases, "alias")
+	if err != nil {
+		return err
+	}
+	in.Terms = terms
+	in.Aliases = aliases
+	return nil
+}
+
+// ReplaceTopicLaneConfiguration replaces a topic's whole constraint set and,
+// when subject is non-nil, its subject terms/aliases — in ONE transaction under
+// the same topic lock, so a configuration save is all-or-nothing (a failed
+// constraint row rolls the subject columns back too).
+func (r *TopicGraphRepository) ReplaceTopicLaneConfiguration(topicID uint, inputs []LaneConstraintInput, subject *LaneSubjectTermsInput) error {
 	if err := ValidateLaneConstraintInputs(inputs); err != nil {
 		return err
 	}
+	if subject != nil {
+		if err := ValidateLaneSubjectTermsInput(subject); err != nil {
+			return err
+		}
+	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		var existing []TopicLaneConstraint
-		if err := tx.Where("topic_id = ?", topicID).Find(&existing).Error; err != nil {
-			return fmt.Errorf("load existing lane constraints: %w", err)
+		if err := r.replaceTopicLaneConstraintsTx(tx, topicID, inputs); err != nil {
+			return err
 		}
-		byTerm := make(map[string]TopicLaneConstraint, len(existing))
-		for _, row := range existing {
-			byTerm[row.Term] = row
-		}
-		keep := make(map[uint]bool, len(inputs))
-		for _, in := range inputs {
-			if row, ok := byTerm[in.Term]; ok {
-				keep[row.ID] = true
-				updates := map[string]interface{}{
-					"mode":         in.Mode,
-					"margin":       in.Margin,
-					"max_distance": in.MaxDistance,
-					"updated_at":   gorm.Expr("now()"),
-				}
-				// The anchor only changes when the caller supplied a new one
-				// (service reuses the stored anchor for an unchanged term — the
-				// anchor is a pure function of term, and reusing it keeps the
-				// vector space stable when the embedding route has degraded).
-				if in.TermEmbedding != "" {
-					updates["term_embedding"] = in.TermEmbedding
-					updates["embedding_model"] = in.EmbeddingModel
-				}
-				if err := tx.Model(&TopicLaneConstraint{}).Where("id = ?", row.ID).
-					Updates(updates).Error; err != nil {
-					return fmt.Errorf("update lane constraint %d (%s): %w", row.ID, in.Term, err)
-				}
-				continue
-			}
-			row := TopicLaneConstraint{
-				TopicID:        topicID,
-				Term:           in.Term,
-				TermEmbedding:  in.TermEmbedding,
-				EmbeddingModel: in.EmbeddingModel,
-				Mode:           in.Mode,
-				Margin:         in.Margin,
-				MaxDistance:    in.MaxDistance,
-			}
-			if err := tx.Create(&row).Error; err != nil {
-				return fmt.Errorf("create lane constraint %q: %w", in.Term, err)
-			}
-		}
-		// Drop the ones the caller omitted (deletion = omission).
-		dropIDs := make([]uint, 0, len(existing))
-		for _, row := range existing {
-			if !keep[row.ID] {
-				dropIDs = append(dropIDs, row.ID)
-			}
-		}
-		if len(dropIDs) > 0 {
-			if err := tx.Where("id IN ?", dropIDs).Delete(&TopicLaneConstraint{}).Error; err != nil {
-				return fmt.Errorf("delete omitted lane constraints: %w", err)
-			}
+		if subject != nil {
+			return r.replaceTopicSubjectTermsTx(tx, topicID, subject)
 		}
 		return nil
 	})
 }
 
-// DeleteTopicLaneConstraint removes one constraint by (topic, id). Returns
-// ErrLaneConstraintNotFound when the row does not belong to that topic.
-func (r *TopicGraphRepository) DeleteTopicLaneConstraint(topicID, constraintID uint) error {
-	res := r.db.Where("id = ? AND topic_id = ?", constraintID, topicID).
-		Delete(&TopicLaneConstraint{})
-	if res.Error != nil {
-		return fmt.Errorf("delete lane constraint %d: %w", constraintID, res.Error)
+// replaceTopicSubjectTermsTx writes the subject columns. Empty lists are
+// stored as `[]` (not JSON null): 「未配置」 and 「清空」 read the same on the
+// matching side, and the column never holds a null document. The write goes
+// through the model so the jsonb serializer applies (a map update would hand
+// the driver a raw []string).
+func (r *TopicGraphRepository) replaceTopicSubjectTermsTx(tx *gorm.DB, topicID uint, subject *LaneSubjectTermsInput) error {
+	terms := subject.Terms
+	if terms == nil {
+		terms = []string{}
 	}
-	if res.RowsAffected == 0 {
-		return ErrLaneConstraintNotFound
+	aliases := subject.Aliases
+	if aliases == nil {
+		aliases = []string{}
+	}
+	result := tx.Model(&BoardPersistentTopic{}).Where("id = ?", topicID).
+		Select("subject_terms", "subject_aliases").
+		Updates(&BoardPersistentTopic{SubjectTerms: terms, SubjectAliases: aliases})
+	if result.Error != nil {
+		return fmt.Errorf("update topic %d subject terms: %w", topicID, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("update topic %d subject terms: %w", topicID, gorm.ErrRecordNotFound)
+	}
+	return nil
+}
+
+// replaceTopicLaneConstraintsTx is the transactional body of
+// ReplaceTopicLaneConstraints.
+func (r *TopicGraphRepository) replaceTopicLaneConstraintsTx(tx *gorm.DB, topicID uint, inputs []LaneConstraintInput) error {
+	// Serialize full replacements for the same topic. Without this lock,
+	// concurrent PUTs can both read the old set and then commit their union
+	// instead of the last writer's complete replacement.
+	var lockedID uint
+	if err := tx.Raw("SELECT id FROM board_persistent_topics WHERE id = ? FOR UPDATE", topicID).
+		Row().Scan(&lockedID); err != nil {
+		return fmt.Errorf("lock topic %d lane constraints: %w", topicID, err)
+	}
+	var existing []TopicLaneConstraint
+	if err := tx.Where("topic_id = ?", topicID).Find(&existing).Error; err != nil {
+		return fmt.Errorf("load existing lane constraints: %w", err)
+	}
+	byTerm := make(map[string]TopicLaneConstraint, len(existing))
+	for _, row := range existing {
+		byTerm[row.Term] = row
+	}
+	keep := make(map[uint]bool, len(inputs))
+	for _, in := range inputs {
+		if row, ok := byTerm[in.Term]; ok {
+			keep[row.ID] = true
+			updates := map[string]interface{}{
+				"mode":          in.Mode,
+				"margin":        in.Margin,
+				"max_distance":  in.MaxDistance,
+				"anchor_source": in.AnchorSource,
+				"anchor_hint":   in.AnchorHint,
+				"updated_at":    gorm.Expr("now()"),
+			}
+			// The service may replace an unchanged term's anchor when a
+			// matching board tag has become available. Empty means keep the
+			// stored vector and its provenance.
+			if in.TermEmbedding != "" {
+				updates["term_embedding"] = in.TermEmbedding
+				updates["embedding_model"] = in.EmbeddingModel
+			}
+			if err := tx.Model(&TopicLaneConstraint{}).Where("id = ?", row.ID).
+				Updates(updates).Error; err != nil {
+				return fmt.Errorf("update lane constraint %d (%s): %w", row.ID, in.Term, err)
+			}
+			continue
+		}
+		row := TopicLaneConstraint{
+			TopicID:        topicID,
+			Term:           in.Term,
+			TermEmbedding:  in.TermEmbedding,
+			EmbeddingModel: in.EmbeddingModel,
+			Mode:           in.Mode,
+			Margin:         in.Margin,
+			MaxDistance:    in.MaxDistance,
+			AnchorSource:   in.AnchorSource,
+			AnchorHint:     in.AnchorHint,
+		}
+		if err := tx.Create(&row).Error; err != nil {
+			return fmt.Errorf("create lane constraint %q: %w", in.Term, err)
+		}
+	}
+	// Drop the ones the caller omitted (deletion = omission).
+	dropIDs := make([]uint, 0, len(existing))
+	for _, row := range existing {
+		if !keep[row.ID] {
+			dropIDs = append(dropIDs, row.ID)
+		}
+	}
+	if len(dropIDs) > 0 {
+		if err := tx.Where("id IN ?", dropIDs).Delete(&TopicLaneConstraint{}).Error; err != nil {
+			return fmt.Errorf("delete omitted lane constraints: %w", err)
+		}
 	}
 	return nil
 }
@@ -187,6 +351,9 @@ func ValidateLaneConstraintInputs(inputs []LaneConstraintInput) error {
 	for i := range inputs {
 		in := &inputs[i]
 		in.Term = strings.TrimSpace(in.Term)
+		if in.AnchorSource == "" {
+			in.AnchorSource = "term"
+		}
 		if in.Term == "" {
 			return fmt.Errorf("lane constraint #%d: term is required", i+1)
 		}
@@ -258,6 +425,28 @@ func (r *TopicGraphRepository) ListLaneConstraintLabelVectors(tagIDs []uint) (ma
 	return out, nil
 }
 
+// SampleLiveTagEmbeddingSpace returns the newest live semantic tag vector's
+// model and dimension. Constraint writes use it to reject a tag anchor from a
+// retired provider even when that provider's own dimensions are self-consistent.
+func (r *TopicGraphRepository) SampleLiveTagEmbeddingSpace() (string, int, error) {
+	var row struct {
+		Model string
+		Dim   int
+	}
+	if err := r.db.Raw(`
+		SELECT e.model AS model, vector_dims(e.embedding) AS dim
+		FROM topic_tag_embeddings e
+		JOIN topic_tags tt ON tt.id = e.topic_tag_id
+		WHERE e.embedding_type = 'semantic'
+			AND e.embedding IS NOT NULL
+			AND EXISTS (SELECT 1 FROM article_topic_tags att WHERE att.topic_tag_id = e.topic_tag_id)
+		ORDER BY e.updated_at DESC, e.id DESC
+		LIMIT 1`).Scan(&row).Error; err != nil {
+		return "", 0, fmt.Errorf("sample live tag embedding space: %w", err)
+	}
+	return row.Model, row.Dim, nil
+}
+
 // SampleLiveTagEmbeddingDimension returns the stored vector dimension of one
 // live tag vector computed by the given model (0 when there is no sample yet).
 // The constraint write path uses it to reject an anchor whose dimension does
@@ -284,10 +473,8 @@ func (r *TopicGraphRepository) SampleLiveTagEmbeddingDimension(model string) (in
 
 // ResolveSectionValidTagIDs resolves each section's *effective* tag ids
 // without touching cluster_tag_ids: section → threads.related_article_ids →
-// article_topic_tags → existing topic_tags (0% dangling). Sections whose
-// threads carry no article reference fall back to intersecting
-// cluster_tag_ids with still-existing tags — a dangling id can never survive
-// either path (tasks 4.1).
+// article_topic_tags → existing topic_tags. Sections without resolvable
+// article tags fall back to intersecting cluster_tag_ids with live tags.
 func (r *TopicGraphRepository) ResolveSectionValidTagIDs(sectionIDs []uint) (map[uint][]uint, error) {
 	out := make(map[uint][]uint, len(sectionIDs))
 	if len(sectionIDs) == 0 {
@@ -320,7 +507,7 @@ func (r *TopicGraphRepository) ResolveSectionValidTagIDs(sectionIDs []uint) (map
 	}
 
 	// Path 2 (fallback): intersect cluster_tag_ids with live tags. Only used
-	// for sections that path 1 resolved to nothing (no thread article refs).
+	// for sections that path 1 resolved to nothing.
 	type clusterRow struct {
 		ID            uint
 		ClusterTagIDs JSON
@@ -333,14 +520,14 @@ func (r *TopicGraphRepository) ResolveSectionValidTagIDs(sectionIDs []uint) (map
 	}
 	if len(pending) > 0 {
 		var rows []clusterRow
-		if err := r.db.Select("id, cluster_tag_ids").Where("id IN ?", pending).
+		if err := r.db.Model(&DailyReportSection{}).Select("id, cluster_tag_ids").Where("id IN ?", pending).
 			Find(&rows).Error; err != nil {
 			return nil, fmt.Errorf("load section cluster tag ids: %w", err)
 		}
 		candidateIDs := make(map[uint][]uint, len(rows))
 		all := make([]uint, 0, len(rows)*4)
 		for _, row := range rows {
-			ids := jsonUintIDs(row.ClusterTagIDs)
+			ids := sortedUniqueUintIDs(jsonUintIDs(row.ClusterTagIDs))
 			candidateIDs[row.ID] = ids
 			all = append(all, ids...)
 		}

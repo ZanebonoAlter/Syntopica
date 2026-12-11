@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import AppSidebarDrawer from './AppSidebarDrawer.vue'
+import { nestedOverlayZ, Z_INDEX } from './layout-contract'
 
 /**
  * 窄屏抽屉容器契约（mobile-viewport-stage1，ui-design.md Layout Contract）：
  * 锁 Teleport 挂载/开合态 class/遮罩与 Esc 关闭/min(80vw, 320px) 宽度约束/语义 role；
- * 260ms 滑入动效与双主题配色属视觉行为，由 major UI 验收截图分流。
+ * 滑入动效与双主题配色属视觉行为，由 major UI 验收截图分流。
  *
  * 关闭回调经 onClose 监听器 prop 断言（而非 wrapper.emitted()）：
  * 本环境 VTU 2.4.6 的 emitted 捕获依赖 devtools hook，在 pnpm 多 Vue runtime 实例
@@ -85,6 +86,13 @@ describe('AppSidebarDrawer 关闭交互', () => {
 })
 
 describe('AppSidebarDrawer 布局契约', () => {
+  it.each([
+    [undefined, '侧栏'], ['阅读导航', '阅读导航'], ['设置导航', '设置导航'], ['页边注列表', '页边注列表'],
+  ])('抽屉按调用场景命名（%s）', (label, name) => {
+    mountDrawer(label === undefined ? {} : { label })
+    expect(panelEl().getAttribute('aria-label')).toBe(name)
+  })
+
   it('面板宽度约束 --drawer-w = min(80vw, 320px)（ui-design.md Layout Contract「抽屉」行）', () => {
     mountDrawer()
     expect(panelEl().style.getPropertyValue('--drawer-w')).toBe('min(80vw, 320px)')
@@ -99,6 +107,9 @@ describe('AppSidebarDrawer 布局契约', () => {
     expect(scrimEl().parentElement).toBe(drawerEl())
     expect(panelEl().parentElement).toBe(drawerEl())
     expect(drawerEl().parentElement).toBe(document.body)
+    expect(drawerEl().style.zIndex).toBe(String(Z_INDEX.dialog))
+    expect(scrimEl().style.zIndex).toBe(String(Z_INDEX.dialog))
+    expect(panelEl().style.zIndex).toBe(String(nestedOverlayZ(Z_INDEX.dialog)))
   })
 
   it('side="right"（daily-report-margin-notes）：右缘滑入形态，遮罩/开合/Esc 行为与左形态一致', async () => {

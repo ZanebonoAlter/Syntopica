@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -765,7 +767,7 @@ func TestManualTopic_CreateWithConstraints(t *testing.T) {
 		{Term: "以色列", Mode: LaneConstraintModeRequired, Anchor: vecStr(1.0, 0.0, 0.0), Model: "qwen3-embedding", Margin: &margin},
 		{Term: "黎巴嫩", Mode: LaneConstraintModeRequired, Anchor: vecStr(0.0, 1.0, 0.0), Model: "qwen3-embedding"},
 	}
-	topic, _, err := repo.CreateManualTopicWithConstraints(boardID, "以黎冲突", []uint{s1}, cons)
+	topic, _, err := repo.CreateManualTopicWithConstraints(boardID, "以黎冲突", []uint{s1}, cons, nil)
 	require.NoError(t, err)
 	require.NotNil(t, topic)
 
@@ -789,21 +791,64 @@ func TestManualTopic_ConstraintFailureRollsBackTopic(t *testing.T) {
 	r1 := seedTestReport(t, db, boardID, d1)
 	s1 := seedTopicSection(t, db, r1, "rb-s1", vecStr(1.0, 0.0, 0.0))
 
-	var before int64
-	require.NoError(t, db.Model(&BoardPersistentTopic{}).
-		Where("semantic_board_id = ? AND source = ?", boardID, TopicSourceManual).
-		Count(&before).Error)
+	// The second INSERT fails after the first constraint and topic have been written.
+	cons := []ManualTopicConstraint{
+		{Term: "以色列", Mode: LaneConstraintModeRequired, Anchor: vecStr(1, 0, 0), Model: "qwen3-embedding"},
+		{Term: "黎巴嫩", Mode: "optional", Anchor: vecStr(0, 1, 0), Model: "qwen3-embedding"},
+	}
+	subject := &LaneSubjectTermsInput{Terms: []string{"以色列"}, Aliases: []string{"内塔尼亚胡"}}
+	topic, _, err := repo.CreateManualTopicWithConstraints(boardID, "坏约束", []uint{s1}, cons, subject)
+	require.ErrorContains(t, err, `create constraint "黎巴嫩"`)
+	assert.Nil(t, topic)
+	assertManualTopicCreationRolledBack(t, db, boardID, s1)
+}
 
-	// Invalid mode violates the CHECK constraint → the whole transaction must roll back.
-	cons := []ManualTopicConstraint{{
-		Term: "以色列", Mode: "optional", Anchor: vecStr(1.0, 0.0, 0.0), Model: "qwen3-embedding",
-	}}
-	_, _, err := repo.CreateManualTopicWithConstraints(boardID, "坏约束", []uint{s1}, cons)
-	require.Error(t, err, "invalid constraint must fail the create")
+func TestManualTopic_SubjectWriteFailureRollsBackTopicAndConstraints(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	repo := NewTopicGraphRepository(db)
+	previous := Repo
+	Repo = repo
+	t.Cleanup(func() { Repo = previous })
 
-	var after int64
-	require.NoError(t, db.Model(&BoardPersistentTopic{}).
-		Where("semantic_board_id = ? AND source = ?", boardID, TopicSourceManual).
-		Count(&after).Error)
-	assert.Equal(t, before, after, "topic creation must roll back with the failed constraint")
+	boardID := seedTestBoard(t, db)
+	reportID := seedTestReport(t, db, boardID, NormalizeReportDate(time.Now()))
+	sectionID := seedTopicSection(t, db, reportID, "rb-subject", vecStr(1, 0, 0))
+	constraint := ManualTopicConstraint{Term: "DeepSeek", Mode: LaneConstraintModeRequired, Anchor: vecStr(1, 0, 0), Model: "qwen3-embedding"}
+	subject := &LaneSubjectTermsInput{Terms: []string{"DeepSeek"}, Aliases: []string{"dsh"}}
+
+	// Fail after PostgreSQL has executed the subject UPDATE, to exercise rollback
+	// of rows and columns already written rather than just input validation.
+	const callback = "test_manual_topic_subject_write_failure"
+	injected := errors.New("subject write failed")
+	var updatedRows int64
+	require.NoError(t, db.Callback().Update().After("gorm:update").Before("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == (BoardPersistentTopic{}).TableName() && slices.Contains(tx.Statement.Selects, "subject_terms") {
+			updatedRows = tx.RowsAffected
+			tx.AddError(injected)
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Update().Remove(callback)) })
+
+	topic, _, err := repo.CreateManualTopicWithConstraints(boardID, "坏主体词写入", []uint{sectionID}, []ManualTopicConstraint{constraint}, subject)
+	require.ErrorIs(t, err, injected)
+	assert.EqualValues(t, 1, updatedRows)
+	assert.Nil(t, topic)
+	assertManualTopicCreationRolledBack(t, db, boardID, sectionID)
+}
+
+func assertManualTopicCreationRolledBack(t *testing.T, db *gorm.DB, boardID, sectionID uint) {
+	t.Helper()
+	var topics []BoardPersistentTopic
+	require.NoError(t, db.Where("semantic_board_id = ?", boardID).Find(&topics).Error)
+	assert.Empty(t, topics, "no topic row, hence no persisted subject columns")
+
+	var count int64
+	require.NoError(t, db.Model(&TopicLaneConstraint{}).Count(&count).Error)
+	assert.Zero(t, count, "constraints written before the failure must roll back")
+	require.NoError(t, db.Model(&TopicAnchorOverride{}).Count(&count).Error)
+	assert.Zero(t, count, "the anchor trail must roll back too")
+
+	var section DailyReportSection
+	require.NoError(t, db.First(&section, sectionID).Error)
+	assert.Nil(t, section.PersistentTopicID, "the anchor section must not remain assigned")
 }

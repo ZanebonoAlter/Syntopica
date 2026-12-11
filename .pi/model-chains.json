@@ -1,0 +1,38 @@
+{
+  "_说明": "模型降级链。主线程派发返回 429/401（以及 403 real_name_required 这类鉴权类）时按链换下一个重派；链耗尽则如实报错。改这个文件即可调整，无需改代码。",
+  "_step-5_说明": "provider 名与 modelId 都是 step-5，全称写作 step-5/step-5。该接口需先完成 stepfun 实名认证，否则返回 403 real_name_required（2026-12-01 实测，已实名后可用）。impl-medium 的模型钉在 `.pi/agents/impl-medium.md` 的 frontmatter（不靠 settings 的 agentOverrides，pi-web 未实现那层）。",
+  "_排序原则": "能力优先、额度其次：审错不报错的角色放最前面；跑量角色放便宜的。",
+  "code-review": [
+    "zai-coding-cn/glm-5.4",
+    "openai-codex/gpt-6.2-sol",
+    "commandcode/deepseek/deepseek-v4.1-flash"
+  ],
+  "ui-review": [
+    "zai-coding-cn/glm-5.4",
+    "openai-codex/gpt-6.2-sol",
+    "commandcode/deepseek/deepseek-v4.1-flash"
+  ],
+  "impl-heavy": [
+    "zai-coding-cn/glm-5.4",
+    "openai-codex/gpt-6.2-sol"
+  ],
+  "impl-medium": [
+    "step-5/step-5",
+    "commandcode/deepseek/deepseek-v4.1-flash:max"
+  ],
+  "impl-light": [
+    "opencode-go/deepseek-v4.1-flash",
+    "commandcode/deepseek/deepseek-v4.1-flash",
+    "zai-coding-cn/glm-5.3-flash",
+    "openai-codex/gpt-6.1-terra"
+  ],
+  "explore": [
+    "opencode-go/deepseek-v4.1-flash",
+    "commandcode/deepseek/deepseek-v4.1-flash",
+    "zai-coding-cn/glm-5.3-flash"
+  ],
+  "ui-design": [
+    "zai-coding-cn/glm-5.4",
+    "openai-codex/gpt-6.2-sol"
+  ]
+}

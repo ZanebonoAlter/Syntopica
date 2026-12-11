@@ -146,6 +146,7 @@ func RegisterSemanticBoardRoutes(rg *gin.RouterGroup) {
 		boards.POST("/backfill", handler.enqueueBackfill)
 		boards.GET("/backfill/:id", handler.getBackfillJob)
 		boards.POST("/backfill-embeddings", handler.backfillBoardEmbeddings)
+		boards.POST("/backfill-aux-hits", handler.backfillAuxHits)
 		boards.POST("/rematch-all", handler.rematchAll)
 		boards.GET("/matching-config", handler.getMatchingConfig)
 		boards.PUT("/matching-config", handler.updateMatchingConfig)
@@ -849,6 +850,23 @@ func (h *semanticBoardHandler) mergeAuxiliaryAlias(c *gin.Context) {
 		return
 	}
 	respondOK(c, gin.H{"source_id": req.SourceID, "target_id": req.TargetID})
+}
+
+func (h *semanticBoardHandler) backfillAuxHits(c *gin.Context) {
+	matcher := service.NewSemanticBoardMatchingService(h.db)
+	updated := 0
+	for {
+		result, err := matcher.BackfillAuxHits(c.Request.Context(), 0)
+		if err != nil {
+			respondError(c, http.StatusInternalServerError, err)
+			return
+		}
+		updated += result.Updated
+		if result.Remaining == 0 {
+			c.JSON(http.StatusOK, gin.H{"updated": updated, "remaining": 0})
+			return
+		}
+	}
 }
 
 // backfillAuxiliaryLabelEmbeddings rebuilds missing (NULL) embedding /

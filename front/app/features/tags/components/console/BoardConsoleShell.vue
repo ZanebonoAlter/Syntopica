@@ -139,6 +139,13 @@ const wiring = useConsoleReadingWiring({
 
 const { selection } = wiring
 const { laneGroups, allLanes, selectedLaneRow, selectedLaneKey, selectedDate, poolSeries } = selection
+const regenerateWindowFloor = ref<string>()
+const regenerateBlockedReason = computed(() => {
+  const floor = regenerateWindowFloor.value
+  return selectedDate.value && floor && selectedDate.value < floor
+    ? `所选日期早于窗口下界（${floor}），无法重建`
+    : ''
+})
 
 const rangeNoticeText = computed(() => rangeNotice.value ?? daysNotice.value)
 
@@ -228,13 +235,36 @@ const {
   closeWorkface,
 } = overlays
 
-/** 泳道显示名（修正工作面标题 / 归档弹窗文案用；名单里没有该泳道时留空）。 */
+/**
+ * 泳道显示名（修正工作面标题 / 归档弹窗文案用）。
+ *
+ * 先查 A 档名单（本窗口有分区的泳道）；查不到再回退板块话题清单——覆盖组（窗口内未进
+ * 日报）的泳道按定义不在 A 档名单里，但「归档泳道」这类危险操作必须先让用户看清对象。
+ * 两处都没有才留空。
+ */
 function laneLabelOf(topicId: string): string {
-  return allLanes.value.find(row => row.topicId === topicId)?.label ?? ''
+  return allLanes.value.find(row => row.topicId === topicId)?.label
+    ?? boardTopics.value.find(topic => String(topic.id) === topicId)?.label
+    ?? ''
 }
 
 /** 修正工作面的泳道名。 */
 const correctionLaneLabel = computed(() => (correctionTopicId.value ? laneLabelOf(correctionTopicId.value) : ''))
+const correctionOverlay = ref<InstanceType<typeof BoardComposeOverlay> | null>(null)
+const correctionLaneOptions = computed(() => {
+  const options = new Map(allLanes.value.map(row => [row.topicId, row.label]))
+  for (const topic of boardTopics.value) {
+    const id = String(topic.id)
+    if (topic.status === 'archived') options.delete(id)
+    else if (!options.has(id)) options.set(id, topic.label)
+  }
+  return [...options].map(([value, label]) => ({ value, label }))
+})
+
+function requestLaneCorrection(topicId: string | number): void {
+  if (correctionTopicId.value) correctionOverlay.value?.requestLaneSwitch(topicId)
+  else openLaneCorrection(String(topicId))
+}
 
 /** 归档弹窗的泳道名。 */
 const archiveLaneLabel = computed(() => (archiveTopicId.value ? laneLabelOf(String(archiveTopicId.value)) : ''))
@@ -514,6 +544,8 @@ watch(boardIdRef, () => {
       :refreshing="consoleRefreshing"
       :active-view="activeView"
       :is-narrow="isNarrow"
+      :selected-date="selectedDate"
+      :regenerate-blocked-reason="regenerateBlockedReason"
       :stage="stageBinding"
       :rail="railBinding"
       @set-view="handleSetView"
@@ -526,7 +558,7 @@ watch(boardIdRef, () => {
       @select-board="selectBoard"
       @retry-boards="handleRetryRail"
       @select-lane="wiring.selectLaneFromStage"
-      @edit-lane="overlays.openLaneCorrection"
+      @edit-lane="requestLaneCorrection"
       @archive-lane="overlays.openLaneArchive"
       @select-cell="wiring.selectCellFromStage"
       @select-date="wiring.selectDateFromStage"
@@ -604,12 +636,16 @@ watch(boardIdRef, () => {
     <!-- 泳道修正工作面（修正模式：两栏全屏画布；窄屏由壳层禁用入口） -->
     <BoardComposeOverlay
       v-if="correctionTopicId"
+      :key="correctionTopicId"
+      ref="correctionOverlay"
       mode="correction"
       :board-id="boardId"
       :board-label="boardLabel"
       :topic-id="Number(correctionTopicId)"
       :lane-label="correctionLaneLabel"
+      :lane-options="correctionLaneOptions"
       @renamed="handleLaneRenamed"
+      @switch-lane="topicId => openLaneCorrection(String(topicId))"
       @close="closeLaneCorrection"
     />
 
@@ -626,6 +662,9 @@ watch(boardIdRef, () => {
     <DailyReportGenerateDialog
       :visible="generateOpen"
       :boards="boards"
+      :initial-date="selectedDate ?? undefined"
+      :initial-board-id="boardId"
+      @window-floor-change="regenerateWindowFloor = $event"
       @completed="refreshConsole"
       @cancel="generateOpen = false; refreshConsole()"
     />
@@ -634,7 +673,7 @@ watch(boardIdRef, () => {
       v-model="topicManageOpen"
       :board-id="boardId"
       @changed="handleTopicsChanged"
-      @edit-lane="topicId => openLaneCorrection(String(topicId))"
+      @edit-lane="requestLaneCorrection"
     />
 
     <WatchManagePanel

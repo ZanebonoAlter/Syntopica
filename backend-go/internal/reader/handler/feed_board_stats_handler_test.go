@@ -1,10 +1,14 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/database"
 	"syntopica-backend/internal/reader/repository"
+	tagging "syntopica-backend/internal/tagmanagement"
 	tagmodels "syntopica-backend/internal/tagmanagement/models"
 )
 
@@ -37,6 +42,9 @@ func setupBoardHitStatsTest(t *testing.T) (*gorm.DB, *gin.Engine) {
 	))
 	database.DB = db
 	repository.InitRepository(db)
+	// Each test gets a fresh handler-level cache: the process-wide one would
+	// otherwise serve the previous test's feeds[] for the same window.
+	useBoardHitStatsCache(t, newBoardHitStatsCache(boardHitStatsCacheTTL, time.Now, computeBoardHitStats))
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -257,4 +265,255 @@ func TestB4_AggregationFailureReturns500(t *testing.T) {
 
 	rec := callBoardHitStats(r, "?window=7")
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+}
+
+// ---------------------------------------------------------------------------
+// 1.3 进程内内存缓存（add-home-pipeline-status-page tasks 1.3 / 11.1【永久·契约回归】）
+// ---------------------------------------------------------------------------
+
+// useBoardHitStatsCache swaps the handler-level cache for the test's instance
+// and restores it afterwards.
+func useBoardHitStatsCache(t *testing.T, cache *boardHitStatsCache) {
+	t.Helper()
+	prev := boardHitStats
+	boardHitStats = cache
+	t.Cleanup(func() { boardHitStats = prev })
+}
+
+// fakeClock is the replaceable clock seam: tests advance it past the TTL.
+type fakeClock struct{ now time.Time }
+
+func (f *fakeClock) Now() time.Time { return f.now }
+
+// countingBoardHitStats wraps the real aggregate with a call counter, an
+// injectable failure switch and an optional delay (widens the window in which
+// concurrent misses overlap for the single-flight test).
+type countingBoardHitStats struct {
+	calls atomic.Int32
+	fail  atomic.Bool
+	delay time.Duration
+	inner func(ctx context.Context, windowDays int) ([]tagging.FeedStat, error)
+}
+
+func (c *countingBoardHitStats) call(ctx context.Context, windowDays int) ([]tagging.FeedStat, error) {
+	n := c.calls.Add(1)
+	if c.fail.Load() {
+		return nil, fmt.Errorf("simulated aggregate failure #%d", n)
+	}
+	if c.delay > 0 {
+		time.Sleep(c.delay)
+	}
+	return c.inner(ctx, windowDays)
+}
+
+// installCountingBoardHitStats wires a cache backed by the counting wrapper
+// (real aggregate against the test DB) and a controllable clock.
+func installCountingBoardHitStats(t *testing.T) (*fakeClock, *countingBoardHitStats) {
+	t.Helper()
+	clock := &fakeClock{now: time.Now()}
+	counter := &countingBoardHitStats{inner: computeBoardHitStats}
+	useBoardHitStatsCache(t, newBoardHitStatsCache(boardHitStatsCacheTTL, clock.Now, counter.call))
+	return clock, counter
+}
+
+// 缓存 TTL 是 10 分钟常量（spec「TTL 约 10 分钟」，不新开配置项）。
+func TestBoardHitStatsCache_DefaultTTLIsTenMinutes(t *testing.T) {
+	require.Equal(t, 10*time.Minute, boardHitStatsCacheTTL)
+	require.Equal(t, 10*time.Minute, boardHitStats.ttl)
+}
+
+// 同窗口第二次请求命中缓存：响应一致，底层直算只执行 1 次。
+func TestBoardHitStatsCache_SameWindowHitsCache(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	seedBHFeed(t, db, "a", true)
+	_, counter := installCountingBoardHitStats(t)
+
+	first := callBoardHitStats(r, "?window=7")
+	second := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.Equal(t, first.Body.String(), second.Body.String())
+	require.Len(t, decodeItems(t, first), 1)
+	require.Equal(t, int32(1), counter.calls.Load(), "second request for the same window must not re-run the aggregate")
+}
+
+// TTL 过期后重算：TTL 内命中，跨过 TTL 再直算一次。
+func TestBoardHitStatsCache_RecomputesAfterTTL(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	seedBHFeed(t, db, "a", true)
+	clock, counter := installCountingBoardHitStats(t)
+
+	callBoardHitStats(r, "?window=7")
+	require.Equal(t, int32(1), counter.calls.Load())
+
+	clock.now = clock.now.Add(boardHitStatsCacheTTL - time.Second)
+	callBoardHitStats(r, "?window=7")
+	require.Equal(t, int32(1), counter.calls.Load(), "still inside the TTL → cache hit")
+
+	clock.now = clock.now.Add(2 * time.Second)
+	rec := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, int32(2), counter.calls.Load(), "past the TTL → recompute")
+	require.Len(t, decodeItems(t, rec), 1)
+}
+
+// 换窗口重算：7 / 30 / 90 各一条目、互不共用；回到已缓存的窗口（含缺省 7）仍命中。
+func TestBoardHitStatsCache_PerWindowEntries(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	seedBHFeed(t, db, "a", true)
+	_, counter := installCountingBoardHitStats(t)
+
+	for _, q := range []string{"?window=7", "?window=30", "?window=90"} {
+		rec := callBoardHitStats(r, q)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	require.Equal(t, int32(3), counter.calls.Load(), "each window computes once")
+
+	for _, q := range []string{"?window=7", "?window=30", "?window=90", ""} {
+		rec := callBoardHitStats(r, q)
+		require.Equal(t, http.StatusOK, rec.Code, q)
+	}
+	require.Equal(t, int32(3), counter.calls.Load(), "revisiting cached windows (and the default 7) must hit")
+}
+
+// 直算报错不缓存：失败回 500，下一次请求会重试；重试成功后结果才进缓存。
+func TestBoardHitStatsCache_FailureNotCached(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	seedBHFeed(t, db, "a", true)
+	_, counter := installCountingBoardHitStats(t)
+
+	counter.fail.Store(true)
+	failed := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusInternalServerError, failed.Code, failed.Body.String())
+	require.Equal(t, int32(1), counter.calls.Load())
+
+	counter.fail.Store(false)
+	ok := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
+	require.Equal(t, int32(2), counter.calls.Load(), "a failed aggregate must not be served from the cache")
+
+	again := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, again.Code)
+	require.Equal(t, int32(2), counter.calls.Load(), "after the retry succeeded the result is cached")
+}
+
+// 并发 N 个 miss 合并成一次直算（single-flight），全部请求都拿到 200。
+func TestBoardHitStatsCache_ConcurrentMissesComputeOnce(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	seedBHFeed(t, db, "a", true)
+	_, counter := installCountingBoardHitStats(t)
+	counter.delay = 100 * time.Millisecond
+
+	const n = 16
+	codes := make([]int, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			codes[i] = callBoardHitStats(r, "?window=90").Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, code := range codes {
+		require.Equal(t, http.StatusOK, code, "request %d", i)
+	}
+	require.Equal(t, int32(1), counter.calls.Load(), "concurrent misses for one window must share a single aggregate")
+}
+
+// 新增 feed 后下一次端点请求必须重算，不能继续返回 TTL 内的旧源列表。
+func TestBoardHitStatsCache_CreateFeedInvalidates(t *testing.T) {
+	_, r := setupBoardHitStatsTest(t)
+	_, counter := installCountingBoardHitStats(t)
+	mockHandlerFetch(t, http.StatusOK, handlerValidRSS, nil)
+	stubRefreshFeedWorker(t)
+
+	first := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.Empty(t, decodeItems(t, first))
+	require.Equal(t, int32(1), counter.calls.Load())
+
+	created := callCreateFeed(t, `{"url":"https://example.com/cache-invalidate.xml","title":"new"}`)
+	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+
+	second := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	require.Len(t, decodeItems(t, second), 1)
+	require.Equal(t, int32(2), counter.calls.Load(), "creating a feed must invalidate the cached window")
+}
+
+// 删除 feed 后下一次端点请求必须重算，不能继续返回 TTL 内的旧源列表。
+func TestBoardHitStatsCache_DeleteFeedInvalidates(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	feed := seedBHFeed(t, db, "to-delete", true)
+	_, counter := installCountingBoardHitStats(t)
+
+	first := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.Len(t, decodeItems(t, first), 1)
+	require.Equal(t, int32(1), counter.calls.Load())
+
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Params = gin.Params{{Key: "feed_id", Value: fmt.Sprint(feed.ID)}}
+	ctx.Request = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/feeds/%d", feed.ID), nil)
+	DeleteFeed(ctx)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	second := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	require.Empty(t, decodeItems(t, second))
+	require.Equal(t, int32(2), counter.calls.Load(), "deleting a feed must invalidate the cached window")
+}
+
+// tagging_enabled 是归板率条目的展示字段，更新后同样要让旧条目失效。
+func TestBoardHitStatsCache_UpdateTaggingEnabledInvalidates(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	feed := seedBHFeed(t, db, "toggle", true)
+	_, counter := installCountingBoardHitStats(t)
+
+	first := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.Equal(t, true, decodeItems(t, first)[0]["tagging_enabled"])
+
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Params = gin.Params{{Key: "feed_id", Value: fmt.Sprint(feed.ID)}}
+	ctx.Request = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/feeds/%d", feed.ID), strings.NewReader(`{"tagging_enabled":false}`))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	UpdateFeed(ctx)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	second := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	require.Equal(t, false, decodeItems(t, second)[0]["tagging_enabled"])
+	require.Equal(t, int32(2), counter.calls.Load(), "updating tagging_enabled must invalidate the cached window")
+}
+
+// 缓存失效只改变新鲜度，不改变统计口径：缓存结果与直算结果始终一致，
+// 且仍按文章去重、包含归档文章。
+func TestBoardHitStatsCache_InvalidationPreservesAggregateContract(t *testing.T) {
+	db, r := setupBoardHitStatsTest(t)
+	feed := seedBHFeed(t, db, "contract", true)
+	_, tag := seedBHHitFixture(t, db)
+	article := seedBHArticle(t, db, feed.ID, &tag.ID)
+	require.NoError(t, db.Model(&models.Article{}).Where("id = ?", article.ID).UpdateColumn("archived", true).Error)
+	_, counter := installCountingBoardHitStats(t)
+
+	first := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	InvalidateBoardHitStatsCache()
+	second := callBoardHitStats(r, "?window=7")
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	require.Equal(t, first.Body.String(), second.Body.String())
+
+	direct, err := tagging.FeedBoardHitStats(context.Background(), db, 7)
+	require.NoError(t, err)
+	require.Len(t, direct, 1)
+	require.Equal(t, int64(1), direct[0].Articles)
+	require.Equal(t, int64(1), direct[0].InBoard)
+	require.Equal(t, int32(2), counter.calls.Load(), "invalidation must force one fresh aggregate")
 }

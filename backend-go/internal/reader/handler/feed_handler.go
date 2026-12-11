@@ -32,6 +32,7 @@ type CreateFeedRequest struct {
 	MaxCompletionRetries  int    `json:"max_completion_retries"`
 	FirecrawlEnabled      bool   `json:"firecrawl_enabled"`
 	TaggingEnabled        bool   `json:"tagging_enabled"`
+	AutoTranslate         bool   `json:"auto_translate"`
 }
 
 type UpdateFeedRequest struct {
@@ -52,6 +53,7 @@ type UpdateFeedRequest struct {
 	// detection design D4/D14）：前端 FeedDetailEditor 与其它处理管线 toggle 同层、
 	// 即时保存，写的就是这个字段；缺它会让开关看似生效实则不落库。
 	AIDetectionEnabled *bool `json:"ai_detection_enabled"`
+	AutoTranslate      *bool `json:"auto_translate"`
 }
 
 func GetFeeds(c *gin.Context) {
@@ -226,16 +228,10 @@ func CreateFeed(c *gin.Context) {
 		MaxCompletionRetries:  req.MaxCompletionRetries,
 		FirecrawlEnabled:      req.FirecrawlEnabled,
 		TaggingEnabled:        req.TaggingEnabled,
+		AutoTranslate:         req.AutoTranslate,
 	})
 	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, service.ErrInvalidFeedURL) || errors.Is(err, service.ErrFeedVerification) {
-			status = http.StatusBadRequest
-		}
-		c.JSON(status, gin.H{
-			"success": false,
-			"error":   err.Error(),
-		})
+		writeFeedFetchError(c, err)
 		return
 	}
 	if !created {
@@ -246,11 +242,36 @@ func CreateFeed(c *gin.Context) {
 		return
 	}
 
+	InvalidateBoardHitStatsCache()
+
+	// 创建成功后异步首刷（design D4）：照手动刷新先同步置 refreshing（创建响应返回后
+	// 列表接口即可见「刷新中」），再走同一条 worker 拉文章/解图标。响应仍是同步 201；
+	// 首刷失败只写 refresh_status / refresh_error，不回滚建源。409 与验证失败路径不触发。
+	markFeedRefreshing(feed.ID)
+	go refreshFeedWorker(feed.ID)
+
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
 		"data":    feed.ToDict(&models.FeedStats{}),
 		"message": "Feed created successfully",
 	})
+}
+
+// writeFeedFetchError 输出建源/预览失败：分类错误回 400 并带 error_code；
+// 其余（含 DB 失败）回 500。500 分支必须留服务端日志——对外文案已脱敏，
+// 不记日志会让真实原因彻底不可查（review R-2）。
+func writeFeedFetchError(c *gin.Context, err error) {
+	var feedErr *service.FeedFetchError
+	if errors.As(err, &feedErr) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success":    false,
+			"error":      feedErr.Error(),
+			"error_code": feedErr.Code,
+		})
+		return
+	}
+	logging.Errorf("feed fetch failed (unclassified): %v | path=%s", err, c.Request.URL.Path)
+	c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "处理订阅源失败，请稍后重试。"})
 }
 
 func UpdateFeed(c *gin.Context) {
@@ -352,13 +373,31 @@ func UpdateFeed(c *gin.Context) {
 	if _, exists := bodyMap["ai_detection_enabled"]; exists && req.AIDetectionEnabled != nil {
 		updates["ai_detection_enabled"] = *req.AIDetectionEnabled
 	}
+	if _, exists := bodyMap["auto_translate"]; exists && req.AutoTranslate != nil {
+		updates["auto_translate"] = *req.AutoTranslate
+	}
 
-	if err := repository.Repo.DB().Model(&feed).Updates(updates).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success": false,
-			"error":   err.Error(),
+	db := repository.Repo.DB()
+	var errUpdate error
+	if updates["auto_translate"] == false {
+		// Serialize the switch with automatic enqueue and cancel pending jobs
+		// before the new switch value becomes visible.
+		errUpdate = db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&feed).Updates(updates).Error; err != nil {
+				return err
+			}
+			_, err := repository.DeletePendingAutoTranslationJobsByFeed(tx, feed.ID)
+			return err
 		})
+	} else {
+		errUpdate = db.Model(&feed).Updates(updates).Error
+	}
+	if errUpdate != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": errUpdate.Error()})
 		return
+	}
+	if _, exists := bodyMap["tagging_enabled"]; exists {
+		InvalidateBoardHitStatsCache()
 	}
 
 	// Trigger cleanup if MaxArticles was updated
@@ -417,6 +456,8 @@ func DeleteFeed(c *gin.Context) {
 		return
 	}
 
+	InvalidateBoardHitStatsCache()
+
 	// Clean up the feed's locally stored icon files (best effort; failures are
 	// logged inside and must not block or fail the deletion).
 	service.DeleteFeedIconFiles(feed.ID)
@@ -450,7 +491,8 @@ func RefreshFeed(c *gin.Context) {
 	feed.RefreshStatus = "refreshing"
 	feed.LastRefreshAt = &now
 	feed.RefreshError = ""
-	repository.Repo.DB().Save(&feed)
+	repository.Repo.DB().Model(&feed).
+		Select("refresh_status", "refresh_error", "last_refresh_at").Updates(&feed)
 
 	go func() {
 		refreshFeedWorker(uint(id))
@@ -462,11 +504,27 @@ func RefreshFeed(c *gin.Context) {
 	})
 }
 
-func refreshFeedWorker(feedID uint) {
+// refreshFeedWorker 走 FeedService.RefreshFeed 刷新单个订阅源，是手动刷新与创建后首刷
+// 共用的唯一后台执行体。包级变量是测试接缝（同 opml.go 的 refreshImportedFeed）：
+// 后台刷新会走真实网络 + 全局 repository，单测必须换装无副作用实现，否则 goroutine
+// 在用例结束后继续写库、串扰下一个用例。生产语义不变。
+var refreshFeedWorker = func(feedID uint) {
 	feedService := service.NewFeedService()
 	if err := feedService.RefreshFeed(context.Background(), feedID); err != nil {
 		return
 	}
+}
+
+// markFeedRefreshing 把订阅源置为「刷新中」：写 refresh_status / last_refresh_at 并清空
+// 上次 refresh_error，与手动刷新 handler 写的字段一致。只动这三列（不像 Save 整行回写），
+// 供创建后首刷与 OPML 导入共用。
+func markFeedRefreshing(feedID uint) {
+	now := time.Now()
+	repository.Repo.DB().Model(&models.Feed{}).Where("id = ?", feedID).Updates(map[string]interface{}{
+		"refresh_status":  "refreshing",
+		"last_refresh_at": &now,
+		"refresh_error":   "",
+	})
 }
 
 func FetchFeed(c *gin.Context) {
@@ -485,10 +543,7 @@ func FetchFeed(c *gin.Context) {
 	feedService := service.NewFeedService()
 	title, description, err := feedService.FetchFeedPreview(req.URL)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success": false,
-			"error":   err.Error(),
-		})
+		writeFeedFetchError(c, err)
 		return
 	}
 

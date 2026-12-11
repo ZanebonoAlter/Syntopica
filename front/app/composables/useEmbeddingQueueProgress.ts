@@ -17,6 +17,7 @@ export interface EmbeddingQueueProgressState {
   pending: number
   processing: number
   completedToday: number
+  oldestPendingAgeSeconds?: number | null
   failed: number
 }
 

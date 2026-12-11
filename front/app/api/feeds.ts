@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import { normalizeIngestStats, type FeedIngestStats, type FeedIngestStatsRaw } from './normalizers/homeMap'
 import type {
   ApiResponse,
   CreateFeedData,
@@ -7,6 +8,8 @@ import type {
   RssFeed,
   UpdateFeedData,
 } from '~/types'
+
+export type { FeedIngestStats, FeedIngestCount } from './normalizers/homeMap'
 
 export function useFeedsApi() {
   async function getFeeds(params: PaginationParams = {}): Promise<ApiResponse<RssFeed[]>> {
@@ -46,9 +49,23 @@ export function useFeedsApi() {
     return apiClient.get<{ items: FeedBoardHitStats[] }>(`/feeds/board-hit-stats?window=${windowDays}`)
   }
 
+  /**
+   * 各源时间窗内入库篇数（add-home-pipeline-status-page §2.1，只读聚合）。
+   * 时间列 = articles.created_at、**不过滤 archived**（article-retention 显式例外）；
+   * 静态段 `/feeds/ingest-stats` 先于 `/:feed_id` 注册。响应 `{ hours, total, feeds[]{feed_id, count} }`
+   * 在此归一为 camelCase + 字符串 feedId；端点未上线时后端按 `/:feed_id` 解析返回失败，
+   * 调用方据 `success=false` 不列该行、MUST NOT 用 pub_date / article_count 冒充。
+   */
+  async function getIngestStats(hours = 24): Promise<ApiResponse<FeedIngestStats>> {
+    const res = await apiClient.get<FeedIngestStatsRaw>(`/feeds/ingest-stats?hours=${hours}`)
+    if (!res.success || !res.data) return { ...res, data: undefined }
+    return { ...res, data: normalizeIngestStats(res.data) }
+  }
+
   return {
     getFeeds,
     getBoardHitStats,
+    getIngestStats,
     fetchFeed,
     createFeed,
     updateFeed,

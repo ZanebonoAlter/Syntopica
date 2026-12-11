@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,7 @@ func setupFeedHandlerRefreshTestDB(t *testing.T) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:feed_refresh_%d?mode=memory&cache=shared", time.Now().UnixNano())), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.Category{}, &models.Feed{}, &models.Article{}, &models.TopicTag{}, &models.ArticleTopicTag{}))
+	require.NoError(t, db.AutoMigrate(&models.Category{}, &models.Feed{}, &models.Article{}, &models.TopicTag{}, &models.ArticleTopicTag{}, &models.TranslationJob{}))
 	database.DB = db
 	repository.InitRepository(database.DB)
 	tagging.InitRepository(database.DB)
@@ -145,4 +146,103 @@ func TestUpdateFeedAIDetectionEnabled(t *testing.T) {
 
 	callUpdate(`{"ai_detection_enabled":false}`)
 	require.False(t, reload().AIDetectionEnabled, "关闭开关必须落库")
+}
+
+func TestUpdateFeedAutoTranslate(t *testing.T) {
+	setupFeedHandlerRefreshTestDB(t)
+	gin.SetMode(gin.TestMode)
+
+	feed := models.Feed{Title: "Auto Translate", URL: "https://example.com/auto-translate"}
+	require.NoError(t, database.DB.Create(&feed).Error)
+	require.False(t, feed.AutoTranslate, "自动翻译必须默认关闭")
+
+	callUpdate := func(body string) map[string]interface{} {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Params = gin.Params{{Key: "feed_id", Value: fmt.Sprintf("%d", feed.ID)}}
+		ctx.Request = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/feeds/%d", feed.ID), bytes.NewBufferString(body))
+		UpdateFeed(ctx)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var response struct {
+			Success bool                   `json:"success"`
+			Data    map[string]interface{} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		require.True(t, response.Success)
+		return response.Data
+	}
+	reload := func() models.Feed {
+		t.Helper()
+		var got models.Feed
+		require.NoError(t, database.DB.First(&got, feed.ID).Error)
+		return got
+	}
+
+	data := callUpdate(`{"auto_translate":true}`)
+	require.Equal(t, true, data["auto_translate"])
+	require.True(t, reload().AutoTranslate)
+	require.True(t, reload().TaggingEnabled, "其它开关不得被部分更新清掉")
+
+	callUpdate(`{"color":"#123456"}`)
+	require.True(t, reload().AutoTranslate, "未提供 auto_translate 时必须保持原值")
+
+	data = callUpdate(`{"auto_translate":false}`)
+	require.Equal(t, false, data["auto_translate"])
+	require.False(t, reload().AutoTranslate)
+}
+
+func TestUpdateFeedDisableAutoTranslateCancelsPendingAutomaticJobs(t *testing.T) {
+	setupFeedHandlerRefreshTestDB(t)
+	gin.SetMode(gin.TestMode)
+
+	feed := models.Feed{Title: "Auto Translate", URL: "https://example.com/auto-translate-cancel", AutoTranslate: true}
+	require.NoError(t, database.DB.Create(&feed).Error)
+	otherFeed := models.Feed{Title: "Other", URL: "https://example.com/auto-translate-cancel-other", AutoTranslate: true}
+	require.NoError(t, database.DB.Create(&otherFeed).Error)
+
+	newArticle := func(feedID uint, name string) models.Article {
+		t.Helper()
+		article := models.Article{
+			FeedID: feedID, Title: name, Link: "https://example.com/" + name, TranslationStatus: models.TranslationStatusPending,
+		}
+		require.NoError(t, database.DB.Create(&article).Error)
+		return article
+	}
+	autoArticle := newArticle(feed.ID, "auto-pending")
+	manualArticle := newArticle(feed.ID, "manual-pending")
+	leasedArticle := newArticle(feed.ID, "auto-leased")
+	otherArticle := newArticle(otherFeed.ID, "other-auto-pending")
+	now := time.Now()
+	jobs := []models.TranslationJob{
+		{ArticleID: autoArticle.ID, FeedID: feed.ID, Status: models.TranslationJobStatusPending, Reason: models.TranslationReasonArticleCreated, AvailableAt: now},
+		{ArticleID: manualArticle.ID, FeedID: feed.ID, Status: models.TranslationJobStatusPending, Reason: models.TranslationReasonManualAPITrigger, AvailableAt: now},
+		{ArticleID: leasedArticle.ID, FeedID: feed.ID, Status: models.TranslationJobStatusLeased, Reason: models.TranslationReasonArticleCreated, AvailableAt: now},
+		{ArticleID: otherArticle.ID, FeedID: otherFeed.ID, Status: models.TranslationJobStatusPending, Reason: models.TranslationReasonArticleCreated, AvailableAt: now},
+	}
+	for i := range jobs {
+		require.NoError(t, database.DB.Create(&jobs[i]).Error)
+	}
+
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Params = gin.Params{{Key: "feed_id", Value: fmt.Sprintf("%d", feed.ID)}}
+	ctx.Request = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/feeds/%d", feed.ID), bytes.NewBufferString(`{"auto_translate":false}`))
+	UpdateFeed(ctx)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var remaining []models.TranslationJob
+	require.NoError(t, database.DB.Order("id").Find(&remaining).Error)
+	require.Len(t, remaining, 3)
+	ids := make([]uint, 0, len(remaining))
+	for _, job := range remaining {
+		ids = append(ids, job.ID)
+	}
+	require.NotContains(t, ids, jobs[0].ID, "pending 自动作业应被删除")
+	require.Contains(t, ids, jobs[1].ID, "手动触发的 pending 作业应保留")
+	require.Contains(t, ids, jobs[2].ID, "leased 作业应保留")
+	require.Contains(t, ids, jobs[3].ID, "其它 feed 的作业应保留")
+	require.Equal(t, models.TranslationStatusIncomplete, reloadArticle(t, autoArticle.ID).TranslationStatus)
+	require.Equal(t, models.TranslationStatusPending, reloadArticle(t, manualArticle.ID).TranslationStatus)
+	require.Equal(t, models.TranslationStatusPending, reloadArticle(t, leasedArticle.ID).TranslationStatus)
 }

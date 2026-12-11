@@ -4,7 +4,7 @@
  * 所有 feature 和 store 统一通过此函数转换 API 响应
  */
 
-import type { AiDetectionSource, AiDetectionStatus, Article, ArticleDetection, ArticleTag } from '~/types'
+import type { AiDetectionSource, AiDetectionStatus, Article, ArticleDetection, ArticleTag, TranslationStatus } from '~/types'
 
 export interface ArticleTagPayload {
   id?: number
@@ -59,6 +59,16 @@ export interface ArticlePayload {
   ai_detection_source?: string
   /** 判定时间 */
   ai_detection_at?: string
+  /** 译名（仅详情接口返回） */
+  translated_title?: string | null
+  /** 译文正文（仅详情接口返回） */
+  translated_content?: string | null
+  /** 翻译状态（仅详情接口返回） */
+  translation_status?: string
+  /** 翻译失败原因（仅详情接口返回） */
+  translation_error?: string | null
+  /** 翻译完成时间（RFC3339，仅详情接口返回） */
+  translated_at?: string | null
 }
 
 /**
@@ -74,6 +84,7 @@ export interface ArticleDetectionPayload {
 
 const AI_DETECTION_STATUSES: readonly AiDetectionStatus[] = ['unknown', 'suspect', 'not_ai']
 const AI_DETECTION_SOURCES: readonly AiDetectionSource[] = ['llm', 'manual']
+const TRANSLATION_STATUSES: readonly TranslationStatus[] = ['incomplete', 'pending', 'complete', 'failed', 'skipped']
 
 /** 判定状态取值收敛：非枚举值一律视为「未判定」（不展示任何标记）。 */
 export function normalizeAiDetectionStatus(value: unknown): AiDetectionStatus | undefined {
@@ -83,6 +94,38 @@ export function normalizeAiDetectionStatus(value: unknown): AiDetectionStatus | 
 /** 判定来源取值收敛：非枚举值一律视为无来源。 */
 export function normalizeAiDetectionSource(value: unknown): AiDetectionSource | undefined {
   return AI_DETECTION_SOURCES.includes(value as AiDetectionSource) ? (value as AiDetectionSource) : undefined
+}
+
+/**
+ * 翻译字段的 snake_case → camelCase 映射（add-feed-auto-translate）。
+ * 只在源载荷实际带键时输出，列表 / PUT 窄响应缺键时不会制造 undefined 覆盖本地译文。
+ */
+export function normalizeArticleTranslation(payload: ArticlePayload): Partial<Pick<Article,
+  'translatedTitle' | 'translatedContent' | 'translationStatus' | 'translationError' | 'translatedAt'
+>> {
+  const translated: Partial<Pick<Article,
+    'translatedTitle' | 'translatedContent' | 'translationStatus' | 'translationError' | 'translatedAt'
+  >> = {}
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'translated_title')) {
+    translated.translatedTitle = payload.translated_title ?? null
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'translated_content')) {
+    translated.translatedContent = payload.translated_content ?? null
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'translation_status')) {
+    translated.translationStatus = TRANSLATION_STATUSES.includes(payload.translation_status as TranslationStatus)
+      ? payload.translation_status as TranslationStatus
+      : 'incomplete'
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'translation_error')) {
+    translated.translationError = payload.translation_error ?? null
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'translated_at')) {
+    translated.translatedAt = payload.translated_at ?? null
+  }
+
+  return translated
 }
 
 /**
@@ -150,5 +193,6 @@ export function normalizeArticle(article: ArticlePayload): Article {
     tagCount: typeof article.tag_count === 'number' ? article.tag_count : undefined,
     tags: normalizeArticleTags(article.tags),
     ...normalizeArticleDetection(article),
+    ...normalizeArticleTranslation(article),
   }
 }

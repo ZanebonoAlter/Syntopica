@@ -24,7 +24,7 @@ doc-impact-applies: docs/reference/ | section=注册点速查
 
 ## 注册点速查
 
-三种头部注释是 harness（constraint-injection / doc-impact / spec-gate）的机器接口，**写错不报错、静默失效**：
+这些注释和制品供 harness 读取，位置、写法和缺项后果见下表：
 
 | 注释 | 放哪 | 语法 | 仓库实例 | 写错的后果 |
 | --- | --- | --- | --- | --- |
@@ -36,7 +36,23 @@ doc-impact-applies: docs/reference/ | section=注册点速查
 | human-feedback 条目格式 | change 的 **human-feedback.md**（可选制品；收到用户对产物的反馈时记入） | 标题行 `### FB-<N> <日期>【<类型>\|<归因>】<标题>` + 状态行 `- **状态**：<状态>`；类型二值 产品\|流程，归因五类封闭 frontend\|backend\|test-gap\|fact-check\|process（多因按根因优先归 fact-check），状态五值封闭 待处理\|处理中\|已消化\|已转挂\|已放弃（契约源：add-change-lifecycle-retro design D7；词表 `feedback.sh menu`） | `openspec/changes/ai-provider-model-overhaul/human-feedback.md`：10 条含归因标注与状态，verify 全处置 | 词表外归因/缺状态行 → `harness-retro --lifecycle` 第五段计「格式异常」单列、`feedback.sh verify` 状态不明视同未处置提醒（归档对账不阻断）；不进 events.db（文件随 change 归档永久保存） |
 | review 建账与豁免 marker | change 的 **review.md**（步骤 4 review 意见建账）+ **proposal.md 头部**豁免声明 | 条目标题行 `### R-<N> <日期>【High\|Medium\|Low】<标题>`（编号自 R-1 自增）+ 状态行 `- **状态**：<处置词>`（五值封闭：待处理/已修复/已采纳/已驳回/误报丢弃，括号说明可选）；零发现写显式声明行 `- 审毕无发现（审查范围：<说明>）`；不做 review 的 change 在 proposal.md 头部机器可读注释区（与 ui-impact 同层）写 `<!-- review: waived -->`（理由写在正文，单文件小修不豁免；契约源：add-review-trace-gate design D3/D4） | `openspec/changes/add-review-trace-gate/review.md`（本 change 自吃狗粮） | 词表外等级/状态不计入合法条目、空壳文件同零痕迹 → `review-trace.sh` 退出码 1，spec-gate 检查⑤阻断归档；marker 写在正文段落不识别；waived 占比进 `harness-retro --lifecycle` review 覆盖统计；review.md 不进 events.db（随 change 归档永久保存） |
 
-**flow 节名红线**：flow 文档的注入按「业务约束与不变量」节名**硬编码抓取**——节名写成「业务红线」「约束」等别名，域声明注入静默取不到节（A 段五段式校验也会 FAIL）。
+**意图（非 schema 制品）**：`intent.md` 放在 change 根目录，四段是「原话 / 目标 / 不做 / 来源」，不列入 OpenSpec schema。
+在 `proposal.md` 头部机器可读注释区与 `ui-impact` 并列写 `<!-- intent: pinned -->`；写在正文不算。
+
+**flow 节名红线**：flow 文档的注入按「业务约束与不变量」节名**硬编码抓取**——节名写成「业务红线」「约束」等别名，域声明注入静默取不到节（A 段五段式校验也会 FAIL）。节名与域文档目录的**缺省值**（`业务约束与不变量` / `docs/reference/flow`）可由 `.pi/constraint-injection.json` 的 `redlineSection` / `domainDir` 改（externalize-project-profile，机制见 [`harness/pi-extensions.md`](../harness/pi-extensions.md)「项目布局配置」）；本仓库不改建用缺省，上面的硬编码提醒照样成立。
+
+## diagrams marker 与伪代码节
+
+**marker**（`proposal.md` 头部，与 `ui-impact` 同层）：
+
+```
+<!-- diagrams: full(白话理由) -->     有图；design-diagram.md 必须存在且含 mermaid 块
+<!-- diagrams: none(白话理由) -->     无图；理由必填，写清为什么不需要
+```
+
+机器只查「有没有 marker / 理由空不空 / 图文件在不在」，**不判理由是否成立**——那是 review 与看图人的事（详见 `开发执行规范.md` §13）。
+
+**伪代码节**（`design.md`）：必须有 `## 核心逻辑（伪代码）`，覆盖数据结构、主控制流、失败与边界分支；粒度到「看伪代码能发现问题」为止。无控制流变化时写 `N/A：<理由>`。
 
 ## 族级 capability 与来源注释
 
@@ -99,6 +115,59 @@ capability **按功能族划，不按 change 划**。每来一个 change 就新�
 - 红线层提取失败（0 条）、拼接低于 `minSectionBytes`（缺省 512B）或约束节缺失时，声明域注入回退**取数指引行**（路径+节名+digest 命令，零正文）——不遵循本格式 = 该域红线不进注入，模型只能自己 read 全文，红线「必达」降级为「靠自觉」。
 
 提取器实现：`.pi/extensions/lib/constraint-redlines.ts` 的 `extractRedlines()`（顶层列表项行取首个 `**...**` 块，保留原文顺序与编号）——constraint-injection 扩展与 `scripts/harness/constraint-digest.sh` **双引同一实现**，红线提取只有这一份，脚本侧禁止另写正则；格式规范与提取器语义同步演进，改一处必改另一处。
+
+> **marker 理由括号怎么写才够大白话**（`diagrams: none(...)` 那类）→ 见下方 §汇报叙事。
+
+## 汇报叙事：先给人话（EIAL5，2026-11-27）
+
+> 来源：台账 ISS-11，用户原话「用 explain as i am 5 的程度进行解答是有必要的」。
+> 这条**只做规范，不做门禁**——理由见本节末尾。
+
+### 规则
+
+**任何向用户汇报的场合，第一段用大白话，结构化信息放后面。**
+
+第一段要能回答两个问题：
+1. **发生了什么**（对用户而言，不是对代码而言）
+2. **对你有什么影响**（要你做什么 / 你会看到什么不同）
+
+术语、条款编号、`file:line`、门禁项名、脚本命令——**都可以有，但放在第二段之后**。
+
+完工回报把第一段写成三行：**目标**（原先想做到什么）、**结果**（到了 / 没到，没到写理由）、**多做了什么**（没有就写「无」）。命令和日志放在三行之后。
+
+### 四种最常翻车的场合
+
+| 场合 | 反例 | 正例 |
+| --- | --- | --- |
+| change 完工的部署影响 | 「`agentOverridesByProvider` 三层配置已生效」 | 「以后换订阅不用改文件了，切一下主会话就行」 |
+| review 收口 | 「R-1 High：参数顺序错导致记账为零」 | 「有个 bug 让统计一直没记上，因为传参传错了地方」 |
+| 制品 marker 的理由 | `diagrams: none(无状态机/跨层调用/schema 变更)` | `diagrams: none(只把「确认」两个字改成「标记」，别处没动)` |
+| 派发前方案说明 | 「按 §0.6 步骤 3 取域红线」 | 「我先把这片的红线抄给你看，免得派下去做错」 |
+
+### 和门禁机检格式怎么共存
+
+`review.md` 要求 `### R-<N> <日期>【级别】<标题>` 这种机器可解析的格式——这跟「第一段说人话」不冲突：**顶部的自由人话段不计入门禁解析，`### R-N` 块从第二段起算**。实测 `review-trace.sh` 只扫 `###` 开头的块，人话段放着不影响。
+
+### 判据（自检，不是机检）
+
+**5 秒自检**：数一遍第一段里的内部术语（`reasonCode` / `fail-open` / `幂等` / `R-1` / 模块名），**>0 个就挪到后面**。
+
+**30 秒自检**：把第一段读给**不熟悉本项目的人**听，他能不能复述出「这次改了什么范围」。复述不出来就是没写够——多半是术语太多，或者省略了主语（「已生效」→ 什么生效了？）。
+
+两道都过不了，别急着发。
+
+### 为什么不做机械校验
+
+用户明确：「不用机械校验，靠自觉（也没法机械校验）」。
+
+**只能判「字样在不在」的检查会催生应付式写法**。具体两个洞：
+
+1. **黑名单永远不全**——规定「首段不得出现 `R-1` / `reasonCode` / `MUST`」，那我换个没被列进去的术语（`fail-open`、`幂等`、`白名单`）照样能过
+2. **挡不住空话首段**——「这次改动优化了流程」满足所有格式要求，但什么也没说
+
+规则满足了，可读性没改善，还多一道维护成本。
+
+这跟 `ui-prototype-mechanics` 那轮**撤掉三项 CSS 检查**是同一个教训：`outline:none` 也能满足「有 :focus」，`padding:24px` 也能满足「热区够大」。**判不了的就不判，写清规范让人自己负责。**
 
 ## 最佳实践案例（照这些抄）
 

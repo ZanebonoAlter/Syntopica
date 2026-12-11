@@ -622,7 +622,7 @@ group_V() {
 	assert_eq "TC-V03 全绿 payload.ok=true / fails=[]（空数组非 null）" "1|0|1" \
 		"$(q "SELECT json_extract(payload,'\$.ok'), json_array_length(payload,'\$.fails'), json_type(payload,'\$.fails')='array' FROM events WHERE kind='patrol.check' ORDER BY id DESC LIMIT 1;")"
 
-	# TC-V04 保留期 30 天（静态断言；行为断言在 .pi/extensions/tests/harness-log.smoke.cjs）
+	# TC-V04 保留期 30 天（静态断言；行为断言在本仓 .pi/extensions/tests/harness-log.smoke.cjs）
 	retention="$(grep -c '"patrol.check": 30' "$REPO_ROOT/.pi/extensions/lib/harness-log.ts" || true)"
 	assert_eq "TC-V04 harness-log RETENTION_DAYS 含 patrol.check:30" "1" "$retention"
 	assert_eq "TC-V04 扩展侧行为 smoke 已覆盖 patrol.check" "1" \

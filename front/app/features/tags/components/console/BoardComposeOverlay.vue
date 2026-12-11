@@ -6,29 +6,39 @@
  * 三栏工作面主动替换（契约 §3「旧能力去向」）。旧 `useInlineCompose.adopt` 的相似补选语义
  * 保留在 `useInlineCompose`（线程浏览器仍在用），编排态不复用。
  *
- * 布局：左栏候选泳道（原生复选框组/成员）｜中央 SVG 画布（容器真实像素 1:1、话题带 + 散点悬停）
+ * 布局（新建模式）：左栏候选泳道（原生复选框组/成员）｜中央 SVG 画布（容器真实像素 1:1、话题带 + 散点悬停）
  * ｜右栏三段（当前事件线索 / 可补充的事件 / tab：已选事件 + 按标题找）。
  *
+ * 布局（修正模式，topic-lane-subject-evidence 3.6/3.7）：**两栏** `minmax(0, 1fr) 300px`——
+ * 中央画布｜右栏动作区 + 三段列表（待选推荐 / 已选成员 / 已移出）。
+ * 挑选弹窗确定即写入首义草稿，右栏保存才落库。
+ *
  * 口径来源：`lane-compose-implementation-contract.md`（唯一口径）+ delta spec
- * `specs/workshop-lane-compose/spec.md`。窄屏（<768px）只提示宽屏/横屏，不画残缺工作台。
+ * `specs/workshop-lane-compose/spec.md` + `specs/lane-correction-surface/spec.md`。
+ * 窄屏（<768px）只提示宽屏/横屏，不画残缺工作台。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppDialog from '~/components/ui/AppDialog.vue'
 import AppInput from '~/components/ui/AppInput.vue'
 import AppPageShell from '~/components/ui/AppPageShell.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import { unclassifiedIds, type LaneThresholdTier } from '~/features/tags/composables/laneComposeLogic'
 import LaneComposeCandidates from '~/features/tags/components/compose/LaneComposeCandidates.vue'
 import LaneComposeCanvas from '~/features/tags/components/compose/LaneComposeCanvas.vue'
 import LaneComposeInspector from '~/features/tags/components/compose/LaneComposeInspector.vue'
-import LaneAnchorScope from '~/features/tags/components/console/LaneAnchorScope.vue'
+import LaneAnchorPickerDialog from '~/features/tags/components/console/LaneAnchorPickerDialog.vue'
+import LaneConstraintDialog from '~/features/tags/components/console/LaneConstraintDialog.vue'
 import LaneConstraintScope from '~/features/tags/components/console/LaneConstraintScope.vue'
 import LaneCorrectionCanvas from '~/features/tags/components/console/LaneCorrectionCanvas.vue'
-import LaneMemberList from '~/features/tags/components/console/LaneMemberList.vue'
+import LaneMemberPanel from '~/features/tags/components/console/LaneMemberPanel.vue'
 import LaneRecommendationList from '~/features/tags/components/console/LaneRecommendationList.vue'
+import LaneRemovedPanel from '~/features/tags/components/console/LaneRemovedPanel.vue'
 import ObservationRangeControls from '~/features/tags/components/console/ObservationRangeControls.vue'
 import { useLaneCompose, type LaneComposeConfirmRequest } from '~/features/tags/composables/useLaneCompose'
 import { useLaneCorrection } from '~/features/tags/composables/useLaneCorrection'
+import type { LaneSubjectTerms } from '~/api/dailyReports'
 import type { ManualTopicResult } from '~/api/persistentTopics'
 import { useIsNarrowViewport } from '~/composables/useMediaQuery'
 
@@ -41,6 +51,7 @@ const props = defineProps<{
   topicId?: number
   /** 修正模式的泳道名（标题可就地编辑）。 */
   laneLabel?: string
+  laneOptions?: { label: string, value: string }[]
 }>()
 
 const emit = defineEmits<{
@@ -48,6 +59,7 @@ const emit = defineEmits<{
   saved: [topic?: ManualTopicResult]
   /** 修正模式：泳道名就地编辑已保存。 */
   renamed: [label: string]
+  switchLane: [topicId: number]
 }>()
 
 /** 修正模式（既有泳道）；新建模式行为不变。 */
@@ -107,7 +119,7 @@ function onNamingDialogUpdate(open: boolean): void {
 }
 
 async function confirmCreate(): Promise<void> {
-  const ok = await compose.save(nameDraft.value)
+  const ok = await compose.save(nameDraft.value, draftSubjectTerms.value)
   if (ok) {
     namingOpen.value = false
   }
@@ -119,19 +131,21 @@ function handleSaved(topic?: ManualTopicResult): void {
   emit('close')
 }
 
+/** 新建模式的辅助标签约束草稿（由 LaneConstraintScope 的 draft 模式上报）。 */
+const draftConstraints = ref<Array<{ term: string, mode: 'required' | 'preferred' }>>([])
+/** 新建泳道的主体词 / 别名草稿，随建话题一次提交。 */
+const draftSubjectTerms = ref<LaneSubjectTerms>({ subject_terms: [], subject_aliases: [] })
+
+function onDraftSubjectTerms(subject: LaneSubjectTerms): void {
+  draftSubjectTerms.value = subject
+}
+
 const compose = useLaneCompose({
   boardId: computed(() => props.boardId),
   requestConfirm,
   onSaved: handleSaved,
   draftConstraints: () => draftConstraints.value,
 })
-
-/**
- * 新建模式的辅助标签约束草稿（由 LaneConstraintScope 的 draft 模式上报）。
- * 保存时随建话题一并提交 → 后端在同一个事务里写 topic + 首义留痕 + 约束行。
- * 无约束时不发该字段（与存量调用字节一致）。
- */
-const draftConstraints = ref<Array<{ term: string, mode: 'required' | 'preferred' }>>([])
 
 // ── 阈值三档（画布工具条控件；与右栏「可补充的事件」共用同一状态） ────────
 const THRESHOLD_TIERS: { key: LaneThresholdTier, label: string }[] = [
@@ -177,11 +191,6 @@ function onAdoptChain(key: string): void {
  * （`selectedIds` / `laneName` / 候选链），两者互不影响（workshop-lane-compose 契约）。
  */
 const laneTitle = ref(props.laneLabel ?? '')
-
-watch(() => props.laneLabel, (value) => {
-  if (!nameEditing.value) laneTitle.value = value ?? ''
-})
-
 const correction = useLaneCorrection({
   boardId: computed(() => props.boardId),
   topicId: computed(() => props.topicId ?? 0),
@@ -189,26 +198,56 @@ const correction = useLaneCorrection({
   onRenamed: (label) => emit('renamed', label),
 })
 
-/** 首义节点 id 列表（成员行的「首义」标）。 */
-const anchorIdList = computed(() => correction.anchorNodes.value.map(node => node.id))
-/** 成员 id 列表（首义池内的身份标注）。 */
-const memberIdList = computed(() => correction.memberNodes.value.map(node => node.id))
-/** 已勾选的首义范围节点（与画布折叠带同一份）。 */
-const anchorSelectionList = computed(() => [...correction.anchorSelection.value])
+watch(() => props.laneLabel, value => correction.syncLaneLabel(value ?? ''))
+
+/** 即使历史节点详情尚未读到，也保留完整的首义集合供弹窗预勾。 */
+const anchorIdList = computed(() => correction.anchorSectionIds.value.map(String))
 /** 正在提交的节点（按钮 loading）。 */
 const pendingIdList = computed(() => [...correction.pendingIds.value])
-/** 画布空态（只有「无节点可展示」走画布；「无成员」走左栏）。 */
+const visibleRemovedNodes = computed(() => correction.removedNodes.value.filter(node => !node.outsideWindow))
+const failedAssignments = computed(() => Object.fromEntries(correction.draftReceipts.value.flatMap((receipt) => {
+  const id = receipt.key.split(':')[1]
+  return !receipt.ok && receipt.error && receipt.key.startsWith('assignment:') && id && correction.draftNodeIds.value.includes(id)
+    ? [[id, receipt.error]] : []
+})))
+/** 画布空态（只有「无节点可展示」走画布；「无成员」走右栏段内空态）。 */
 const canvasEmptyNote = computed(() => (
   correction.emptyKind.value === 'no-nodes' ? '该日期范围内没有可展示的事件。' : null
 ))
 
-// ── 泳道名就地编辑（标题处点文字变输入框；零弹窗） ─────────────────────────
+const pickerOpen = ref(false)
+
+function openPicker(): void {
+  if (correction.draftSaving.value) return
+  correction.anchorDateRange.value = 'window'
+  correction.anchorScope.value = 'all'
+  void correction.loadAnchorCandidates()
+  pickerOpen.value = true
+}
+
+const constraintsOpen = ref(false)
+const constraintTrigger = ref<HTMLElement | null>(null)
+
+function openConstraints(event: Event): void {
+  if (correction.draftSaving.value) return
+  constraintTrigger.value = event.currentTarget as HTMLElement
+  if (!correction.constraintsError.value) void correction.loadConstraints()
+  constraintsOpen.value = true
+}
+
+function closeConstraints(): void {
+  constraintsOpen.value = false
+  void nextTick(() => constraintTrigger.value?.focus({ preventScroll: true }))
+}
+
+// ── 泳道名就地编辑 ─────────────────────────────────────────────────────────
 const nameEditing = ref(false)
 const laneNameDraft = ref('')
-const nameSaving = ref(false)
 const nameWrap = ref<HTMLElement | null>(null)
 
 function startNameEdit(): void {
+  if (correction.draftSaving.value) return
+  correction.renameError.value = null
   laneNameDraft.value = laneTitle.value
   nameEditing.value = true
   void nextTick(() => {
@@ -218,39 +257,30 @@ function startNameEdit(): void {
   })
 }
 
-async function commitNameEdit(): Promise<void> {
-  if (nameSaving.value) return
-  nameSaving.value = true
-  const ok = await correction.commitRename(laneNameDraft.value)
-  nameSaving.value = false
-  if (ok) nameEditing.value = false
+function commitNameEdit(): void {
+  if (nameEditing.value && correction.commitRename(laneNameDraft.value)) nameEditing.value = false
 }
 
 function cancelNameEdit(): void {
-  if (nameSaving.value) return
   nameEditing.value = false
-  laneNameDraft.value = laneTitle.value
+  correction.renameError.value = null
 }
 
 function onNameKeydown(event: KeyboardEvent): void {
+  if (event.isComposing) return
   if (event.key === 'Enter') {
     event.preventDefault()
-    void commitNameEdit()
-    return
-  }
-  if (event.key === 'Escape') {
+    commitNameEdit()
+  } else if (event.key === 'Escape') {
     event.preventDefault()
-    // 就地编辑的 Esc 只取消编辑：必须阻断冒泡，否则 window 级 Esc 监听
-    // （此时 nameEditing 已置 false）会把整个修正工作面一起关掉（2026-11-15 实测）。
     event.stopPropagation()
     cancelNameEdit()
   }
 }
 
-/** 失焦取消（改写未保存就还原标题）。 */
 function onNameFocusOut(): void {
-  if (nameSaving.value) return
-  cancelNameEdit()
+  if (laneNameDraft.value.trim()) commitNameEdit()
+  else cancelNameEdit()
 }
 
 // ── 窗口控件（ObservationRangeControls 复用：模态本地，不写 router/query） ────
@@ -264,11 +294,90 @@ async function onCorrectionSourceChange(days: number): Promise<void> {
   await correction.setWindow(days as 7 | 14 | 30 | 365)
 }
 
-// ── 退出 ──────────────────────────────────────────────────────────────────
+type LeaveTarget = 'close' | number
+
+const leaveTarget = ref<LeaveTarget | null>(null)
+const continueEditingTarget = ref<HTMLElement | null>(null)
+const receiptsPanel = ref<HTMLDetailsElement | null>(null)
+const receiptsSummary = ref<HTMLElement | null>(null)
+let leaveTrigger: HTMLElement | null = null
+const correctionModalOpen = computed(() => pickerOpen.value || constraintsOpen.value || leaveTarget.value !== null)
+const saveDisabled = computed(() => correction.draftCount.value === 0 || correction.loading.value)
+const receiptsText = computed(() => {
+  if (correction.draftSaving.value) return '正在保存 · 逐项回执'
+  const receipts = correction.draftReceipts.value
+  const failed = receipts.filter(item => !item.ok).length
+  return `已保存 ${receipts.length - failed} 项${failed ? `，${failed} 项失败，请重试` : ''}`
+})
+
+function finishLeave(target: LeaveTarget): void {
+  if (target === 'close') emit('close')
+  else emit('switchLane', target)
+}
+
+function requestLeave(target: LeaveTarget): void {
+  if (correction.draftSaving.value || correctionModalOpen.value) return
+  if (nameEditing.value) onNameFocusOut()
+  if (!correction.draftCount.value) {
+    finishLeave(target)
+    return
+  }
+  leaveTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  leaveTarget.value = target
+  void nextTick(async () => {
+    await nextTick() // 等 AppDialog 的初始焦点落定，再聚焦非破坏性操作。
+    continueEditingTarget.value?.querySelector('button')?.focus({ preventScroll: true })
+  })
+}
+
+function requestLaneSwitch(value: string | number): void {
+  const id = Number(value)
+  if (!isCorrection.value || !Number.isSafeInteger(id) || id <= 0 || id === props.topicId) return
+  requestLeave(id)
+}
+
+defineExpose({ requestLaneSwitch })
+
+function keepEditing(): void {
+  leaveTarget.value = null
+  const trigger = leaveTrigger
+  leaveTrigger = null
+  void nextTick(() => trigger?.focus({ preventScroll: true }))
+}
+
+function discardAndLeave(): void {
+  const target = leaveTarget.value
+  if (target === null) return
+  correction.discardDraft()
+  leaveTarget.value = null
+  leaveTrigger = null
+  finishLeave(target)
+}
+
+async function saveCorrection(target?: LeaveTarget): Promise<void> {
+  if (correction.draftSaving.value) return
+  if (nameEditing.value) onNameFocusOut()
+  if (saveDisabled.value) return
+  const saving = correction.saveDraft()
+  void nextTick(() => {
+    if (receiptsPanel.value) receiptsPanel.value.open = true
+    receiptsSummary.value?.focus({ preventScroll: true })
+  })
+  const result = await saving
+  if (target !== undefined && result && !result.failed && !correction.draftCount.value) finishLeave(target)
+}
+
+function saveAndLeave(): void {
+  const target = leaveTarget.value
+  if (target === null || saveDisabled.value) return
+  leaveTarget.value = null
+  leaveTrigger = null
+  void saveCorrection(target)
+}
+
 async function onCancel(): Promise<void> {
-  // 修正模式的改动逐条即时落库，没有「未保存草稿」，直接退出。
   if (isCorrection.value) {
-    emit('close')
+    requestLeave('close')
     return
   }
   const ok = await compose.cancel()
@@ -276,19 +385,15 @@ async function onCancel(): Promise<void> {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
-  // 就地改名中：Esc 归输入框自己处理（先取消编辑，不退出工作面）。
-  if (nameEditing.value) return
-  if (isCorrection.value) {
-    emit('close')
-    return
-  }
-  if (confirmOpen.value || namingOpen.value) return
-  // 检索态：Esc 先退出检索（不改成员），再按一次才退出编排态
-  if (searchActive.value) {
+  if (event.key !== 'Escape' || event.defaultPrevented || nameEditing.value) return
+  // window 捕获阶段先让弹窗或已打开的下拉处理 Esc，不能同一次键击再离开工作面。
+  if (correctionModalOpen.value || confirmOpen.value || namingOpen.value) return
+  if (event.target instanceof Element && event.target.closest('[role="listbox"], [role="combobox"][aria-expanded="true"]')) return
+  if (!isCorrection.value && searchActive.value) {
     searchQuery.value = ''
     return
   }
+  event.preventDefault()
   void onCancel()
 }
 
@@ -298,7 +403,7 @@ onMounted(async () => {
   if (isNarrow.value) return
   previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
-  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('keydown', onKeydown, true)
   if (isCorrection.value) {
     await correction.load()
     void correction.reloadCurve() // 365 日本泳道曲线（独立 payload，失败可单独重试）
@@ -309,7 +414,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('keydown', onKeydown, true)
   if (previousOverflow !== null) {
     document.body.style.overflow = previousOverflow
     previousOverflow = null
@@ -329,54 +434,82 @@ onBeforeUnmount(() => {
       v-else
       class="bco"
       :class="{ 'bco--correction': isCorrection }"
+      :inert="isCorrection && correctionModalOpen"
       data-testid="board-compose"
       role="dialog"
       aria-modal="true"
       :aria-label="`${isCorrection ? `修正泳道 · ${laneTitle}` : `新建泳道 · ${boardLabel}`}`"
     >
       <header class="bco__top">
-        <button type="button" class="bco__back" data-testid="compose-cancel" @click="onCancel">← 返回</button>
-        <h2 class="bco__title">
-          <!-- 修正模式：泳道名就地编辑（点文字变输入框，Enter 保存 / Esc 取消 / 失焦取消，零弹窗） -->
-          <template v-if="isCorrection">
-            <button
-              v-if="!nameEditing"
-              type="button"
+        <AppButton variant="ghost" size="sm" class="bco__back" :disabled="isCorrection && correction.draftSaving.value" data-testid="compose-cancel" @click="onCancel">← 返回</AppButton>
+        <template v-if="isCorrection">
+          <h2 v-if="!nameEditing" class="bco__title">
+            <AppButton
+              variant="ghost"
+              size="sm"
               class="bco__lane-name"
+              :disabled="correction.draftSaving.value"
               data-testid="lane-correction-name"
               @click="startNameEdit"
-            >{{ laneTitle }}</button>
-            <div
-              v-else
-              ref="nameWrap"
-              class="bco__name-edit"
-              @keydown="onNameKeydown"
-              @focusout="onNameFocusOut"
-            >
-              <AppInput
-                input-id="lane-correction-name-input"
-                :model-value="laneNameDraft"
-                maxlength="120"
-                data-testid="lane-correction-name-input"
-                @update:model-value="laneNameDraft = String($event ?? '')"
-              />
-            </div>
-          </template>
-          <template v-else>新建泳道</template>
-        </h2>
-        <span v-if="isCorrection" class="bco__window-label" data-testid="lane-correction-window-label">{{ correction.windowLabel.value }}</span>
-        <span v-else class="bco__window-label" data-testid="lane-compose-window-label">{{ compose.windowLabel.value }}</span>
+            >{{ laneTitle }}</AppButton>
+          </h2>
+          <div v-else ref="nameWrap" class="bco__name-edit" @keydown="onNameKeydown" @focusout="onNameFocusOut">
+            <AppInput
+              input-id="lane-correction-name-input"
+              :model-value="laneNameDraft"
+              aria-label="泳道名"
+              :disabled="correction.draftSaving.value"
+              maxlength="120"
+              data-testid="lane-correction-name-input"
+              @update:model-value="laneNameDraft = String($event ?? '')"
+            />
+            <p v-if="correction.renameError.value" class="bco__error" role="alert">{{ correction.renameError.value }}</p>
+          </div>
+          <span v-if="correction.renameDirty.value" class="bco__draft-mark" data-testid="lane-correction-rename-draft">未保存</span>
+          <span class="bco__window-label" data-testid="lane-correction-window-label">{{ correction.windowLabel.value }}</span>
+          <AppSelect
+            v-if="laneOptions?.some(lane => lane.value !== String(topicId))"
+            class="bco__lane-switch"
+            :items="laneOptions.filter(lane => lane.value !== String(topicId))"
+            placeholder="切换泳道"
+            aria-label="切换泳道"
+            data-testid="lane-correction-switch"
+            size="sm"
+            :host-z="Z_INDEX.dialog"
+            :disabled="correction.draftSaving.value"
+            @update:model-value="requestLaneSwitch"
+          />
+        </template>
+        <template v-else>
+          <h2 class="bco__title">新建泳道</h2>
+          <span class="bco__window-label" data-testid="lane-compose-window-label">{{ compose.windowLabel.value }}</span>
+        </template>
 
-        <!-- 修正模式：生效时机结论型徽标，常驻标题行右侧（只给结论，不解释机制） -->
-        <div v-if="isCorrection" class="bco__effect-badges" data-testid="lane-correction-effect-badges">
-          <span class="bco__timing bco__timing--now">立即生效</span>
-          <span class="bco__timing bco__timing--next">次日日报生效</span>
-          <span class="bco__timing bco__timing--plain">无需保存</span>
-        </div>
+        <span v-if="isCorrection" class="bco__timing" data-testid="lane-correction-effect-badges">保存后生效</span>
       </header>
 
+      <details
+        v-if="isCorrection && (correction.draftSaving.value || correction.draftReceipts.value.length)"
+        ref="receiptsPanel"
+        open
+        class="bco__receipts"
+        data-testid="lane-correction-receipts"
+      >
+        <summary ref="receiptsSummary"><span aria-live="polite">{{ receiptsText }}</span></summary>
+        <ul class="scroll-thin" aria-label="逐项保存结果">
+          <li v-for="item in correction.draftReceipts.value" :key="item.key" :class="{ 'bco__receipt-failed': !item.ok }">
+            {{ item.label }} · {{ item.ok ? '已保存' : `保存失败：${item.error}` }}
+          </li>
+        </ul>
+      </details>
+      <p
+        v-if="isCorrection && correction.actionError.value && !correction.draftReceipts.value.some(item => item.error === correction.actionError.value)"
+        class="bco__action-error"
+        role="alert"
+      >{{ correction.actionError.value }}</p>
+
       <!-- 时间视窗（与矩阵页同一控件；模态内本地 state，不写 URL query） -->
-      <div v-if="isCorrection" class="bco__range" data-testid="lane-correction-range">
+      <div v-if="isCorrection" class="bco__range" :inert="correction.draftSaving.value" data-testid="lane-correction-range">
         <ObservationRangeControls
           :bounds="correction.curveBounds.value"
           :range="correction.windowRange.value"
@@ -393,7 +526,7 @@ onBeforeUnmount(() => {
         />
         <p v-if="correction.curveError.value" class="bco__range-error" role="alert" data-testid="lane-correction-curve-error">
           {{ correction.curveError.value }}
-          <button type="button" data-testid="lane-correction-curve-retry" @click="correction.reloadCurve()">重试历史池</button>
+          <AppButton variant="secondary" size="sm" data-testid="lane-correction-curve-retry" @click="correction.reloadCurve()">重试历史池</AppButton>
         </p>
         <p v-else-if="correction.curveTargetKnown.value === false" class="bco__range-error" data-testid="lane-correction-curve-unknown">
           本泳道曲线未知（目标泳道未返回；不影响成员与首义）。
@@ -422,13 +555,13 @@ onBeforeUnmount(() => {
 
       <div class="bco__tools">
         <template v-if="isCorrection">
-          <button
-            type="button"
-            class="bco__tool"
+          <AppButton
+            variant="secondary"
+            size="sm"
             :disabled="!correction.focusId.value"
             data-testid="lane-correction-clear-focus"
             @click="correction.clearFocus()"
-          >取消聚焦</button>
+          >取消聚焦</AppButton>
         </template>
         <template v-else>
           <button
@@ -457,91 +590,101 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <!-- 修正模式：三栏工作面（左 380 已选侧 / 中央画布自适应 / 右 300 待选侧；两侧内容不重复） -->
+      <!-- 修正模式：画布 + 右栏，动作区在三个滚动段之外。 -->
       <AppPageShell v-if="isCorrection" mode="workspace" as="div" :gutter="0" class="bco__shell">
         <div class="bco__workbench bco__workbench--correction">
-          <aside
-            class="bco__left"
-            data-testid="lane-correction-left"
-            aria-label="本泳道成员、更早成员、已移出（本次）、首义范围与辅助标签约束"
-          >
-            <LaneMemberList
-              :members="correction.memberNodes.value"
-              :early-members="correction.earlyMembers.value"
-              :total-count="correction.totalMemberCount.value"
-              :removed="correction.removedNodes.value"
+          <div class="bco__center-correction">
+            <LaneCorrectionCanvas
+              class="bco__correction-canvas"
+              :lane-label="laneTitle"
+              :dates="correction.dates.value"
+              :member-nodes="correction.memberNodes.value"
+              :candidate-nodes="correction.candidateNodes.value"
+              :readonly-nodes="correction.readonlyNodes.value"
+              :removed-nodes="visibleRemovedNodes"
+              :fold-nodes="correction.earlierAnchorNodes.value"
               :anchor-ids="anchorIdList"
+              :anchor-dirty="correction.anchorDirty.value"
+              :focus-id="correction.focusId.value"
+              :loading="correction.loading.value"
+              :error="correction.loadError.value"
+              :empty-note="canvasEmptyNote"
+              :match-threshold="correction.matchThreshold.value"
+              :relations="correction.relations.value"
               :pending-ids="pendingIdList"
+              :draft-ids="correction.draftNodeIds.value"
+              :assignment-errors="failedAssignments"
+              :read-only="correction.draftSaving.value"
+              @focus="id => correction.setFocus(id)"
+              @clear-focus="correction.clearFocus()"
+              @add="id => correction.addMember(id)"
               @remove="id => correction.removeMember(id)"
               @restore="id => correction.restoreMember(id)"
-              @focus="id => correction.setFocus(id)"
+              @retry="correction.load()"
             />
-            <LaneAnchorScope
-              :source-label="correction.anchorSourceLabel.value"
-              :manual="correction.anchorSource.value === 'manual'"
-              :pool="correction.anchorPool.value"
-              :member-ids="memberIdList"
-              :anchor-ids="anchorIdList"
-              :selection="anchorSelectionList"
-              :applying="correction.pendingIds.value.size > 0"
-              :window-count="correction.memberNodes.value.length"
-              :total-count="correction.totalMemberCount.value"
-              :origin-kind="correction.anchorOriginKind.value"
-              :origin-title="correction.anchorOrigin.value?.title ?? null"
-              :origin-date="correction.anchorOrigin.value?.periodDate ?? null"
-              :centroid="correction.centroidScope.value"
-              @toggle="id => correction.toggleAnchorNode(id)"
-              @apply="correction.requestAnchorApply()"
-              @retry="correction.reloadAnchor()"
-            />
-            <!--
-              辅助标签约束（topic-lane-auxiliary-label-constraint）：话题级持久设置，
-              逐条即时落库，默认折叠。紧跟「首义范围」——两者同为「人工改写话题定义面」。
-            -->
-            <LaneConstraintScope
-              v-if="props.topicId"
-              :topic-id="props.topicId"
-            />
-          </aside>
+          </div>
 
-          <LaneCorrectionCanvas
-            class="bco__correction-canvas"
-            :lane-label="laneTitle"
-            :dates="correction.dates.value"
-            :member-nodes="correction.memberNodes.value"
-            :candidate-nodes="correction.candidateNodes.value"
-            :readonly-nodes="correction.readonlyNodes.value"
-            :removed-nodes="correction.removedNodes.value"
-            :fold-nodes="correction.earlierAnchorNodes.value"
-            :anchor-ids="anchorIdList"
-            :anchor-selection="anchorSelectionList"
-            :focus-id="correction.focusId.value"
-            :loading="correction.loading.value"
-            :error="correction.loadError.value"
-            :empty-note="canvasEmptyNote"
-            :confirm-visible="correction.anchorConfirmOpen.value"
-            :source-label="correction.anchorSourceLabel.value"
-            :match-threshold="correction.matchThreshold.value"
-            :relations="correction.relations.value"
-            :pending-ids="pendingIdList"
-            @focus="id => correction.setFocus(id)"
-            @clear-focus="correction.clearFocus()"
-            @add="id => correction.addMember(id)"
-            @remove="id => correction.removeMember(id)"
-            @restore="id => correction.restoreMember(id)"
-            @toggle-anchor="id => correction.toggleAnchorNode(id)"
-            @confirm-apply="correction.applyAnchor()"
-            @cancel-apply="correction.cancelAnchorApply()"
-            @retry="correction.load()"
-          />
-
-          <aside class="bco__right-correction" data-testid="lane-correction-right" aria-label="关联推荐（待选侧）">
+          <aside class="bco__right-correction" data-testid="lane-correction-right" aria-label="待选推荐、已选成员、已移出（本次）">
+            <div class="bco__commands" data-testid="lane-correction-commands">
+              <AppButton
+                size="sm"
+                :disabled="saveDisabled"
+                :loading="correction.draftSaving.value"
+                data-testid="lane-correction-save"
+                @click="saveCorrection()"
+              >保存 · {{ correction.draftCount.value }}</AppButton>
+              <AppButton
+                variant="secondary"
+                size="sm"
+                :disabled="correction.draftSaving.value"
+                data-testid="lane-correction-open-picker"
+                aria-haspopup="dialog"
+                @click="openPicker"
+              >挑选首义</AppButton>
+              <AppButton
+                v-if="props.topicId"
+                variant="secondary"
+                size="sm"
+                :disabled="correction.draftSaving.value"
+                data-testid="lane-correction-open-constraints"
+                aria-haspopup="dialog"
+                @click="openConstraints"
+              >辅助标签与主体词 {{ correction.constraintCount.value ?? '—' }}</AppButton>
+            </div>
             <LaneRecommendationList
               :recommendations="correction.candidateNodes.value"
               :pending-ids="pendingIdList"
+              :loading="correction.loading.value"
               :error="correction.loadError.value"
+              :read-only="correction.draftSaving.value"
               @add="id => correction.addMember(id)"
               @focus="id => correction.setFocus(id)"
+              @retry="correction.load()"
+            />
+            <LaneMemberPanel
+              :members="correction.memberNodes.value"
+              :early-members="correction.earlyMembers.value"
+              :total-count="correction.totalMemberCount.value"
+              :anchor-ids="anchorIdList"
+              :anchor-dirty="correction.anchorDirty.value"
+              :pending-ids="pendingIdList"
+              :draft-ids="correction.draftNodeIds.value"
+              :loading="correction.loading.value"
+              :error="correction.loadError.value"
+              :read-only="correction.draftSaving.value"
+              @remove="id => correction.removeMember(id)"
+              @focus="id => correction.setFocus(id)"
+              @retry="correction.load()"
+            />
+            <LaneRemovedPanel
+              :removed="correction.removedNodes.value"
+              :pending-ids="pendingIdList"
+              :draft-ids="correction.draftNodeIds.value"
+              :loading="correction.loading.value"
+              :error="correction.loadError.value"
+              :read-only="correction.draftSaving.value"
+              @restore="id => correction.restoreMember(id)"
+              @retry="correction.load()"
             />
           </aside>
         </div>
@@ -574,7 +717,9 @@ onBeforeUnmount(() => {
             <LaneConstraintScope
               draft
               :topic-id="null"
+              :subject-terms="draftSubjectTerms"
               @update:draft-constraints="rows => { draftConstraints = rows }"
+              @update:draftSubjectTerms="onDraftSubjectTerms"
             />
           </div>
 
@@ -628,6 +773,75 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </AppPageShell>
+
+      <!-- 修正模式：挑选首义，确定即入草稿。 -->
+      <LaneAnchorPickerDialog
+        v-if="isCorrection"
+        :model-value="pickerOpen"
+        :candidates="correction.anchorPool.value"
+        :board-candidates="correction.anchorCandidates.value"
+        :anchor-ids="anchorIdList"
+        :dropped-ids="correction.droppedAnchorIds.value.map(String)"
+        :date-range="correction.anchorDateRange.value"
+        :scope="correction.anchorScope.value"
+        :loading="correction.anchorPoolLoading.value"
+        :error="correction.anchorPoolError.value"
+        :window-count="correction.anchorWindowCount.value"
+        :total-count="correction.anchorTotalCount.value"
+        :source-label="correction.anchorSourceLabel.value"
+        :origin-kind="correction.anchorOriginKind.value"
+        :origin-title="correction.anchorOrigin.value?.title ?? null"
+        :origin-date="correction.anchorOrigin.value?.periodDate ?? null"
+        :centroid="correction.centroidScope.value"
+        @update:model-value="pickerOpen = $event"
+        @confirm="correction.requestAnchorApply"
+        @update:date-range="correction.anchorDateRange.value = $event"
+        @update:scope="correction.anchorScope.value = $event"
+        @retry="correction.loadAnchorCandidates(true)"
+        @retry-origin="correction.reloadAnchor()"
+      />
+
+      <LaneConstraintDialog
+        v-if="isCorrection"
+        :model-value="constraintsOpen"
+        :rows="correction.constraintDraft.value"
+        :deleted="correction.constraintDeleted.value"
+        :dirty-terms="correction.constraintDirtyTerms.value"
+        :subject-terms="correction.subjectDraft.value"
+        :subject-dirty-keys="correction.subjectDirtyKeys.value"
+        :subject-feedback="correction.subjectFeedback.value"
+        :subject-error="correction.subjectError.value"
+        :loading="correction.constraintsLoading.value"
+        :error="correction.constraintsError.value"
+        :disabled="correction.draftSaving.value"
+        @update:model-value="open => { if (!open) closeConstraints() }"
+        @add="correction.addConstraint"
+        @remove="correction.removeConstraint"
+        @restore="correction.restoreConstraint"
+        @mode="correction.setConstraintMode"
+        @add-subject="correction.addSubjectTerm"
+        @remove-subject="correction.removeSubjectTerm"
+        @retry="correction.loadConstraints()"
+      />
+
+      <AppDialog
+        v-if="isCorrection"
+        :model-value="leaveTarget !== null"
+        size="sm"
+        title="还有未保存的变更"
+        semantic-dialog
+        :show-close="false"
+        @update:model-value="open => { if (!open) keepEditing() }"
+      >
+        <p class="bco__dialog-text" data-testid="lane-correction-leave">{{ correction.draftCount.value }} 项未保存。{{ leaveTarget === 'close' ? '关闭前要保存吗？' : '切换泳道前要保存吗？' }}</p>
+        <template #footer>
+          <AppButton size="sm" :disabled="saveDisabled" data-testid="lane-correction-save-leave" @click="saveAndLeave">保存并关闭</AppButton>
+          <AppButton variant="secondary" size="sm" data-testid="lane-correction-discard" @click="discardAndLeave">放弃变更</AppButton>
+          <span ref="continueEditingTarget">
+            <AppButton variant="secondary" size="sm" data-testid="lane-correction-stay" @click="keepEditing">继续编辑</AppButton>
+          </span>
+        </template>
+      </AppDialog>
 
       <!-- 草稿确认 -->
       <AppDialog
@@ -745,7 +959,7 @@ onBeforeUnmount(() => {
 }
 
 .bco__window-label {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   font-size: 11px;
 }
 
@@ -856,13 +1070,27 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-/* 修正模式：三栏（左 380 已选 / 中央自适应 / 右 300 待选；unify-lane-workbench D5） */
+/* 修正模式：画布 / 右栏 300px。 */
 .bco__workbench--correction {
-  grid-template-columns: 380px minmax(0, 1fr) 300px;}
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
 
-.bco__right-correction {
+.bco__center-correction {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.bco__right-correction {
+  display: grid;
+  grid-template-rows: auto repeat(3, minmax(0, 1fr));
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--color-border-medium);
+  background: var(--color-bg-elevated);
 }
 
 /* 时间视窗条（顶部工具条下、工作面上；曲线高度与矩阵页同档） */
@@ -891,15 +1119,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.bco__left {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  /* 左栏整体纵向可滚：三块堆叠总高超屏时仍能滚到第三块（A-10）。
-     块内长清单各自内部滚动，操作按钮 sticky 于块内底部。 */
-  overflow-y: auto;
-  border-right: 1px solid var(--color-border-medium);
-}
+/* 左栏（修正模式）已删（I7）：不再有 .bco__left。 */
 
 /*
   新建模式左栏：候选链（占满剩余高） + 辅助标签约束（内容高，默认折叠）。
@@ -938,35 +1158,65 @@ onBeforeUnmount(() => {
   width: 220px;
 }
 
-/* 修正模式：生效时机结论型徽标（顶部标题行常驻；不解释机制、无保存出口） */
-.bco__effect-badges {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--color-text-secondary);
+.bco__lane-switch {
+  width: auto;
 }
 
-.bco__timing {
-  padding: 1px 6px;
-  border-radius: 3px;
-  border: 1px solid var(--color-border-medium);
+.bco__commands {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.bco__commands > * {
   white-space: nowrap;
 }
 
-.bco__timing--now {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
+/*
+ * 保存是动作区唯一的主按钮，但全局 --ui-primary 用的是 --color-accent（浅色 #d94a4a），
+ * 白字对比度 4.18:1，低于 4.5:1（2026-12-05 浏览器复验实测 3.91:1）。这里抬到
+ * accent-hover（#c12f2f，5.6:1）。全局 token 未动：改它会影响全站主按钮与强调色。
+ */
+.bco__commands > [data-testid="lane-correction-save"] {
+  --ui-primary: var(--color-accent-hover);
 }
 
-.bco__timing--next {
-  border-style: dashed;
+.bco__draft-mark,
+.bco__receipt-failed {
+  color: var(--color-accent-hover);
 }
 
-.bco__timing--plain {
+.bco__draft-mark,
+.bco__timing {
+  font-size: 12px;
+}
+
+.bco__timing {
   color: var(--color-text-secondary);
+}
+
+.bco__receipts,
+.bco__action-error {
+  flex: none;
+  margin: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.bco__receipts ul {
+  max-height: 110px;
+  margin: 4px 0 0;
+  padding-inline-start: 20px;
+  overflow: auto;
+}
+
+.bco__receipts summary {
+  cursor: pointer;
 }
 
 .bco__canvas {
@@ -1027,6 +1277,10 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1279.98px) {
+  .bco__workbench--correction {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+
   .bco__workbench {
     grid-template-columns: 240px minmax(0, 1fr) 280px;
   }

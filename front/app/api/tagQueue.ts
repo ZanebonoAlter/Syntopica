@@ -46,7 +46,7 @@ export function useTagQueueApi() {
       return queue.getTasks(params) as Promise<ApiResponse<TagQueueTasksResponse>>
     },
 
-    retryFailed(): Promise<ApiResponse<{ message: string }>> {
+    retryFailed(): Promise<ApiResponse<void>> {
       return queue.retryFailed()
     },
 

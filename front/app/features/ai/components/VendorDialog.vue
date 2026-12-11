@@ -4,7 +4,7 @@
  * 第一段：预设目录卡片网格（presets.ts 七项）；第二段：接入配置——预设只露
  * API Key（base_url 可改，llama.cpp 另有启动命令），自定义走全量表单；高级折叠
  * 默认收起（超时/思考方言/结构化输出）。测试连接为未保存表单的内联三态。
- * 保存动作由父层执行（createVendor/updateVendor + 自动拉清单 + toast），
+ * 保存动作由父层执行（createVendor/updateVendor + 自动拉清单），
  * 本组件 emit('save', AIVendorUpsertRequest)。
  */
 import { Icon } from '@iconify/vue'
@@ -12,6 +12,10 @@ import { computed, reactive, ref, watch } from 'vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppDialog from '~/components/ui/AppDialog.vue'
 import AppInput from '~/components/ui/AppInput.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
+import AppTooltip from '~/components/common/AppTooltip.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import VendorLogo from './VendorLogo.vue'
 import { useAIVendors } from '../composables/useAIVendors'
 import { AI_VENDOR_PRESETS, PRESET_GROUPS, findVendorPreset, type AIVendorPreset } from '../presets'
@@ -21,18 +25,22 @@ interface Props {
   modelValue: boolean
   /** 非空 = 编辑模式（预填；api_key/start_command 原文不回显，只回 configured 布尔） */
   vendor?: AIVendor | null
-  /** 父层保存中（保存按钮 loading 锁） */
-  saving?: boolean
+  savedVendor?: boolean
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'error'
+  saveError?: string
+  saveNote?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
   vendor: null,
-  saving: false,
+  savedVendor: false,
+  saveStatus: 'idle',
 })
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   save: [payload: AIVendorUpsertRequest]
+  edit: []
 }>()
 
 // 内联测试是无缓存动作，leaf 自建实例安全
@@ -45,7 +53,8 @@ const SO_OPTIONS: Array<{ value: StructuredOutputMode, label: string }> = [
   { value: 'none', label: 'none（不用）' },
 ]
 
-const isEdit = computed(() => props.vendor !== null)
+const isEdit = computed(() => props.vendor !== null || props.savedVendor)
+const saving = computed(() => props.saveStatus === 'saving')
 const selectedPreset = computed(() => findVendorPreset(form.presetId))
 const isCustom = computed(() => form.presetId === 'custom')
 const isLlamacpp = computed(() => form.presetId === 'llamacpp')
@@ -64,6 +73,8 @@ const form = reactive({
   dialect: '' as ThinkingDialect | '',
   structuredOutput: '' as StructuredOutputMode | '',
 })
+
+watch(form, () => emit('edit'))
 
 const errors = reactive({ name: '', baseUrl: '' })
 
@@ -129,7 +140,7 @@ watch(() => props.modelValue, (open) => {
 }, { immediate: true })
 
 function close() {
-  if (!props.saving) emit('update:modelValue', false)
+  if (!saving.value) emit('update:modelValue', false)
 }
 
 function validate(): boolean {
@@ -157,10 +168,10 @@ async function onTest() {
   }
 }
 
-// ---- 保存（载荷组装；CRUD 与后续展开/toast 由父层执行） ----
+// ---- 保存（载荷组装；CRUD 与后续展开 由父层执行） ----
 function onSave() {
   const p = selectedPreset.value
-  if (!p || props.saving || !validate()) return
+  if (!p || saving.value || !validate()) return
 
   const payload: AIVendorUpsertRequest = {
     name: form.name.trim(),
@@ -205,9 +216,9 @@ const groupedPresets = computed(() => {
 
 <template>
   <AppDialog :model-value="modelValue" size="lg"
-    :title="isEdit && vendor ? `编辑供应商：${vendor.name}` : '新增供应商'"
-    :close-on-overlay="!saving" @update:model-value="(v: boolean) => { if (!v) close() }">
-    <div class="vendor-dialog">
+    :title="isEdit ? `编辑供应商：${vendor?.name ?? form.name}` : '新增供应商'"
+    :close-on-overlay="!saving" :show-close="!saving" @update:model-value="(v: boolean) => { if (!v) close() }">
+    <fieldset class="vendor-dialog" :disabled="saving">
       <!-- 第一段：预设目录（FB-1：44 项五组 + 搜索） -->
       <p class="step-label"><span class="step-n">1</span>选择供应商</p>
       <AppInput v-model="presetQuery" type="text" placeholder="搜索预设（44 项：名称 / id）…" class="preset-search" />
@@ -215,15 +226,17 @@ const groupedPresets = computed(() => {
         <div v-for="g in groupedPresets" :key="g.id" class="preset-group">
           <p class="preset-group__title">{{ g.label }} · {{ g.items.length }}</p>
           <div class="preset-grid" role="listbox" :aria-label="`供应商预设 ${g.label}`">
-            <button v-for="p in g.items" :key="p.id" type="button" class="preset-card"
-              :class="{ 'preset-card--selected': form.presetId === p.id }"
-              :title="p.note" @click="selectPreset(p)">
-              <span class="preset-card__name">
-                <VendorLogo :symbol-id="p.logo" :name="p.label" :size="14" />
-                <span class="preset-card__label">{{ p.label }}</span>
-              </span>
-              <span class="preset-card__kind">{{ p.isLocal ? '本地' : (p.id === 'custom' ? '全量表单' : '云端') }}</span>
-            </button>
+            <AppTooltip v-for="p in g.items" :key="p.id" :content="p.note">
+              <AppButton variant="secondary" type="button" class="preset-card"
+                :class="{ 'preset-card--selected': form.presetId === p.id }"
+                :aria-pressed="form.presetId === p.id" :disabled="saving" @click="selectPreset(p)">
+                <span class="preset-card__name">
+                  <VendorLogo :symbol-id="p.logo" :name="p.label" :size="14" />
+                  <span class="preset-card__label">{{ p.label }}</span>
+                </span>
+                <span class="preset-card__kind">{{ p.isLocal ? '本地' : (p.id === 'custom' ? '全量表单' : '云端') }}</span>
+              </AppButton>
+            </AppTooltip>
           </div>
         </div>
         <p v-if="!groupedPresets.length" class="preset-empty">无匹配预设，试试「自定义」（OpenAI 兼容）</p>
@@ -245,10 +258,9 @@ const groupedPresets = computed(() => {
           </div>
           <div v-if="isCustom" class="field">
             <label>类型</label>
-            <select v-model="form.providerType" class="ai-select">
-              <option value="openai_compatible">OpenAI Compatible</option>
-              <option value="ollama">Ollama (本地)</option>
-            </select>
+            <AppSelect :model-value="form.providerType" aria-label="类型" :host-z="Z_INDEX.dialog" :disabled="saving"
+              :items="[{ value: 'openai_compatible', label: 'OpenAI Compatible' }, { value: 'ollama', label: 'Ollama (本地)' }]"
+              @update:model-value="form.providerType = $event as ProviderType" />
           </div>
           <div class="field field--full">
             <label>Base URL *</label>
@@ -303,34 +315,36 @@ const groupedPresets = computed(() => {
             </div>
             <div class="field">
               <label>思考方言{{ isCustom ? '' : '覆盖' }}</label>
-              <select v-model="form.dialect" class="ai-select">
-                <option v-if="!isCustom" value="">跟随预设（{{ selectedPreset.thinkingDialect }}）</option>
-                <option v-for="d in DIALECTS" :key="d" :value="d">{{ d }}</option>
-              </select>
+              <AppSelect :model-value="form.dialect || 'inherit'" aria-label="思考方言" :host-z="Z_INDEX.dialog" :disabled="saving"
+                :items="[...(!isCustom ? [{ value: 'inherit', label: `跟随预设（${selectedPreset.thinkingDialect}）` }] : []), ...DIALECTS]"
+                @update:model-value="form.dialect = $event === 'inherit' ? '' : $event as ThinkingDialect" />
             </div>
             <div class="field">
               <label>结构化输出{{ isCustom ? '' : '覆盖' }}</label>
-              <select v-model="form.structuredOutput" class="ai-select">
-                <option v-if="!isCustom" value="">跟随预设（{{ selectedPreset.structuredOutput }}）</option>
-                <option v-for="o in SO_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-              </select>
+              <AppSelect :model-value="form.structuredOutput || 'inherit'" aria-label="结构化输出" :host-z="Z_INDEX.dialog" :disabled="saving"
+                :items="[...(!isCustom ? [{ value: 'inherit', label: `跟随预设（${selectedPreset.structuredOutput}）` }] : []), ...SO_OPTIONS]"
+                @update:model-value="form.structuredOutput = $event === 'inherit' ? '' : $event as StructuredOutputMode" />
             </div>
           </div>
         </details>
       </template>
       <p v-else class="preset-empty-hint">↑ 先在上方选择供应商</p>
-    </div>
+    </fieldset>
 
     <template #footer>
-      <button class="test-btn" type="button" :disabled="testState === 'testing' || saving" @click="onTest">
-        <Icon v-if="testState === 'testing'" icon="mdi:loading" width="12" height="12" class="animate-spin" />
-        {{ testState === 'testing' ? '测试中…' : '测试连接' }}
-      </button>
-      <span v-if="testState === 'ok'" class="conn-result conn-result--ok">✓ {{ testMessage }}</span>
-      <span v-else-if="testState === 'fail'" class="conn-result conn-result--fail">✕ {{ testMessage }}</span>
-      <div class="footer-spacer" />
-      <AppButton variant="secondary" :disabled="saving" @click="close">取消</AppButton>
-      <AppButton :loading="saving" @click="onSave">{{ isEdit ? '保存' : '保存并拉取模型' }}</AppButton>
+      <div class="vendor-dialog__footer">
+        <AppButton variant="secondary" class="test-btn" type="button" :disabled="testState === 'testing' || saving" @click="onTest">
+          <Icon v-if="testState === 'testing'" icon="mdi:loading" width="12" height="12" class="animate-spin" />
+          {{ testState === 'testing' ? '测试中…' : '测试连接' }}
+        </AppButton>
+        <span v-if="testState === 'ok'" class="conn-result conn-result--ok">✓ {{ testMessage }}</span>
+        <span v-else-if="testState === 'fail'" class="conn-result conn-result--fail">✕ {{ testMessage }}</span>
+        <div class="footer-spacer" />
+        <AppSaveStatus :status="saveStatus" :error="saveError" @retry="onSave" />
+        <span v-if="saveNote" class="help">{{ saveNote }}</span>
+        <AppButton variant="secondary" :disabled="saving" @click="close">{{ saveStatus === 'saved' ? '关闭' : '取消' }}</AppButton>
+        <AppButton :loading="saving" :disabled="saving || saveStatus === 'saved'" @click="onSave">{{ isEdit ? '保存' : '保存并拉取模型' }}</AppButton>
+      </div>
     </template>
   </AppDialog>
 </template>
@@ -339,7 +353,16 @@ const groupedPresets = computed(() => {
 .vendor-dialog {
   display: flex;
   flex-direction: column;
+  min-inline-size: 0;
   gap: 10px;
+}
+
+.vendor-dialog__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 
 .step-label {
@@ -413,7 +436,7 @@ const groupedPresets = computed(() => {
   background: transparent;
   color: var(--color-text-primary);
   text-align: left;
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color var(--duration-fast), background var(--duration-fast);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -539,7 +562,7 @@ const groupedPresets = computed(() => {
   background: var(--color-input-bg);
   color: var(--color-text-primary);
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color var(--duration-fast);
 }
 .ai-select:focus {
   border-color: var(--color-input-focus);
@@ -556,7 +579,7 @@ const groupedPresets = computed(() => {
   background: transparent;
   color: var(--color-text-primary);
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color var(--duration-fast), background var(--duration-fast);
 }
 .test-btn:hover {
   border-color: var(--color-text-primary);

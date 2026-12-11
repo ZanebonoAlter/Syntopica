@@ -62,6 +62,10 @@ func LogCleanupJob(ctx context.Context) (*scheduler.JobResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	translationJobsCompletedDeleted, translationJobsFailedDeleted, err := cleanQueueJobsStatus("translation_jobs", completedCutoff, failedCutoff)
+	if err != nil {
+		return nil, err
+	}
 	firecrawlCompletedDeleted, firecrawlFailedDeleted, err := cleanQueueJobsStatus("firecrawl_jobs", completedCutoff, failedCutoff)
 	if err != nil {
 		return nil, err
@@ -69,18 +73,20 @@ func LogCleanupJob(ctx context.Context) (*scheduler.JobResult, error) {
 
 	return &scheduler.JobResult{
 		Data: map[string]interface{}{
-			"last_ai_call_logs_deleted":    aiCallLogsDeleted,
-			"last_otel_spans_deleted":      otelSpansDeleted,
-			"last_embedding_cache_deleted": embeddingCacheDeleted,
-			"last_embedding_queue_deleted": embeddingCompletedDeleted,
-			"last_tag_jobs_deleted":        tagJobsCompletedDeleted + tagJobsFailedDeleted,
-			"last_firecrawl_jobs_deleted":  firecrawlCompletedDeleted + firecrawlFailedDeleted,
-			"last_queue_completed_deleted": embeddingCompletedDeleted + tagJobsCompletedDeleted + firecrawlCompletedDeleted,
-			"last_queue_failed_deleted":    embeddingFailedDeleted + tagJobsFailedDeleted + firecrawlFailedDeleted,
+			"last_ai_call_logs_deleted":     aiCallLogsDeleted,
+			"last_otel_spans_deleted":       otelSpansDeleted,
+			"last_embedding_cache_deleted":  embeddingCacheDeleted,
+			"last_embedding_queue_deleted":  embeddingCompletedDeleted,
+			"last_tag_jobs_deleted":         tagJobsCompletedDeleted + tagJobsFailedDeleted,
+			"last_translation_jobs_deleted": translationJobsCompletedDeleted + translationJobsFailedDeleted,
+			"last_firecrawl_jobs_deleted":   firecrawlCompletedDeleted + firecrawlFailedDeleted,
+			"last_queue_completed_deleted":  embeddingCompletedDeleted + tagJobsCompletedDeleted + translationJobsCompletedDeleted + firecrawlCompletedDeleted,
+			"last_queue_failed_deleted":     embeddingFailedDeleted + tagJobsFailedDeleted + translationJobsFailedDeleted + firecrawlFailedDeleted,
 		},
-		Summary: fmt.Sprintf("ai_call_logs=%d, otel_spans=%d, ai_embedding_cache=%d, embedding_queues=%d, tag_jobs=%d, firecrawl_jobs=%d",
+		Summary: fmt.Sprintf("ai_call_logs=%d, otel_spans=%d, ai_embedding_cache=%d, embedding_queues=%d, tag_jobs=%d, translation_jobs=%d, firecrawl_jobs=%d",
 			aiCallLogsDeleted, otelSpansDeleted, embeddingCacheDeleted,
-			embeddingCompletedDeleted+embeddingFailedDeleted, tagJobsCompletedDeleted+tagJobsFailedDeleted, firecrawlCompletedDeleted+firecrawlFailedDeleted),
+			embeddingCompletedDeleted+embeddingFailedDeleted, tagJobsCompletedDeleted+tagJobsFailedDeleted,
+			translationJobsCompletedDeleted+translationJobsFailedDeleted, firecrawlCompletedDeleted+firecrawlFailedDeleted),
 	}, nil
 }
 

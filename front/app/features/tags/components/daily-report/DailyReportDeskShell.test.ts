@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import DailyReportDeskShell from './DailyReportDeskShell.vue'
 
-const routeState = { query: {} as Record<string, string> }
 const router = { push: vi.fn(), replace: vi.fn() }
 const getBoards = vi.fn()
 const { getArticle, updateArticle, notifyError, notifyWarn } = vi.hoisted(() => ({
@@ -13,7 +12,6 @@ const { getArticle, updateArticle, notifyError, notifyWarn } = vi.hoisted(() => 
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => routeState,
   useRouter: () => router,
 }))
 
@@ -38,7 +36,7 @@ vi.mock('../ArticlePreviewModal.vue', () => ({
 const readerStub = {
   name: 'DailyReportReader',
   props: ['boardId', 'boardTitle', 'boards', 'initialDate', 'initialAnnotationId', 'initialClusterId', 'initialLegacyStory', 'mode'],
-  emits: ['close', 'selectDate', 'openLane', 'openArticle', 'selectBoard'],
+  emits: ['close', 'selectDate', 'openLane', 'openArticle', 'selectBoard', 'openTodayBoard'],
   template: '<div data-testid="reader-stub" />',
 }
 
@@ -49,9 +47,9 @@ const previewStub = {
   template: '<div data-testid="article-preview-stub" />',
 }
 
-function mountShell() {
+function mountShell(embedded = false) {
   return mount(DailyReportDeskShell, {
-    props: { boardId: 1974, date: '2026-10-23' },
+    props: { boardId: 1974, date: '2026-10-23', embedded },
     global: {
       stubs: { DailyReportReader: readerStub },
     },
@@ -79,92 +77,38 @@ function leadArticle(favorite = false) {
   }
 }
 
-describe('DailyReportDeskShell — 阅读台路由（6.1/6.4/6.5）', () => {
-  beforeEach(() => {
-    routeState.query = { lane: '1204' }
-    router.push.mockClear()
-    router.replace.mockClear()
-    getBoards.mockReset().mockResolvedValue({
-      success: true,
-      data: { items: [{ id: 1974, label: '中东' }, { id: 1975, label: 'AI' }], total: 2 },
-    })
-    document.documentElement.style.fontSize = ''
-  })
-
-  it('?annotation= 深链透传 initialAnnotationId', async () => {
-    routeState.query = { annotation: '8' }
-    const wrapper = mountShell()
-    await flushPromises()
-    expect(wrapper.findComponent(readerStub).props('initialAnnotationId')).toBe(8)
-  })
-
-  it('?cluster= 深链透传 initialClusterId（今日重点聚簇 → 日报正文定位）', async () => {
-    routeState.query = { cluster: '42' }
-    const wrapper = mountShell()
-    await flushPromises()
-    expect(wrapper.findComponent(readerStub).props('initialClusterId')).toBe(42)
-    expect(wrapper.findComponent(readerStub).props('initialLegacyStory')).toBe(false)
-  })
-
-  it('旧 ?story= 深链：仍被解析但只标记已下线（不定位、不报错）', async () => {
-    routeState.query = { story: '42' }
-    const wrapper = mountShell()
-    await flushPromises()
-    expect(wrapper.findComponent(readerStub).props('initialClusterId')).toBeNull()
-    expect(wrapper.findComponent(readerStub).props('initialLegacyStory')).toBe(true)
-  })
-
-  it('?cluster= 非法值忽略（非数字 / 0 / 负数 → null，不报错阻断阅读）', async () => {
-    for (const raw of ['abc', '0', '-1', '1.5', '']) {
-      routeState.query = { cluster: raw }
-      const wrapper = mountShell()
-      await flushPromises()
-      expect(wrapper.findComponent(readerStub).props('initialClusterId')).toBeNull()
+describe('DailyReportDeskShell — 内嵌日报导航', () => {
+  it('换板、换日（含早一期和晚一期）与打开今日只发出目标，不碰路由', async () => {
+    getBoards.mockResolvedValue({ success: true, data: { items: [] } })
+    const navigateTo = vi.fn()
+    vi.stubGlobal('navigateTo', navigateTo)
+    const wrapper = mountShell(true)
+    try {
+      const reader = wrapper.findComponent(readerStub)
+      reader.vm.$emit('selectBoard', 1975)
+      reader.vm.$emit('selectDate', '2026-10-20')
+      reader.vm.$emit('selectDate', '2026-10-22')
+      reader.vm.$emit('selectDate', '2026-10-24')
+      reader.vm.$emit('openTodayBoard', { boardId: 1976, date: '2026-10-25' })
+      expect(wrapper.emitted('navigate')).toEqual([
+        [{ boardId: 1975, date: '2026-10-23' }],
+        [{ boardId: 1974, date: '2026-10-20' }],
+        [{ boardId: 1974, date: '2026-10-22' }],
+        [{ boardId: 1974, date: '2026-10-24' }],
+        [{ boardId: 1976, date: '2026-10-25' }],
+      ])
+      expect(router.push).not.toHaveBeenCalled()
+      expect(router.replace).not.toHaveBeenCalled()
+      expect(navigateTo).not.toHaveBeenCalled()
+    } finally {
       wrapper.unmount()
+      vi.unstubAllGlobals()
     }
   })
-
-  it('翻页/切报告清参：切日期的 URL 不再带 ?story=（不在别的报告重复定位）', async () => {
-    routeState.query = { lane: '1204', story: '42' }
-    const wrapper = mountShell()
-    await flushPromises()
-    wrapper.findComponent(readerStub).vm.$emit('selectDate', '2026-10-22')
-    expect(router.replace).toHaveBeenCalledWith({ path: '/tags/1974/2026-10-22', query: { lane: '1204' } })
-  })
-
-  it('返回矩阵：恢复进入前选中泳道', async () => {
-    const wrapper = mountShell()
-    await flushPromises()
-    wrapper.findComponent(readerStub).vm.$emit('close')
-    expect(router.push).toHaveBeenCalledWith({ path: '/tags/1974', query: { lane: '1204', focus: 'report' } })
-  })
-
-  it('切日期：replace URL 且保留 lane', async () => {
-    const wrapper = mountShell()
-    await flushPromises()
-    wrapper.findComponent(readerStub).vm.$emit('selectDate', '2026-10-22')
-    expect(router.replace).toHaveBeenCalledWith({ path: '/tags/1974/2026-10-22', query: { lane: '1204' } })
-  })
-
-  it('在矩阵中查看这条线：回矩阵并选中泳道', async () => {
-    const wrapper = mountShell()
-    await flushPromises()
-    wrapper.findComponent(readerStub).vm.$emit('openLane', 88)
-    expect(router.push).toHaveBeenCalledWith({ path: '/tags/1974', query: { lane: '88' } })
-  })
-
-  it('切版块：保留日期与 lane', async () => {
-    const wrapper = mountShell()
-    await flushPromises()
-    wrapper.findComponent(readerStub).vm.$emit('selectBoard', 1975)
-    expect(router.replace).toHaveBeenCalledWith({ path: '/tags/1975/2026-10-23', query: { lane: '1204' } })
-  })
-
 })
 
 describe('DailyReportDeskShell — 线索文章直达站内阅读预览（daily-report-lead-direct-preview）', () => {
   beforeEach(() => {
-    routeState.query = { lane: '1204' }
     router.push.mockClear()
     router.replace.mockClear()
     getArticle.mockReset().mockResolvedValue({ success: true, data: leadArticle() })
@@ -259,7 +203,6 @@ describe('DailyReportDeskShell — 线索文章直达站内阅读预览（daily-
 
 describe('DailyReportDeskShell — 站内阅读预览的状态同步（2026-10-28 用户反馈修复，契约继承）', () => {
   beforeEach(() => {
-    routeState.query = { lane: '1204' }
     router.push.mockClear()
     router.replace.mockClear()
     getArticle.mockReset().mockResolvedValue({ success: true, data: leadArticle() })

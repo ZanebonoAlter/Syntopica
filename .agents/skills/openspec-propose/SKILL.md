@@ -51,7 +51,7 @@ In both branches, never create the root as a side effect: do not run `openspec i
 
    **IMPORTANT**: Do NOT proceed without understanding what the user wants to build.
 
-   If the request contains ambiguity that would materially affect scope, externally observable behavior, compatibility, or acceptance criteria, ask the user before creating the change. For minor details, make a reasonable assumption and record it in the planning artifacts.
+   If the user's wording leaves scope, observable behavior, compatibility, or acceptance unclear, ask once with two choices before creating the change. For minor details, make a reasonable assumption and record it in the planning artifacts.
 
 2. **Load project context**
 
@@ -99,11 +99,17 @@ In both branches, never create the root as a side effect: do not run `openspec i
 
 6. **Create every artifact in the required set**
 
+   First, keep the user quotes captured at creation in `intent.md`. Fill `## 目标` with 1–3 goals linked to `U<n>` and a `用户复核` action (no commands or paths), and list exclusions as `N<n>` under `## 不做`.
+   Under `## 来源`, write `无` for a root change or ``来自 `<change>` 的 `G<n>` `` for a follow-up.
+
+   If no quote was captured, paste a verifiable verbatim user quote under `## 原话` as `- U1 「原句」（时间）`; if none is available, ask the user to paste it. Don't rewrite quotes.
+   If the quote is ambiguous and you haven't asked already, ask once with two choices. Otherwise, don't ask the user to confirm the intent.
+
    Use a todo list to track progress through the artifacts.
 
    Loop through artifacts in dependency order (artifacts with no pending dependencies first):
 
-   a. **For each artifact that is `ready` (dependencies satisfied)**:
+   a. **For each artifact that is `ready` (dependencies satisfied)**, including a marker-only proposal that the CLI lists as `done`:
       - Get instructions:
         ```bash
         openspec instructions <artifact-id> --change "<name>" --json
@@ -125,6 +131,8 @@ In both branches, never create the root as a side effect: do not run `openspec i
       - If the `instruction` field delegates creation to a specific skill or command, invoke it only if it can write the artifact to that output path; otherwise stop and tell the user. Then verify the artifact file exists at that output path
       - Otherwise create the artifact file using `template` as the structure and write it to that output path
       - Apply `context` and `rules` as constraints - but do NOT copy them into the file
+      - When writing `proposal.md`, put `<!-- intent: pinned -->` in its header alongside `ui-impact`, not in the body.
+      - For a follow-up, after writing the proposal run `bash scripts/harness/intent-check.sh "<changeDir>" --phase chain` using `changeRoot` as `<changeDir>`. If it fails, fix the intent or upstream reference before continuing.
       - Show brief progress: "Created <artifact-id>"
 
    b. **Continue until every artifact in the required set exists (not just `apply.requires`)**

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/xml"
 	"net/http"
 	"time"
@@ -41,19 +40,16 @@ func endsWith(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }
 
-// refreshImportedFeed 异步刷新单个导入的 feed（best-effort：抓图标 + 抓文章）。
+// refreshImportedFeed 刷新单个导入的 feed（best-effort：抓图标 + 抓文章），与创建后首刷
+// （CreateFeed）共用「置 refreshing + RefreshFeed」两块积木（markFeedRefreshing /
+// refreshFeedWorker）；差别只在编排：这里由导入末尾的单 goroutine 串行循环调用，批量
+// 导入不并发轰炸源站，而创建后首刷是单 feed 独立 goroutine（design D4）。
 // 提取为包级变量作为测试接缝（同 service.SetSubscriptionFetcher 的做法）：
 // 后台刷新会走真实网络 + 全局 repository，用例间会串扰（前一个用例的 goroutine
 // 落库到下一个用例的测试库），测试必须换装无副作用实现。生产语义不变。
 var refreshImportedFeed = func(feedID uint) {
-	feedService := service.NewFeedService()
-	now := time.Now()
-	repository.Repo.DB().Model(&models.Feed{}).Where("id = ?", feedID).Updates(map[string]interface{}{
-		"refresh_status":  "refreshing",
-		"last_refresh_at": &now,
-	})
-	// best-effort async refresh（OPML 导入响应已完成，单 feed 刷新失败不阻断）
-	_ = feedService.RefreshFeed(context.Background(), feedID)
+	markFeedRefreshing(feedID)
+	refreshFeedWorker(feedID)
 }
 
 // ImportOPML POST /api/opml/import-opml — 导入用户自有的 OPML 订阅清单。
@@ -195,6 +191,7 @@ func ImportOPML(c *gin.Context) {
 
 	// Trigger background refresh for newly imported feeds to fetch icons
 	if len(feedsAdded) > 0 {
+		InvalidateBoardHitStatsCache()
 		go func() {
 			for _, feedID := range feedsAdded {
 				refreshImportedFeed(feedID)

@@ -48,12 +48,12 @@ make_repo "$R1"
 init_db "$R1"
 seed "$R1" s1 gate.check '{"cmd":"golangci-lint","ok":false,"ms":10,"diag":"old failure"}'
 seed "$R1" s1 gate.check '{"cmd":"golangci-lint","ok":true,"ms":10}'
-seed "$R1" s1 gate.check '{"cmd":"golangci-lint","ok":false,"ms":10,"diag":"FAIL syntopica-backend/internal/x [build failed]"}'
+seed "$R1" s1 gate.check '{"cmd":"golangci-lint","ok":false,"ms":10,"diag":"FAIL fixture-backend/internal/x [build failed]"}'
 seed "$R1" s1 gate.check '{"cmd":"go vet","ok":true,"ms":10}'
 out1="$(cd "$R1" && bash "$SCRIPT_ABS" 2>&1)"
 rc1=$?
 if [ $rc1 -eq 0 ] && printf '%s' "$out1" | grep -q '^\[红\] golangci-lint' \
-	&& printf '%s' "$out1" | grep -q 'FAIL syntopica-backend/internal/x' \
+	&& printf '%s' "$out1" | grep -q 'FAIL fixture-backend/internal/x' \
 	&& ! printf '%s' "$out1" | grep -q 'old failure' \
 	&& printf '%s' "$out1" | grep -q '^\[绿\] go vet'; then
 	ok "C1 红态展示 + 同 cmd 多条历史取最新（旧 diag 不出现），退出码 0"

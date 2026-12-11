@@ -25,6 +25,7 @@ interface FeedPayload {
   firecrawl_enabled?: boolean
   tagging_enabled?: boolean
   ai_detection_enabled?: boolean
+  auto_translate?: boolean
 }
 
 export const useApiStore = defineStore('api', () => {
@@ -152,6 +153,7 @@ export const useApiStore = defineStore('api', () => {
         taggingEnabled: feed.tagging_enabled,
         // 后端 gorm default:false；缺字段（旧后端）同样归一为关，不假装已开启
         aiDetectionEnabled: feed.ai_detection_enabled ?? false,
+        autoTranslate: feed.auto_translate ?? false,
       }))
 
       feeds.value = mappedFeeds
@@ -213,6 +215,7 @@ export const useApiStore = defineStore('api', () => {
       firecrawl_enabled?: boolean
       tagging_enabled?: boolean
       ai_detection_enabled?: boolean
+      auto_translate?: boolean
     }
   ) {
     loading.value = true

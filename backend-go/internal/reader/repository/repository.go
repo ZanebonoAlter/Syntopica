@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
@@ -207,6 +208,37 @@ func (r *ReaderRepository) GetArticleStats() (total, unread, favorite int64, err
 	return s.Total, s.Unread, s.Favorite, err
 }
 
+// FeedIngestCount is one feed's number of articles ingested inside a time
+// window (json: feeds[] of GET /api/feeds/ingest-stats).
+type FeedIngestCount struct {
+	FeedID uint  `json:"feed_id"`
+	Count  int64 `json:"count"`
+}
+
+// CountArticlesIngestedByFeed counts articles per feed whose created_at (入库
+// 时刻, never pub_date) is >= since: one row per feed with at least one
+// in-window article, ordered by feed_id. Read-only.
+//
+// This is 入库流量 statistics and deliberately has NO archived filter
+// (article-retention spec, explicit exception for ingest-stats):
+// CleanupOldArticles archives "pub_date old but ingested just now" rows at
+// once, so filtering would under-count. Do NOT copy this into stock-type
+// statistics (GetArticleStats etc.), which keep archived = false.
+//
+// since is computed on the Go side by the caller and bound as a parameter:
+// the DSN carries no TimeZone, so DB-side DATE()/now() would resolve against
+// an implicit zone (same reasoning as sourcestats.cutoffFor).
+func (r *ReaderRepository) CountArticlesIngestedByFeed(ctx context.Context, since time.Time) ([]FeedIngestCount, error) {
+	var rows []FeedIngestCount
+	err := r.db.WithContext(ctx).Model(&models.Article{}).
+		Select("feed_id, COUNT(*) AS count").
+		Where("created_at >= ?", since).
+		Group("feed_id").
+		Order("feed_id ASC").
+		Scan(&rows).Error
+	return rows, err
+}
+
 func (r *ReaderRepository) UpdateArticle(id uint, updates map[string]interface{}) error {
 	return r.db.Model(&models.Article{}).Where("id = ?", id).Updates(updates).Error
 }
@@ -317,6 +349,7 @@ type articleDependent struct {
 var articleDependents = []articleDependent{
 	{"article_topic_tags", &models.ArticleTopicTag{}},
 	{"tag_jobs", &models.TagJob{}},
+	{"translation_jobs", &models.TranslationJob{}},
 	{"firecrawl_jobs", &models.FirecrawlJob{}},
 	// 判定作业与文章同命：文章被删除后作业已无意义，留下来只会白跑重试上限
 	// （add-ai-generated-article-detection）。

@@ -135,6 +135,26 @@ init.sh 部署流程
 bash deploy/init.sh
 ```
 
+### 优雅停机与启动期健康检查
+
+**停机入口**：`POST /admin/shutdown`。只接受**本机直连** + `Content-Type: application/json`，通过后立即回 `200 {"accepted":true}`，再走与 `SIGTERM` 相同的优雅关停序列；包内库模式最后关连接池并停库。非环回 403、非 JSON 415、体非法 400。
+
+```bash
+# 裸跑（非 Docker）实例的标准停法；Windows 没有 SIGTERM 语义，只能用这条
+curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
+  -H 'Content-Type: application/json' -d '{"reason":"deploy"}'
+```
+
+- 判定按**连接对端地址**（不看 `X-Forwarded-For`），所以得在机器本机执行（或 `ssh <host> 'curl ...'`）。**两个部署前提要知道**：① 同机反向代理（nginx / Caddy → `127.0.0.1:5100`）或本机隧道会把外部请求伪装成环回，环回闸失效、只剩 JSON 闸——此时别把后端暴露给反代，或在反代层屏蔽 `/admin/shutdown`；② 别把 `CORS_ORIGINS` 设成 `*`——那会让本机浏览器里任意网页的跨源 JSON 预检放行，等于把停机入口开放给浏览器（默认白名单下预检不过，安全）。
+- 幂等：重复发、期间再送 SIGTERM，序列都只跑一次，进程仍退出码 0。
+- Docker 装法不用管它：`docker compose stop/down` 发 SIGTERM，走同一条序列。端口映射进容器后，连接对端是 Docker 网关地址而不是环回，在宿主 `curl` 这个端点会拿到 403（闸门就是这么设计的）；它的用户是桌面壳和裸跑进程（`scripts/dev/start-dev.sh` 拉起的那个）。
+
+**启动期 `/health` 是 503**：服务先监听、后跑迁移与初始化；`/health` 返回 503，带 `state=degraded` 和当前 `stage`。这时可打开页面和静态资源（GET/HEAD 且不在 `/api` 下），也可请求 `POST /admin/shutdown`；`/api` 和其他写请求返回 503 + `Retry-After: 1`。503 在这里表示还在启动，不是进程故障。
+
+- 既有脚本（`scripts/dev/start-dev.sh`、`scripts/dev/deploy-frontend.sh`、`deploy/init.sh`、`scripts/deploy/deploy-remote.sh`）都按状态码轮询到 200：重启窗口内以前拿到的是「连接被拒」，现在会先拿到一串 503，到 200 为止——语义等价，无需改脚本。
+- 自己写检查脚本时：**看到 503 不要判死**，看 `state` 字段；`degraded` + `stage` 就是还在启动。
+- 需要「端口已就绪」而不是「能服务」时，看 stdout：监听成功一行 `{"event":"listening","port":N}`，初始化完成一行 `{"event":"ready","port":N,"stages":{...}}`。`stages` 是各阶段毫秒数，排查启动慢先看它（树莓派实测 `automigrate` 是大头）。
+
 ### Docker Compose 拓扑
 
 ```
@@ -164,41 +184,78 @@ deploy/compose/docker-compose.yml            deploy/compose/docker-compose.firec
 | Ollama | 本地 LLM 推理，已有模型管理 | 已安装 Ollama 或偏好其模型管理时 |
 | Redis | 持久化任务队列后端 | Topic 分析任务需要持久化队列时 |
 
-## 桌面壳（远程模式）
+## 桌面壳（远程模式 / 本地模式）
 
-桌面壳是 Tauri 2 应用（`desktop/shell/`），**当前只实现远程模式**：窗口装载服务端已托管的 SPA，所有请求走同一 origin 的 `/api`，**不启动本地后端、不需要本地数据库**。
+桌面壳是 Tauri 2 应用（`desktop/shell/`），支持**远程模式**和**本地模式**。远程模式加载服务端托管的页面，请求走同源 `/api`，不启动本地后端或数据库。Windows 发布包解压后双击顶层 `Syntopica.exe`，自动进本地模式，不需要启动脚本或安装器。壳拉起 Go 边车，首启 initdb、建库、建 `vector` 扩展和迁移都由边车完成，不需要配置 `DATABASE_DSN`。
+
+下表是**远程模式**的配置，本地模式见下方「本地模式」。
 
 | 项 | 说明 |
 |------|------|
 | 适用场景 | 已有可访问的 Syntopica 服务端（本机或局域网），想要一个「双击即用」的窗口而不是浏览器 tab |
-| 不适用场景 | 无网络/服务端不可达时的本地离线使用（需等待 sidecar + embedded PG 形态，尚未实现） |
+| 不适用场景 | 需要多台机器共享同一份数据——远程模式就是「共用同一台服务端」的形态；本地模式的数据在本机 |
 | 地址配置 | 启动参数 `--server-url` > 环境变量 `SYNTOPICA_SERVER_URL` > 本地配置 > 默认 `http://127.0.0.1:5100/`；失败页可改地址并持久化。详见[配置指南](configuration.md)「桌面壳」 |
 | 服务端要求 | 无额外要求——沿用现有静态托管与 `/api`；同源访问不涉及 CORS 白名单 |
 | 安全边界 | 仅支持 `http://` / `https://`；明文 HTTP 只应用在可信网络（本机 / 家庭局域网） |
 
 ### 构建与打包
 
-开发验证在 Linux 本机（`cargo run -- --server-url http://127.0.0.1:5100/`）；**Windows 安装包在 Windows 本机构建**（官方推荐路径，MSI 亦只能在 Windows 生成）：
+Linux 开发验证用 `cargo run -- --server-url http://127.0.0.1:5100/`，需要 `libwebkit2gtk-4.1-dev` 等开发包。Windows 便携 ZIP 由 GitHub Actions 的 `desktop-shell-windows` 工作流构建。包顶层只有 `Syntopica.exe` 和 `app\`；`app\` 内有 `syntopica-server.exe`、`configs\`、`frontend\` 和 `pgsql\`。
 
-```bash
-cd desktop/shell
-cargo tauri build        # 产出 target/release/bundle/nsis/*-setup.exe（per-user，免管理员）
-```
-
-平台前置：Windows 需 Rust（MSVC 目标）+ VS Build Tools C++ + WebView2 Runtime（Win11 自带；缺失时安装包会走 Evergreen 引导）；Linux 需 `libwebkit2gtk-4.1-dev` 等 dev 包。
+运行 Windows 发布包需要 WebView2 Runtime（Win11 通常自带，缺失时壳会提示安装），不需要 Rust、VS Build Tools 或预装 PostgreSQL。
 
 ### 平台差异
 
 - **Linux**：启动时强制 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（壳内置，无需用户设置）——2026-11-02 实测：默认 GL 路径在 Pi/Mesa 上整窗花屏，关闭后阅读页/日报页/矩阵页均正常（62fps、p95 17ms）。
 - **Windows**：WebView2（Chromium）默认渲染，无额外开关；关窗走进程退出（无 SIGTERM 语义）。
 
+### 本地模式
+
+壳启动 Go 边车时，注入 `SERVER_LISTEN_ADDR=127.0.0.1:0`、`SYNTOPICA_PARENT_PID=<壳 pid>` 和 `DATABASE_MODE=embedded`，并把边车 stdin 接成管道。壳收到 stdout 的 `listening` 就导航到 `http://127.0.0.1:<port>/`，页面可显示数据库启动屏；`ready` 不重载页面。首启在用户数据目录下初始化 PostgreSQL，随机选环回端口、建库并执行 `CREATE EXTENSION vector`；下次启动复用原数据。
+
+包内库的实测（树莓派 5 / SD 卡 / 2026-12-01）：首启 initdb 28.8s、到 ready 32.1s、日常复启 8.5s、数据目录 48MiB、关停 5.6s 无残留。Windows 包（`syntopica-desktop-s0-windows-x64`）已含 `app\pgsql\`，整包 129.0MB。
+
+1. 开发时可另编一个服务端二进制，不覆盖既有基线：
+
+```bash
+cd backend-go && go build -p 2 -o ~/.syntopica/bench/server-bin-s0 ./cmd/server
+```
+
+2. 跑壳：
+
+```bash
+cd desktop/shell
+SYNTOPICA_SIDECAR_BIN=~/.syntopica/bench/server-bin-s0 \
+SYNTOPICA_SIDECAR_CWD=~/software/Syntopica/backend-go \
+cargo run -j 2 -- --local
+```
+
+开发态的 `SYNTOPICA_SIDECAR_CWD` 指向放有 `configs/` 和 `frontend/` 的目录，例如 `backend-go/`。PG 二进制默认从边车同目录的 `pgsql/bin/` 找，也可用 `SYNTOPICA_PG_BIN` 指定。数据与 `logs/sidecar-YYYYMMDD.log` 在 `SYNTOPICA_DATA_DIR` 下；不设置时默认 Windows `%LOCALAPPDATA%\Syntopica`、Unix `~/.syntopica`。参数优先级见[配置指南](configuration.md)「桌面壳」。
+
+**异常与关窗行为**：
+
+| 场景 | 壳的行为 |
+| --- | --- |
+| 关窗 | 先隐藏窗口，有端口就发 `POST /admin/shutdown`（5s 超时），最多等边车退出 90s，覆盖各关停步骤和停库。超时强制结束边车（Unix 上结束进程组），壳以退出码 0 退出 |
+| 边车就绪前退出 | 失败页显示退出码；包文件不全会指出缺项，收到过 `stage` 事件则附上边车日志路径 |
+| 启动超时 | 60s 没收到新事件即超时，每收到一条事件就续期，但总等待不超过 180s。超时结束边车并显示失败页 |
+| 就绪后边车退出 | 转失败页「本地服务已退出」，点「重试」重新启动（新随机端口） |
+| 壳被强杀 | 边车 stdin 管道读到 EOF 后走优雅关停并停库；Unix 还会检测父进程号变化，Windows 靠管道 |
+
+**已知限制**：
+
+- 失败页的「修改地址」在本地模式被拒绝（不写 `shell.json`）；模式切换界面属首启页切片。
+- 不自动重启边车，只能手动点「重试」。
+
+树莓派上的工具链注意（rustup shim 挂起 / `CARGO_TARGET_DIR` 外置 / `-j 2`）见 [`desktop/README.md`](../../desktop/README.md)「开发」。
+
 ### 卸载与回滚
 
-卸载应用即可，服务器与数据完全未涉及：无迁移、无回滚脚本、不产生服务端残留。
+远程模式卸载壳不会改服务器。Windows 便携包退出后可直接删除解压目录；本地模式的数据和日志保留在用户数据目录，不随应用文件删除。升级或回滚前先备份数据目录。
 
 ## 构建流水线
 
-没有配置 CI/CD 流水线 — 仓库中没有 `.github/workflows/` 文件。构建和部署为手动步骤。
+Windows 桌面包由 `desktop-shell-windows` 工作流构建；下面是服务器的手动构建与部署步骤。
 
 ### 容器构建过程
 
@@ -358,6 +415,17 @@ bash scripts/dev/start-dev.sh back --restart   # 或手动重启 go run
 
 **推荐做法**：把主机地址写死进环境变量很脆（换网段、加设备、手机访问都要重配）。浏览器与后端不同机的常驻部署优先用**同源**（单镜像或反代），两个变量都不用配。
 
+### 树莓派存储约束（SD 卡是唯一持久盘）
+
+本机部署在树莓派 5 上，**唯一持久盘是一张 SD 卡**（`/dev/mmcblk0p2`，ext4，`rw,noatime`）。数据库、日志、前端静态产物全在上面。这带来两个必须知道的约束：
+
+1. **卡的空载能力尚可，并发下每 IO 延迟会失控。** 实测空载时连续写 607MB 用时 116 秒（**5.2MB/s**，约标称 8MB/s 的 2/3）；但 2026-12-10 事故窗口里每次 IO 从 12ms 恶化到 **130~143ms**（退化 10 倍），磁盘繁忙度只有 28.9%、IOPS 只有 6~8。所以**不要用「卡没写满」推断「没事」**。
+2. **参数改动必须 recreate 容器。** `docker-compose.pg.yml` 里 `command:` 段的参数是**启动期参数**：`ALTER SYSTEM` + reload 不生效，**普通 `docker restart` 也不生效**（用的仍是创建时那套参数）。改完必须 `docker compose -f docker-compose.pg.yml up -d postgres`（会 recreate，约 10 秒连接抖动）；数据在 `./data` bind mount，recreate 不丢数据，但**旧容器的 json-file 日志会一并消失**——需要保留取证日志就先拷出来。
+
+**红线量、排查顺序、明确不该做的事**（例如为什么不能调小 `max_wal_size`、为什么 `write=` 不是卡顿证据、为什么 `autovacuum_count=0` 不能当证据）→ [standard/backend/storage-io.md](./standard/backend/storage-io.md)。
+
+**日常巡检**：`bash scripts/harness/sd-card-io-guard.sh`（默认 dry-run）检查 IO 延迟、磁盘水位、WAL 体积、表膨胀、testcontainers 泄漏、journald 生效状态；`--snapshot` 写现场快照到 `~/.syntopica/logs/`。
+
 ### PostgreSQL autovacuum 调优（docker-compose.pg.yml）
 
 `docker-compose.pg.yml` 为 postgres 服务追加了 autovacuum 调优参数（optimize-pg-storage，2026-08-28）：
@@ -378,16 +446,49 @@ command:
   - -c
   - idle_in_transaction_session_timeout=60s    # 事务内慢调用硬护栏（fix-aux-label-idle-tx-cache）
   - -c
-  - shared_buffers=512MB                       # 容纳 HNSW 索引（2026-11-25，见下）
+  - shared_buffers=1GB                         # 容纳 HNSW 索引（2026-11-25，见下）
+  - -c
+  - track_io_timing=on                         # 读写耗时可见（guard-sd-card-io-pressure）
+  - -c
+  - log_autovacuum_min_duration=10s            # 跑超 10 秒的 autovacuum 留痕（同上）
+  - -c
+  - shared_preload_libraries=pg_prewarm,pg_stat_statements
+  - -c
+  - pg_prewarm.autoprewarm=on
+  - -c
+  - pg_prewarm.autoprewarm_interval=300s
 ```
+
+> 上表是**摘录**（展示与 autovacuum/取证相关的项），完整列表以 `docker-compose.pg.yml` 的 `command:` 段为准。
 
 **为什么**：默认参数下高写入量表（otel_spans 日增 ~82 万行、embedding 缓存反复重写）的死元组回收严重滞后，实测 TOAST 膨胀 13 倍、库体积膨胀到 12GB；收紧触发阈值 + 提高 cost limit 后 vacuum 跟得上写入。
 
-#### shared_buffers 512MB（fix-aux-label-dedup-ann，2026-11-25）
+后三项是 2026-12-10 事故后的取证能力（guard-sd-card-io-pressure）：那次 1.8GB WAL 洪峰至今无法定案——`pg_stat_*` 在重启时清零，应用侧可查的活动量又与改页量不匹配，autovacuum 在旧阈值（10 分钟）下也可能隐形，所以把「IO 耗时、autovacuum 活动、语句级统计」三处数据源补齐。存储与 IO 的红线量、排查顺序见 [standard/backend/storage-io.md](./standard/backend/storage-io.md)。
+
+#### 启用 `pg_stat_statements` 需要额外两步（新库必做）
+
+`shared_preload_libraries` 只负责**加载**，查询视图还要求扩展已创建；全新数据目录（`./data` 为空）不会自动建它（`docker/postgres/init/` 只初始化了 `vector`）。
+
+```bash
+# 1) 让参数生效：必须是 recreate，不是 restart
+#    普通 docker restart 用的是「创建时那套参数」，新改的 command 不会生效
+docker compose -f docker-compose.pg.yml up -d postgres
+
+# 2) 建扩展（幂等；已有库也应跑一次确认）
+docker exec syntopica-postgres psql -U postgres -d syntopica -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+
+# 3) 只读复核三项
+docker exec syntopica-postgres psql -U postgres -d syntopica -tAc "select name||'='||setting from pg_settings where name in ('track_io_timing','log_autovacuum_min_duration','shared_preload_libraries') order by name"
+docker exec syntopica-postgres psql -U postgres -d syntopica -tAc "select count(*) from pg_stat_statements"
+```
+
+> 反馈：`pg_stat_*` 类累计统计**每次重启清零**（`stats_reset`），所以重启前的计数不能事后回看。靠它定案就得在事故当下（或重启前）先取一次。
+
+#### shared_buffers 1GB（fix-aux-label-dedup-ann，2026-11-25 首调 512MB，后据实控升至 1GB）
 
 **默认 128MB 装不下向量索引**：`semantic_labels` 的 `idx_semantic_labels_merge_halfvec_hnsw` 建成后 212MB，`idx_topic_tag_embeddings_identity_halfvec_hnsw` 更大。索引装不进 shared_buffers 时每次 HNSW 图遍历都回落到磁盘——本机数据在 SD 卡（`/dev/mmcblk0p2`），实测 L2 召回冷读 **278ms**，而全命中 shared_buffers 时只有 **5ms**。
 
-512MB 可容纳 212MB 索引 + 热页（树莓派 8GB 内存，留足余量）。配合 `pg_prewarm` 预热索引，冷读基本消失：
+512MB 当时可容纳 212MB 索引 + 热页；后续两个 halfvec HNSW 索引合计约 412MB（218MB + 194MB），512MB 装不下（预热完被挤掩、`pg_prewarm` 重跑仍返回全部 27k 页），因此实控已升至 **1GB**（树莓派 8GB 内存，留足余量）。配合 `pg_prewarm` 预热索引，冷读基本消失：
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_prewarm;
@@ -606,7 +707,14 @@ docker compose -f demo/docker-compose.demo.yml up -d --build
 
 ## 回滚步骤
 
-没有 CI/CD 流水线，回滚为手动操作：
+没有 CI/CD 流水线，回滚为手动操作。**裸跑装法（`scripts/dev/start-dev.sh`）先优雅停机**，Docker 装法直接跳到第 1 步：
+
+```bash
+curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
+  -H 'Content-Type: application/json' -d '{"reason":"rollback"}'
+```
+
+等价于一次 SIGTERM（详见上文「优雅停机与启动期健康检查」）。别直接 `kill -9`：在途请求与队列收尾会被跳过——租约能靠过期回收续跑，但没必要丢。
 
 1. 停止正在运行的容器：
    ```bash

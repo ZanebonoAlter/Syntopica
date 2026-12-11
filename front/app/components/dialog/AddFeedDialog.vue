@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { Icon } from "@iconify/vue";
 import { useFeedsApi } from '~/api/feeds'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 
 const feedsApi = useFeedsApi()
 
@@ -14,6 +16,16 @@ const feedsStore = useFeedsStore()
 
 const url = ref('')
 const categoryId = ref<number | undefined>(undefined)
+
+// 分类下拉：AppSelect 只吐字符串，数值 id 与空值的互转收在这一层（组件层不做散落映射）
+const categoryItems = computed(() => [
+  { label: '未分类', value: '' },
+  ...apiStore.categories.map(category => ({ label: category.name, value: String(category.id) })),
+])
+const categorySelectValue = computed<string>({
+  get: () => (categoryId.value === undefined ? '' : String(categoryId.value)),
+  set: (value) => { categoryId.value = value === '' ? undefined : Number(value) },
+})
 const loading = ref(false)
 const error = ref<string | null>(null)
 const previewing = ref(false)
@@ -70,7 +82,7 @@ async function handleAdd() {
 </script>
 
 <template>
-  <AppDialog :model-value="true" @update:model-value="emit('close')" title="添加订阅源">
+  <AppDialog :model-value="true" size="md" @update:model-value="emit('close')" title="添加订阅源">
     <div class="space-y-5">
       <!-- URL Input -->
       <div class="space-y-2">
@@ -81,7 +93,7 @@ async function handleAdd() {
         </label>
         <div class="flex gap-2" @keydown.enter="handlePreview">
           <AppInput v-model="url" type="url" placeholder="https://example.com/feed.xml" class="flex-1" />
-          <AppButton variant="secondary" :disabled="!url || previewing" @click="handlePreview">
+          <AppButton variant="secondary" icon-only aria-label="预览订阅源" :disabled="!url || previewing" @click="handlePreview">
             <Icon
               :icon="previewing ? 'mdi:loading' : 'mdi:magnify'"
               :class="{ 'animate-spin': previewing }"
@@ -99,27 +111,21 @@ async function handleAdd() {
           分类
           <span class="text-xs font-normal" style="color: var(--color-text-muted)">(可选)</span>
         </label>
-        <select
-          v-model="categoryId"
-          class="input w-full cursor-pointer"
-        >
-          <option :value="undefined">未分类</option>
-          <option
-            v-for="category in apiStore.categories"
-            :key="category.id"
-            :value="Number(category.id)"
-          >
-            {{ category.name }}
-          </option>
-        </select>
+        <AppSelect
+          v-model="categorySelectValue"
+          :items="categoryItems"
+          placeholder="未分类"
+          aria-label="分类"
+          :host-z="Z_INDEX.dialog"
+        />
       </div>
 
       <!-- Preview -->
       <Transition
-        enter-active-class="transition ease-out duration-200"
+        enter-active-class="transition ease-out duration-(--duration-base)"
         enter-from-class="opacity-0 translate-y-1"
         enter-to-class="opacity-100 translate-y-0"
-        leave-active-class="transition ease-in duration-150"
+        leave-active-class="transition ease-in duration-(--duration-fast)"
         leave-from-class="opacity-100 translate-y-0"
         leave-to-class="opacity-0 translate-y-1"
       >
@@ -151,10 +157,10 @@ async function handleAdd() {
 
       <!-- Error -->
       <Transition
-        enter-active-class="transition ease-out duration-200"
+        enter-active-class="transition ease-out duration-(--duration-base)"
         enter-from-class="opacity-0 translate-y-1"
         enter-to-class="opacity-100 translate-y-0"
-        leave-active-class="transition ease-in duration-150"
+        leave-active-class="transition ease-in duration-(--duration-fast)"
         leave-from-class="opacity-100 translate-y-0"
         leave-to-class="opacity-0 translate-y-1"
       >

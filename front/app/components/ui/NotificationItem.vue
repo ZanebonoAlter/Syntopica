@@ -156,7 +156,7 @@ const relativeTime = computed(() => {
 
 .notif-item__mark {
   opacity: 0;
-  transition: opacity 0.15s;
+  transition: opacity var(--duration-fast);
   background: none;
   border: none;
   cursor: pointer;

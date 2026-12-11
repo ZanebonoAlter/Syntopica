@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
 import { onMounted, ref } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
 import { useSchedulerStatus } from '~/composables/useSchedulerStatus'
 import {
   formatLastRunSummary,
@@ -56,10 +58,12 @@ function isWallClockScheduler(name: string): boolean {
 
 const editingScheduleName = ref<string | null>(null)
 const editingScheduleTime = ref('')
+const scheduleSaveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 
 function startEditSchedule(scheduler: { name: string; schedule_time?: string }) {
   editingScheduleName.value = scheduler.name
   editingScheduleTime.value = scheduler.schedule_time || ''
+  scheduleSaveStatus.value = 'idle'
 }
 
 function cancelEditSchedule() {
@@ -68,7 +72,9 @@ function cancelEditSchedule() {
 }
 
 async function saveScheduleTime(name: string) {
+  scheduleSaveStatus.value = 'saving'
   const ok = await updateScheduleTime(name, editingScheduleTime.value)
+  scheduleSaveStatus.value = ok ? 'saved' : 'error'
   if (ok) {
     cancelEditSchedule()
   }
@@ -120,18 +126,15 @@ async function saveScheduleTime(name: string) {
             >
               {{ getSchedulerStatusLabel(scheduler) }}
             </span>
-            <button
-              type="button"
-              class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors"
-              :style="isSchedulerBusy(scheduler) || schedulerTriggerLoading
-                ? 'background: var(--color-bg-sunken); color: var(--color-text-muted); cursor: not-allowed'
-                : 'background: var(--color-bg-sunken); color: var(--color-text-secondary)'"
-              :disabled="isSchedulerBusy(scheduler) || schedulerTriggerLoading"
+            <AppButton
+              variant="secondary"
+              size="sm"
+              :loading="schedulerTriggerLoading"
+              :disabled="isSchedulerBusy(scheduler)"
               @click="triggerScheduler(scheduler.name)"
             >
-              <Icon v-if="schedulerTriggerLoading" icon="mdi:loading" width="14" class="animate-spin inline mr-1" />
               执行
-            </button>
+            </AppButton>
           </div>
         </div>
 
@@ -141,16 +144,10 @@ async function saveScheduleTime(name: string) {
           <span>定时</span>
           <template v-if="editingScheduleName !== scheduler.name">
             <span class="font-mono">{{ scheduler.schedule_time || '—' }}</span>
-            <button
-              type="button"
-              class="px-2 py-0.5 text-xs rounded-md transition-colors"
-              style="background: var(--color-bg-sunken); color: var(--color-text-muted)"
-              :disabled="scheduleTimeLoading"
-              @click="startEditSchedule(scheduler)"
-            >
+            <AppButton variant="ghost" size="sm" :disabled="scheduleTimeLoading" @click="startEditSchedule(scheduler)">
               <Icon icon="mdi:pencil-outline" width="12" class="inline -mt-0.5" />
               编辑
-            </button>
+            </AppButton>
           </template>
           <template v-else>
             <input
@@ -159,28 +156,10 @@ async function saveScheduleTime(name: string) {
               class="px-2 py-0.5 text-xs rounded-md font-mono"
               style="border: 1px solid var(--color-border-subtle); background: var(--color-bg-sunken); color: var(--color-text-primary)"
             >
-            <button
-              type="button"
-              class="px-2 py-0.5 text-xs font-medium rounded-md transition-colors"
-              :style="scheduleTimeLoading
-                ? 'background: var(--color-bg-sunken); color: var(--color-text-muted); cursor: not-allowed'
-                : 'background: var(--color-link); color: #fff'"
-              :disabled="scheduleTimeLoading"
-              @click="saveScheduleTime(scheduler.name)"
-            >
-              <Icon v-if="scheduleTimeLoading" icon="mdi:loading" width="12" class="animate-spin inline -mt-0.5" />
-              保存
-            </button>
-            <button
-              type="button"
-              class="px-2 py-0.5 text-xs rounded-md transition-colors"
-              style="background: var(--color-bg-sunken); color: var(--color-text-secondary)"
-              :disabled="scheduleTimeLoading"
-              @click="cancelEditSchedule"
-            >
-              取消
-            </button>
+            <AppButton size="sm" :loading="scheduleTimeLoading" @click="saveScheduleTime(scheduler.name)">保存</AppButton>
+            <AppButton variant="secondary" size="sm" :disabled="scheduleTimeLoading" @click="cancelEditSchedule">取消</AppButton>
           </template>
+          <AppSaveStatus :status="scheduleSaveStatus" :error="schedulerError || undefined" @retry="saveScheduleTime(scheduler.name)" />
         </div>
 
         <div v-if="getSchedulerFeedback(schedulerTriggerFeedback, scheduler.name)" class="mt-3">

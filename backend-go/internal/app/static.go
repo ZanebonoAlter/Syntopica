@@ -80,8 +80,18 @@ func iconsFileHandler(dir string) gin.HandlerFunc {
 func spaFallback(staticDir string) gin.HandlerFunc {
 	fileServer := http.FileServer(http.Dir(staticDir))
 	return func(c *gin.Context) {
+		// 命中已注册路由的请求一律放行：兜底只服务「没有任何路由接」的路径。否则每加一条
+		// 非静态路由都得记得改下面的白名单，漏了就是静默的假 200（2026-11-28 /admin/shutdown
+		// 栽过：壳的关停请求拿到 index.html 的 200、只能等 20s 强杀；进程级测试的 cwd 没有
+		// frontend/，测不出）。
+		if c.FullPath() != "" {
+			c.Next()
+			return
+		}
 		path := c.Request.URL.Path
-		if strings.HasPrefix(path, "/api/") || path == "/icons" || strings.HasPrefix(path, "/icons/") || path == "/ws" || path == "/health" ||
+		// 没命中路由、但属于后端自己命名空间的路径交给 NoRoute 处理，不做 SPA 兜底。
+		if strings.HasPrefix(path, "/api/") || path == "/icons" || strings.HasPrefix(path, "/icons/") || path == "/ws" ||
+			path == "/health" || path == "/admin/shutdown" ||
 			strings.HasPrefix(path, "/_nuxt/") || strings.HasPrefix(path, "/assets/") {
 			c.Next()
 			return

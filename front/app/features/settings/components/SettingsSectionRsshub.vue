@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
 import { useRsshubConfig } from '~/composables/useRsshubConfig'
 
 const {
@@ -9,8 +11,19 @@ const {
   loadRsshubSettings, saveRsshubSettings,
 } = useRsshubConfig()
 
+const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const saveAttempted = ref(false)
+
+async function save() {
+  saveAttempted.value = true
+  saveStatus.value = 'saving'
+  await saveRsshubSettings()
+  saveStatus.value = rsshubError.value ? 'error' : 'saved'
+}
+
 function resetToDefault() {
   rsshubBaseUrl.value = rsshubDefault.value
+  saveStatus.value = 'idle'
 }
 
 onMounted(() => {
@@ -24,10 +37,10 @@ onMounted(() => {
       <Icon icon="mdi:loading" width="48" height="48" class="animate-spin" style="color: var(--color-link)" />
     </div>
     <template v-else>
-      <div v-if="rsshubSuccess" class="p-3 rounded-lg text-sm" style="background: var(--color-success-bg, rgba(61, 138, 74, 0.1)); border: 1px solid var(--color-success-border, rgba(61, 138, 74, 0.25)); color: var(--color-success)">
+      <div v-if="rsshubSuccess && !saveAttempted" class="p-3 rounded-lg text-sm" style="background: var(--color-success-bg, rgba(61, 138, 74, 0.1)); border: 1px solid var(--color-success-border, rgba(61, 138, 74, 0.25)); color: var(--color-success)">
         {{ rsshubSuccess }}
       </div>
-      <div v-if="rsshubError" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
+      <div v-if="rsshubError && !saveAttempted" class="p-3 rounded-lg text-sm" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
         {{ rsshubError }}
       </div>
 
@@ -45,37 +58,26 @@ onMounted(() => {
           type="text"
           class="w-full px-3 py-2 rounded-lg text-sm input"
           placeholder="http://your-rsshub-host:1200"
-          @input="rsshubBaseUrl = ($event.target as HTMLInputElement).value"
+          @input="rsshubBaseUrl = ($event.target as HTMLInputElement).value; saveStatus = 'idle'"
         />
         <p class="text-xs mt-1.5" style="color: var(--color-text-muted)">
           默认：<code>{{ rsshubDefault }}</code>
-          <button
+          <AppButton
             v-if="rsshubDefault"
-            type="button"
-            class="ml-2 underline hover:opacity-80"
-            style="color: var(--color-link)"
+            variant="ghost"
+            size="sm"
+            class="ml-2 underline"
             @click="resetToDefault"
           >
             恢复默认
-          </button>
+          </AppButton>
           <span v-if="rsshubConfigured" class="ml-2" style="color: var(--color-success)">● 已自定义</span>
         </p>
       </div>
 
-      <div class="flex justify-end">
-        <button
-          type="button"
-          class="px-4 py-2 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          style="background: var(--color-accent)"
-          :disabled="rsshubLoading"
-          @click="saveRsshubSettings"
-        >
-          <span v-if="rsshubLoading" class="flex items-center gap-2">
-            <Icon icon="mdi:loading" width="16" class="animate-spin" />
-            保存中...
-          </span>
-          <span v-else>保存设置</span>
-        </button>
+      <div class="flex items-center justify-end gap-3">
+        <AppSaveStatus :status="saveStatus" :error="rsshubError || undefined" @retry="save" />
+        <AppButton :loading="rsshubLoading && saveAttempted" @click="save">保存设置</AppButton>
       </div>
     </template>
   </div>

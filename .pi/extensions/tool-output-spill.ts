@@ -1,5 +1,5 @@
 /**
- * tool-output-spill — 超大工具结果强制 spill 保险丝 @Syntopica
+ * tool-output-spill — 超大工具结果强制 spill 保险丝 @harness
  *
  * change: tool-output-spill（harness-survey C 级判定 C12 落地）
  * 设计文档：openspec/changes/tool-output-spill/design.md（D1-D8）

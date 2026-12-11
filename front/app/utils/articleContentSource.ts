@@ -1,8 +1,9 @@
-export type ArticleContentSource = 'firecrawl' | 'original'
+export type ArticleContentSource = 'firecrawl' | 'original' | 'translation'
 
 interface ArticleContentInput {
   firecrawlContent?: string
   content?: string
+  translatedContent?: string | null
 }
 
 export interface ArticleContentSources {
@@ -10,15 +11,17 @@ export interface ArticleContentSources {
   defaultSource: ArticleContentSource | null
   firecrawlContent: string
   originalContent: string
+  translationContent: string
 }
 
-function cleanContent(content?: string): string {
+function cleanContent(content?: string | null): string {
   return content?.trim() || ''
 }
 
 export function getArticleContentSources(input: ArticleContentInput): ArticleContentSources {
   const firecrawlContent = cleanContent(input.firecrawlContent)
   const originalContent = cleanContent(input.content)
+  const translationContent = cleanContent(input.translatedContent)
 
   const available: ArticleContentSource[] = []
 
@@ -30,11 +33,16 @@ export function getArticleContentSources(input: ArticleContentInput): ArticleCon
     available.push('original')
   }
 
+  if (translationContent) {
+    available.push('translation')
+  }
+
   return {
     available,
-    defaultSource: available[0] ?? null,
+    defaultSource: translationContent ? 'translation' : (available[0] ?? null),
     firecrawlContent,
     originalContent,
+    translationContent,
   }
 }
 
@@ -52,6 +60,10 @@ export function resolveArticleContentBySource(
 
   if (source === 'firecrawl') {
     return sources.firecrawlContent || sources.originalContent
+  }
+
+  if (source === 'translation') {
+    return sources.translationContent
   }
 
   return ''

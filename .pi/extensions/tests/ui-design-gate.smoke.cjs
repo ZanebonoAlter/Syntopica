@@ -28,7 +28,6 @@ process.on('warning', (w) => {
 const { DatabaseSync } = require('node:sqlite');
 
 const {
-	UI_SCHEMA,
 	UI_REASON_CODES,
 	UI_PASS_REASON_CODES,
 	UI_DISPATCH_ALLOWED_AGENTS,
@@ -44,11 +43,28 @@ const {
 	changeNameFromPath,
 	relInsideChange,
 	checkStageScope,
+	checkPrototypeChain,
+	readPseudocodeSection,
+	hasSkipMarker,
 } = require('./.uig.cjs');
 
+const SCHEMA_NAME = 'fixture-ui';
 const checks = [];
 const check = (name, ok) => checks.push([name, ok]);
-const mktmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'uig-smoke-'));
+// fixture 项目级 openspec 配置：schema 名已改为可推导事实（读 openspec/config.yaml，
+// externalize-project-profile D4），临时 fixture 项目必须像真项目一样带上它；
+// 缺它时门禁按「推导源缺失 → legacy」处理（都是断言的前提，不改任何断言）。
+const mktmp = () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uig-smoke-'));
+	fs.mkdirSync(path.join(dir, 'openspec'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'openspec/config.yaml'), `schema: ${SCHEMA_NAME}\n`);
+	fs.mkdirSync(path.join(dir, '.pi'), { recursive: true });
+	fs.writeFileSync(path.join(dir, '.pi/project.json'), JSON.stringify({
+		stack: { backend: { root: 'backend-go' }, frontend: { root: 'front' } },
+		qualityGate: { sides: {} },
+	}));
+	return dir;
+};
 const loadFresh = (p) => {
 	delete require.cache[require.resolve(p)];
 	return require(p);
@@ -100,13 +116,28 @@ const UI_MAJOR_FULL = (approval, proto) => [
 	MAJOR_SECTIONS,
 	'内容（Acceptance 节含实现与原型差异说明）',
 ].join('\n');
-const FILES_WITH_PROTO = ['proposal.md', 'ui-design.md', 'ui-prototype/index.html'];
+const FILES_WITH_PROTO = ['proposal.md', 'ui-design.md', 'ui-prototype/index.html', 'ui-prototype/skeleton/index.html'];
 
+// ISS-02：major 批准的那一刻要求 design.md 有伪代码节——默认 fixture 带上，
+// 单独的负例用 PSEUDO_MISSING 覆盖。
+const DESIGN_PSEUDO = [
+	'## Decision',
+	'x',
+	'',
+	'## 核心逻辑（伪代码）',
+	'```',
+	'computeLaneHeat(lane, date) -> { heat, clues }',
+	'  if lanes empty -> return 0',
+	'```',
+].join('\n');
 const contract = (over = {}) => ({
-	schema: UI_SCHEMA,
+	schema: SCHEMA_NAME,
+	workflowSchema: SCHEMA_NAME,
+	frontendRoot: 'front',
 	proposalText: PROP_MAJOR,
 	tasksMd: TASKS_CLEAN,
 	uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html'),
+	designMd: DESIGN_PSEUDO,
 	changeDirFiles: FILES_WITH_PROTO,
 	...over,
 });
@@ -157,6 +188,8 @@ check('A9 major 完整 + 原型存在 + pending → block ui-approval-pending', 
 check('A9 pending 优先于 approval 但原型缺失仍先报 prototype（表序：原型先于审批）', isBlock(evaluateUiContract(contract({ uiDesignText: UI_MAJOR_FULL('pending', 'none') })), 'ui-prototype-missing'));
 check('A10 major 完整 + 原型存在 + approved → pass', evaluateUiContract(contract()).kind === 'pass');
 check('A11 legacy schema（spec-driven/null）→ legacy（不硬阻断）', evaluateUiContract(contract({ schema: 'spec-driven' })).kind === 'legacy' && evaluateUiContract(contract({ schema: null })).kind === 'legacy');
+check('D4 workflowSchema 未传或为 null → 合同按 legacy 处理',
+	[undefined, null].every((workflowSchema) => evaluateUiContract(contract({ workflowSchema, uiDesignText: null })).kind === 'legacy'));
 check('A12 marker 前后空白容忍（ui-design 侧）', evaluateUiContract(contract({ uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html').replace('<!-- ui-impact: major -->', '<!--  ui-impact:  major  -->') })).kind === 'pass');
 check('A13 超长自由文本输入不抛异常', (() => { try { const big = 'x'.repeat(50000); evaluateUiContract(contract({ proposalText: big, tasksMd: big, uiDesignText: big })); return true; } catch { return false; } })());
 
@@ -166,9 +199,10 @@ const TOOL = { agent: { kind: 'agent-dispatch', subagentType: null }, read: { ki
 const mut = (p) => ({ kind: 'mutation', targetPath: p });
 const dispatch = (t) => ({ kind: 'agent-dispatch', subagentType: t });
 const gate = (over = {}) => ({
-	schema: UI_SCHEMA, stageFamily: 'implementation', boundChange: 'chg',
+	schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, frontendRoot: 'front', stageFamily: 'implementation', boundChange: 'chg',
 	proposalText: PROP_MAJOR, tasksMd: TASKS_CLEAN,
 	uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'),
+	designMd: DESIGN_PSEUDO,
 	changeDirFiles: FILES_WITH_PROTO,
 	tool: TOOL.agent,
 	...over,
@@ -178,6 +212,7 @@ check('B1 planning 族任意工具 → 静默放行', decideUiToolGate(gate({ st
 check('B2 未绑定阶段/未绑定 change → 静默放行', decideUiToolGate(gate({ stageFamily: null })).action === 'allow' && decideUiToolGate(gate({ boundChange: null })).action === 'allow');
 check('B3 合同 pass：Agent 派发与 mutation 均放行（零噪声）', decideUiToolGate(gate({ uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html') })).action === 'allow');
 check('B4 合同 block + Agent 派发 → block ui-approval-pending', isBlock(decideUiToolGate(gate()), 'ui-approval-pending') || (decideUiToolGate(gate()).action === 'block' && decideUiToolGate(gate()).reasonCode === 'ui-approval-pending'));
+check('D4 workflowSchema 未传 → 不阻断待审批 UI 的实现派发', decideUiToolGate(gate({ workflowSchema: undefined })).action === 'allow');
 check('B4 合同 block + 项目代码 mutation → block', decideUiToolGate(gate({ tool: mut('src/x.go') })).action === 'block' && decideUiToolGate(gate({ tool: mut('backend-go/main.go') })).action === 'block');
 check('B5 合同 block + 当前 change 内 ui-design.md / ui-prototype/** 修复 → 放行', decideUiToolGate(gate({ tool: mut('openspec/changes/chg/ui-design.md') })).action === 'allow' && decideUiToolGate(gate({ tool: mut('openspec/changes/chg/ui-prototype/index.html') })).action === 'allow');
 check('B6 合同 block + 当前 change 内其他规划制品 → 放行', decideUiToolGate(gate({ tool: mut('openspec/changes/chg/tasks.md') })).action === 'allow');
@@ -188,12 +223,68 @@ check('B8 legacy + 非 front mutation → 放行', decideUiToolGate(gate({ schem
 check('B9 阻断文案三要素：change 名 + reasonCode + 修复路径', (() => { const d = decideUiToolGate(gate()); return d.action === 'block' && d.message.includes('chg') && d.message.includes('ui-approval-pending') && d.message.includes('openspec/changes/chg/ui-design.md'); })());
 // B10~B14 派发放行（add-ui-prototype-editor-agent design D2/D3）：只读档与原型编辑档在合同
 // block 态放行（dispatch-allowed + ui-dispatch-allowed）；写能力档/未指定档位维持 block
-check('B10 合同 block + 只读档（explore/plan/change-review）派发 → dispatch-allowed ui-dispatch-allowed', ['explore', 'plan', 'change-review'].every((t) => { const d = decideUiToolGate(gate({ tool: dispatch(t) })); return d.action === 'dispatch-allowed' && d.reasonCode === 'ui-dispatch-allowed'; }));
+check('B10 合同 block + 只读档（explore/plan/code-review/ui-review）派发 → dispatch-allowed ui-dispatch-allowed', ['explore', 'plan', 'code-review', 'ui-review'].every((t) => { const d = decideUiToolGate(gate({ tool: dispatch(t) })); return d.action === 'dispatch-allowed' && d.reasonCode === 'ui-dispatch-allowed'; }));
 check('B11 合同 block + 原型编辑档（ui-design）派发 → dispatch-allowed ui-dispatch-allowed', (() => { const d = decideUiToolGate(gate({ tool: dispatch('ui-design') })); return d.action === 'dispatch-allowed' && d.reasonCode === 'ui-dispatch-allowed'; })());
 check('B12 合同 block + 写能力档（general-purpose）派发 → 维持 block', (() => { const d = decideUiToolGate(gate({ tool: dispatch('general-purpose') })); return d.action === 'block' && d.reasonCode === 'ui-approval-pending'; })());
 check('B13 合同 block + 未指定档位的派发（默认 general-purpose）→ 维持 block', decideUiToolGate(gate({ tool: dispatch(null) })).action === 'block');
 check('B14 合同 block + 档位名大小写不敏感（Explore ≡ explore）→ 同样放行', decideUiToolGate(gate({ tool: dispatch('Explore') })).action === 'dispatch-allowed');
 check('B15 放行不改变写侧判定：越出 change 目录的 mutation 仍 block / change 目录内仍放行', decideUiToolGate(gate({ tool: mut('front/app/pages/x.vue') })).action === 'block' && decideUiToolGate(gate({ tool: mut('openspec/changes/chg/ui-prototype/index.html') })).action === 'allow');
+
+// ---------- §A' 业务先定（ISS-02 D1）：major 批准时伪代码节必须在 —— ----------
+
+const PSEUDO_MISSING = '## Decision\nx\n';
+const PSEUDO_NA_EMPTY = '## 核心逻辑（伪代码）\n\nN/A：\n';
+const PSEUDO_NA_OK = '## 核心逻辑（伪代码）\n\nN/A：只改布局常量，无控制流变化\n';
+
+check("A1' major approved + design.md 无伪代码节 → block ui-pseudocode-missing",
+	isBlock(evaluateUiContract(contract({ designMd: PSEUDO_MISSING })), 'ui-pseudocode-missing'));
+check("A2' major approved + design.md 缺失 → block ui-pseudocode-missing",
+	isBlock(evaluateUiContract(contract({ designMd: null })), 'ui-pseudocode-missing'));
+check("A3' major approved + N/A 理由为空 → block ui-pseudocode-missing",
+	isBlock(evaluateUiContract(contract({ designMd: PSEUDO_NA_EMPTY })), 'ui-pseudocode-missing'));
+check("A4' major approved + N/A 带理由（含单字「无」）→ pass",
+	evaluateUiContract(contract({ designMd: PSEUDO_NA_OK })).kind === 'pass' && evaluateUiContract(contract({ designMd: '## 核心逻辑（伪代码）\n\nN/A：无\n' })).kind === 'pass');
+check("A5' major approved + 有伪代码 → pass",
+	evaluateUiContract(contract()).kind === 'pass');
+check("A6' major pending 仍卡在审批（不看伪代码）",
+	isBlock(evaluateUiContract(contract({ uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'), designMd: PSEUDO_MISSING })), 'ui-approval-pending'));
+
+// ---------- §B' 原型产出物依赖链（ISS-02 D2）：缺前一层就 block —— ----------
+
+const passGate = (over = {}) => gate({ uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html'), ...over });
+check("B1' 有 skeleton 时写 index.html → 放行",
+	decideUiToolGate(passGate({ tool: mut('openspec/changes/chg/ui-prototype/index.html') })).action === 'allow');
+check("B2' 无 skeleton 时写 index.html → block ui-chain-out-of-order",
+	decideUiToolGate(passGate({ changeDirFiles: ['proposal.md', 'ui-design.md', 'ui-prototype/index.html'], tool: mut('openspec/changes/chg/ui-prototype/index.html') })).reasonCode === 'ui-chain-out-of-order');
+check("B3' 写 skeleton 自身不要求 skeleton 先行 → 放行",
+	decideUiToolGate(passGate({ changeDirFiles: ['proposal.md', 'ui-design.md'], tool: mut('openspec/changes/chg/ui-prototype/skeleton/index.html') })).action === 'allow');
+// 合同 block 时「修当前 change 目录」本就被放行（既有设计），故这一条直测纯函数
+check("B4' 八节不齐时合同本身 block（依赖链不重复查 L0）",
+	isBlock(evaluateUiContract(contract({
+		uiDesignText: '<!-- ui-impact: major -->\n<!-- ui-approval: approved -->\n<!-- ui-prototype: ui-prototype/index.html -->\n\n## User Journey\nx\n## Acceptance\ny',
+	})), 'ui-design-missing'));
+check("B5' 写 fixture 但无 index.html → block ui-chain-out-of-order",
+	decideUiToolGate(passGate({
+		uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/skeleton/index.html'),
+		changeDirFiles: ['proposal.md', 'ui-design.md', 'ui-prototype/skeleton/index.html'],
+		tool: mut('openspec/changes/chg/ui-prototype/fixture.json'),
+	})).reasonCode === 'ui-chain-out-of-order');
+check("B6' 有 index.html 时写 fixture → 放行",
+	decideUiToolGate(passGate({ tool: mut('openspec/changes/chg/ui-prototype/fixture.json') })).action === 'allow');
+check("B7' ui-skip: skeleton(理由) 可跳过骨架环",
+	decideUiToolGate(passGate({
+		uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html') + '\n<!-- ui-skip: skeleton(纯样式微调，无新增区块) -->',
+		changeDirFiles: ['proposal.md', 'ui-design.md'],
+		tool: mut('openspec/changes/chg/ui-prototype/index.html'),
+	})).action === 'allow');
+check("B8' ui-skip 理由为空不算豁免 → 仍 block",
+	decideUiToolGate(passGate({
+		uiDesignText: UI_MAJOR_FULL('approved', 'ui-prototype/index.html') + '\n<!-- ui-skip: skeleton() -->',
+		changeDirFiles: ['proposal.md', 'ui-design.md', 'ui-prototype/index.html'],
+		tool: mut('openspec/changes/chg/ui-prototype/index.html'),
+	})).reasonCode === 'ui-chain-out-of-order');
+check("B10' 非原型路径不受依赖链影响",
+	decideUiToolGate(passGate({ changeDirFiles: ['proposal.md', 'ui-design.md'], tool: mut('openspec/changes/chg/design.md') })).action === 'allow');
 
 // ---------- §C/§D extension 集成 + telemetry ----------
 
@@ -236,13 +327,18 @@ function writeChange(cwd, name, files) {
 	}
 	return dir;
 }
-const SCHEMA_UI = `schema: ${UI_SCHEMA}\ncreated: 2026-09-03\n`;
+const SCHEMA_UI = `schema: ${SCHEMA_NAME}\ncreated: 2026-09-03\n`;
+
+
+
 const SCHEMA_LEGACY = 'schema: spec-driven\ncreated: 2026-01-01\n';
 const MAJOR_PENDING_FILES = {
 	'.openspec.yaml': SCHEMA_UI,
 	'proposal.md': PROP_MAJOR,
 	'ui-design.md': UI_MAJOR_FULL('pending', 'ui-prototype/index.html'),
+	'design.md': '## Decision\nx\n\n## 核心逻辑（伪代码）\n\nfn() {}\n',
 	'ui-prototype/index.html': '<html>proto</html>',
+	'ui-prototype/skeleton/index.html': '<html>skeleton</html>',
 };
 const MAJOR_APPROVED_FILES = { ...MAJOR_PENDING_FILES, 'ui-design.md': UI_MAJOR_FULL('approved', 'ui-prototype/index.html') };
 const NONE_OK_FILES = { '.openspec.yaml': SCHEMA_UI, 'proposal.md': PROP_NONE, 'ui-design.md': UI_NONE_OK };
@@ -309,6 +405,7 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 			'.openspec.yaml': SCHEMA_UI,
 			'proposal.md': PROP_MAJOR,
 			'ui-design.md': UI_MAJOR_FULL('approved', 'ui-prototype/broken.html'),
+			'design.md': '## 核心逻辑（伪代码）\n\nfn() {}\n',
 			'ui-prototype/broken.html': 'x', // 占位：C7 同款断链场景改用真实缺失
 		});
 		fs.rmSync(path.join(t3b, 'openspec/changes/proto-chg/ui-prototype/broken.html'));
@@ -343,6 +440,15 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		seedStageSet(t5, 's5', 'implementation', 'none-chg');
 		const r5 = await runTool(loadFresh('./.uige.cjs'), t5, 's5', 'edit', { path: path.join(t5, 'backend-go/x.go'), edits: [] });
 		check('C5 none 合同齐备 → 放行零记账', r5.result === undefined && policyRows(t5).length === 0);
+
+		// Scenario: schema 行带行尾注释
+		const commented = mktmp(); tmps.push(commented);
+		fs.writeFileSync(path.join(commented, 'openspec/config.yaml'), 'schema: "example-ui" # New UI workflow\n');
+		writeChange(commented, 'commented-chg', { '.openspec.yaml': 'schema: example-ui\n', 'proposal.md': PROP_MINOR });
+		seedStageSet(commented, 's-schema-comment', 'implementation', 'commented-chg');
+		const rCommented = await runTool(loadFresh('./.uige.cjs'), commented, 's-schema-comment', 'edit', { path: path.join(commented, 'docs/example.md'), edits: [] });
+		check('schema 行带行尾注释：工具入口仍阻断缺失的 UI 合同',
+			rCommented.result?.block === true && rCommented.result.reason.includes('ui-design-missing'));
 
 		// C6 legacy：front mutation → warn 一次（policy warn）；同 session 第二次零新增；非 front 零提醒
 		const t6 = mktmp(); tmps.push(t6);
@@ -408,8 +514,8 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		check('C10 无 stage.set 记录 → 静默放行零记账', r10.result === undefined && policyRows(t10).length === 0);
 
 		// D7 reasonCode 白名单与 spec 九值对齐
-		const expected = ['ui-impact-missing', 'ui-impact-mismatch', 'ui-design-missing', 'ui-prototype-missing', 'ui-approval-pending', 'ui-verification-missing', 'ui-dispatch-allowed', 'explicit-bypass', 'ui-gate-check-failed'];
-		check('D7 UI_REASON_CODES 与 spec 九值对齐', expected.every((c) => UI_REASON_CODES.includes(c)) && UI_REASON_CODES.length === 9);
+		const expected = ['ui-impact-missing', 'ui-impact-mismatch', 'ui-design-missing', 'ui-prototype-missing', 'ui-approval-pending', 'ui-verification-missing', 'ui-dispatch-allowed', 'ui-pseudocode-missing', 'ui-chain-out-of-order', 'explicit-bypass', 'ui-gate-check-failed'];
+		check('D7 UI_REASON_CODES 与 spec 十一值对齐', expected.every((c) => UI_REASON_CODES.includes(c)) && UI_REASON_CODES.length === 11);
 		// D7b 放行侧 pass 词汇稳定集（add-change-lifecycle-retro）：两码有界、推导纯函数四分支
 		check('D7b UI_PASS_REASON_CODES 稳定集 = ui-approval-approved / ui-design-satisfied',
 			UI_PASS_REASON_CODES.length === 2 && UI_PASS_REASON_CODES.includes('ui-approval-approved') && UI_PASS_REASON_CODES.includes('ui-design-satisfied'));
@@ -425,14 +531,15 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 
 		// D8 归档证据检查纯函数速测（规划制品保留项；验收实物对账已下放
 		// scripts/harness/ui-verification-trace.sh，详测在 spec-gate.smoke.cjs 8 系真跑真脚本）
-		check('D8 missingArchiveUiEvidence：legacy → 空（不硬阻断）', missingArchiveUiEvidence({ schema: 'spec-driven', proposalText: PROP_MAJOR, uiDesignText: null, changeDirFiles: [] }).length === 0);
+		check('D8 missingArchiveUiEvidence：legacy → 空（不硬阻断）', missingArchiveUiEvidence({ schema: 'spec-driven', workflowSchema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: null, changeDirFiles: [] }).length === 0);
+		check('D4 workflowSchema 未传 → 不判 UI 归档证据', missingArchiveUiEvidence({ schema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: null, changeDirFiles: [] }).length === 0);
 		const UI_MAJOR_NO_DIFF = UI_MAJOR_FULL('approved', 'ui-prototype/index.html').replace('内容（Acceptance 节含实现与原型差异说明）', '只有普通说明，全篇无那两个字');
-		check('D8 missingArchiveUiEvidence：major approved+原型在且无「差异」字样 → 空（tasks 字样/差异字样检查退役）', !UI_MAJOR_NO_DIFF.includes('差异') && missingArchiveUiEvidence({ schema: UI_SCHEMA, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_NO_DIFF, changeDirFiles: FILES_WITH_PROTO }).length === 0);
-		check('D8b major 审批 pending → 非空（规划制品检查保留）', missingArchiveUiEvidence({ schema: UI_SCHEMA, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'), changeDirFiles: FILES_WITH_PROTO }).length > 0);
-		check('D8b minor 档 → 空（映射实物对账全在脚本）', missingArchiveUiEvidence({ schema: UI_SCHEMA, proposalText: '<!-- ui-impact: minor -->\n## Why\nx', uiDesignText: '<!-- ui-impact: minor -->\n<!-- ui-approval: not-required -->\n<!-- ui-prototype: none -->\n\n## Acceptance\n待定', changeDirFiles: [] }).length === 0);
+		check('D8 missingArchiveUiEvidence：major approved+原型在且无「差异」字样 → 空（tasks 字样/差异字样检查退役）', !UI_MAJOR_NO_DIFF.includes('差异') && missingArchiveUiEvidence({ schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_NO_DIFF, changeDirFiles: FILES_WITH_PROTO }).length === 0);
+		check('D8b major 审批 pending → 非空（规划制品检查保留）', missingArchiveUiEvidence({ schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, proposalText: PROP_MAJOR, uiDesignText: UI_MAJOR_FULL('pending', 'ui-prototype/index.html'), changeDirFiles: FILES_WITH_PROTO }).length > 0);
+		check('D8b minor 档 → 空（映射实物对账全在脚本）', missingArchiveUiEvidence({ schema: SCHEMA_NAME, workflowSchema: SCHEMA_NAME, proposalText: '<!-- ui-impact: minor -->\n## Why\nx', uiDesignText: '<!-- ui-impact: minor -->\n<!-- ui-approval: not-required -->\n<!-- ui-prototype: none -->\n\n## Acceptance\n待定', changeDirFiles: [] }).length === 0);
 
 		// §E 派发放行与写侧不放宽（add-ui-prototype-editor-agent）
-		//  E1 只读档派发在合同未就绪时放行并记 ui-dispatch-allowed（explore/plan/change-review）
+		//  E1 只读档派发在合同未就绪时放行并记 ui-dispatch-allowed（explore/plan/code-review/ui-review）
 		//  E2 原型编辑档（ui-design）派发放行并留痕
 		//  E3 写能力档（general-purpose / 未指定档位）派发仍 block
 		//  E4 原型档在子线程会话内 edit front/ 下文件 → 仍 block（写侧不放宽）
@@ -447,10 +554,11 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		check('E1a 只读档 explore 派发（合同未就绪）→ 放行并留痕 ui-dispatch-allowed', rE1.result === undefined && (() => { const rows = policyRows(tE, 'ui-design-gate'); return rows.length === 1 && rows[0].payload.action === 'warn' && rows[0].payload.reasonCode === 'ui-dispatch-allowed' && rows[0].change === 'major-chg'; })());
 		const rE1b = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'Explore' });
 		check('E1b 只读档派发大小写不敏感（Explore ≡ explore）→ 同样放行留痕', rE1b.result === undefined && policyRows(tE, 'ui-design-gate').length === 2);
-		const rE1c = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'change-review' });
-		check('E1c 只读档 change-review 派发 → 放行并留痕', rE1c.result === undefined && policyRows(tE, 'ui-design-gate').length === 3);
+		const rE1c = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'code-review' });
+		const rE1d = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'ui-review' });
+		check('E1c 审查档 code-review / ui-review 派发 → 均放行并留痕', rE1c.result === undefined && rE1d.result === undefined && policyRows(tE, 'ui-design-gate').length === 4);
 		const rE2 = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'ui-design' });
-		check('E2 原型编辑档 ui-design 派发 → 放行并留痕 ui-dispatch-allowed', rE2.result === undefined && (() => { const rows = policyRows(tE, 'ui-design-gate'); return rows.length === 4 && rows[3].payload.action === 'warn' && rows[3].payload.reasonCode === 'ui-dispatch-allowed' && rows[3].change === 'major-chg'; })());
+		check('E2 原型编辑档 ui-design 派发 → 放行并留痕 ui-dispatch-allowed', rE2.result === undefined && (() => { const rows = policyRows(tE, 'ui-design-gate'); return rows.length === 5 && rows[4].payload.action === 'warn' && rows[4].payload.reasonCode === 'ui-dispatch-allowed' && rows[4].change === 'major-chg'; })());
 		const rE3 = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x', subagent_type: 'general-purpose' });
 		check('E3 写能力档 general-purpose 派发（合同未就绪）→ 仍 block', rE3.result && rE3.result.block === true && rE3.result.reason.includes('ui-approval-pending'));
 		const rE3b = await runTool(mE, tE, 'sE', 'Agent', { prompt: 'x' }); // 未指定档位 = 默认 general-purpose
@@ -461,10 +569,15 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		check('E4 原型档子线程会话内 edit front/ 下文件 → 仍 block（写侧不放宽）', rE4.result && rE4.result.block === true && rE4.result.reason.includes('major-chg'));
 		const rE4b = await runTool(mE, tE, 'sE-child', 'edit', { path: path.join(tE, 'openspec/changes/major-chg/ui-prototype/index.html'), edits: [] });
 		check('E4b 原型档子线程会话内改当前 change 的 ui-prototype/** → 放行', rE4b.result === undefined);
-		// 漂移防护：白名单每一项在 .pi/agents/ 有同名文件
-		const agentsDir = path.join(__dirname, '..', '..', 'agents');
+		// 包内不携带消费方 agents；用夹具验证白名单/profile 解析，不依赖仓库资产。
+		const agentsDir = mktmp(); tmps.push(agentsDir);
+		for (const name of UI_DISPATCH_ALLOWED_AGENTS) {
+			fs.writeFileSync(path.join(agentsDir, `${name}.md`), name === 'ui-design'
+				? '---\nload_extensions: true\ntools: read, edit, write\n---\n'
+				: '---\ntools: read\n---\n');
+		}
 		const agentFiles = fs.readdirSync(agentsDir);
-		check('E5 白名单每一项在 .pi/agents/ 有同名文件（漂移防护）', UI_DISPATCH_ALLOWED_AGENTS.length > 0 && UI_DISPATCH_ALLOWED_AGENTS.every((a) => agentFiles.includes(`${a}.md`)));
+		check('E5 夹具：白名单每一项都有同名 agent profile', UI_DISPATCH_ALLOWED_AGENTS.length > 0 && UI_DISPATCH_ALLOWED_AGENTS.every((a) => agentFiles.includes(`${a}.md`)));
 		check('E5b 通用实现档 general-purpose 不在放行白名单（写能力档仍被拦）', !UI_DISPATCH_ALLOWED_AGENTS.includes('general-purpose'));
 
 		// E5c 原型编辑档 profile 前提断言（delta spec 场景「原型编辑档带扩展派发后写入受门禁校验」的前提）：
@@ -489,7 +602,7 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 		if (!/^\s*load_extensions:\s*true\s*$/m.test(uiDesignFm)) missingProfileBits.push('load_extensions: true');
 		if (!uiDesignTools.includes('edit')) missingProfileBits.push('tools 含 edit');
 		if (!uiDesignTools.includes('write')) missingProfileBits.push('tools 含 write');
-		check(`E5c 原型编辑档 profile（.pi/agents/ui-design.md）声明 load_extensions: true 且 tools 含 edit/write${missingProfileBits.length ? `——缺：${missingProfileBits.join('、')}` : ''}`, missingProfileBits.length === 0);
+		check(`E5c 夹具：ui-design profile 声明 load_extensions: true 且 tools 含 edit/write${missingProfileBits.length ? `——缺：${missingProfileBits.join('、')}` : ''}`, missingProfileBits.length === 0);
 
 		// E6 反向漂移防护：.pi/agents/ 中「无写工具」的 profile 必须都在放行白名单内——
 		// 后续新增只读档忘记同步白名单会被误拦（fail-closed 方向，但与本 change 要解决的「误伤」同类）。
@@ -501,7 +614,7 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 			.filter((n) => !WRITE_CAPABLE_EXEMPT.includes(n))
 			.filter((n) => !profileTools(n).some((t) => t === 'edit' || t === 'write'));
 		const notWhitelisted = readOnlyProfiles.filter((n) => !UI_DISPATCH_ALLOWED_AGENTS.includes(n));
-		check(`E6 反向漂移防护：.pi/agents/ 中无写工具的档位（${readOnlyProfiles.join('、') || '无'}）都在放行白名单内${notWhitelisted.length ? `——待同步档名：${notWhitelisted.join('、')}` : ''}`, notWhitelisted.length === 0);
+		check(`E6 夹具反向检查：无写工具的档位（${readOnlyProfiles.join('、') || '无'}）都在放行白名单内${notWhitelisted.length ? `——待同步档名：${notWhitelisted.join('、')}` : ''}`, notWhitelisted.length === 0);
 	// §G stage 记账集成（add-ui-stage-accounting D1/D4）：按路径触发 + 只 warn 不 block
 	{
 		const UI_STAGE_DOC = (stage) =>
@@ -560,6 +673,7 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 			'proposal.md': PROP_MAJOR,
 			'ui-design.md': UI_MAJOR_FULL('pending', 'ui-prototype/index.html').replace(/<!-- ui-stage: [a-z]+ -->\n/, ''),
 			'ui-prototype/index.html': '<html>p</html>',
+			'ui-prototype/skeleton/index.html': '<html>s</html>',
 		});
 		seedStageSet(tL, 'sL', 'planning', 'legacy-stage');
 		const g4 = await runTool(loadFresh('./.uige.cjs'), tL, 'sL', 'write', {
@@ -580,6 +694,7 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 			'proposal.md': PROP_MAJOR,
 			'ui-design.md': UI_STAGE_DOC('design'),
 			'ui-prototype/index.html': '<html>p</html>',
+			'ui-prototype/skeleton/index.html': '<html>s</html>',
 		});
 		seedStageSet(tI, 'sI', 'planning', 'bad-stage');
 		const g5 = await runTool(loadFresh('./.uige.cjs'), tI, 'sI', 'write', {
@@ -600,6 +715,7 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 			'proposal.md': PROP_MAJOR,
 			'ui-design.md': UI_STAGE_DOC('approved'),
 			'ui-prototype/index.html': '<html>p</html>',
+			'ui-prototype/skeleton/index.html': '<html>s</html>',
 		});
 		seedStageSet(tA, 'sA', 'planning', 'ok-stage');
 		const g6 = await runTool(loadFresh('./.uige.cjs'), tA, 'sA', 'write', {
@@ -687,8 +803,50 @@ async function runTool(mod, cwd, sessionId, toolName, input, family = 'implement
 
 		const overlap = UI_STAGE_WARN_REASON_CODES.filter((c) => UI_REASON_CODES.includes(c));
 		check(`F5 三个 stage warn 码不与阻断码白名单相交${overlap.length ? `——交叠：${overlap.join('、')}` : ''}`, overlap.length === 0);
-		check('F5 阻断码仍是九个（本 change 不扩容阻断白名单）', UI_REASON_CODES.length === 9);
+		check('F5 阻断码十一个（ISS-02 扩容 ui-pseudocode-missing / ui-chain-out-of-order）', UI_REASON_CODES.length === 11);
 		check('F5 warn 码恰为三个', UI_STAGE_WARN_REASON_CODES.length === 3);
+	}
+
+	// §B'' 链按写入路径触发（R-1 修复）：planning 族 / pending 期也要拦
+	const chainTmp = mktmp(); // 本段自管（§C 的 tmps 尚未定义）
+	writeChange(chainTmp, 'chain-chg', {
+		'.openspec.yaml': SCHEMA_UI,
+		'proposal.md': PROP_MAJOR,
+		'ui-design.md': UI_MAJOR_FULL('pending', 'ui-prototype/index.html'),
+		'design.md': '## 核心逻辑（伪代码）\n\nfn() {}\n',
+		'ui-prototype/index.html': '<html>p</html>',
+	});
+	{
+		// planning 族（原型真正的生产阶段）+ 无 skeleton → 必须 block
+		seedStageSet(chainTmp, 'sc-plan', 'planning', 'chain-chg');
+		const rPlan = await runTool(loadFresh('./.uige.cjs'), chainTmp, 'sc-plan', 'write', {
+			path: 'openspec/changes/chain-chg/ui-prototype/index.html', content: 'x',
+		});
+		check("B11'' planning 族缺骨架写 index.html → block（R-1 修复前放行）",
+			rPlan.result && rPlan.result.block === true && rPlan.result.reason.includes('ui-chain-out-of-order'));
+
+		// pending 期（合同本就是 block）→ 仍要 block 链
+		seedStageSet(chainTmp, 'sc-pend', 'implementation', 'chain-chg');
+		const rPend = await runTool(loadFresh('./.uige.cjs'), chainTmp, 'sc-pend', 'write', {
+			path: 'openspec/changes/chain-chg/ui-prototype/fixture.json', content: '{}',
+		});
+		check("B12'' pending 期直接写 fixture → block（不再走「change 内放行」）",
+			rPend.result && rPend.result.block === true && rPend.result.reason.includes('ui-chain-out-of-order'));
+
+		// 补骨架后同一路径放行（目录可能已被前面的 rmSync 场景清掉，先建）
+		fs.mkdirSync(path.join(chainTmp, 'openspec/changes/chain-chg/ui-prototype/skeleton'), { recursive: true });
+		fs.writeFileSync(path.join(chainTmp, 'openspec/changes/chain-chg/ui-prototype/skeleton/index.html'), '<html>s</html>');
+		const rOk = await runTool(loadFresh('./.uige.cjs'), chainTmp, 'sc-plan', 'write', {
+			path: 'openspec/changes/chain-chg/ui-prototype/index.html', content: 'x',
+		});
+		check("B13'' 补骨架后 planning 族写 index.html → 放行",
+			!rOk.result || rOk.result.block !== true);
+
+		// 非原型路径不受影响
+		const rOther = await runTool(loadFresh('./.uige.cjs'), chainTmp, 'sc-plan', 'write', {
+			path: 'openspec/changes/chain-chg/design.md', content: 'x',
+		});
+		check("B14'' 非原型路径不触发链", !rOther.result || rOther.result.block !== true);
 	}
 
 	let fail = 0;

@@ -133,7 +133,7 @@ function formatComputedAt(iso: string | null): string {
   font-weight: 500;
   background: var(--color-accent);
   color: var(--color-text-inverted);
-  transition: background 0.15s;
+  transition: background var(--duration-fast);
 }
 
 .profile-empty__link:hover {

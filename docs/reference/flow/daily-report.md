@@ -40,13 +40,24 @@
 
 ## 链路设计
 
-### 后端：日报生成管线
+> 本节按**功能族**组织，与 `openspec/specs/daily-report-{system,interface,ops}` 一一对应。
+> 每族两层——**当前规则**（现在什么规矩，必读）与**决策记录**（规矩怎么来的、
+> 踩过什么坑；这类内容 spec 里没有）。
+> 重排自 change `restructure-flow-daily-report`（2026-11-26）。
+
+### 一、生成与匹配
+
+> spec: `daily-report-system` + `daily-report-margin-notes`（页边注跟随重派生）
+
+#### 当前规则
+
+##### 日报生成管线
 
 `GenerateDailyReport(ctx, boardID, date)` 是入口，分步管线（`daily_report_orchestrator.go`）：
 
 ```mermaid
 flowchart TD
-  STEP1[Step1 收集当天 event tags<br/>按 date+scope+semantic_board_id] --> STEP2[Step2 去重<br/>三级 tiebreak：文章数 > 版块相关性 > ID]
+  STEP1[Step1 收集当天 event tags<br/>按 date+scope+semantic_board_id<br/>board 通道只计 confirmed 对] --> STEP2[Step2 去重<br/>三级 tiebreak：文章数 > 版块相关性 > ID]
   STEP2 --> STEP2_5[Step2.5 质量过滤]
   STEP2_5 --> STEP3[Step3 加载可锚定 topic<br/>ListAnchorableTopicsByBoard<br/>返回 centroid + is_vacuum]
   STEP3 --> LANE[Lane 泳道分桶 ClusterTagsLane<br/>tag embedding ↔ topic 质心 余弦距离<br/>L1<0.18 直挂 / L2∈[0.18,0.30] LLM / L3>0.30 新建<br/>吸尘器 topic 的 tag 降级 L2]
@@ -63,6 +74,8 @@ flowchart TD
   FALL --> FINAL[finalizeDailyReportHighlights<br/>有界归属≤60s → 跨期去重 → 热度候选<br/>→ highlights → title/summary 同步写入]
 ```
 
+**Step1 选文口径（confirm-board-mount-by-corroboration）**：board 通道（`collectBoardTags` 的已挂载查询 + `Limit(50)` 现场匹配 fallback）在 `topic_tag_board_labels` 之上再 JOIN 文章级确认状态派生表（`tagging.ConfirmedPairsSubquery`），**只收 confirmed 对**的文章。三处同口径、不可只改一处：`article_count`（Step2 去重 tiebreak 用的文章数）、`tagArticleMap` 的文章 ID 集、`buildArticleContextForTag` 注入 LLM 的上下文。lane 召回通道（`collectLaneRecalledTags`）不读 `topic_tag_board_labels`，口径不变（它用的是泳道向量距离，不是版块挂载）。**为什么**：标签挂在版块上只证明词沾边，单点巧合会把不相关文章带进日报；tentative 对排除后，日报的 tag 集合与 `article_count` 会变少——这是预期行为，不是数据丢失（文章仍在归档视图，可展开「待确认」）。缺口判定（`candidateBoardIDsForDate`）同步 confirmed 条件，见约束 66。
+
 > **Lane 分桶决定归属（取代旧 Step3 LLM 自由聚类）**：当天 tag 按到各 topic **质心**的余弦距离分三桶——L1<`lane_l1_threshold`(0.18) 且最近 topic 为 **active**（观察期门禁，`persistent_topic_candidate_l1_gate_enabled` 默认开）直挂该 topic（不调 LLM）；L2∈[0.18, 0.30]（含 candidate 近距离降级与 vacuum 降级）交 LLM 在 top-K(`l2_candidate_k`)候选上做「留/换/新」；L3>0.30 起新话题 candidate。吸尘器 topic（`is_vacuum=true`，质心过宽）的 tag 从 L1 降级 L2；**candidate topic 不享有直挂资格**——系统猜想的框架每次挂载都要过 LLM 审，用户确认过的 active 框架才信任直挂。section 天生挂 topic，**消除旧「LLM 自由聚类 → 事后 section 标题向量匹配 topic」两段式**（形态4错锚根源）。
 >
 > **section 展示标题内容化（随 promptVersion 5.0）**：section 的 `cluster_label` 由当天实际内容派生（threads LLM 顺带产出的 `section_title`，遵守事实锚与「不得复述话题名」约束），不再默认取所挂话题的 label——话题 label 仅承担归属锚与兜底。兜底链：LLM 当日标题 → 首条 thread 标题 → 话题 label → L3 分组名，永不出空标题（超长按 200 runes 截断对齐列预算）。时间线跨天串联靠 `persistent_topic_id`，不依赖标题一致。
@@ -75,9 +88,7 @@ flowchart TD
 >
 > **Step7.5 Watch 物化追加（watch-materialized-topic + watch-materialize-llm-adjudication）**：同日合并之后、落库之前，board 的 active 物化轨关注各产出一个追加 section——`keyword_topic` 扫描**报告 `period_date` 当天**全量未归档文章（标题+择优摘要层，零 AI、可捞 tag 体系漏网；**扫描窗口 = 报告期日，补档/重建与当天按时生成同口径，绝不用执行时刻**——fix-duplicate-article-heat），DNF 命中文章经 **LLM 文章级裁决**（意图重心+实质因果链，默认开启，`watch_materialize_llm_filter_enabled` 可关）过滤后聚合为板块（`lane_tier=watch_keyword`、无持久话题、无 embedding，标题=LLM 当日贴合标题、兜底固定名「关键字『X』相关话题」）；`sentence_topic` 用关注缓存的一句话向量在 board 辅助标签池（`board_composition` join `semantic_labels.embedding`）余弦检索 top-K（阈值/上限可配 `watch_sentence_retrieval_threshold`/`watch_sentence_retrieval_top_k`，默认 0.55/8），命中标签经 `topic_tag_semantic_labels` 解析为当天有文章的 event tag，文章并集经同一 LLM 裁决过滤后聚合成挂**专属持久话题**（`source=manual/status=active`，`lane_tier=watch_sentence`，`topic_match_confidence=manual`）的板块（标题=LLM 当日标题、兜底 watch 名）。两轨裁决均为每 watch 单次批量调用（候选上限 `watch_materialize_candidate_limit` 默认 40），thread `confidence` 承载裁决置信度，物化 section 持久化 `watch_id` 关联（读路径 transient 透出 `watch_label` 供徽标装饰，历史行按固定名/标题回退解析）。专属话题首次物化时创建（`Embedding=Centroid=检索句向量`，命中计数种 0 由同事务 lifecycle 推到 1），后续作为 lane 锚与普通 manual active 话题一视同仁。裁决失败（调用/解析）降级回退召回全量（Confidence 默认 1.0、标题走兜底链）不阻断；任一关注物化失败降级跳过（log warn），不阻断日报。当天无命中（或裁决全剔）不产空板块（sentence 话题记当日未命中，自然衰减）。
 
-> **Step5.5 泳道内主题分桶（intra-lane theme bucketing，add-intra-lane-theme-bucketing）**：域型泳道（把「话题当泳道用」的板块）会把当天全部线索塞进一条 section（实测板块 3030 一条 section 18 tags / 17 threads 平铺），根因是 section 的产生单位被写死成「话题 × 天」。分桶在**单个聚类内部**、thread 生成之后、section embedding 之前插入：**触发阈值**为 `threads ≥ daily_report_intra_bucket_min_threads`（默认 6）**或** `tags ≥ daily_report_intra_bucket_min_tags`（默认 10），总开关 `daily_report_intra_bucket_enabled` 默认开（叙事型泳道单条 ≤5 tags 永不触发）；**组数**由代码算 `k = clamp(round(线索数/2.5), 2, 6)`；**两阶段**（温度 0）——phase 1（operation `daily_report.bucket_theme_names`）只给 k 个方向名（≤12 字）+ 每组当日章节标题，组数多于 k 时确定性合并最小两组、少于 k 按实际组数；phase 2（operation `daily_report.bucket_assign`）方向名固定、只做逐条归属，禁止增删改名合并拆分；**确定性校验**（不信任模型自觉）——未覆盖线索并入最小 group、重复保留首处、单例组合并、空组丢弃、修复后仍 1 组则回退单 section；任一阶段失败只为 warn 并保持单 section（日报不失败）。**产出**：每条桶一条 section，共享来源聚类的 `cluster_index`，`bucket_index` 0..k-1、`bucket_title` 为方向名、`cluster_label` 为该桶当日章节标题（缺失时兜底链按**桶内**线索：首条 thread 标题 → 泳道 label，不借用其他桶内容）、`cluster_tag_ids` 为桶内 thread 的 tag 并集、embedding 用**该桶自己的 tag 集**计算；兄弟 section 继承 `lane_tier`/`persistent_topic_id`/`topic_match_confidence`，各自计算 `topic_match_distance`。同日合并按 `cluster_index` 相同即拒绝（防止被粘回一条），开关默认仍关。**重新分桶** `POST /api/daily-reports/:id/rebucket`：对 `(report_id, cluster_index)` 组重跑两阶段并整组替换 section 行，thread 只迁移 `section_id` 不删除（关键事件注记按 thread 重派生、watch 命中/页边注跟随重派生、关系双向重建），与 `SaveReport` 共用同键 `(board, date)` 事务级 advisory lock 串行化；报告非 `completed` 409、`watch_*` 物化组 400、未达阈值/拆不动 200 + `buckets=1` 且不写库。
-
-### 后端：Section↔话题 锚定机制（System 2）
+##### Section↔话题 锚定机制（System 2）
 
 `assignAndUpdateTopics → planTopicAssignments`（`daily_report_assignment.go`）对当天**每一条 section** 按**上游分桶结果**（`LaneTier` + `MatchedTopicID`）映射归属——归属在分桶阶段已定，此步只映射 confidence + distance（旧的双重确认 AND-gate 已移除）：
 
@@ -97,17 +108,17 @@ flowchart TD
 | **auto_new** | L3 新话题，或 L2 换/新（topic 不在候选集）→ 新开 candidate | 到最近邻的距离（一般 ≥0.30） | 空心 accent 点（新话题候选） |
 | **unmatched** | 无 embedding，无法分桶 | 0 / 缺省 | 空心灰点 |
 
-#### 关于 distance 的常见误解（重要）
+###### 关于 distance 的常见误解（重要）
 
 - **distance 不是平均值**，是单条 section 的客观值：它自己的标题向量 离 topic **质心** 多远。话题下 N 条 section 就有 N 个各自独立的 distance。
 - **distance 不是「当天相似度」**，是跨天的「这条 section 标题」和「topic 近期 section 质心」的语义距离（质心随窗口滚动更新）。
 - **「松锚定/稳锚定」是前端展示分桶**（双阈值 `0.05 / 0.15` 切 anchor_hit 的三段），不是后端语义；后端 lane 分桶认 `lane_l1_threshold`(0.18)/`lane_l2_threshold`(0.30) 两道线。
 
-#### 为什么「看着不像」却锚中了？
+###### 为什么「看着不像」却锚中了？
 
 `lane_l2_threshold=0.30` 是 L2/L3 分界（余弦距离 0.30 ≈ 相似度 0.70）。L1 直挂（<0.18）是高置信强匹配；L2∈[0.18,0.30] 不硬挂，交 LLM 在 top-K 候选上做「留/换/新」三选一——相比旧「LLM 全量自由聚类再事后匹配」，输入聚焦、万能包装/强行打包诱因大幅减少。仍可能「看着不像」的两个来源：① **吸尘器 topic**（质心过宽，`is_vacuum=true`）把沾边 tag 吸成最近邻（但新流程会把它降级 L2 交 LLM 裁决）；② L2 LLM 主观把语义沾边的 tag 归并到某 topic。收紧阈值/提高 embedding 区分度归 `embedding-content-mismatch` 待办 issue（领域 change），本可观测层只如实暴露结果。
 
-#### 粒度错位：跑题 thread 搭便车（真实案例）
+###### 粒度错位：跑题 thread 搭便车（真实案例）
 
 锚定判断的粒度是 **section（标题向量）**，但用户实际看的是 **thread（事件）**。两者粒度不一致，会产生「这条事件明显跑题却出现在该话题下」的观感：
 
@@ -128,7 +139,7 @@ Step6 section 标题 = "OpenAI 发布管控与治理动荡"
 - **上游治本**：提升 L2 LLM 裁决（`ClusterTagsLane`）的候选注入质量 + 吸尘器降级覆盖（过宽 topic 的 tag 不直挂），或给 thread 增加与 section 主题的校验，不让跑题 thread 进簇。
 - **下游可观测**：`topic-anchor-match-observability` 如实暴露 section 锚定距离；thread 粒度的贴合度由 `thread-fit-observability`（System 3）事后校验 thread 标题 embedding 与所属 section 标题 embedding 的余弦距离，离群（`fit_distance` > 0.28）软降级（灰显+折叠+离群标记，见「前端可视化」）。治理点是**事后校验 thread↔section 贴合度**，而非在 Step3 归簇后做紧凑性剔除——伞形话题的子事件 embedding 天然分散，紧凑性剔除会误杀合理子事件（见 `thread-fit-observability` design D1）。
 
-#### 可锚定话题选择器：聚类与归属共享同一集合
+###### 可锚定话题选择器：聚类与归属共享同一集合
 
 ClusterTagsLane 分桶（Step3）与归属判定**共享同一个可锚定 PersistentTopic 选择器**（`ListAnchorableTopicsByBoard`，返回 centroid + is_vacuum），保证两侧集合一致：
 
@@ -136,80 +147,11 @@ ClusterTagsLane 分桶（Step3）与归属判定**共享同一个可锚定 Persi
 2. candidate 需 `last_seen_date` 在 `persistent_topic_candidate_decay_window`（默认 7 天）内，按 `last_seen_date DESC, hit_count DESC, id ASC` 排序，最多保留 `persistent_topic_candidate_prompt_limit`（默认 20）条。
 3. 窗口外或被截断的 candidate 不出现在任何一侧，消除单边锚定的隐式 bug。
 
-### 后端：日报运维 backfill 端点
+##### 事件线归属与跨期去重（**已停写**，链路保留作历史）
 
-除每日自动生成外，日报域提供三个手动回填端点（`topicgraph/handler/daily_report_handler.go:59-67`），用于修正历史数据 / 重建派生结果，均为 POST 异步触发：
+> **当前状态：这条链路已停写**（`retire-story-adopt-event-metrics` 起矩阵/演进口径改用当天线索合计）。下列内容描述的是已退役的事件线身份与热度公式，保留供考古；**新代码 MUST NOT 依赖它**。现行口径见「泳道动态」的「热度/缓存口径」与红线 28。
 
-```text
-POST /api/daily-reports/backfill-embeddings   重建 section embedding（按 cluster_label）+ 重新匹配
-POST /api/daily-reports/backfill-relations    重建关系双轨（相似度 + 身份）连线
-POST /api/daily-reports/backfill-topics       重建持久话题
-```
-
-可按 board 限定（body 传 `board_id`）或全量回填，与自动生成一样走 topicgraph service、幂等重建。
-
-> **自动补档（offline-catchup）**：手动 backfill 之外，`DailyReportJob` 每晚生成完当天报告后会自动补齐保留窗口内的缺档日期（tag 队列空为前置、窗口内逐日只补缺、队列未清顺延次日；超窗日期拒绝重建，见业务约束 19/20）——停机错过的日期无需人工逐日重建。成功裁决后另有**版块体检尾步**（add-board-health-checkup：同步 RunCheckup 纯读统计+LLM 评分落快照，error/panic 不污染日报 job，链路见 [semantic-board.md](semantic-board.md) §版块体检）。
-
-### 后端：缺口与补填（gap backfill，add-daily-report-gap-backfill）
-
-日报域多了一对端点，把「看不见的空洞」搬到台面上：`GET /api/daily-reports/gaps`（只读缺口清单）+ `POST /api/daily-reports/backfill-gaps`（异步补填）。自动补档（上一节 offline-catchup）是**夜间无人值守**的那条路，它补的是「调度器自己知道的」缺档；缺口/补填是**用户看得见、点得到**的那条路。
-
-#### 缺口可见（严格谓词，只读）
-
-缺口 = 「该板块当天**有候选内容**、但没有 `(board, period_date)` 报告」的格子。判定谓词与日报生成 Step1（`service.collectBoardTags`）**逐条一致**：`topic_tags.status='active'` 且 `category='event'`、该板块挂载 `NOT direction_mismatch`、跨板排他 `NOT EXISTS`（别的板块有强 ≥ 本板块 `score + semantic_board_report_exclusive_gap` 的挂载时本板块不收）。
-
-**为什么不能用宽松口径**：现成的 `CollectBoardIDsForDate` 不看 `direction_mismatch`、也不看排他分差，会把「生成时必然被剔的板块」也算成缺口——补填反复跑空，每次烧一整条 LLM 流水线的钱。故缺口 SQL 复制严格谓词（`repository/daily_report_backfill.go` 的 `crossBoardExclusivePredicate` 与生成侧逐字一致），排他分差从同一个 `ai_settings` 键（`semantic_board_report_exclusive_gap`）读，两侧口径不会漂移。
-
-窗口 = `[今天 - min(days, tag_edge_retention_days), 今天 - 1]`（默认 7 天，**不含今天**——今天由当日生成与当日状态行负责）。`days` **只收窄不收宽**。已有报告的格子不算缺口。查询**纯读**：不写库、不触发生成。
-
-响应给窗口边界、**平铺**的缺口格子（每格 = 报告日 + 板块 id + 板块名称；按日分组由消费方自己做）、缺口总天数 / 总篇数，以及**最近一次补填运行摘要**（终态、已补篇数、结束时间；无运行记录时该字段缺省）——摘要与留档表同源（见下文留档）。
-
-#### 异步补填（只补空、旧到新、幂等、预算、闸门）
-
-补填是**服务端后台运行**，不是前端循环调 `POST /generate`：
-
-```
-POST /api/daily-reports/backfill-gaps
-  → 三条前置先判后跑：窗口守卫(400) → 双队列门槛(409) → 日报生成闸(409)
-  → 受理即返 {job_id, run_id, status:"processing"}，HTTP 不等补齐
-  → 后台 goroutine：扫缺口 → 建留档行(running) → 逐格补 → 收尾(终态) → 一条终态通知 + 一条 WS 终态
-```
-
-- **只补空**：已存在报告的格子一律跳过，绝不重建/覆盖（重建会删 section/thread，页边注与人工锚定全部错位；重建只由用户显式发起，见约束 1）。扫描与执行之间可能已有报告落地（并发生成 / 上一轮补齐），故**执行前再查一次**存在性（`ReportExistsForBoardDate`），绝不覆盖既有报告。
-- **旧到新**：按报告日升序处理（同日按 `board_id` 升序），保证 `prev_report_id` 链成立——补出的 11-20 报告的 `prev_report_id` 指向本次补出的 11-19 报告。
-- **幂等**：中断后重新触发只补仍缺的格子，已补出的不重建。
-- **预算**：整轮 **60 分钟**（`ai_settings.daily_report_backfill_budget_minutes`，缺省 60）。耗尽即**停止启动新的生成**（不打断在途的那一格），已完成保留，剩余缺口写进留档并记终态 `budget_exhausted`——顺延不丢，再次触发即续跑。后台 goroutine 另有 2 小时硬超时兜底（预算之外也别永远挂着）。
-- **双队列门槛**：补填前 `tag_jobs`（pending+leased）与 `embedding_queues`（pending+processing）**均**必须清空，否则拒绝（候选不全，补了也是空跑）；计数不可得按「未知」处理，**不当作已排空**。
-- **闸门**：与定时任务 / 手动生成**共用同一把日报生成闸**（约束 26），整轮持有、结束（含 panic 展开）时释放。闸内不可能有并发的日报生成在写同一格——这正是「只补空」的并发兜底。
-- **单格失败不阻断兄弟格**：失败只记 `failed` 不中断本轮其余格子。
-
-**三条前置的判定顺序固定**：窗口 → 双队列 → 闸门。窗口先判是为了让「超窗日期」这种确定性错误不占用闸；队列在闸之前是因为「队列没排空就补」是白烧钱的确定性浪费（闸是最贵的资源，留给真正能跑的请求）。三条前置的 `reason` 枚举见 [`api/daily-reports.md`](../api/daily-reports.md) §POST `/daily-reports/backfill-gaps`。
-
-**终态四态**：`success`（全补齐）/ `partial`（部分失败）/ `failed`（全部失败）/ `budget_exhausted`（预算耗尽，已完成的保留）。单格「生成成功但当日无内容」计入 `remaining`（该格仍无报告），不计入 `failed`。
-
-#### 留档与通知（每次运行一条，成功也发）
-
-- **留档**：每次运行持久化一条 `daily_report_backfill_runs` 行——窗口、逐日明细 jsonb（`[{date,filled,failed,remaining}]`，空写 `[]` 不写 `null`）、终态四态、开始/结束时间、补出篇数 / 失败格数 / 未完成缺口数。行在**第一个格子生成之前**建（`status='running'`），所以中途崩溃的运行也看得见；收尾按 `run_id` 原地 UPDATE（幂等，不新建行）。表结构见 [`database/tables/daily-report-watch.md`](../database/tables/daily-report-watch.md) §9.15。
-- **通知**：每次运行**恰好一条**终态通知，**成功也发**（`success` → success 类，`partial` / `failed` / `budget_exhausted` → error 类；文案含补出篇数 / 失败数 / 剩余缺口数 / 窗口范围）。零缺口不产生通知。补填终态与每日生成终态是**两次独立运行**，互不覆盖、互不抑制（通知白名单见 openspec capability `notification-center`；入口 `platform/notification.DailyReportBackfillTerminal`，API 契约见 [`api/tag-ops.md`](../api/tag-ops.md) 通知端点）。
-- **不触发体检（刻意取舍）**：手动补填结束后**不**调版块体检——一次补填可能跨多板，逐板体检会把 LLM 成本乘上一个数量级；体检由每日主轮的尾步（以及调度器补档后的那一轮）负责。补出来的日报仍是体检依据（下一次体检读得到），只是不在补填当刻重算。这条口径与「补出日报 → 体检跟上」的通用约定**并列存在**，不是遗漏（review R-5）。
-
-#### 口径边界（补档不等于当天重放）
-
-补出的历史日报与「那天按时生成」的日报**不完全等价**，差异点如实标注：
-
-- 补档用**当前**的 topic 质心（`board_persistent_topics.centroid` 此刻的值）与**当前**的 `topic_status_at_report` 快照状态（此刻的话题状态）——**不回溯历史**（回溯需要质心历史表，属另一 change）。故补出的历史报告的「话题锚定紧实度」与「话题归属状态」按补填时刻的口径算，与当天生成时的数值可能不同。
-- 已经修正的是**按日期取数**的那一维：注入聚类 prompt 的「话题近期内容上下文」（`ListTopicRecentBriefs`）窗口与同日排除改为相对**报告日**计算（原先用执行时刻 `time.Now()`，补历史日会把「未来」章节注入 prompt）。这与既有约束「补档产物与当天生成等价」对齐。
-- 预算 / 队列 / 闸门均为**当轮运行态**，不随历史日期回溯。
-
-### 后端：泳道态势结算（lane-snapshot，日报尾部异步）
-
-`GenerateAndSaveReport` 成功后（EvaluateWatchHits 之后）起 detached goroutine 逐板块结算（overview-lane-dynamics 起；slim-lane-snapshot-trend 起产物为**单版演进叙事态势句**，长短两版与 JSON 解析降级链已废）：为该板块活跃泳道（active，按 `last_seen_date` 降序 clamp 20，超出记日志）串行重算「滚动 14 天态势」——素材=该泳道近 14 个报告日（窗口锚定 `MAX(period_date)`，非 now()）的「日期｜节标题｜前3条 thread 标题」+ **量级信号段**（repository `ListDailyThreadCounts` 按日聚合的每日线索量与近7/上7合计，缺日明示「无报告」不计入趋势，零 AI 成本、不信模型数数），**单次** LLM 调用（operation=`daily_report.lane_snapshot`，maxTokens 500）产出 150-200 字纯文本单版态势句：按「阶段划分（带大致日期锚）→每阶段驱动/转折（事件仅作转折标记，不展开）→当前落点与局势判断→量级佐证」演进叙事组织，禁止逐日罗列、禁止预测未来走向、禁止编造清单与量级信号之外的数字（事件明细职责归 14 天档逐日事件展开）。解析=trim→空/纯空白按该泳道结算失败跳过（快照保旧值，下个日报日自愈）→200 rune 安全截断，无 JSON/降级分支。产物 upsert 进 `topic_lane_snapshots`（每泳道一行，`rolling_summary` + `rolling_detail`（固定写空串；存量历史长版随覆盖自愈、不回填）+ `as_of_date`=最新报告期）。松耦合红线：单泳道 60s timeout、panic/失败全吞只记日志、绝不影响日报主流程；同日重跑日报覆盖重建后再结算（幂等）。窗口口径与「板块内容」tab 泳道动态视图的时间线同窗（详见 `flow/semantic-board.md` §泳道动态）。消费方：板块内容卡片、console 泳道演进带（存量 `rolling_detail` 透出至该泳道下个日报日自愈，新结算后自然退化为 summary 全文）与日报阅读视图泳道展开体顶部「泳道趋势」区（14 天单版态势句/月/年三档，月/年复用 `GET /persistent-topics/:id/enrichment/contexts?granularity=month|year`，见 `flow/data-enrichment.md`）；趋势区只读 `rolling_summary`。
-
-### 后端：话题关键事件注记（key-event markers，add-topic-key-event-markers）
-
-`GenerateAndSaveReport` 尾部（`spawnLaneSnapshotSettlement` 之后）异步起推荐任务（每版块 `TryLock` 互斥、90s timeout、失败/panic 全吞不阻塞日报终态通知）：候选=当日 section 的 threads（≤40，按来源指纹 SHA-256(board|topic|上海日期|空白归一标题|排序去重 tag+article ID) 精确去重），prompt 三块素材（候选列表 / 泳道 14 天指纹 `ListLaneSnapshotMaterial` / 已处理历史 ≤20）clamp 12000 runes，单次 LLM 调用（operation=`daily_report.key_event_recommend`）产出候选子集+理由+证据，服务端校验（候选 ID 合法、理由非空、证据 ⊆ 线索文章）后**只写 `suggested` 行**（`SaveSuggestedMarkers`，幂等刷新未处理建议；`key_event_recommendation_runs` 记任务状态与 generation_token——重建换 token，迟到批次整批丢弃）。人工动作三端点（读写契约见 `api/daily-reports.md` §关键事件注记）：thread 寻址 PUT（确认/不采纳/手标，服务端反解来源快照，客户端不可伪造内容）、注记寻址 PATCH（取消/失效快照维护）、话题读端 GET（仅 confirmed 回看）。重建重跑时 `ReAttachKeyEventMarkers`（挂 `SaveReport` 事务内）按指纹重挂来源指针，失配即断开为独立失效快照（FK SET NULL 保确认行，不伪造 section/关系）。
-
-### 后端：事件线归属与跨期去重（story attribution & cross-period dedup，add-event-story-heat）
+> 来源 change：`add-event-story-heat`
 
 > ⚠️ **本节描述的事件线链路已硬停写**（change `retire-story-adopt-event-metrics`，2026-11-11；review R-1 删开关）：日报链不再产生 `board_stories` / `story_signals` / `story_id`，跨期去重同步退役；下方文字保留为历史口径与回滚依据，现行「今日重点」候选源见红线 46-47（当天同事件聚簇）。
 
@@ -248,7 +190,9 @@ POST /api/daily-reports/backfill-gaps
 
 **存量回填与标定**：`cmd/backfill-stories`（`--board/--from/--to/--dry-run`）按版块 × 日期升序对 `story_id IS NULL` 的非 composite 事件执行归属判定，幂等可重跑（已有 story_id 跳过、版块级 advisory lock、`story_manual` 不覆盖）；失败事件保持 `story_id=NULL`，读取路径按「每个非综合稿事件记 1 条独立事件线、参与者按 feed 去重」保守降级并标注「事件身份未回填」。`cmd/calibrate-heat`（`--days/--board`）只读打印 lane_heat 分布样本供雷达阈值标定，不迁移不写库。
 
-### 后端：今日重点的选题与热度（story highlights，retire-story-adopt-event-metrics + widen-highlight-cluster-candidates）
+##### 今日重点的选题与热度（story highlights）
+
+> 来源 change：`retire-story-adopt-event-metrics`、`widen-highlight-cluster-candidates`、`rank-report-highlights-by-board-relevance`
 
 > ⚠️ **历史口径备注**：本节曾描述「事件线热度候选 + 进展徽标」（`surface-story-heat-in-report-top`，已随 change `retire-story-adopt-event-metrics` 退役，`is_progress` 不再产生）；`widen-highlight-cluster-candidates`（2026-11-15）重写本节为现行聚簇口径，并放宽候选入口（见下）。
 
@@ -259,33 +203,39 @@ POST /api/daily-reports/backfill-gaps
   → SaveReport（sections/threads 落库；highlights 置 []、title=兜底「日报 YYYY-MM-DD」）
   → 跨期去重 no-op（applyStoryDedupForReport 依赖已停写的 story_id，天然空转，保留接线）
   → 当天同事件聚簇（service/daily_report_event_cluster.go，三级降级：向量聚簇 → 语义向量兜底 → 主体近似）
-  → 候选排序（repository/report_event_clusters.go RankEventClusterCandidates，Top 8）
+  → 既有候选序（repository/report_event_clusters.go OrderEventClusterCandidates：文章数 → 标签数 → 代表标签 id，完整序不截断）
+  → 候选池先筛（service/daily_report_highlight_relevance.go：按贴题档 0–5，贴题簇优先 / 补位到 3 / 为空维持前 8；读板块信号失败退回前 8）
   → highlights（GenerateClusterHighlights 聚簇模式，或零候选时 GenerateHighlights 标签回退）
+  → 挑完再排（rankPickedHighlights：按贴题档稳定排序，同档保持候选序）
   → FinalizeReportHighlights：单次条件 UPDATE 写入 highlights/title/summary（title/summary 取首条重点）
   → 之后的 watch 命中 / 泳道结算 / 关键事件推荐照旧
 ```
 
 - **候选入口（composite 同权，widen-highlight-cluster-candidates 2026-11-15）**：聚簇输入 = 该版块当天全部线索的 event 标签与证据文章（`ListReportEventThreads` **不再按线索 `scope='composite'` 排除**）。此前 scope 一刀切曾误伤单事件多表述大热点——2026-11-12 黄仁勋线索（17 个同事件不同表述标签聚 20 篇文章，scope=composite）整体出局、头条被 1 篇小簇占据；防混编改由聚簇相似度门槛承担（跨事件混编标签自成小簇、不并入单事件簇）。composite「不计事件数、不建事件线」的既有语义不变；scope 列及其推导规则不动。
 - **聚簇与降级**：当天 event 标签内联现算 related-event-v1 向量、内存两两比余弦按阈值聚簇（union-find 单链，代表 = 最小标签 id）；降级链 向量聚簇 → 语义向量兜底 → 主体近似 逐级如实标注 `cluster_mode`，失败只降级重点、不阻断日报主体（红线 47）。
-- **候选口径**（`RankEventClusterCandidates`）：排序 = 簇内内容身份去重文章数 DESC → 簇内标签数 DESC → 代表标签 id ASC，截 Top 8（第 9 簇不因标签数多进白名单）；跨天标签不进当天候选集；候选超 500 标签按当天命中数截前 N 并如实标注截断。
-- **服务端快照**：每条重点落 `cluster_id` / `article_count`（簇内去重篇数）/ `cluster_mode`（中文口径）/ `data_as_of` / `research_at`，全部服务端计算、模型不填数字；LLM 只从 ≤8 候选挑最多 3 条不同聚簇（1 条合法、`[]` 合法不重试）；重复簇保留首条，集外 cluster_id / 越界 tag_ids / 空白文案判非法同参重试一次；输出顺序按服务端候选序而非模型序（红线 46）。
-- **失败/回退**：聚簇零候选（当天线索均无 event 标签或聚簇产出为空；**全 composite 且含 event 标签自 2026-11-15 起正常聚簇、不再触发回退**）→ 走既有标签回退 `GenerateHighlights(ctx, tags, clusters)`，cluster_id 为空、快照字段缺省不伪造篇数；非法响应同参重试一次、合法 `[]` 不重试，降级不阻断日报（约束 41）。
+- **既有候选序**（`OrderEventClusterCandidates`，`RankEventClusterCandidates` 只在其上截 Top 8）：排序 = 簇内内容身份去重文章数 DESC → 簇内标签数 DESC → 代表标签 id ASC（第 9 簇不因标签数多进白名单）；跨天标签不进当天候选集；候选超 500 标签按当天命中数截前 N 并如实标注截断。
+- **贴题档与候选池（rank-report-highlights-by-board-relevance 2026-11-27）**：每个聚簇由服务端按「完整成员标签（并代表标签）所落的本期正文板块」定一个贴题档，跨板块取最好——`lane_tier = l1_direct` → 0；`watch_` 前缀（手动关注命中）→ 1；`l2_llm` 且话题非候选 → 2；`l2_llm` 且候选 → 3；`l3_new` → 4；正文无含该簇标签的板块或板块无泳道档 → 5。板块信号来自 `repository.ListReportSectionSignals`，只读 SaveReport 事务内落库的 `lane_tier` / `topic_status_at_report` 快照（不写、不回填）。候选池三条分支：贴题簇（0–1）≥3 个 → 池子只含贴题簇，按既有候选序至多 8，不贴题的不送给模型；1–2 个 → 全部保留并按（贴题档升序 → 既有候选序）补位到池内共 3 个；0 个 → 既有候选序前 8（典型是新板子尚无已成立话题或关注）。提示词、模型挑选、校验重试、快照字段不变。梯队伍内只比文章数，section 数与泳道热度不参与。回放（「中东地缘政治与美伊关系」2026-11-13 ~ 11-27 共 15 期，按正文板块口径近似）：14 期贴题板块 ≥3，中美关税（11-27 一条、11-26 两条）、美国航班停飞（11-14）、美国安局 IT 故障（11-19）、美国 PMI（11-23）不再进重点；11-13 贴题只有 2 个，由中档那条伊朗新闻补位，结果同现状。
+- **服务端快照**：每条重点落 `cluster_id` / `article_count`（簇内去重篇数）/ `cluster_mode`（中文口径）/ `data_as_of` / `research_at`，全部服务端计算、模型不填数字；LLM 只从 ≤8 候选挑最多 3 条不同聚簇（1 条合法、`[]` 合法不重试）；重复簇保留首条，集外 cluster_id / 越界 tag_ids / 空白文案判非法同参重试一次；输出顺序由服务端按贴题档稳定排序决定、同档保持候选序，仍非模型序（红线 46）；只调顺序不过滤，模型选中的重点不因贴题档被移除。
+- **失败/回退**：聚簇零候选（当天线索均无 event 标签或聚簇产出为空；**全 composite 且含 event 标签自 2026-11-15 起正常聚簇、不再触发回退**）→ 走既有标签回退 `GenerateHighlights(ctx, tags, clusters)`，cluster_id 为空、快照字段缺省不伪造篇数；非法响应同参重试一次、合法 `[]` 不重试，降级不阻断日报（约束 41）。板块贴题信号读取失败（`highlightCandidatePool`）→ 候选池退回既有候选序前 8、跳过挑完再排，记一条含 report id 与原因的 Warn，重点照常落库。
 - **迟到写入保护**（`FinalizeReportHighlights`）：最终写入带 `WHERE id = ? AND updated_at = ?` 修订条件——同板同日重建换轮后，上一轮的迟到结果零行更新，只记告警不覆盖。
 - **兼容**：旧报告 highlights 不回填、不重算（旧聚簇口径或标签回退产物原样返回，缺字段 `omitempty` 不以 0 冒充）；该日报被重建时按新口径重算重点（预期内行为）。重建窗口守卫（约束 20）不变。
 - **派生关系（消费方须知，2026-11-19 补）**：`FinalizeReportHighlights` 写库时同时写 `highlights` / `title` / `summary`，其中 **`title = highlights[0].Title`、`summary = highlights[0].Reason`**（`backend-go/internal/topicgraph/repository/report_story_highlights.go:78-81`）——**日报标题与摘要就是首条重点的标题与点评**。任何消费方 MUST NOT 把 `title` / `summary` 与 `highlights` 并排展示（会重复渲染同一条）。版块态势页右轨「当日日报」块据此只展示 `highlights`（2–3 条），不另列日报标题（见 `flow/semantic-board.md` §版块态势页左右轨）。
 
-### 编排 / 修正工作面的候选读取（unify-lane-workbench，365 窗口 + 轻量档）
+> **Step5.5 泳道内主题分桶（intra-lane theme bucketing，add-intra-lane-theme-bucketing）**：域型泳道（把「话题当泳道用」的板块）会把当天全部线索塞进一条 section（实测板块 3030 一条 section 18 tags / 17 threads 平铺），根因是 section 的产生单位被写死成「话题 × 天」。分桶在**单个聚类内部**、thread 生成之后、section embedding 之前插入：**触发阈值**为 `threads ≥ daily_report_intra_bucket_min_threads`（默认 6）**或** `tags ≥ daily_report_intra_bucket_min_tags`（默认 10），总开关 `daily_report_intra_bucket_enabled` 默认开（叙事型泳道单条 ≤5 tags 永不触发）；**组数**由代码算 `k = clamp(round(线索数/2.5), 2, 6)`；**两阶段**（温度 0）——phase 1（operation `daily_report.bucket_theme_names`）只给 k 个方向名（≤12 字）+ 每组当日章节标题，组数多于 k 时确定性合并最小两组、少于 k 按实际组数；phase 2（operation `daily_report.bucket_assign`）方向名固定、只做逐条归属，禁止增删改名合并拆分；**确定性校验**（不信任模型自觉）——未覆盖线索并入最小 group、重复保留首处、单例组合并、空组丢弃、修复后仍 1 组则回退单 section；任一阶段失败只为 warn 并保持单 section（日报不失败）。**产出**：每条桶一条 section，共享来源聚类的 `cluster_index`，`bucket_index` 0..k-1、`bucket_title` 为方向名、`cluster_label` 为该桶当日章节标题（缺失时兜底链按**桶内**线索：首条 thread 标题 → 泳道 label，不借用其他桶内容）、`cluster_tag_ids` 为桶内 thread 的 tag 并集、embedding 用**该桶自己的 tag 集**计算；兄弟 section 继承 `lane_tier`/`persistent_topic_id`/`topic_match_confidence`，各自计算 `topic_match_distance`。同日合并按 `cluster_index` 相同即拒绝（防止被粘回一条），开关默认仍关。**重新分桶** `POST /api/daily-reports/:id/rebucket`：对 `(report_id, cluster_index)` 组重跑两阶段并整组替换 section 行，thread 只迁移 `section_id` 不删除（关键事件注记按 thread 重派生、watch 命中/页边注跟随重派生、关系双向重建），与 `SaveReport` 共用同键 `(board, date)` 事务级 advisory lock 串行化；报告非 `completed` 409、`watch_*` 物化组 400、未达阈值/拆不动 200 + `buckets=1` 且不写库。
 
-泳道编排（新建）与泳道修正（编辑）两个工作面共用 `GET /api/semantic-boards/:id/persistent-topics/compose-candidates`（字段与错误码见 [api/semantic-boards.md](../api/semantic-boards.md) §持久话题手动编排）：
+#### 决策记录
 
-- **窗口上限 365 天**（`repository.ComposeWindowMaxDays`，OQ-2 2026-11-16 用户裁决，此前 90）：`days` 超 365 钳位到 365；自选 `from`/`to` 超 365 天或 `from` 早于「最新 completed 日报 − 364 天」直接 400 报错，**不静默截断**；前端 `useLaneCompose.ts:validateCustomRange` 委托共享纯函数 `validateWorkbenchRange` 保持同一口径（366 拒 / 365 过）。
-- **曲线走轻量取数**（`omit_embeddings=1`）：曲线只需要 `period_date + persistent_topic_id + clue_count`，每条 section 向量实占 10,244 B。实测（版块 15220，`days=365`）`25,772,225 B / 1.45 s` → `553,570 B / 0.55 s`（压缩 46.8 倍）。两条曲线各自取数、不混用：
-  - **编辑曲线 = 本泳道逐日线索数**：走 `GET /semantic-boards/:id/lane-dynamics?days=365`，按目标 topicId 取该泳道 `clue_count`（板级总和不算）；
-  - **新增曲线 = 全部可选线索数**：`compose-candidates?days=365&omit_embeddings=1` 后在前端按 `period_date` 聚合非 active / 无归属 section 的 `section.clue_count`（含无归属节点、不扣草稿已选），未知传播见 `candidatePoolDayTotals`；**MUST NOT** 用 lane-dynamics 非 active 泳道之和冒充（会漏无归属节点）。
-- **线索数口径**：`clue_count` = 该 section 非综合稿（非 composite）thread 数，0 必返回（已知 0 ≠ 未知）；缺字段 / null / 非法数 → 前端未知，不补 0（红线 28 同口径）。
-- **更早成员入质心**：修正模式带 `all_members_topic_id` 时响应含 `early_members[]`（带 `embedding`），与窗口内成员一起撑起推荐质心；API 归一层必须透传该向量，否则窗口内成员为 0 时候选区全空。
+**`日报生成管线`**
 
-### 前端：日报阅读台（rework-workshop-into-radar-and-desk）
+### 二、对外契约与阅读
+
+> spec: `daily-report-interface` + `lane-ops`（候选读取的泳道侧）
+
+#### 当前规则
+
+##### 日报阅读台
+
+> 来源 change：`rework-workshop-into-radar-and-desk`
 
 日报阅读台是独立路由 `/tags/:boardId/:date`，不再依赖旧 `TagsPage` 的 tab/浮层（该宿主已随 rework-workshop-into-radar-and-desk 8.4 物理删除；旧入口 `?report=&annotation=` 在 L0 反查日期后 replace 到本路由）：
 
@@ -311,7 +261,9 @@ pages/tags/[boardId]/[date].vue
 
 **事件线深链定位（surface-story-events-in-radar）**：雷达右栏的事件线条目带落点报告日期，点击跳 `/tags/{boardId}/{reportDate}?story={storyId}`。阅读台壳 `DailyReportDeskShell.vue` 解析 `?story=`（非数字 / 0 / 负数的非法值忽略，不报错阻断阅读），详情就绪后按**本期正文 DOM 顺序**定位该事件线的第一条 thread（展开 → 滚动 → 聚焦 → 高亮 2s），复用刊头「今日重点」的同一定位路径。**本期正文没有该事件线时不滚动、不跳近似位置**，只提示「本期正文暂无对应事件」；翻页 / 切版块时该参数不被续传，不在别的报告重复定位。无正文落点的事件线不渲染为可点条目（由响应 `report_date` 为空表达）。雷达侧的事件线条目单位、事件线级升温与「今日新起」口径属雷达域，见 [`semantic-board.md`](semantic-board.md) 约束 29/30。
 
-### 前端：线索相关推荐（thread-relations，replace-lane-lifeline-with-topic-events）
+##### 线索相关推荐
+
+> 来源 change：`replace-lane-lifeline-with-topic-events`
 
 日报 active 话题卡片里，**每条当日线索下方**渲染一行「相关线索」chip（整宽一行，位于 `.drm-thread-row` 之后、文章列表之前）：
 
@@ -326,7 +278,7 @@ pages/tags/[boardId]/[date].vue
 
 > 为什么不用事件标签：实测「事件标签 id 交集」有候选的线索仅 **1.6%**（标签 id 不跨天复用 + 7 天孤儿清理硬删）；「事件标签向量」的 top-3 与 thread 向量 **零重叠**、候选池只有 19%。选型实测见 change `design.md` D3。
 
-### 前端：话题盯盘（topic-watch / watch-hits）
+##### 话题盯盘
 
 用户可在版块上创建用户声明的 watch（`board_topic_watches`，与持久话题独立）；命中写 `topic_watch_hits`。创建/管理唯一入口在 L1 版块态势页右轨「话题追踪」块（`console/BoardContextRail.vue` 的「管理 ↗」→ `topic-watch/WatchManagePanel.vue`，作用域仍只有 `boardId`）。旧版块工作台 `TagsPage.vue` 的 tab 栏「我在追踪 (N)」chip 与日报时间线的 tag 预告已随 rework-workshop-into-radar-and-desk 8.4 删除；日报**列表接口仍批量回填 `active_watch_summaries`**（去重、仅 active），但当前无 UI 消费方；日报详情不再有独立 WatchBar，而在「关心的话题」之前以「追踪关键字」「追踪话题」全宽分区提供可定位索引：
 
@@ -345,7 +297,7 @@ CRUD：POST/GET /api/semantic-boards/:id/topic-watches、PATCH/DELETE /api/topic
 
 **不变量**：watch 评估是**只读覆盖层**——失败被吞掉仅记日志，**不改**任何 section 的 `persistent_topic_id`、不动 topic 的 `consecutive_hits`（`daily_report_watch.go` 注释明示 SHALL NOT）。
 
-### 前端：Section 可视化与三套匹配血缘
+##### Section 可视化与三套匹配血缘
 
 日报 section 在阅读台渲染（`features/tags/components/daily-report/`，由 `DailyReportReader.vue` 组装；旧 `TagsPage.vue` 宿主已删）。System 1/2 在**卡片头部**并列两枚独立维度的点，System 3 在 **thread 行**做降级——三者展示面互补，分数文字一律进 hover/展开探究区（保沉浸阅读）：
 
@@ -359,12 +311,114 @@ CRUD：POST/GET /api/semantic-boards/:id/topic-watches、PATCH/DELETE /api/topic
 - **展示分层哲学**：正文极轻（仅形态/色彩/降级，无任何数字），分数文字只进 hover/展开探究区——保沉浸阅读。System 1/2 在 section 头部并列（tier 点 + 锚定点），System 3 在 thread 行降级，探究区分区（System 2 锚定行在上、System 1 per-tag 明细在下、System 3 thread 行内探究）。
 - 历史 section（缺 `quality_breakdown` 或锚定字段）/ 历史 thread（无 `fit_distance`）统一降级为正常展示，不报错。后端接口已 SELECT 锚定与贴合度字段，纯前端消费。
 
+#### 决策记录
+
+
+### 三、运维与补档
+
+> spec: `daily-report-ops` + `event-story`（已停写，见族一）
+
+#### 当前规则
+
+##### 日报运维 backfill 端点
+
+除每日自动生成外，日报域提供三个手动回填端点（`topicgraph/handler/daily_report_handler.go:59-67`），用于修正历史数据 / 重建派生结果，均为 POST 异步触发：
+
+```text
+POST /api/daily-reports/backfill-embeddings   重建 section embedding（按 cluster_label）+ 重新匹配
+POST /api/daily-reports/backfill-relations    重建关系双轨（相似度 + 身份）连线
+POST /api/daily-reports/backfill-topics       重建持久话题
+```
+
+可按 board 限定（body 传 `board_id`）或全量回填，与自动生成一样走 topicgraph service、幂等重建。
+
+> **自动补档（offline-catchup）**：手动 backfill 之外，`DailyReportJob` 每晚生成完当天报告后会自动补齐保留窗口内的缺档日期（tag 队列空为前置、窗口内逐日只补缺、队列未清顺延次日；超窗日期拒绝重建，见业务约束 19/20）——停机错过的日期无需人工逐日重建。成功裁决后另有**版块体检尾步**（add-board-health-checkup：同步 RunCheckup 纯读统计+LLM 评分落快照，error/panic 不污染日报 job，链路见 [semantic-board.md](semantic-board.md) §版块体检）。
+
+##### 缺口与补填（gap backfill）
+
+> 来源 change：`add-daily-report-gap-backfill`
+
+日报域多了一对端点，把「看不见的空洞」搬到台面上：`GET /api/daily-reports/gaps`（只读缺口清单）+ `POST /api/daily-reports/backfill-gaps`（异步补填）。自动补档（上一节 offline-catchup）是**夜间无人值守**的那条路，它补的是「调度器自己知道的」缺档；缺口/补填是**用户看得见、点得到**的那条路。
+
+###### 缺口可见（严格谓词，只读）
+
+缺口 = 「该板块当天**有候选内容**、但没有 `(board, period_date)` 报告」的格子。判定谓词与日报生成 Step1（`service.collectBoardTags`）**逐条一致**：`topic_tags.status='active'` 且 `category='event'`、该板块挂载 `NOT direction_mismatch`、跨板排他 `NOT EXISTS`（别的板块有强 ≥ 本板块 `score + semantic_board_report_exclusive_gap` 的挂载时本板块不收）。
+
+**为什么不能用宽松口径**：现成的 `CollectBoardIDsForDate` 不看 `direction_mismatch`、也不看排他分差，会把「生成时必然被剔的板块」也算成缺口——补填反复跑空，每次烧一整条 LLM 流水线的钱。故缺口 SQL 复制严格谓词（`repository/daily_report_backfill.go` 的 `crossBoardExclusivePredicate` 与生成侧逐字一致），排他分差从同一个 `ai_settings` 键（`semantic_board_report_exclusive_gap`）读，两侧口径不会漂移。
+
+窗口 = `[今天 - min(days, tag_edge_retention_days), 今天 - 1]`（默认 7 天，**不含今天**——今天由当日生成与当日状态行负责）。`days` **只收窄不收宽**。已有报告的格子不算缺口。查询**纯读**：不写库、不触发生成。
+
+响应给窗口边界、**平铺**的缺口格子（每格 = 报告日 + 板块 id + 板块名称；按日分组由消费方自己做）、缺口总天数 / 总篇数，以及**最近一次补填运行摘要**（终态、已补篇数、结束时间；无运行记录时该字段缺省）——摘要与留档表同源（见下文留档）。
+
+###### 异步补填（只补空、旧到新、幂等、预算、闸门）
+
+补填是**服务端后台运行**，不是前端循环调 `POST /generate`：
+
+```
+POST /api/daily-reports/backfill-gaps
+  → 三条前置先判后跑：窗口守卫(400) → 双队列门槛(409) → 日报生成闸(409)
+  → 受理即返 {job_id, run_id, status:"processing"}，HTTP 不等补齐
+  → 后台 goroutine：扫缺口 → 建留档行(running) → 逐格补 → 收尾(终态) → 一条终态通知 + 一条 WS 终态
+```
+
+- **只补空**：已存在报告的格子一律跳过，绝不重建/覆盖（重建会删 section/thread，页边注与人工锚定全部错位；重建只由用户显式发起，见约束 1）。扫描与执行之间可能已有报告落地（并发生成 / 上一轮补齐），故**执行前再查一次**存在性（`ReportExistsForBoardDate`），绝不覆盖既有报告。
+- **旧到新**：按报告日升序处理（同日按 `board_id` 升序），保证 `prev_report_id` 链成立——补出的 11-20 报告的 `prev_report_id` 指向本次补出的 11-19 报告。
+- **幂等**：中断后重新触发只补仍缺的格子，已补出的不重建。
+- **预算**：整轮 **60 分钟**（`ai_settings.daily_report_backfill_budget_minutes`，缺省 60）。耗尽即**停止启动新的生成**（不打断在途的那一格），已完成保留，剩余缺口写进留档并记终态 `budget_exhausted`——顺延不丢，再次触发即续跑。后台 goroutine 另有 2 小时硬超时兜底（预算之外也别永远挂着）。
+- **双队列门槛**：补填前 `tag_jobs`（pending+leased）与 `embedding_queues`（pending+processing）**均**必须清空，否则拒绝（候选不全，补了也是空跑）；计数不可得按「未知」处理，**不当作已排空**。
+- **闸门**：与定时任务 / 手动生成**共用同一把日报生成闸**（约束 26），整轮持有、结束（含 panic 展开）时释放。闸内不可能有并发的日报生成在写同一格——这正是「只补空」的并发兜底。
+- **单格失败不阻断兄弟格**：失败只记 `failed` 不中断本轮其余格子。
+
+**三条前置的判定顺序固定**：窗口 → 双队列 → 闸门。窗口先判是为了让「超窗日期」这种确定性错误不占用闸；队列在闸之前是因为「队列没排空就补」是白烧钱的确定性浪费（闸是最贵的资源，留给真正能跑的请求）。三条前置的 `reason` 枚举见 [`api/daily-reports.md`](../api/daily-reports.md) §POST `/daily-reports/backfill-gaps`。
+
+**终态四态**：`success`（全补齐）/ `partial`（部分失败）/ `failed`（全部失败）/ `budget_exhausted`（预算耗尽，已完成的保留）。单格「生成成功但当日无内容」计入 `remaining`（该格仍无报告），不计入 `failed`。
+
+###### 留档与通知（每次运行一条，成功也发）
+
+- **留档**：每次运行持久化一条 `daily_report_backfill_runs` 行——窗口、逐日明细 jsonb（`[{date,filled,failed,remaining}]`，空写 `[]` 不写 `null`）、终态四态、开始/结束时间、补出篇数 / 失败格数 / 未完成缺口数。行在**第一个格子生成之前**建（`status='running'`），所以中途崩溃的运行也看得见；收尾按 `run_id` 原地 UPDATE（幂等，不新建行）。表结构见 [`database/tables/daily-report-watch.md`](../database/tables/daily-report-watch.md) §9.15。
+- **通知**：每次运行**恰好一条**终态通知，**成功也发**（`success` → success 类，`partial` / `failed` / `budget_exhausted` → error 类；文案含补出篇数 / 失败数 / 剩余缺口数 / 窗口范围）。零缺口不产生通知。补填终态与每日生成终态是**两次独立运行**，互不覆盖、互不抑制（通知白名单见 openspec capability `notification-center`；入口 `platform/notification.DailyReportBackfillTerminal`，API 契约见 [`api/tag-ops.md`](../api/tag-ops.md) 通知端点）。
+- **不触发体检（刻意取舍）**：手动补填结束后**不**调版块体检——一次补填可能跨多板，逐板体检会把 LLM 成本乘上一个数量级；体检由每日主轮的尾步（以及调度器补档后的那一轮）负责。补出来的日报仍是体检依据（下一次体检读得到），只是不在补填当刻重算。这条口径与「补出日报 → 体检跟上」的通用约定**并列存在**，不是遗漏（review R-5）。
+
+###### 口径边界（补档不等于当天重放）
+
+补出的历史日报与「那天按时生成」的日报**不完全等价**，差异点如实标注：
+
+- 补档用**当前**的 topic 质心（`board_persistent_topics.centroid` 此刻的值）与**当前**的 `topic_status_at_report` 快照状态（此刻的话题状态）——**不回溯历史**（回溯需要质心历史表，属另一 change）。故补出的历史报告的「话题锚定紧实度」与「话题归属状态」按补填时刻的口径算，与当天生成时的数值可能不同。
+- 已经修正的是**按日期取数**的那一维：注入聚类 prompt 的「话题近期内容上下文」（`ListTopicRecentBriefs`）窗口与同日排除改为相对**报告日**计算（原先用执行时刻 `time.Now()`，补历史日会把「未来」章节注入 prompt）。这与既有约束「补档产物与当天生成等价」对齐。
+- 预算 / 队列 / 闸门均为**当轮运行态**，不随历史日期回溯。
+
+##### 泳道态势结算（lane-snapshot）
+
+`GenerateAndSaveReport` 成功后（EvaluateWatchHits 之后）起 detached goroutine 逐板块结算（overview-lane-dynamics 起；slim-lane-snapshot-trend 起产物为**单版演进叙事态势句**，长短两版与 JSON 解析降级链已废）：为该板块活跃泳道（active，按 `last_seen_date` 降序 clamp 20，超出记日志）串行重算「滚动 14 天态势」——素材=该泳道近 14 个报告日（窗口锚定 `MAX(period_date)`，非 now()）的「日期｜节标题｜前3条 thread 标题」+ **量级信号段**（repository `ListDailyThreadCounts` 按日聚合的每日线索量与近7/上7合计，缺日明示「无报告」不计入趋势，零 AI 成本、不信模型数数），**单次** LLM 调用（operation=`daily_report.lane_snapshot`，maxTokens 500）产出 150-200 字纯文本单版态势句：按「阶段划分（带大致日期锚）→每阶段驱动/转折（事件仅作转折标记，不展开）→当前落点与局势判断→量级佐证」演进叙事组织，禁止逐日罗列、禁止预测未来走向、禁止编造清单与量级信号之外的数字（事件明细职责归 14 天档逐日事件展开）。解析=trim→空/纯空白按该泳道结算失败跳过（快照保旧值，下个日报日自愈）→200 rune 安全截断，无 JSON/降级分支。产物 upsert 进 `topic_lane_snapshots`（每泳道一行，`rolling_summary` + `rolling_detail`（固定写空串；存量历史长版随覆盖自愈、不回填）+ `as_of_date`=最新报告期）。松耦合红线：单泳道 60s timeout、panic/失败全吞只记日志、绝不影响日报主流程；同日重跑日报覆盖重建后再结算（幂等）。窗口口径与「板块内容」tab 泳道动态视图的时间线同窗（详见 `flow/semantic-board.md` §泳道动态）。消费方：板块内容卡片、console 泳道演进带（存量 `rolling_detail` 透出至该泳道下个日报日自愈，新结算后自然退化为 summary 全文）与日报阅读视图泳道展开体顶部「泳道趋势」区（14 天单版态势句/月/年三档，月/年复用 `GET /persistent-topics/:id/enrichment/contexts?granularity=month|year`，见 `flow/data-enrichment.md`）；趋势区只读 `rolling_summary`。
+
+##### 话题关键事件注记（key-event markers）
+
+> 来源 change：`add-topic-key-event-markers`
+
+`GenerateAndSaveReport` 尾部（`spawnLaneSnapshotSettlement` 之后）异步起推荐任务（每版块 `TryLock` 互斥、90s timeout、失败/panic 全吞不阻塞日报终态通知）：候选=当日 section 的 threads（≤40，按来源指纹 SHA-256(board|topic|上海日期|空白归一标题|排序去重 tag+article ID) 精确去重），prompt 三块素材（候选列表 / 泳道 14 天指纹 `ListLaneSnapshotMaterial` / 已处理历史 ≤20）clamp 12000 runes，单次 LLM 调用（operation=`daily_report.key_event_recommend`）产出候选子集+理由+证据，服务端校验（候选 ID 合法、理由非空、证据 ⊆ 线索文章）后**只写 `suggested` 行**（`SaveSuggestedMarkers`，幂等刷新未处理建议；`key_event_recommendation_runs` 记任务状态与 generation_token——重建换 token，迟到批次整批丢弃）。人工动作三端点（读写契约见 `api/daily-reports.md` §关键事件注记）：thread 寻址 PUT（确认/不采纳/手标，服务端反解来源快照，客户端不可伪造内容）、注记寻址 PATCH（取消/失效快照维护）、话题读端 GET（仅 confirmed 回看）。重建重跑时 `ReAttachKeyEventMarkers`（挂 `SaveReport` 事务内）按指纹重挂来源指针，失配即断开为独立失效快照（FK SET NULL 保确认行，不伪造 section/关系）。
+
+##### 编排 / 修正工作面的候选读取
+
+> 来源 change：`unify-lane-workbench`
+
+泳道编排（新建）与泳道修正（编辑）两个工作面共用 `GET /api/semantic-boards/:id/persistent-topics/compose-candidates`（字段与错误码见 [api/semantic-boards.md](../api/semantic-boards.md) §持久话题手动编排）：
+
+- **窗口上限 365 天**（`repository.ComposeWindowMaxDays`，OQ-2 2026-11-16 用户裁决，此前 90）：`days` 超 365 钳位到 365；自选 `from`/`to` 超 365 天或 `from` 早于「最新 completed 日报 − 364 天」直接 400 报错，**不静默截断**；前端 `useLaneCompose.ts:validateCustomRange` 委托共享纯函数 `validateWorkbenchRange` 保持同一口径（366 拒 / 365 过）。
+- **曲线走轻量取数**（`omit_embeddings=1`）：曲线只需要 `period_date + persistent_topic_id + clue_count`，每条 section 向量实占 10,244 B。实测（版块 15220，`days=365`）`25,772,225 B / 1.45 s` → `553,570 B / 0.55 s`（压缩 46.8 倍）。两条曲线各自取数、不混用：
+  - **编辑曲线 = 本泳道逐日线索数**：走 `GET /semantic-boards/:id/lane-dynamics?days=365`，按目标 topicId 取该泳道 `clue_count`（板级总和不算）；
+  - **新增曲线 = 全部可选线索数**：`compose-candidates?days=365&omit_embeddings=1` 后在前端按 `period_date` 聚合非 active / 无归属 section 的 `section.clue_count`（含无归属节点、不扣草稿已选），未知传播见 `candidatePoolDayTotals`；**MUST NOT** 用 lane-dynamics 非 active 泳道之和冒充（会漏无归属节点）。
+- **线索数口径**：`clue_count` = 该 section 非综合稿（非 composite）thread 数，0 必返回（已知 0 ≠ 未知）；缺字段 / null / 非法数 → 前端未知，不补 0（红线 28 同口径）。
+- **更早成员入质心**：修正模式带 `all_members_topic_id` 时响应含 `early_members[]`（带 `embedding`），与窗口内成员一起撑起推荐质心；API 归一层必须透传该向量，否则窗口内成员为 0 时候选区全空。
+
+#### 决策记录
+
+
 ## 业务约束与不变量
 
 > 本节同时是 constraint-injection extension 的注入数据源——改 `internal/topicgraph/`（日报生成 / 锚定）或 `internal/admin/scheduler/job_daily_report.go` 代码前会被自动注入 system prompt，必读。
 
 1. **同 board 同日重跑必须整份覆盖重建（幂等），不得产生重复报告，并发写也不炸唯一约束**：`SaveReport` 按 `(semantic_board_id, period_date)` upsert——命中已有报告则**更新并删除其旧 section / thread 后重建**，不产生重复报告。手动 `runNow` / 调度器重跑同一天都是「整份重建」，不是新建。事务开头先取 `(board, date)` 粒度事务级 advisory 锁（`pg_advisory_xact_lock`，随事务提交/回滚自动释放；同板同日串行、跨板并行——fix-daily-report-cross-process-gate）：闸故障窗口内并发写同板同日时后写者等待后走覆盖路径，SHALL NOT 撞 `idx_board_daily_reports_board_period` 唯一约束（消除 find-then-insert TOCTOU）。
-2. **当天 tag 归属话题必须按到 topic 质心的余弦距离分 L1/L2/L3 泳道**：当天 tag 按到 topic **质心**（`centroid`）的余弦距离分桶——L1<`lane_l1_threshold`(0.18) 且最近 topic 为 **active**（观察期门禁，`persistent_topic_candidate_l1_gate_enabled` 默认开，见约束 14）直挂（不调 LLM）/ L2∈[0.18,0.30]（含 candidate 近距离降级与 vacuum 降级）交 LLM 在 top-K(`l2_candidate_k`)候选上做留/换/新（keep/switch 解析尊重 LLM 显式 target，见约束 16） / L3>`lane_l2_threshold`(0.30) 新建；吸尘器 topic（`is_vacuum=true`，质心过宽）的 tag 从 L1 降级 L2。归属由 section 的 `LaneTier`+`MatchedTopicID` 路由：L1/L2 命中既有 topic → `anchor_hit`；L3 或 topic 不在候选集 → `auto_new`（新开 candidate）；section 无 embedding → `unmatched`。
+2. **当天 tag 归属话题必须按到 topic 质心的余弦距离分 L1/L2/L3 泳道**：当天 tag 按到 topic **质心**（`centroid`）的余弦距离分桶——L1<`lane_l1_threshold`(0.18) 且最近 topic 为 **active**（观察期门禁，`persistent_topic_candidate_l1_gate_enabled` 默认开，见约束 14）直挂（不调 LLM）/ L2∈[0.18,0.30]（含 candidate 近距离降级与 vacuum 降级）交 LLM 在 top-K(`l2_candidate_k`)候选上做留/换/新（keep/switch 解析尊重 LLM 显式 target，见约束 16） / L3>`lane_l2_threshold`(0.30) 新建；吸尘器 topic（`is_vacuum=true`，质心过宽）的 tag 从 L1 降级 L2。归属由 section 的 `LaneTier`+`MatchedTopicID` 路由：L1/L2 命中既有 topic → `anchor_hit`（须先过段落级复核，不通过的退回未锚定、按约束 72 落点，不写 `anchor_hit`）；L3 或 topic 不在候选集 → `auto_new`（新开 candidate）；section 无 embedding → `unmatched`。话题若绑了**辅助标签约束**（`topic-lane-auxiliary-label-constraint`），闸门加在这条链路前面且**落在 lane group 级**（`assembleLaneGroups` 之后、`planTopicAssignments` 之前）：required 约束未被分腿覆盖的 group SHALL NOT L1 直挂、SHALL 降级补一次 L2 裁决，LLM 仍选中该话题则按既有「候选集外降级 new」范式处理；`preferred` 不拦截（只进 L2 提示词与同距仲裁，详见约束 74）。
 3. **锚定结果必须以 `anchor_hit`/`auto_new`/`unmatched` 三态写入 `topic_match_confidence`（另有 `manual`）**：`anchor_hit`（L1 直挂或 L2 LLM 留/换命中既有 topic，distance = section 向量↔topic 质心）/ `auto_new`（L3 新建或 L2 换/新，distance = 到最近邻距离，一般 ≥0.30）/ `unmatched`（无 embedding，无法分桶，distance=0）；手动建泳道另有第四态 `manual`（非算法三态）。
 4. **section embedding 必须取内容化文本而非标题，话题匹配锚点必须用 centroid**：section 的 embedding = **内容化文本**（所聚 tag 的 label+description+代表文章摘录拼接，100 runes/tag、总长 480 runes（按 embedding 网关单条 512 token 输入上限校准）；兜底链 无 tags→thread 标题→`cluster_label`）的语义向量，不再取标题文本——标题嵌入会把 L1/L2 命中 section 冻结在 topic label 上，`topic_match_distance` 恒为 ≈0 回声、质心永不漂移，形成同域 tag 无限吸附黑洞；持久话题的**匹配锚点** = `centroid`（`α·首义 embedding + (1-α)·近 centroid_window 默认 30 条 section embedding 均权平均`，α = `persistent_topic_centroid_anchor_weight` 默认 `0.5`；首义不可用/维度不符时回退纯滚动均值，section<2 退化首义向量 `embedding`，首义向量亦为内容向量），手动建泳道则 = 选中 section embedding 的 mean pooling 聚合向量。质心随 section 实际内容漂移但**有界**（首义以 α 权重持续锚定，滑出窗口的历史 section 不再使锚点脱离创建定义）：错挂内容会把质心拉离标题语义，后续无关 tag 距离自然出带，但宽口径话题不会漂成「泛新闻磁铁」（口径详见 `flow/topic-graph.md` 约束 17）。改 embedding 算法会影响所有锚定距离，属跨域语义变更（历史数据可用 `POST /daily-reports/backfill-embeddings?recompute=true` 回刷；存量质心可用 `POST /daily-reports/recompute-topic-centroids` 按新公式重算）。**向量维度契约（unify-vector-column-dimension）**：`daily_report_sections.embedding` 的**列类型不承载维度**（无维度限定的 `vector`；迁移 `20261117_0001` 已把存量 `vector(2560)` 统一为无维度限定形态）——维度由 embedding 模型的实际输出决定，是运行时属性；写入前校验「向量实际维度 == 随值留存的维度」不一致则拒写（列级约束消失后这是唯一的维度防线）。本条红线的口径（内容化文本而非标题、锚点用 centroid）**未被该变更触及**。
 5. **`topic_status_at_report` 等锚定快照必须同事务写入，历史快照不得回填**：lane 归属完成后，section 的 `topic_status_at_report` / `persistent_topic_id` / `topic_match_distance` / `topic_match_confidence` / `lane_tier` 在同一事务内写入，快照值为当时 PersistentTopic 的 `candidate|active`，未归属写 NULL；历史快照不随后续 topic 状态变化回填。
@@ -421,7 +475,7 @@ CRUD：POST/GET /api/semantic-boards/:id/topic-watches、PATCH/DELETE /api/topic
 43. **事件线在线生产已硬停写（无开关）：在线归属入口与其在日报尾段的调用整体摘除，永久不产生 `board_stories` / `story_signals` / `story_id`；重建历史报也不得重算 `story_signals` / `participant_count`；回填 CLI 写模式一律拒绝并非零退出，只读 / `--dry-run` 保留**（retire-story-adopt-event-metrics D1/D2/D3 + review R-1/R-2）：`service/daily_report_story_highlights.go` 不再有 `boundedReportAttribution`（`ai_settings.story_attribution_enabled` 键已删除，改同名键也不生效），归属判定函数库与写端实现保留供 CLI 编译与历史口径阅读，`applyStoryDedupForReport` 随之恒为 no-op；`repository/daily_report_repository.go:SaveReport` 不再收集 `affectedStoryIDs`、不再提交后重算派生计数；`cmd/backfill-stories` 的 `--reattribute` / `--restore` / `--rebuild-signals` / `--backfill-content-keys` / `--fill-story-embeddings` / `--fill-thread-embeddings` 直接拒绝，**回滚 = `git revert` 本 change 的提交**（代码级回退，不是改配置）。旧事件线判定链与数据表只读保留，见 `flow/topic-graph.md`。
 44. **`display_tier` 只影响展示且新日报恒 `body`：身份、signals、热度永不读该列；旧报告的历史 `flash` / `hidden` 值只读保留，读路径仍只回 `body`**（retire-story-adopt-event-metrics 2.3）：原「重述降级 → flash」判定随跨期去重退役（见红线 45），新日报不再产生 flash/hidden；字段保留供历史数据与未来快讯 UI。
 45. **跨期去重整体退役：不再按「同事件线近 7 天重叠率 ≥0.6 且无新 feed」把事件降级为 flash；落库值 `daily_report_threads.related_article_ids` 仍是 `tag_ids` 对应文章的并集，不被任何身份/去重逻辑改写**（retire-story-adopt-event-metrics D15）：事件线身份不再产生，跨期「是否同一件事」的判定没有输入，故整档退场；日报正文不再有 story 层降级分支。**读路径例外（dedupe-thread-article-copies D1~D5）**：日报详情接口返回前把每条 thread 的 `related_article_ids` 按「归一 link 相同即同一篇内容」折叠同内容副本（`textutil.NormalizeArticleLink` 归一：去 fragment / 去 query / scheme+host 小写），保序、只留首个出现；`link` 为空或归一后为空、或该 id 在库里查不到时**不参与折叠、原样保留**；折叠只作用于响应投影——落库值仍是 `tag_ids` 对应文章的并集，不被改写（下游直读库表的三处仍持「超集」语义：关键事件注记证据 / 页边注引用白名单 / board 文章 `in_report` 判定）。折叠所需的 link 一次批量取；取失败 → 降级为原样返回（不折叠、不阻断详情接口）。
-46. **今日重点候选源 = 当天同事件聚簇，服务端补快照、模型不输出数字**（retire-story-adopt-event-metrics 2.2/D13）：聚簇取该版块当天命中的 event 标签（去重；**composite 线索的标签与证据同权计入——widen-highlight-cluster-candidates 2026-11-15 起不再按 scope 排除，跨事件混编由聚簇相似度门槛隔离自成小簇**），候选 = 簇 Top 8（簇内文章数降序 → 簇内 event 标签数降序 → 代表标签 id 升序）；LLM 只从这 8 条里选至多 3 条，返回的 `cluster_id` 必须在候选白名单内、`tag_ids` 必须在该聚簇的本期标签白名单内——非法按既有语义同参重试一次、合法 `[]` 不重试、最终失败落空数组；零候选（线索均无 event 标签或聚簇产出为空，全 composite 含 event 标签不再触发回退）走既有标签回退且 `cluster_id` 为空。每条重点由服务端补 `article_count`（内容身份去重后的篇数）/ `cluster_mode`（中文口径）/ `data_as_of` / `research_at` 快照，模型 SHALL NOT 输出任何数字；旧报告不回填、缺字段省略不伪造 0。
+46. **今日重点候选源 = 当天同事件聚簇、候选池按版块贴题档先筛，服务端补快照并定展示序、模型不输出数字也不排序**（retire-story-adopt-event-metrics 2.2/D13；候选池与定序 rank-report-highlights-by-board-relevance 2026-11-27）：聚簇取该版块当天命中的 event 标签（去重；**composite 线索的标签与证据同权计入——widen-highlight-cluster-candidates 2026-11-15 起不再按 scope 排除，跨事件混编由聚簇相似度门槛隔离自成小簇**），候选池 = 在既有候选序（簇内文章数降序 → 簇内 event 标签数降序 → 代表标签 id 升序）之上按贴题档先筛——贴题簇（近档 `l1_direct` + 手动关注 `watch_*`）≥3 只放贴题簇至多 8、1–2 个补位到 3、为空维持前 8，梯队伍内只比文章数、不用 section 数或泳道热度；LLM 只从候选池里选至多 3 条，返回的 `cluster_id` 必须在候选白名单内、`tag_ids` 必须在该聚簇的本期标签白名单内——非法按既有语义同参重试一次、合法 `[]` 不重试、最终失败落空数组；展示序由服务端按贴题档稳定排序决定（同档保持候选序），SHALL NOT 取模型返回顺序；读取本期板块信号失败时候选池与展示序退回既有口径（前 8 + 候选序）并记 Warn，SHALL NOT 阻断重点落库；零候选（线索均无 event 标签或聚簇产出为空，全 composite 含 event 标签不再触发回退）走既有标签回退且 `cluster_id` 为空。每条重点由服务端补 `article_count`（内容身份去重后的篇数）/ `cluster_mode`（中文口径）/ `data_as_of` / `research_at` 快照，模型 SHALL NOT 输出任何数字；旧报告不回填、缺字段省略不伪造 0。
 47. **聚簇只用于当天重点：不落库、不写 `related_event_embeddings`、不做身份、不跨天；降级链逐级如实标注口径**（retire-story-adopt-event-metrics D11/D12/D16）：表示与阈值与 related-events 同源（`related.BuildRepresentation` + `related_event_similarity_threshold` 默认 0.86），向量批量调 airouter embedding（capability=`embedding`、operation 非空且与索引刷新区分、每批 32、单批 30s），内存两两聚簇（单链，代表 = 最小标签 id）；降级链 = 向量聚簇 → 语义向量兜底 → 主体近似，每一级 SHALL 在 `cluster_mode` 如实标注，MUST NOT 把主体近似呈现为向量聚簇；每次调用尝试无论成败写 `ai_call_logs`（operation / capability / token / latency / metadata；embedding 路径按仓内 N/A 惯例不记 prompt / response_snippet，10000 / 20000 runes 截断只适用 chat 路径，review R-7；Metadata 带 board_id / report_id / batch_size）；聚簇失败只降级重点、不阻断日报主体。
 
 48. **实体主体归一与聚簇互不参与：聚簇身份只用 event 标签与当天数据，实体 ID（`entity_registry`）不进聚簇、不改写任何标签指纹与话题归属**（normalize-event-subject-entities + retire-story-adopt-event-metrics）：实体层影子态仍只写实体三表、AI 审计与 `topic_tags.metadata.entity_subject` 惰性键（默认 `off`，不接线）；组合标签不产生实体提及；「实体 ID 接入事件/聚簇判定」属后续 change，本期不写为现行规则。
@@ -454,19 +508,41 @@ CRUD：POST/GET /api/semantic-boards/:id/topic-watches、PATCH/DELETE /api/topic
 68. **超保留窗口的日期 SHALL 拒绝补填，与生成重建守卫同谓词同文案**：补填请求的 `date` 早于标签边保留窗口下界（`tag_edge_retention_days`，默认 7；**恰好等于下界放行**）SHALL 返回 4xx 并明示「标签边已按 N 天窗口回收、候选不全，拒绝重建」；`date` ≥ 今天 SHALL 拒绝（今天由当日日报生成负责，补填窗口不含今天与未来）；`date` 与 `days` 互斥，同给 SHALL 拒绝。三条前置的判定顺序 SHALL 固定为**窗口 → 双队列 → 生成闸**（超窗日期不碰闸直接拒；闸是最贵的资源，留给真正能跑的请求）。
 69. **补填终态 SHALL 必留档且必通知，且每次运行恰好一条**：每次补填运行 SHALL 持久化一条 `daily_report_backfill_runs` 留档（窗口、逐日明细 jsonb `[{date,filled,failed,remaining}]`、终态四态 `success`/`partial`/`failed`/`budget_exhausted`、开始/结束时间、补出篇数 / 失败格数 / 未完成缺口数）；行 SHALL 在**第一个格子生成之前**建（`running`），故中途崩溃的运行也可见；收尾 SHALL 按 `run_id` **原地 UPDATE**（幂等、绝不新建行）；逐日明细 SHALL 空写 `[]`、MUST NOT 写 `null`。每次运行 SHALL 恰好产生一条终态通知，**成功也发**（`success` → success 类，其余三态 → error 类；文案含补出篇数 / 失败数 / 剩余缺口数），SHALL NOT 逐格子发通知；零缺口 SHALL 不产生通知（缺口扫描失败 = 运行未开始，同样不发）。补填终态与每日生成终态是两次独立运行，SHALL NOT 互相覆盖、合并或抑制。
 70. **补档注入的「话题近期内容上下文」 SHALL 以报告日为基准计算，MUST NOT 用补档执行时刻**：注入聚类 prompt 的 briefs（`ListTopicRecentBriefs`）窗口下界 = 报告日 − `sinceDays`、同日排除上界 = 报告日——相对执行时刻取数会把「晚于报告日」的章节注入补出的历史日报，直接违反「补档产物与当天生成等价」。口径边界（如实标注，SHALL NOT 声称等价）：补档用**当前** topic 质心与**当前** `topic_status_at_report` 快照状态，SHALL NOT 回溯历史（无质心历史表），故补出报告的「话题锚定紧实度」与「话题归属状态」按补填时刻口径算。
+71. **日报候选收集 SHALL 含「版块通道 + 泳道召回通道」两条并集，泳道召回的标签 SHALL 凭泳道语义证据独立放行、SHALL NOT 因 `weighted` 身份被 `kept >= 10` 二元开关整批丢弃**（lane-first-recall D1/D3）：版块通道 = 已挂载 + `Limit(50)` 随机现场匹配（既有限制保留）；泳道通道 = 对每条 `status='active'` 且 `embedding IS NOT NULL` 的泳道，在**当日全量 event 标签池**（不限是否已挂载本版块）按语义向量召回距离最近的至多 `lane_recall_top_k`（默认 8）个标签、且距离 MUST 小于 `lane_recall_max_distance`（默认 0.16，两参数均可经 `ai_settings` 在线覆盖，缺失/非法回退默认且 MUST NOT 中断生成）。两条通道回答的不是同一问题的强弱版本：前者要「能否证明自己属于这个**版块**」（hits / 命中率 / 重叠占比，单篇新事件结构性无法满足），后者要「离某条**已成立泳道**够不够近」。泳道召回结果 MUST 走与版块通道**同一**跨版块排他判定（`semantic_board_report_exclusive_gap`，见约束 28），MUST NOT 写 `topic_tag_board_labels`（挂载是永久事实、召回是单日行为），MUST NOT 让同一标签同时进入多条泳道候选（取最近者，最终归属仍由 L1/L2 分桶裁决）。量纲警告：上述全部是**标签级**距离，section 级门槛 L1=0.18 / L2=0.30 不可搬用。
+72. **泳道召回后未锚定的内容 SHALL 有且只有一个落点（版块通道归属 / 满足约束与主体证据的其他泳道 / 新建 candidate），SHALL NOT 静默丢弃；`daily_report_lane_no_landing` 只在确实无落点时记录，落到 candidate 记 `daily_report_lane_fallback`**（topic-lane-subject-evidence D6/D15，替代 lane-first-recall D4 的「判 `new` 直接丢弃」）：落点按「版块通道归属 → 其他泳道 → 新建 candidate」顺序取第一个可用的，同一段落只落一处，不得因一次命中直接建 active（candidate 仍走既有累积命中门禁）；版块通道有归属时优先保留；其他泳道必须满足准入条件（范围证据 + 主体证据 + 约束覆盖，见约束 77），不放宽距离为缺新闻的泳道凑数。最终落点写在段落快照 `lane_membership_evidence.landing`（`board_channel` / `other_lane` / `candidate` / `none`）；每次成功落点（**含落到 candidate**）记一条 `daily_report_lane_fallback` 日志（Info，带 `landing` 与被拒泳道），不是 no_landing。`landing=none` 只出现在「被拒且段落无可用向量、开不出 candidate」这一种情况——段落以 `unmatched` 留在日报里、不进任何泳道，此时记 `daily_report_lane_no_landing`（Warn，带原因 `no_usable_section_embedding`、主体证据状态与占比、被拒泳道）。`lane_tier` 只记召回层级、不得回写成落点值（约束 78）。正常 L2 调用失败仍按既有方式返回错误，不视为 L2 判 `new`。
+73. **日报 Step1 board 通道 SHALL 只计 confirmed 对的文章（tentative 不进 `article_count`、文章 ID 集与 LLM 上下文），lane 召回通道不受影响；缺口判定 SHALL 同口径**（confirm-board-mount-by-corroboration）：confirmed 的口径见 `flow/semantic-board.md`「文章级确认状态」四条件，含 event 辅助词命中 ≥2 的第 ④ 条件（confirm-single-event-by-aux-hits）；确认状态派生唯一实现于 `tagmanagement/service/board/archive.go` 的 `DeriveConfirmed` + `ConfirmedPairsSubquery`，日报侧经 `collectBoardTags` 的 boardTagsQuery JOIN 派生表实现，MUST NOT 在 topicgraph 重写判据；已挂载查询与 `Limit(50)` 现场匹配 fallback 两条路径同改；缺口判定 `candidateBoardIDsForDate` 复用同一派生（红线 66）。tentative 文章仍在归档视图可见（默认折叠），排除只作用于日报入报口径。
+74. **话题辅助标签约束闸门落在 lane group 级：required 覆盖不满足时 SHALL NOT L1 直挂、SHALL 降级补一次 L2 裁决，LLM 仍选中违例话题则按既有「候选集外降级 new」范式处理后按约束 72 落点、不丢弃；`preferred` 不拦截（只作 L2 提示与同距仲裁）**（topic-lane-auxiliary-label-constraint）：闸门按整组 section 判定（group 级，不是 tag 级），判定对「无法判定」（跨向量空间标签 / 脏约束行）一律**放行**、MUST NOT 因判不出来而拦内容；段级无有效标签（`state=indeterminate`）也放行，但**不豁免组级复核与约束覆盖**：组内可判定标签不通过时，该段随组一并被拒（约束 77）；**同距仲裁**（`persistent_topic_preferred_tiebreak_margin`，默认 0.01，`ai_settings` 可调）：段落对两条候选泳道的范围证据差距小于该值时，标签命中 `preferred` 约束的泳道优先，**但挑战者必须同时满足「范围通过」且「主体成立（`established`）」**——主体「不可判定」（`no_valid_tags` / `subject_not_configured` / `cross_vector_space`）或「不成立」的泳道 MUST NOT 靠仲裁接管段落（D17：2026-12-05 实测，主泳道未配主体词的段落被 preferred 推进配了主体词的泳道、用空标签算成 `no_valid_tags` 放行）；为此选段解析标签时 MUST 把「`preferred` 命中且配了主体词的泳道」也算作需要解析的来源，MUST NOT 只看主泳道；**边界**：主泳道自身命中 preferred 时照常保留内容（不进准入检查，只可能多一条仲裁留痕），本条只管「不得推进陌生泳道」。仲裁不改正入库距离、留痕 `lane_membership_evidence.tiebreak`，实际改变归属时记 `daily_report_lane_preferred_tiebreak` 日志；差距大于窗口不生效，没有 `preferred` 的泳道行为逐字不变（topic-lane-subject-evidence D7）；约束违例 MUST NOT 影响命中计数、话题状态与质心（红线 2/5/14 的语义不变，手动建话题仍直接 active、归属置信 `manual`）；建泳道时带的约束与话题**同事务**写入（锚向量在事务外算），锚算失败严格拒绝（503）、MUST NOT 留「有泳道无约束」的半成品。
+75. **人工修正（首义重设 / 归属移除与加回）的质心重算 SHALL 在写入事务提交后立即执行，失败保留待重算标记供下一次日报生成重试；`effective_from` 恒为 `immediate`，界面 SHALL NOT 再表述「次日生效」**（add-daily-report-regenerate-entry，取代原「次日算法重算重心」时序）：事务内仍 SHALL NOT 重算质心（只写事实列 + `centroid_pending_recompute=true`），提交成功后调 `RefreshBoardCentroids(board, 受影响话题)` 立即重算并清标记；失败 MUST NOT 回滚已完成写入、MUST NOT 新增逐话题「立即重算」人工端点（既有存量入口 `POST /api/daily-reports/recompute-topic-centroids` 保留）；真空统计（`is_vacuum` / `vacuum_*`）与泳道快照（`topic_lane_snapshots`）仍 SHALL 由下一次日报生成整板刷新，SHALL NOT 随修正立即重算。动机：2026-12-02 实测「改首义 → 重生成一次」不生效——质心刷新排在 `SaveReport` 提交之后，泳道判定在此之前，用户的手工修正要等第二次生成才能看到。
+76. **日报重生成入口 SHALL 只出现在保留窗口内的日期，且提交前必须二次确认整份覆盖与批注锚点失效风险**（add-daily-report-regenerate-entry，与约束 1/20/26 同口径）：阅读页入口的目标日期 MUST 取当前渲染报告的 `period_date`（MUST NOT 取 URL 初始日期或客户端今天）、板块 MUST 取当前 `boardId`；控制台沿用既有生成对话框，只预填当前选中日期与当前板块。可选日期下界 MUST 取服务端 `GET /daily-reports/gaps` 的 `retention_days`（MUST NOT 前端硬编码 7），超窗日期 MUST 不可选或直接禁用并说明原因，MUST NOT 发起必然被服务端拒绝的请求。目标日期已有日报时 MUST 先弹危险样式确认（既有 `useConfirm` → `AppConfirmDialog`），文案 MUST 说明「整份覆盖、页边注重建后锚点失效降级为文本匹配、人工改判不回放、可能无变化」；取消 MUST NOT 发起请求。生成中 MUST 按 `job_id` 过滤 WS 进度（MUST NOT 与定时任务串台），终态后 MUST 就地刷新正文与页边注。
+
+77. **泳道归属 SHALL 同时看「范围证据」（到泳道匹配锚点的距离）与「主体证据」（有效标签里命中主体词的占比），标签级分桶只给候选、段落须按自身证据复核；未配置主体词的泳道 SHALL 行为不变**（topic-lane-subject-evidence D3/D4/D14）：主体占比 = 命中主体词（含别名，标签文字字面匹配、大小写不敏感）的标签数 ÷ 有效标签数；有效标签集 MUST 取生产判定通道能解析的存活标签（`ResolveSectionValidTagIDs`，口径见「标签快照可解析性观测」），MUST NOT 直接拿 `cluster_tag_ids` 算。**命中 ≥1 个主体词标签即算主体成立**（不按比例设门槛）；占比仍算并随证据落库，低于 `persistent_topic_lane_subject_threshold`（默认 0.4，`ai_settings` 可调）时只标 `diluted` 作诊断，MUST NOT 因比例低而拒——2026-12-05 生产实测：段落常挂十几个标签，真主体标签被稀释（实测一条带 4 个 DeepSeek 主体标签的段仅得 ratio=0.2，被 0.4 错拒）。占比为 0（一个主体词标签都没有）MUST NOT 锚定，即使距离很近。三层各有边界：① **组级复核**（`reviewLaneGroups`）按同簇同泳道分组，聚合组内可判定标签与最近距离判整组；② **段级复核**（`reviewLaneSection`）按段落自身证据再判一次，不通过就退回未锚定、按约束 72 落点，MUST NOT 因为某个标签命中就把整段写进泳道；③ **约束覆盖**另算（约束 74）。**段级「不可判定」放行不豁免组级与约束层**：有效标签集为空（`no_valid_tags`）或全部跨向量空间（`cross_vector_space`）的段落，段级判 `indeterminate` 放行；但它在组级复核里不贡献任何标签——组整体不通过时该段随组一并被拒，MUST NOT 用「不可判定」给整组开后门。标题命中主体词只是弱证据（`title_hit`），SHALL NOT 单独构成主体成立；SHALL NOT 用「到主体词向量的距离阈值」补命中。判定依据随段落一同落库为 `lane_membership_evidence` 快照（`candidate_topic_id` / `section.range_distance` / `section.range_passed` / `section.subject.state|ratio|matched_tags` / `rejected_at` / `rejected_group` / `tiebreak`），SHALL NOT 事后重算（标签会被保留期回收，重算会把当时成立的判定判成不成立）；不可判定 SHALL 标 `state=indeterminate`、`ratio=null`，MUST NOT 写成 0。
+78. **`lane_tier` 只记召回层级，最终落点 SHALL 以 `lane_membership_evidence.landing` 为准，界面 MUST NOT 拿 `lane_tier` 当落点展示**（topic-lane-subject-evidence D15）：两者回答的是不同问题——`lane_tier`（`l1_direct` / `l2_llm` / `l3_new`）说「怎么被召回的」，`landing` 说「最后落在哪里」。经版块通道 / 其他泳道回落的段落 `lane_tier` 保留召回层级（如原本 `l3_new` 的段落回落版块通道后仍是 `l3_new`，`landing=board_channel`），SHALL NOT 为了一致性把 `lane_tier` 回写成落点值；落到 candidate 的段落与 L3 新建同路（`lane_tier=l3_new`、`landing=candidate`）。人工移除 / 加回时 `lane_tier` 照旧保留（红线 51）。
+79. **日报重生成 SHALL 视为「当日全部小节 id 作废」：除批注锚点外，人工修正留痕（首义输入摘要 / 归属留痕）引用的小节 id 同样会形成失效引用，系统 SHALL 在读写两端自愈并让失效节点在界面可见可剔**（fix-lane-anchor-stale-section-ids，与 `flow/topic-graph.md` 红线 27/28 同口径）：重跑是整份覆盖重建，旧小节被整段删除、新小节插成新 id（`SaveReport` 先 `Delete` 旧 sections 再 `CreateInBatches` 新行）；此后首义重设 SHALL NOT 因留痕里一个已删除的 id 而整单失败，SHALL 剔除后照常写入并在响应里回报剔除清单；归属变更命中已删除小节 SHALL 返回 `404` 且文案点明「已被日报重生成替换」；留痕 SHALL NOT 追溯改写历史行（修正以追加新留痕行体现）。
+
+### 标签快照可解析性观测
+
+每份日报保存成功后，从当前存活标签计算段落的有效标签集：优先查线程关联文章的标签边；没有可解析的文章标签时，以 `cluster_tag_ids` 与存活标签的交集兜底。日志记录可判定段落数（有效集非空）、有标签引用段落数（段落 `cluster_tag_ids` 或任一线程 `tag_ids` 非空）和有效标签数（段内去重后按段累加）。有效集为空是「不可判定」，不因此丢弃段落或阻断生成。
+
+`daily_report` 定时任务在 `scheduler_tasks.last_execution_result` 记录两个 0–1 比率，不另发通知：
+
+- `write_dangling_rate`：本轮成功写入的段落快照（含既有补缺流程写成的日报）中，保存后立即查不到对应 `topic_tags` 行的 `cluster_tag_ids` 引用次数 ÷ 所有写入的 `cluster_tag_ids` 引用次数。同一 id 出现在多个段落时按出现次数计，正常值为 0。
+- `zero_tag_rate_7d`：从任务执行日往前数 7 个自然日（含当天，按日报 `period_date`）内，有标签引用但有效集为空的段落数 ÷ 同窗口有标签引用段落数。本机记录的参考基线约为 0.33%，不是门槛。
+
+分母为零时不写对应指标；查询失败则记日志并省略该项，不当作 0、也不影响报告。EdgeGC 会随文章归档和边保留期回收孤儿标签，旧快照可能自然失去可解析身份。历史可解析率只用于看趋势，不设绝对阈值，不为观测改变保留或回填历史数据。
 
 ## 代码入口
 
-- **后端生成（topicgraph 域）**：`backend-go/internal/topicgraph/service/generation_gate.go`（生成管线全局互斥域闸，见约束 26）、`backend-go/internal/topicgraph/service/daily_report_orchestrator.go`（`GenerateDailyReport` 管线）、`backend-go/internal/topicgraph/service/daily_report_lane.go`（L1/L2/L3 泳道分桶 `ClusterTagsLane`/`BucketTagsByCentroid`）、`backend-go/internal/topicgraph/service/daily_report_llm.go`（聚类 / 线程 LLM）、`backend-go/internal/topicgraph/repository/daily_report_assignment.go`（lane 归属 `planTopicAssignments`）、`backend-go/internal/topicgraph/repository/daily_report_topic_repository.go`（质心/吸尘器 `ComputeTopicCentroid`/`RecomputeVacuumStats`/`PersistentTopicConfig`）、`backend-go/internal/topicgraph/repository/daily_report_repository.go`（`SaveReport` upsert）、`backend-go/internal/topicgraph/repository/daily_report_manual_topic.go`（手动建泳道）、`backend-go/internal/topicgraph/handler/daily_report_handler.go`、`backend-go/internal/topicgraph/routes.go`。
+- **后端生成（topicgraph 域）**：`backend-go/internal/topicgraph/service/generation_gate.go`（生成管线全局互斥域闸，见约束 26）、`backend-go/internal/topicgraph/service/daily_report_orchestrator.go`（`GenerateDailyReport` 管线；`collectBoardTags` 两条召回通道，见约束 71）、`backend-go/internal/topicgraph/repository/daily_report_lane_recall.go`（泳道通道 ANN 召回 + 原列精确裁决，`lane_recall_*` 参数）、`backend-go/internal/topicgraph/service/daily_report_lane.go`（L1/L2/L3 泳道分桶 `ClusterTagsLane`/`BucketTagsByCentroid`；泳道召回标签不回 L3，见约束 72）、`backend-go/internal/topicgraph/service/daily_report_llm.go`（聚类 / 线程 LLM）、`backend-go/internal/topicgraph/repository/daily_report_assignment.go`（lane 归属 `planTopicAssignments`）、`backend-go/internal/topicgraph/repository/daily_report_topic_repository.go`（质心/吸尘器 `ComputeTopicCentroid`/`RecomputeVacuumStats`/`PersistentTopicConfig`）、`backend-go/internal/topicgraph/repository/daily_report_repository.go`（`SaveReport` upsert）、`backend-go/internal/topicgraph/repository/daily_report_manual_topic.go`（手动建泳道）、`backend-go/internal/topicgraph/handler/daily_report_handler.go`、`backend-go/internal/topicgraph/routes.go`。
 - **后端缺口与补填（topicgraph 域，add-daily-report-gap-backfill）**：`backend-go/internal/topicgraph/handler/daily_report_handler.go`（`listDailyReportGaps` / `triggerBackfillDailyReportGaps` / `backfillQueuesDrained` / `runGapBackfill`；WS 载荷 `buildBackfillProgressMessage` / `buildBackfillDoneMessage`；常量 `dailyReportGapDefaultDays`）、`backend-go/internal/topicgraph/service/daily_report_backfill.go`（补填编排 `RunGapBackfill` + `GapBackfillOptions`/`GapBackfillProgress`/`GapBackfillResult`；预算 `LoadBackfillBudget` / 键 `BackfillBudgetMinutesKey`）、`backend-go/internal/topicgraph/repository/daily_report_backfill.go`（缺口严格谓词 `ListDailyReportGaps` + 留档 `CreateBackfillRun`/`FinalizeBackfillRun`/`LatestBackfillRun`；终态常量 `BackfillRunStatus*`）、`backend-go/internal/topicgraph/repository/daily_report_repository.go`（`ListTopicRecentBriefs`，窗口与同日排除以**报告日**为基准，见约束 70）、`backend-go/internal/platform/database/daily_report_backfill_migration.go`（迁移 `20261125_0001`：建 `daily_report_backfill_runs` + 播种 `ai_settings.daily_report_backfill_budget_minutes`=60）、`backend-go/internal/platform/notification/service.go`（补填终态通知 `DailyReportBackfillTerminal`）。
 - **后端调度（admin 域）**：`backend-go/internal/admin/scheduler/job_daily_report.go`（daily_report job）、`backend-go/internal/admin/handler/scheduler_handler.go`。
-- **后端泳道人工修正（topicgraph 域，lane-manual-correction-loop）**：`backend-go/internal/topicgraph/handler/daily_report_anchor_handler.go`（`PATCH /daily-reports/topics/:id/anchor` 人工重设首义）、`handler/daily_report_anchor_read_handler.go`（`GET /daily-reports/topics/:id/anchor` 纯读首义状态）、`handler/daily_report_assignment_handler.go`（`PATCH /daily-reports/sections/:id/assignment` 移除/加回归属 + `POST /daily-reports/topics/:id/detach-date` 按日批量移除）；repository 侧 `repository/daily_report_topic_repository.go`（`SetTopicAnchorFromSections` / `SetSectionTopicAssignment` / `DetachTopicSectionsByDate`）、`repository/daily_report_anchor_read.go`（`GetTopicAnchorState`）、`repository/daily_report_models.go`（`TopicAnchorOverride` 追加表 + `CentroidPendingRecompute` 标记列 + section 归属留痕三列）。
+- **后端泳道人工修正（topicgraph 域，lane-manual-correction-loop）**：`backend-go/internal/topicgraph/handler/daily_report_anchor_handler.go`（`PATCH /daily-reports/topics/:id/anchor` 人工重设首义）、`handler/daily_report_anchor_read_handler.go`（`GET /daily-reports/topics/:id/anchor` 纯读首义状态）、`handler/daily_report_assignment_handler.go`（`PATCH /daily-reports/sections/:id/assignment` 移除/加回归属 + `POST /daily-reports/topics/:id/detach-date` 按日批量移除）；repository 侧 `repository/daily_report_topic_repository.go`（`SetTopicAnchorFromSections` / `SetSectionTopicAssignment` / `DetachTopicSectionsByDate`；四条写入路径均在事务提交后调 `refreshCentroidsAfterCommit` → `RefreshBoardCentroids` 立即重算并清 `centroid_pending_recompute`，见约束 75）、`repository/daily_report_anchor_read.go`（`GetTopicAnchorState`）、`repository/daily_report_models.go`（`TopicAnchorOverride` 追加表 + `CentroidPendingRecompute` 标记列 + section 归属留痕三列）。
+- **前端日报重生成入口（add-daily-report-regenerate-entry）**：`front/app/features/tags/components/DailyReportReader.vue`（阅读页 `.drm-toolbar` 的「重新生成这天」：日期取 `selectedDetail.period_date`、`useConfirm` 危险确认、按 `job_id` 过滤 WS 进度、60s 静默降级 5s 轮询、终态 `refreshSelectedReport` + `loadReports` 就地刷新）、`front/app/features/tags/composables/useDailyReportReader.ts`（`refreshSelectedReport` 丢弃 detailCache 重取当期详情）、`front/app/composables/useDailyReportProgress.ts`（可选 `{ jobId }` 作用域）、`front/app/features/tags/components/DailyReportGenerateDialog.vue`（`initialDate` / `initialBoardId` 预填 + `min` 取 gaps 的 `retention_days` + 已有日报危险确认）、`front/app/features/tags/components/console/BoardConsoleShell.vue`（打开对话框传当前选中日期与板块）、`front/app/utils/rebuildWindow.ts`（窗口下界与 period_date key 的纯函数）、`front/app/api/dailyReports.ts`（`generateDailyReport` / `getDailyReportGaps` / 详情 `updated_at` 指纹）。
 - **后端日报详情读路径·同内容副本折叠（topicgraph 域，dedupe-thread-article-copies）**：`backend-go/internal/topicgraph/repository/article_identity.go`（`FoldThreadArticleCopies`：按归一 link 折叠同内容副本的纯函数，无 IO；保序、首个出现为准，空 link / 查不到的 id 原样保留）、`backend-go/internal/topicgraph/repository/daily_report_repository.go`（`GetReportByID` 调用点、`collectThreadArticleIDs` 收集被引用文章 id、`loadArticleLinksByID` 一次批量取 link；查询失败 → Warnf + 原样返回，见约束 45）。
 - **平台层**：`backend-go/internal/platform/airouter/`（日报 LLM 走 `CapabilityDigestPolish` 等能力路由）、`backend-go/internal/platform/ws/`。
 - **后端 watch 评估**：`backend-go/internal/topicgraph/service/daily_report_watch.go`（`EvaluateWatchHits` 三路分流：label→AI / keyword→文本 / 物化轨跳过）、`backend-go/internal/topicgraph/service/keyword_match.go`（表达式解析 / 文本匹配 / 即时回扫）、`backend-go/internal/topicgraph/service/watch_adjudicate.go`（物化轨 LLM 裁决：prompt / 批量单次调用 / 幻觉过滤 / 置信度与当日标题，`LoadWatchMaterializeConfig` 配置加载）、`backend-go/internal/topicgraph/handler/topic_watch_handler.go`（topic-watch CRUD + watch-hits 查询）、`backend-go/internal/topicgraph/repository/topic_watch_repository.go`（section+threads 文本读取）、`backend-go/internal/topicgraph/repository/daily_report_models.go`（`BoardTopicWatch` / `TopicWatchHit` 模型）、`backend-go/internal/topicgraph/repository/daily_report_repository.go`（`AttachWatchLabelsToReport` 读路径 watch 名装饰）。
 - **后端关键事件注记（topicgraph 域）**：`backend-go/internal/topicgraph/service/key_event_recommendation.go`（推荐任务：候选/prompt/校验/`RunKeyEventRecommendationSync` 测试钩子，挂点 `daily_report_watch.go` 尾部 spawn）、`backend-go/internal/topicgraph/repository/key_event_markers.go`（`TopicKeyEventMarker`/`KeyEventRecommendationRun` 模型、`ComputeKeyEventSourceKey` 指纹、`ApplyThreadKeyEvent`/`ApplyMarkerKeyEvent` 人工动作、`SaveSuggestedMarkers` AI 写入、`ReAttachKeyEventMarkers` 重建重挂）、`backend-go/internal/topicgraph/handler/key_event_handler.go`（四端点，`RegisterKeyEventRoutes`）、迁移 `20261012_0001`（state CHECK + 5 条 FK）。
 - **后端事件线与热度（topicgraph 域，add-event-story-heat）**：`backend-go/internal/topicgraph/service/story_attribute.go`（归属编排 `attributeStories`/`attributeStoriesSafe`：scope 推导→召回→判定→挂线/合并/计数→signals 展开，日报尾部异步）、`story_assign.go`（纯判定 `DecideAssignment`：subject 预筛 + 五层规则 + LLM 四分类 + 反向动作表）、`story_fingerprint.go`（指纹解析与 `fingerprint_trusted` 一致性校验）、`story_subject_normalize.go`（主体归一化三层）、`daily_report_story_dedup.go`（跨期重述降级 `applyStoryDedupForReport`）、`story_backfill.go`（回填服务）；仓储 `repository/story_models.go`（`BoardStory`/`StorySignal` 模型）、`story_repository.go`（召回/挂线/合并/展示层读写）、`story_signals_repository.go`（signals 幂等收敛）、`story_heat.go`（`ComputeBoardHeat`/`ComputeBoardStoryHeatByDay`/`BoardHeatCoverage` 落后源标记与重算，`HeatRuleVersion='heat-v1-48h-hl24h'`）；CLI `cmd/backfill-stories`（存量回填，`--board/--from/--to/--dry-run`）、`cmd/calibrate-heat`（雷达阈值标定只读采样）。迁移 `20261105_0001`（表结构见 `database/tables/daily-report-watch.md`）。
-- **后端今日重点·聚簇候选（topicgraph 域，widen-highlight-cluster-candidates 现行口径）**：`backend-go/internal/topicgraph/service/daily_report_story_highlights.go`（时序编排 `finalizeDailyReportHighlights`：聚簇候选 `GenerateClusterHighlights`（LLM 从 Top 8 白名单挑 ≤3，快照服务端补齐）/ 标签回退 `GenerateHighlights` / `FinalizeReportHighlights` 修订条件写入）；`service/daily_report_event_cluster.go`（三级降级聚簇：向量聚簇 → 语义向量兜底 → 主体近似，`buildEventClusters`）；仓储 `backend-go/internal/topicgraph/repository/report_event_clusters.go`（`ListReportEventThreads` 当天线索 event 标签与证据读取（composite 同权，2026-11-15 起）+ `ArticleContentIdentities` 内容身份 + `RankEventClusterCandidates` 簇内去重篇数→标签数→id 排序截 8）、`backend-go/internal/topicgraph/repository/report_story_highlights.go`（`FinalizeReportHighlights` 修订条件写入 + `EventHighlight` 快照 + 读取时 `resolveReportHighlightClusters` 一跳校验）。
+- **后端今日重点·聚簇候选（topicgraph 域，widen-highlight-cluster-candidates 现行口径）**：`backend-go/internal/topicgraph/service/daily_report_story_highlights.go`（时序编排 `finalizeDailyReportHighlights`：聚簇候选 `GenerateClusterHighlights`（LLM 从 Top 8 白名单挑 ≤3，快照服务端补齐）/ 标签回退 `GenerateHighlights` / `FinalizeReportHighlights` 修订条件写入）；`service/daily_report_event_cluster.go`（三级降级聚簇：向量聚簇 → 语义向量兜底 → 主体近似，`buildEventClusters`）；仓储 `backend-go/internal/topicgraph/repository/report_event_clusters.go`（`ListReportEventThreads` 当天线索 event 标签与证据读取（composite 同权，2026-11-15 起）+ `ArticleContentIdentities` 内容身份 + `RankEventClusterCandidates` 簇内去重篇数→标签数→id 排序截 8）、`backend-go/internal/topicgraph/repository/report_story_highlights.go`（`FinalizeReportHighlights` 修订条件写入 + `EventHighlight` 快照 + 读取时 `resolveReportHighlightClusters` 一跳校验）；贴题档 / 候选池 / 挑完再排：`backend-go/internal/topicgraph/service/daily_report_highlight_relevance.go`（`eventClusterRelevanceRank` / `selectEventClusterCandidatePool` / `rankPickedHighlights`，接线在 `daily_report_story_highlights.go` 的 `highlightCandidatePool`）；板块信号只读投影 `backend-go/internal/topicgraph/repository/report_section_signals.go`（`ListReportSectionSignals`）；完整候选序 `report_event_clusters.go` 的 `OrderEventClusterCandidates`。
 - **后端页边注（topicgraph 域 + platform）**：`backend-go/internal/topicgraph/service/margin_notes_qa.go`（`AskMarginNote` 问答主链路：上下文组装/搜索/prompt/schema/白名单/落库）、`backend-go/internal/topicgraph/service/margin_notes_websearch.go`（LLM 搜索词生成钩子 `marginNoteQueryGenFn`（operation `daily_report.margin_note_search_query`）+ 凭据预检钩子 `marginNoteSearchPrecheckFn`（AI 供应商注册表 DeepSeek 供应商现读）+ 搜索钩子 `marginNoteWebSearchFn` + 多 query 并行搜索与跨 query 按相关度分重排合并）、`backend-go/internal/platform/websearch/`（统一网页搜索入口：`search.go` 的 `Search`（DeepSeek Search API，摘要截 400 runes）、`credentials.go` 的 `ResolveCredentials`（按 base_url 主机匹配 DeepSeek 供应商，独立通用包避免 topicgraph↔dataenrichment 循环引用）、`errors.go` 的 `ErrorKind` 错误分类）、`backend-go/internal/topicgraph/repository/margin_notes_repository.go`（批注 CRUD / QA 落库 jsonb 契约 / term upsert 归一化）、`backend-go/internal/topicgraph/handler/margin_notes_handler.go`（四端点 + 管理页列表）、`backend-go/internal/discovery/handler/discovery_handler.go`（`GET /settings/web-search` 供应商关联状态 + `GET /settings/web-search/health` 连通性探测）、`backend-go/internal/platform/websearch/health.go`（`ProbeHealth` 四态探针 + `error_kind` 子类别）。
 - **前端**：`front/app/pages/tags/[boardId]/index.vue` + `front/app/features/tags/components/console/BoardConsoleShell.vue`（L1 版块态势页壳；关注/候选/来源/体检在右轨 `console/BoardContextRail.vue`）、`front/app/features/tags/components/topic-watch/`（管理面板 / 创建对话框）、`front/app/features/tags/components/daily-report/DailyReportSidebar.vue`（日报列表侧栏，承接原 `BoardDailyReportTimeline.vue` 的列表职责）、`front/app/features/tags/composables/useDailyReportReader.ts`（阅读编排）、`front/app/api/dailyReports.ts`、`front/app/api/topicWatches.ts`、`front/app/features/tags/components/daily-report/`（section 可视化、三套匹配血缘、`DailyReportWatchIndex` 详情索引）、`front/app/utils/topicAnchor.ts`（锚定分档）、`front/app/utils/threadFit.ts`（thread↔section 贴合度分档）。
 - **前端新建泳道编排工作面**：`front/app/features/tags/components/console/BoardComposeOverlay.vue`（三栏工作面宿主：候选泳道栏 / 点线画布 / 右栏三段两 tab，props `boardId`/`boardLabel` → emits `saved`/`close`）、`front/app/features/tags/components/compose/LaneComposeCandidates.vue`（候选泳道组/成员原生复选框，整组补齐与取消整组）、`LaneComposeCanvas.vue`（画布：行=泳道的行式画布、拖拽选入/移出、节点星形 ★ 只读投影、节点卡钉住跟随与快捷选入/移出）、`LaneComposeInspector.vue`（右栏：当前事件线索 / 可补充的事件 / 已选事件·按标题找两 tab；②条目日期行首 ★）、`LaneComposeCandidates.vue`（左栏成员条目日期行右端 ★）、`LaneComposeHistoryDialog.vue`（历史待启用话题：**组件保留、编排面入口已隐藏（2026-11-23）**；原能力为带入草稿 + 直接启用原话题，资格沿服务端 `can_activate`）、`front/app/features/tags/composables/useLaneCompose.ts`（窗口/候选链/选中/焦点/质心推荐/命名/草稿确认）、`front/app/features/tags/composables/laneComposeLogic.ts`（纯函数：均值/余弦/推荐/选择三态/标签避让/点外观）、`front/app/api/persistentTopics.ts`（`getComposeCandidates` 的 `days`/`from`/`to` 与 `relations`/`candidate_chains`/`window` 归一化）；后端口径见 `backend-go/internal/topicgraph/repository/compose_chain.go`（约束 38）与 `daily_report_manual_topic.go` 的 `GetComposeCandidates`（约束 39/40）。
@@ -487,6 +563,14 @@ CRUD：POST/GET /api/semantic-boards/:id/topic-watches、PATCH/DELETE /api/topic
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 | ------ | ------ | ------ | ---------- |
+| 2026-12-10 | add-lane-subject-terms-entry | 泳道主体词/别名可编辑 + 单条可比约束改字面命中（约束 74 口径补充）：泳道约束闸门落在 lane group 级，**一条 required 约束在自身向量空间内无可比锚时改按标签文字字面命中**（约束词 + 同名主体词的别名，大小写不敏感子串；不读距离 / `margin` / `max_distance`、不依赖向量），两条及以上可比锚的相对偏好判定逐字不变；字面轨与向量轨**互不拖累**（缺标签文字只让字面轨不可判、向量读取失败只让向量轨不可判，约束行读取失败才整单关闭闸门并记 `daily_report_lane_constraint_labels_missing`）；同距仲裁的挑战者 SHALL 先过自身 required 判定（明确违反不得接管段落，不可判放行）；泳道主体词与别名可在修正工作面与新建泳道两个入口编辑，保存后展示命中率反馈，建泳道时与约束、首义留痕同事务写入 | [`openspec/changes/archive/2026-12-10-add-lane-subject-terms-entry`](../../../openspec/changes/archive/2026-12-10-add-lane-subject-terms-entry) |
+| 2026-12-08 | fix-lane-anchor-stale-section-ids | 日报重生成视为「当日全部小节 id 作废」：除批注锚点外，人工修正留痕（首义输入摘要 / 归属留痕）引用的小节 id 同样形成失效引用，系统在读写两端自愈（约束 79，与 `flow/topic-graph.md` 红线 27/28 同口径）；新增 `dropped_section_ids` 响应字段与一次性只读盘点脚本 | [`openspec/changes/archive/2026-12-08-fix-lane-anchor-stale-section-ids`](../../../openspec/changes/archive/2026-12-08-fix-lane-anchor-stale-section-ids) |
+| 2026-12-07 | add-daily-report-regenerate-entry | 日报「按日重生成」入口（阅读页「重新生成这天」/ 控制台按选中日重建）+ 首义与归属修正提交后立即重算质心（`effective_from` 改 `immediate`）；超窗日期禁用并说明下界、确认文案覆盖整份覆盖与人工改判不回放、生成中按 `job_id` 过滤进度 | [`openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry`](../../../openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry) |
+| 2026-12-04 | topic-lane-subject-evidence | 泳道归属加「主体证据」与段落级复核（约束 77，段级不可判定放行不豁免组级）；未锚定内容必有落点且可观测（约束 72 口径变更：替代 lane-first-recall「判 new 直接丢弃」，candidate 落点记 `daily_report_lane_fallback`）；`lane_tier` 只记召回层级、落点看 `landing`（约束 78）；`preferred` 加同距仲裁（约束 74）；首义样本池放开到同版块（见 `flow/topic-graph.md` 约束 19/27）；主体证据判定改为「命中即成立」、占比降为 `diluted` 诊断（2026-12-05 实测修正，见 design D16）；偏好仲裁选段盲区修复与挑战者准入收紧（2026-12-05，design D17） | [topic-lane-subject-evidence](../../../openspec/changes/archive/2026-12-06-topic-lane-subject-evidence)（已归档 2026-12-06） |
+| 2026-12-02 | confirm-single-event-by-aux-hits | Step1 board 通道的 confirmed 口径补第 ④ 条：event 标签以 `max_sim` / `weighted` 挂载且 `aux_hits ≥ 2` 也算 confirmed（仅影响候选集，生成管线与 lane 通道不变）；12-01 中东重生成验证：反重力单点稿消失、伊朗三条回归，tentative 11→8 | [archive/2026-12-02-confirm-single-event-by-aux-hits](../../../openspec/changes/archive/2026-12-02-confirm-single-event-by-aux-hits/) |
+| 2026-11-27 | lane-first-recall | 候选收集新增「泳道召回通道」：按 `<=> lane.centroid` 两阶段（halfvec ANN 取池 → float32 复核）取每泳道 top-8 ∩ 距离 < 0.16 的当日 event 标签，与版块通道并集；召回证据独立放行 `filterTagsByQuality` 的 `kept >= 10` 二元开关（不写挂载表，仍受跨版块排他与本板 `direction_mismatch` 约束）；L2 判 `new` 的召回标签直接丢弃、不进 L3 自建泳道，无专属新闻的泳道保持空白。实测 11-26 有 27 个 τ 内候选只收 2 个（7%），11-27 有召回 12/18 进报（67%）。参数 `lane_recall_top_k=8` / `lane_recall_max_distance=0.16` 走 `ai_settings` 可在线覆盖 | [archive/2026-11-27-lane-first-recall](../../../openspec/changes/archive/2026-11-27-lane-first-recall) |
+| 2026-11-27 | rank-report-highlights-by-board-relevance | 今日重点候选池按版块贴题档先筛（近档 + 手动关注优先、不足补位到 3、为空维持前 8），挑完按贴题档稳定排序落库；读板块信号失败退回原口径；红线 46 改写，「今日重点的选题与热度」节补贴题档与候选池 | [archive/2026-11-27-rank-report-highlights-by-board-relevance](../../../openspec/changes/archive/2026-11-27-rank-report-highlights-by-board-relevance) |
+| 2026-11-26 | split-daily-report | 全仓最肥单 spec（1417 行/41 req）拆 3 族：`daily-report-system`（就地扩容，23 req，生成管线+选题+分桶）、`daily-report-interface`（18 req，端点+前端+雷达状态块）、`daily-report-ops`（7 req，补档+告警）。27 Requirement 逐字搬运；红线 20/35 的跨端点口径归 interface | [archive/2026-11-26-split-daily-report](../../../openspec/changes/archive/2026-11-26-split-daily-report/) |
 | 2026-11-25 | align-lane-correction-workface | 修正工作面与新建画布能力对齐（约束 64/65）：修正画布新增拖拽改归属（分区判落点、松手即落库、pendingIds 防重入、失败乐观回滚 + 内联标错）、候选接近度批内相对归一 + 尺寸图例、已生效首义与待提交勾选两套标记；首义读端点扩展 `anchor_origin` / `centroid` 并抽出 `ListCentroidWindowSections`（质心计算与读端点同一口径、读路径零写副作用）；手动建泳道同事务写 `topic_anchor_overrides` 留痕（历史不回填）；编排画布高度贴合容器 + `.is-drop-other` 视觉。后续实机反馈补丁：节点卡标题完整换行、话题带强调色横条移除、轻点空白取消聚焦。 | [archive/2026-11-25-align-lane-correction-workface](../../../openspec/changes/archive/2026-11-25-align-lane-correction-workface/) | 
 | 2026-11-24 | switch-margin-note-search-to-deepseek | 页边注联网后端由本地 SearXNG 整体换成 DeepSeek Search API：新增统一入口 `platform/websearch`（凭据复用 AI 供应商注册表的 DeepSeek 供应商、`ErrorKind` 六类错误分类、`ProbeHealth` 四态 + `error_kind`），删除 `platform/searxng` 包 / `searxng_config` / `SEARXNG_URL` / `SearxngConfigPanel`，设置面板改「网页搜索」（`GET /api/settings/web-search(+/health)`，无可编辑字段，旧深链两级重定向）；合并池改跨 query 按 `rerank_score` 稳定重排、摘要上限 200→400 runes；卡片三态标记（已联网 / 已联网 · 未采用 / 联网搜索无结果）。约束 25/27 措辞与落点改写，语义零变更 | [`openspec/changes/archive/2026-11-24-switch-margin-note-search-to-deepseek`](../../../openspec/changes/archive/2026-11-24-switch-margin-note-search-to-deepseek) |
 | 2026-11-21 | add-ai-generated-article-detection | 疑似 AI 生成只做「标记 + 排序降权」（约束 59/60/61）：候选标签携带 `ai_suspect_ratio` 作为名额竞争截断的末位因子（tier → score → 占比升序，按比例不按篇数）；线索文章在去重后做疑似排末的稳定分区（集合与「N 篇」计数不变）；日报详情读路径给每条线索补 `threads[].articles` 判定投影（跟随 `related_article_ids`、越界 id 保留 unknown、失败降级不阻断） | [`openspec/changes/archive/2026-11-25-add-ai-generated-article-detection`](../../../openspec/changes/archive/2026-11-25-add-ai-generated-article-detection) |
@@ -552,3 +636,6 @@ CRUD：POST/GET /api/semantic-boards/:id/topic-watches、PATCH/DELETE /api/topic
 | 2026-11-19 | docs-sync-audit-fixes | 文档治理审计清偿（docs-only）：代码入口 6 处已删/漂移前端引用回收（TagsPage.vue ×3 / BoardDailyReportTimeline.vue / BoardThreadBrowser.vue / SettingsSectionSearxng.vue 改指现役组件，SelectionAskBubble 与 useMarginNoteAdmin 目录漂移订正）；溯源表补 fix-lane-metric-provenance 行、修 lane-manual-correction-loop / unify-lane-workbench 死链（后者日期 11-16→11-17）；api/daily-reports.md 补 GET /today 端点 | [archive/2026-11-19-docs-sync-audit-fixes](../../../openspec/changes/archive/2026-11-19-docs-sync-audit-fixes) |
 | 2026-11-23 | lane-compose-topic-event-tags | 编排态节点「已确认关键线索」★ 只读投影：`compose-candidates` 按 `source_section_id` 批量返回 confirmed 注记（`confirmed_key_events` 恒数组、空则 `[]`），画布节点**主体换星形**（外接半径沿用 `pointRadius`，不改变「大小=接近程度」）、节点卡逐条列快照标题、左栏成员条目与右栏②条目各显示 ★；同时隐藏「显示已有泳道（只读）」与「历史待启用话题」两个工具条入口（`showAssigned` 恒 false，历史组件/composable 能力保留）；新增约束 62/63 | [archive/2026-11-23-lane-compose-topic-event-tags](../../../openspec/changes/archive/2026-11-23-lane-compose-topic-event-tags) |
 | 2026-11-25 | add-daily-report-gap-backfill | 日报缺口可见 + 异步补填：新增 `GET /api/daily-reports/gaps`（窗口内「有候选内容但没报告」的缺口清单，谓词与生成 Step1 严格同口径）与 `POST /api/daily-reports/backfill-gaps`（只补空、旧到新、幂等、整轮 60 分钟预算、共用日报生成闸、双队列门槛）；运行留档表 `daily_report_backfill_runs`（逐日明细 jsonb + 四态终态），每次运行恰一条终态通知（成功也发）；briefs 上下文窗口改以报告日为基准；新增约束 66-70 | [add-daily-report-gap-backfill](../../../openspec/changes/archive/2026-11-25-add-daily-report-gap-backfill) |
+| 2026-11-26 | restructure-flow-daily-report | 链路设计 322 行（13 块按 change 切片 / 按技术层排）按 spec 三族重排：一、生成与匹配（daily-report-system）/ 二、对外契约与阅读（daily-report-interface）/ 三、运维与补档（daily-report-ops），族序按「先怎么生成 → 怎么读 → 出问题怎么修」；每族上下两层（当前规则 + 决策记录，判据「换一种做法会不会错」）；73 条红线节、代码入口、变更溯源三节逐字不动，零代码 | [archive/2026-11-26-restructure-flow-daily-report](../../../openspec/changes/archive/2026-11-26-restructure-flow-daily-report) |
+| 2026-12-02 | topic-lane-auxiliary-label-constraint | 归属链路的约束闸门（红线 74）：lane group 级判定，required 未覆盖 SHALL NOT L1 直挂、降级补一次 L2 复裁（LLM 仍选违例话题按「候选集外降级 new」），`preferred` 只进提示词不拦截；新增 `GET/PUT /daily-reports/topics/:id/constraints`（400/404/503），手动建泳道可带 `constraints` 同事务写入 | [archive/2026-12-02-topic-lane-auxiliary-label-constraint](../../../openspec/changes/archive/2026-12-02-topic-lane-auxiliary-label-constraint) |
+| 2026-12-02 | confirm-board-mount-by-corroboration | Step1 board 通道只计 confirmed 对（红线 73）：`collectBoardTags` 三处同口径（`article_count` / 文章 ID 集 / `buildArticleContextForTag` 的 LLM 上下文）JOIN `ConfirmedPairsSubquery`；缺口判定 `candidateBoardIDsForDate` 同步（红线 66）；lane 召回通道不读 `topic_tag_board_labels`，口径不变 | `openspec/changes/archive/2026-12-02-confirm-board-mount-by-corroboration/` |

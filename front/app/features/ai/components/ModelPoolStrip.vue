@@ -5,6 +5,8 @@
  * 弹能力选择菜单（类型不匹配置灰、已在行中标出、点外/ESC 关闭）。
  * 卡片数据与「该卡可加入哪些行」的判定均由父层（AIRouterCapabilityRoutes）下发。
  */
+import AppButton from '~/components/ui/AppButton.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import { nextTick, onBeforeUnmount, ref } from 'vue'
 import type { ModelKind } from '~/types'
 import VendorLogo from './VendorLogo.vue'
@@ -104,26 +106,26 @@ const totalUsable = () => props.groups.reduce((n, g) => n + g.models.length, 0)
           <VendorLogo :symbol-id="g.logo" :name="g.vendorName" :size="13" />
           {{ g.vendorName }}
         </span>
-        <button
+        <AppButton variant="ghost" size="sm"
           v-for="m in g.models" :key="m.id" type="button" class="pool-card"
           draggable="true"
-          :title="`${m.name}（点击选择能力行，或拖拽）`"
+          :aria-label="`${m.name}（点击选择能力行，或拖拽）`"
           @dragstart="emit('drag-start', m.id)"
           @click="openMenu($event, m)"
         >
           <span class="pool-card__name">{{ m.name }}</span>
           <span class="pool-card__kind">{{ m.kind }}</span>
           <span class="pool-card__plus">＋</span>
-        </button>
+        </AppButton>
       </div>
     </template>
     <p v-else class="pool-strip__hint">先在「供应商与模型」里启用模型</p>
 
     <!-- 点击菜单（fixed 定位，pick 后/点外/ESC 关闭） -->
     <Teleport to="body">
-      <div v-if="menu" class="cap-picker" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
+      <div v-if="menu" class="cap-picker" :style="{ left: `${menu.x}px`, top: `${menu.y}px`, zIndex: Z_INDEX.popover }">
         <p class="cap-picker__title">「{{ menu.model.name }}」加入哪个能力行？</p>
-        <button
+        <AppButton variant="ghost" size="sm"
           v-for="c in menu.caps" :key="c.capability" type="button" class="cap-picker__item"
           :class="{ 'cap-picker__item--disabled': c.disabled, 'cap-picker__item--inchain': c.inChain }"
           @click="pick(c)"
@@ -133,7 +135,7 @@ const totalUsable = () => props.groups.reduce((n, g) => n + g.models.length, 0)
           <span class="cap-picker__count">
             {{ c.disabled ? (c.disabledReason ?? '不可用') : (c.inChain ? '已在行中' : `${c.count} 卡`) }}
           </span>
-        </button>
+        </AppButton>
       </div>
     </Teleport>
   </div>
@@ -203,7 +205,7 @@ const totalUsable = () => props.groups.reduce((n, g) => n + g.models.length, 0)
   font-size: 12px;
   color: var(--color-text-primary);
   cursor: grab;
-  transition: border-color 0.15s;
+  transition: border-color var(--duration-fast);
 }
 
 .pool-card:hover {
@@ -245,7 +247,6 @@ const totalUsable = () => props.groups.reduce((n, g) => n + g.models.length, 0)
 /* 菜单 Teleport 到 body，样式不能 scoped */
 .cap-picker {
   position: fixed;
-  z-index: 60;
   background: var(--color-bg-elevated);
   border: 1px solid var(--color-border-medium);
   border-radius: 10px;
