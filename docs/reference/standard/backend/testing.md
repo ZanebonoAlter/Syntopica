@@ -264,6 +264,39 @@ docker ps -a --filter label=org.testcontainers=true --format '{{.Names}}\t{{.Sta
 
 **修复**：补齐 `testcontainers/ryuk:0.13.0` 后，再跑一次集成测试，运行前后 `docker ps -aq | wc -l` 应回到同一数字。
 
+### 回收依赖 Ryuk 握手成功（`TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`）
+
+镜像在也不等于回收生效：Ryuk 必须完成握手并登记过滤器（日志含 `adding filter`），容器才会在测试进程退出后被回收。本机实测 testcontainers-go v0.42 经 IPv6 回环 `[::1]` 握手时收到 `read ack: connection reset by peer`，只打一行 `Reaper handshake failed` 就吞掉错误——Ryuk 从未收到过滤器，测试退出后容器静默泄漏（`kill -9` 也不回收）。
+
+`testutil` 在首次启动容器前（`ensureReaperHostOverride`，仅改进程内环境）若 `TESTCONTAINERS_HOST_OVERRIDE` 为空则设为 `127.0.0.1`，强制握手走 IPv4 回环；用户已显式设置该变量时不覆盖。testcontainers-go 首次读取后缓存配置，所以设置必须早于第一次 `tcpostgres.Run`。
+
+**验证命令**（跑一个需要数据库的集成测试，退出后观察标签集合，要求 60 s 内归零）：
+
+```bash
+# 运行前确认标签集合为空
+docker ps -aq --filter label=org.testcontainers=true | wc -l
+# 跑一个集成测试（正常退出或运行中 kill -9 都应被回收）
+cd backend-go && GOMAXPROCS=2 go test -count=1 -run TestDataSourcesKeyResolverChain ./internal/datasources/wiring
+# 退出后每 5 s 查一次，60 s 内应归零
+docker ps -aq --filter label=org.testcontainers=true | wc -l
+```
+
+**泄漏排查命令**：
+
+```bash
+# 1) 看残留容器（含状态）
+docker ps -a --filter label=org.testcontainers=true --format '{{.Names}}\t{{.Status}}\t{{.CreatedAt}}'
+# 2) 找 Ryuk 容器并看日志是否登记了过滤器（应含 adding filter）
+docker ps -a --filter label=org.testcontainers.reaper=true --format '{{.Names}}'
+docker logs <reaper-container-name> 2>&1 | grep -E 'adding filter|client connected'
+# 3) 确认本次测试进程的环境变量是否覆盖了主机
+#    （未设置时 testutil 会补 127.0.0.1；测试进程里 echo $TESTCONTAINERS_HOST_OVERRIDE 不等于空则应见 127.0.0.1）
+# 4) 90 s 仍未回收时，看还有谁连着 Ryuk 端口（日志里暴露的监听端口）
+ss -tnp | grep <ryuk-port>
+```
+
+清理只删带 `org.testcontainers=true` 标签的容器（`docker rm -f -v <id>`），日常 `syntopica-postgres` 与 compose 管理的容器绝不能动。
+
 ## 运行
 
 ```bash
