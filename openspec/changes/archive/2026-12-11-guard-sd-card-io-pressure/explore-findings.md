@@ -96,3 +96,54 @@ docker-compose.pg.yml 的 postgres command 段在 22-52 行：autovacuum_vacuum_
 顺带一条运维提醒：**改完 `command:` 参数不要只看新容器起来了**，要先确认历史日志是否需要留存（本次因为先取证、后 recreate，结论没丢；顺序反了就会丢）。
 
 <!-- pinned 2026-12-10T01:53:03Z -->
+
+## Table bloat: page-internal free space, not dead tuples (measured)
+<!-- goal: G1 -->
+
+**5.1 实测结论：膨胀不是死元组，是页内空闲空间。**
+
+`topic_tag_embeddings`（pgstattuple 实测，2026-12-11）：
+- heap：11.2MB 总 / 7.05MB 活（62.9%）/ 死元组 195 个 = 35KB（**0.32%**）/ 空闲 3.83MB（34.2%）
+- TOAST（`pg_toast.pg_toast_17341`，661MB）：活 229,866 行 = 382MB（57.8%）/ 死元组 2,457 = **4.18MB（0.62%）**/ 空闲 **271MB（41.1%）**
+- 扫描耗时 30s（661MB，约 22MB/s 顺序读）
+
+含义：
+1. **「1.8x 膨胀由死元组构成」这个前提是错的**——死元组不到 1%，autovacuum 一直有在回收（此前已由日志证明）。占空间的是 **DELETE/UPDATE 后留在页内的可复用空洞**，普通 VACUUM 只会把它标记为可复用、**不缩文件**。
+2. 空间**可复用**意味着后续插入不会等比例继续涨文件（增长风险有界），但文件大小本身要降只能 VACUUM FULL / pg_repack（独占锁 + 重写 661MB，需维护窗口，**不在本 change 自动流程里**）。
+3. 每次 DELETE 后 41% 的空闲页意味着**同一逻辑行读放大**（表已经稀），这也是 484s 向量查询的放大器之一。
+4. 副产物：`VACUUM (ANALYZE)` 耗时 4m14s，把 `n_live_tup` 从 0（统计未就绪）刷成真值（topic_tag_embeddings 38,298 / semantic_labels 278,923 / ai_embedding_cache 67,483 / otel_spans 382,695），**巡检的三张表检查因此从 `skipped` 恢复为真实判定（死元组 0.01~0.03%）**。
+
+5.3 基线（VACUUM ANALYZE 后）：otel_spans 643MB / semantic_labels 1.17GB / topic_tag_embeddings 1.16GB / ai_embedding_cache 901MB；根分区 39G 可用（66% 已用）。
+
+**引用**：backend-go/internal/admin/scheduler/job_log_cleanup.go:batchedDeleteExpired、scripts/harness/sd-card-io-guard.sh:check_tables
+
+<!-- pinned 2026-12-11T09:08:06Z -->
+
+## Autovacuum read waits 20–63s per run on this SD card
+<!-- goal: G1 -->
+
+**新的硬证据（2026-12-11，来自 3.8 归档的 48 小时 PG 日志）：autovacuum 在这张卡上的读等待是 20~63 秒/次。**
+
+按 `I/O timings: read:` 排序（25 条 vacuum 记录）：
+
+| 表 | 读 | 写 |
+| --- | --- | --- |
+| `topic_tag_embeddings` | **62.6s** | 0.00s |
+| `topic_tag_embeddings` | 45.3s | 0.47s |
+| `semantic_labels` | 44.1s | 0.00s |
+| `pg_toast.pg_toast_17341`（topic_tag_embeddings 的 TOAST） | 39.6s | 15.75s |
+| `articles` | 36.8s | 17.76s |
+| `ai_call_logs` | 35.7s | 0.56s |
+| `otel_spans` | 30.1s | 0.31s |
+| `pg_toast_17341` | 25.8s | 16.80s |
+
+含义（三条都要记住）：
+1. **这是「卡慢」的独立实测证据**，不依赖 checkpoint 的 `write=`/`sync=` 折算：单条 vacuum 光等读就一分钟，等效读速率 ≈ 表体积/耗时（`topic_tag_embeddings` 661MB TOAST 那轮 39.6s ≈ 17MB/s 顺序读；62.6s 那轮是多表索引扫描，随机读更多）。
+2. **autovacuum 确实在这几张表上跑**（合计写入 15~18s 的轮次出现在 `articles` 与 `pg_toast_17341`），所以 2026-12-10 事故里「autovacuum 未定案」的判断必须保留——它是候选而不是已排除项（此前 proposal 里那句过度断言正是被 review 抓出来的）。
+3. **这组数据只有归档功能（3.8）上线后才拿得到**：容器一 recreate，`docker logs` 里的续行全没（此前只归档表头，「I/O timings」根本没入库）。这条同时证明了 R-24（续行必须归档）的价值。
+
+**取证方法**（下次复查用）：`grep -A9 'automatic vacuum of table' ~/.syntopica/logs/pg-forensics-*.log`，看每条的 `I/O timings` / `WAL usage` / `system usage` 三行。
+
+**引用**：scripts/harness/sd-card-io-guard.sh:archive_pg_forensics、docs/experience/2026-12-10-pi-io-latency-freeze.md
+
+<!-- pinned 2026-12-11T09:57:08Z -->

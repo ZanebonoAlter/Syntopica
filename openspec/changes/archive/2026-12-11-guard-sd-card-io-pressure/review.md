@@ -296,3 +296,150 @@
 - **问题**：标准称快照含前述所有证据，复盘又让人依赖 `pg-forensics.log` 每日归档；后者同页实际标待办。不能把未承诺已实现的功能写成可用排障步骤。
 - **证据**：正按复盘做「等一次巡检后重建容器」，现有脚本不会创建 `~/.syntopica/logs/pg-forensics.log`，旧 checkpoint/autovacuum 日志可丢；`--snapshot` 也不会包含 `pg_stat_statements` 排名或 checkpoint 日志的 `sync=`/wall，只取统计视图。
 - **建议**：把当前可取的快照字段与手动取证步骤分开；明确日志归档未上线，重建前需要另行保全旧日志。不把未做的归档功能本身计作实现缺陷。
+
+---
+
+## 第二轮审查（2026-12-11，范围：2.3 / 2.4 / 3.8）
+
+**结论：4 Medium + 5 Low，无 High。** Go 侧的功能契约都兑现了——单批 ≤5000、每批独立提交、恰好一批不白等 2s、总时长上限、超时回剩余量、保留期真的被作业消费、队列表窗口不变，逐条实测通过。问题集中在三处：**取证归档会无声地漏**（窗口零重叠、vacuum 只留表头）；**契约文本和接线声称与实现不一致**（spec 说 ai_call_logs 跟随可配保留期、main.go 那一拷贝其实没人读）；**守卫测试偏弱**（关键契约用默认值测、顺手删了一条无关守卫）。上一轮有意收窄的 R-4 / R-8 / R-13 未重报。
+
+验证方式（仓库零写入；临时目录 `/tmp/syntopica-guard-sd-card-io-pressure-review.*` 收尾已清）：
+- `go build ./...`、`go vet`、`golangci-lint run`（tracing / config / scheduler 三包，0 issues）、`go test -short`（同三包）全绿；`bash -n` 两脚本通过。
+- 既有 3 个 testcontainer 用例在 `pgvector/pgvector:pg18-trixie` 一次性容器里实跑通过（Ryuk 已回收，`docker ps -a` 无残留）。
+- 用 `go test -overlay` 追加 3 个**不入库**的探针用例，全部通过：恰 5000 行 → 1 批不等待 / 5001 行 → 2 批 1 次等待；行锁等待让 DELETE 被 57014 打断 → `{TimedOut:true Batches:0 Deleted:0 Remaining:7}`，连接事后 `statement_timeout=0`；`RetentionDays=1` 时 4 天 / 2 天前的行被删、12 小时的保留，`=30` 时 0 行。
+- 独立小程序（`/tmp`，不 import 仓库代码）连本地库只读实测：`SET LOCAL` 与后续语句同 `pg_backend_pid`；`errors.As` 对原始错误和 `%w` 包装后都拿到 `57014`；事务结束后 `statement_timeout` 归零。
+- 真实容器日志只读 `docker logs` 与现网归档文件对照；`bash scripts/harness/sd-card-io-guard.smoke.sh` 3.1s 全绿并自清。
+- 未实测：timer 实际触发抖动（本机 `.timer` 尚未安装）、IO 停滞下 `docker logs` 超 2s、COMMIT 被打断——文中逐条标注。
+
+### R-21 2026-12-11【Medium】`tracing.Config.RetentionDays` 改完仍是死字段，main.go 的拷贝没人读
+- **状态**：已修复
+- **位置**：`backend-go/cmd/server/main.go:240-242`；`backend-go/internal/platform/tracing/config.go:33,52`；`openspec/changes/guard-sd-card-io-pressure/tasks.md:18`（2.4「四处都被消费」）；同 change `design.md:37,93,183`
+- **问题**：`traceCfg.RetentionDays` 只在 main.go:242 被写、随 `traceCfg` 传给 `InitTracerProvider`，而 `provider.go:38` 只读 `cfg.BufferSize`——全仓没有第二个读者。清理作业实际读的是 `config.AppConfig.Tracing.RetentionDays`（`job_log_cleanup.go:41-47`），根本不经过 `traceCfg`。main.go:240-241 的注释「清理作业读的是这个值」不成立；design.md:37 在改之前就把 `RetentionDays` 列为死字段，D5（:93）设计的是「作业读 `tracing.Config.RetentionDays`」，实现换了路子但没把旧装配拆掉。tasks 2.4 写的链路「main.go 拷入 → 作业经 `traceRetentionDays()` 读取」中间是断的。
+- **证据**：`grep -rn "RetentionDays" --include=*.go`（排除测试）只有三处写（`DefaultConfig`、main.go:242、config.go 赋值）和 `NormalizeRetentionDays` 调用，没有对 `cfg.RetentionDays` / `traceCfg.RetentionDays` 的读；`grep -n traceCfg cmd/server/main.go` → 237/239/242/243/244/246/257，其中 246、257 只消费 `InstrumentHTTP` 与整个 `traceCfg`。`TestDefaultConfigRetentionIsThreeDays` 断言的值因此没有消费者。
+- **影响**：功能路径碰巧是对的，但这正是 6.1(a) 要防的「有人写、没人读」——下一个人照注释或 D5 去改 `traceCfg.RetentionDays`（收敛、覆盖、加日志）会发现毫无效果；`otel-business-tracing` 的「配置字段 MUST NOT 处于『有人写、没人读』状态」对这一个字段不成立。
+- **建议**：删掉 `tracing.Config.RetentionDays` 字段与 main.go:240-242（常量和 `NormalizeRetentionDays` 留在 tracing 包即可），把 tasks 2.4 的「四处」改成真实的 2.5 处；若要保留字段，就在 main.go 注释里如实写「仅为对齐，不参与清理」。
+
+### R-22 2026-12-11【Medium】delta spec 把 ai_call_logs 写成跟随可配保留期，实现和所有文档都是固定 7 天
+- **状态**：已修复
+- **位置**：`openspec/changes/guard-sd-card-io-pressure/specs/log-cleanup/spec.md:4,12`；`backend-go/internal/admin/scheduler/job_log_cleanup.go:188`；`docs/reference/flow/ai-summary.md:80`（红线 10）
+- **问题**：MODIFIED 正文说按「the configured retention」删两张表，scenario 说 otel_spans 用「the same retention」；实现对 `ai_call_logs` 仍是 `time.Now().AddDate(0, 0, -7)` 写死，只有 `otel_spans` 可配。改前的主 spec 对两张表各写了精确条件（`created_at < NOW() - 7 days` / `start_time_unix_nano < (NOW() - 7 days)`），delta 把精度去掉又换了说法，归档后主 spec 会声称 `ai_call_logs` 默认 3 天可配——与代码、`ai-summary` 红线 10（默认 7 天）、本次改的 `DATA_LIFECYCLE.md` / `scheduler.md` 行（都写「`ai_call_logs`（7 天）」）全部矛盾。
+- **证据**：代码 :188；`git diff` 的三份文档均写 `ai_call_logs` 7 天；按 scenario 字面写测试（`TRACE_RETENTION_DAYS=1` 后删 2 天前的 `ai_call_logs` 行）必挂。
+- **影响**：契约文本与实现对不上。之后按 spec 写测试或改代码的人会把 `ai_call_logs` 误改成跟随配置，或者把 spec 当真去查「为什么 `ai_call_logs` 还有 3 天前的数据」；verify 对账时这一条也过不了。
+- **建议**：:4 / :12 改成「`ai_call_logs` 固定 7 天；`otel_spans` 按配置（默认 3、上限 30）」，恢复逐表精确条件。
+
+### R-23 2026-12-11【Medium】取证归档窗口（24h）等于巡检周期（24h），零重叠，每轮晚点或失败就永久缺一段
+- **状态**：已修复
+- **位置**：`scripts/harness/sd-card-io-guard.sh:304`（`--since 24h --tail 10000`）、`:361-363`（PG 检查没成功就跳过归档）；`scripts/harness/systemd/syntopica-sd-card-io-guard.timer:8-10`
+- **问题**：窗口起点是「本轮 `docker logs` 执行时刻 − 24h」，而两轮实际执行间隔是 24h + 抖动（`AccuracySec=1min` 加脚本前序检查耗时）。只要下一轮比上一轮晚，中间那段（平时几十秒）不在任何一轮的窗口里。更要紧的是失败场景：停机后 `Persistent=true` 补跑晚 N 小时；`docker logs` 超 2s 被 `timeout` 杀掉时 `pipefail` 让整轮判失败、半截输出不落盘（:304-310）；PG 只读检查超时让 `pg_reachable` 保持 0 而跳过归档——这三种恰恰是 IO 僵死时最容易发生的，而那一段正是要取证的。去重本来就不拿时间戳当游标（整行 SHA-256 加当月 / 上月归档原文比对，:317-345），窗口没必要卡得这么死。
+- **证据**：timer 单元 `OnCalendar=*-*-* 04:30:00` / `AccuracySec=1min` / `Persistent=true`，对上 :304 的 `24h`；实测 `--since 24h` 是客户端相对时间（now=09:40:43Z 时首个可选行在前一天 09:43:46Z，边界 09:40:43Z）；smoke 已证明重叠输入只追加新行（「两批重叠超过 200 行…只追加新行」）。**未实测**：本机 timer 未安装，拿不到真实触发抖动；但「窗口 = 周期」是代码事实。`--tail 10000` 数的是全部行，按现网 1089 行 / 天约 9 天余量，多日没跑成功后同样只补得回 24h。
+- **影响**：`pg-forensics-*.log` 作为「recreate 后归因的唯一证据」会带系统性空洞：平时每天可能丢一分钟；一次失败或补跑丢数小时到一天，容器一旦 recreate 就再也补不回来，且日志只显示「追加 N 行」，看不出缺了。
+- **建议**：`--since` 放宽到 36h 或 48h（多读约一倍行，去重兜底），同步改 smoke 里对该参数的字面断言；`--tail` 相应放大。
+
+### R-24 2026-12-11【Medium】vacuum 记录只归档表头一行，I/O timings / WAL usage / system usage 全丢
+- **状态**：已修复
+- **位置**：`scripts/harness/sd-card-io-guard.sh:303,308`
+- **问题**：PG 18 的 autovacuum 是一条多行消息：只有首行带 `LOG:` 和 `automatic vacuum of table "…": index scans: N`，其余续行以 Tab 开头、没有 `LOG:`（`pages` / `tuples` / `I/O timings` / `avg read rate` / `WAL usage` / `system usage` / 逐索引 `pages`），失败的 vacuum 还有一行 Tab 开头的 `automatic vacuum of table …` 尾行。awk 只留以 `automatic vacuum` 开头的首行（:303 注释明写「不归档续行」）。一条记录 13–30 行只留 1 行；丢掉的 `I/O timings: read/write`、`WAL usage: … full page images`、`system usage: elapsed` 正是 12-10 复盘里「WAL 写者是谁、卡了多久」缺的证据，也是任务 1.1 把 `log_autovacuum_min_duration` 调到 10s 想拿到的东西。
+- **证据**：真实容器日志 48h 窗口：`LOG:  automatic vacuum` 首行 25 条、Tab 开头续行 143 条、失败尾行 11 条；同一输入喂给 :305-308 的 awk 只出 25 行。现网归档 `pg-forensics-202612.log` 582 行里 `automatic vacuum` 12 条、`I/O timings` 0 条。smoke 夹具没有续行，没有固定这个取舍。
+- **影响**：容器 recreate 之后，归档只能回答「几点 vacuum 了哪张表」，回答不了「读了多久、写了多少 WAL」——3.8 的目的（保住归因证据）只兑现了一半，而且无声。实现符合 tasks 3.8 的字面（「匹配…的行」），所以这里报的是取舍与目的不匹配，是否算缺陷由主线程定。
+- **建议**：把同一记录里首行之后的连续 Tab 开头行一并归档（按「上一条是首行或续行」判定），smoke 加一条含续行的夹具把决策固定下来。
+
+### R-25 2026-12-11【Low】批次 SELECT 与剩余量 Count 在事务外、无超时，总时长上限对它们不生效
+- **状态**：已修复
+- **位置**：`backend-go/internal/admin/scheduler/job_log_cleanup.go:102-107`（Pluck）、`:168`（Count）；`backend-go/internal/platform/scheduler/base.go:492`（`Job(context.Background())`）
+- **问题**：上限靠两件事：循环开头查 deadline（只阻止「开始新批次」）和批内 `SET LOCAL statement_timeout`（只管 DELETE）。选 id 的 SELECT 和超时后的 Count 既不在事务里也没有 statement_timeout，ctx 又没有 deadline。SELECT 若等 ACCESS EXCLUSIVE 类锁（`ALTER TABLE` / `VACUUM FULL` / 手动 `LOCK TABLE`），或在 IO 停滞下慢扫，作业会越过 10 分钟而没有任何止损。现实触发条件窄（AutoMigrate 只在启动期、作业延迟 5 分钟才跑）——**未实测触发**，但「上限是硬的」这个保证有洞。
+- **证据**：代码结构；行锁实验里只有 DELETE 被挡（SELECT 不被行锁挡），所以常见的行锁等待场景覆盖到了；EXPLAIN 显示 Pluck 走 `Index Scan using otel_spans_pkey + Filter + Limit`，末批会把剩余活行扫一遍（约 38 万次 heap 访问，本机 shared_buffers=1GB 装得下所以无感）。
+- **影响**：极端情况下「不得跨天悬挂」可能被单条 SELECT / Count 突破；常规运行不触发。
+- **建议**：给这两条只读语句同样的预算（放进带 `SET LOCAL` 的事务，或用带 deadline 的 ctx）。
+
+### R-26 2026-12-11【Low】「No rows to clean」要求的日志文案没实现，2.3 落地后仍未处理
+- **状态**：已修复
+- **位置**：`openspec/changes/guard-sd-card-io-pressure/specs/log-cleanup/spec.md:20`；`backend-go/internal/admin/scheduler/job_log_cleanup.go:263-265`
+- **问题**：scenario 写「scheduler logs "no rows to clean"」；空表时 Summary 输出 `ai_call_logs=0 (batches=0, timedOut=false), otel_spans=0/3d (batches=0, remaining=0, timedOut=false), …`，没有这句文案，也没有测试断言空跑输出。上一轮把这条挂给 2.3「用空集 fixture 一并验证」，2.3 已勾选但没动。
+- **证据**：Summary 格式串；`job_log_cleanup_test.go` 无空集断言。
+- **影响**：spec 条款与实现字面不符，归档后是一条验证不了的 THEN。
+- **建议**：两表都为 0 时 Summary 带 `no rows to clean`，或把 THEN 改成「reports zero rows affected」。
+
+### R-27 2026-12-11【Low】顺手删掉了与本 change 无关的采样率守卫测试
+- **状态**：已修复
+- **位置**：`backend-go/internal/platform/tracing/config_test.go`（diff 删除 `TestDefaultConfigSampleRatioLow`）
+- **问题**：该测试守的是 `tracing.DefaultConfig().SampleRatio == 0.05`，即 main.go 在 `config.AppConfig == nil` 时的回退路径（spec「Default sampling is low」）。本次只该加保留期测试，却把它删了且无替代；config 层的 `TestTracingSampleRatioDefaultsAndOverrides` 不覆盖 `tracing.DefaultConfig()`。tasks 头部也写了「只改保留期取值相关行」。
+- **证据**：`git diff -- backend-go/internal/platform/tracing/config_test.go`；全仓没有其它测试引用 `DefaultConfig().SampleRatio`。
+- **影响**：以后谁把 `DefaultConfig` 的 0.05 改回 1.0，没有测试会红。
+- **建议**：恢复这三行。
+
+### R-28 2026-12-11【Low】ai_call_logs 超时时的剩余量算了，但不进 JobResult.Data
+- **状态**：已修复
+- **位置**：`backend-go/internal/admin/scheduler/job_log_cleanup.go:248-254`、`:189-194`
+- **问题**：`batchedDeleteExpired` 对两张表都回 `Remaining`，Data 和 Summary 只暴露 `otel_spans` 的 `remaining`；`ai_call_logs` 只有 `batches` / `timed_out`，`aiCallLogsResult.Remaining` 取出后没再被引用。spec「作业 MUST 停止并记录剩余未清理量」说的是清理作业整体。
+- **证据**：Data 键列表；探针用例打印的 Data 里没有 `last_ai_call_logs_remaining`。
+- **影响**：`ai_call_logs` 撞上限时只看得到 `timedOut=true`，看不到还剩多少（表小，概率低）。
+- **建议**：补 `last_ai_call_logs_remaining` 与 Summary 字段，或在 spec 写明剩余量只对 `otel_spans` 承诺。
+
+### R-29 2026-12-11【Low】「保留期配置真实生效」的提交测试用的是默认值 3，分不清「读配置」和「写死 3」
+- **状态**：已修复
+- **位置**：`backend-go/internal/admin/scheduler/job_log_cleanup_test.go:259-299`
+- **问题**：作业级断言只设 `RetentionDays = 3`（等于默认）；365 / 0 两个非默认值只断言了 `traceRetentionDays()` 这个辅助函数，没走作业。若把 :199 改回写死 `-3`，该测试全绿。spec scenario 要的是「保留期被设为某个值后，删除阈值等于该配置值」。
+- **证据**：测试代码；不入库的 overlay 探针实测 `RetentionDays=1` 时 4 天 / 2 天前的行被删、12 小时的保留，`=30` 时 0 行——实现是对的，缺的是守卫。
+- **影响**：2.4 的核心契约没有回归保护。
+- **建议**：作业级用例改成设 1（或 30）并断言 2 天前的行被删（或被留）。
+
+### 已核查无问题
+
+- **A. 测试里整只替换 `config.AppConfig`**：`scheduler` 包内没有 `t.Parallel()` / `TestMain`，作业里只有 `traceRetentionDays()` 读它，DB 来自 `repository.Repo`（`InitRepository(db)`），零值 `Config` 不会漏到别处；`prev`（测试进程里通常是 nil）由 `t.Cleanup` 恢复，nil → 3 有兜底。
+- **B. `Order("id")` + `Pluck`**：两张表都是普通表（`relkind=r`）、单列 bigint 主键（`otel_spans_pkey` / `ai_call_logs_pkey`），id 来自序列，与 `start_time_unix_nano` 相关系数 0.988——不漏不重。手动触发与定时互斥（`base.go:233-251` 的 `isExecuting`）。实测：5000 行 → 1 批不等待，5001 行 → 2 批 1 次等待。
+- **C. `SET LOCAL` 同连接**：GORM `Transaction` 用 `BeginTx` 的专用连接；实测事务内前后 `pg_backend_pid` 相同、`SHOW statement_timeout` 等于设定值。
+- **D. 57014 匹配穿透 GORM**：pgx stdlib 直接返回 `*pgconn.PgError`，GORM 没开 `TranslateError`；实测真实函数在行锁等待下得到 `{TimedOut:true Batches:0 Deleted:0 Remaining:7}`、耗时 1.5s，`errors.As` 对原始错误和 `%w` 包装都为 true。
+- **E. 剩余量统计**：`SET LOCAL` 随事务结束失效，实测连接归还后 `statement_timeout=0`；Count 走 `Parallel Index Only Scan using idx_otel_spans_start_time`（EXPLAIN），192 行 1ms。
+- **F. `traceRetentionDays()`**：nil → 3、0 → 3、>30 → 30；配置层和作业层调的是同一个幂等函数，不矛盾——配置层只收敛 env，配置文件里的值靠作业层兜底（后者无 warn）。env 9 种取值经真实 `LoadConfig` 实测全对（unset=3、10、30、45→30 且 warn、0→3、-4→3、abc→保留 3、带空格的 7→7、3.5→保留 3）。
+- **G. 失败语义**：`ai_call_logs` 批删返回 error 即 `return nil, err`，`otel_spans` 不再执行（fail-fast 保持）；超时不算 error，两表照常往下走；成功路径 `Remaining` 只会是 0，`-1` 只随 error 返回、不进 Data。
+- **H. 归档去重**：同一时间戳不同内容 → 整行 SHA-256 不同，照常追加（smoke 有同时间戳新行用例）；这些行远短于 Docker 的 16KB 分片阈值（checkpoint 最长约 330B），不会被截断；`docker logs` 被 2s 超时杀掉时整轮丢弃、不写半截（代价见 R-23）；状态文件 200 条加当月 / 上月归档原文双重去重，smoke 实测重叠 205 行只追加 1 行、重跑 0 行；状态文件在归档之后原子替换，中途崩溃靠归档原文兜底。
+- **自身 span**：批删 `DELETE FROM otel_spans WHERE id IN (…)` 走 raw 跳过路径，`Pluck` / `Count` 走 ORM 看 Table 名，都不产生 `otel_spans` 行。
+- **队列表窗口**：`cleanQueueJobsStatus` 未改，`TestLogCleanupJobRetention` 在真实 PG 18 容器通过。
+- **smoke 断言的是行为**：归档内容逐字节 `cmp`、状态文件行数、追加行数、`logs_called` 标记、退出码、JSON findings；不是只匹配日志字符串，也没有只复述实现的用例。缺口只有 R-24 说的续行夹具。
+
+### 观察（不建账）
+
+- `config` 新增了对 `tracing` 的依赖（`config.go:10`），从此传递依赖 otel / gorm，被 22 个包（含一批轻量 `cmd/*`）引用。无环、无架构禁令，但常量和 `NormalizeRetentionDays` 放在 `config` 或叶子包更干净。
+- 10 分钟上限是「每表」不是「每作业」：最坏约 20 分钟。spec 写「单次作业总时长」，对不齐，但离「跨天悬挂」很远。
+- SlowLogger 把 57014 当 `[SQL] ERROR` 打（实测一行，SQL 截到 2000 字符）；代码注释说它是正常停止信号——日志里会出现 ERROR 级别的「正常」，排障时容易误读。
+- `Deleted` / `Batches` 在事务闭包里、提交之前累加（:136-137）：若 COMMIT 本身被 57014 打断（事故态 fsync≈1s 加预算下限 1s 时可能），已回滚的那批会被计入 `deleted`；`remaining` 仍准确。**未实测**。
+- 57014 是 `query_canceled`，不只 statement_timeout：人工 `pg_cancel_backend` 也会被当成「超时」优雅停止。行为仍合理（停 + 报剩余量），只是归因文案不准。
+- 「批间 2s 可观测」在生产侧只能从 `LastExecutionDuration` 与 batches 反推（2.5 记的 88×2s≈176s 就是这么算的），没有逐批日志。
+- 归档按「运行当月」落文件：月初首轮里属于上月的迟到行会写进新月文件（去重不受影响，按月查阅时会错位）。
+- 归档失败原因被 `2>/dev/null` 吞掉（:364），WARN 只有一句笼统文案，分不清是超时、目录锁还是写盘失败。
+- 服务单元 `TimeoutStartSec=60s`：归档最多多花 3s 加 Python 读写；IO 停滞下整轮有被 systemd 掐掉的风险（未实测），不是 3.8 新引入。
+- 测试里整只替换 `config.AppConfig`：本包安全，但只保存 / 改写 `Tracing.RetentionDays` 字段更稳。
+
+### 移交
+
+- **前端（归主线程 / UI 决策）**：`front/app/utils/schedulerMeta.ts:181-190` 与 `front/app/types/scheduler.ts:87-88` 只渲染 `last_ai_call_logs_deleted` / `last_otel_spans_deleted`。作业超时留下 30 万行时，面板仍显示「清理了 N 条追踪」，看不到 `timed_out` / `remaining` / `batches` / `retention_days`。ui-impact 为 `none`，spec 的「记录」已由 `JobResult.Data` 与 Summary 日志满足，要不要进面板由主线程定。
+
+### 本轮最该先修的 3 条
+
+1. **R-23 归档窗口零重叠**——改一个数字（`--since 36h/48h`）就能消掉的永久性漏证；它决定 recreate 之后这份「唯一证据」可不可信。
+2. **R-24 vacuum 续行被丢**——归档目前保不住 I/O timings / WAL usage，而这正是这个 change 立项要查的东西；顺手在 smoke 加一条续行夹具。
+3. **R-22 delta spec 的 ai_call_logs 表述**——归档后就是主 spec，照现在写法会把「固定 7 天」记成「跟随可配保留期」。
+
+R-21（死字段加不实注释）改动很小，建议和 R-22 一起顺手清掉。
+
+## 目标对账（2026-12-11，归档前）
+
+对照 `intent.md` 的 G1/G2 与不做项 N1–N3：
+
+- **G1：到了（部分靠后续数据继续验证）**——把事故窗查实的 IO 大户压下去了，且 checkpoint 有数可查：
+  - `otel_spans` 从 816,753 行 / 695MB 清到 380,027 行 / 643MB（分批删 436,795 行，88 批，4m15s，剩 0）；保留期由硬编码 7 天改为默认 3 天、可配上限 30。
+  - 归因三件套已生效并实测：`track_io_timing=on`、`log_autovacuum_min_duration=10000`、`pg_stat_statements` 可查（556 条）。
+  - PG 日志归档上线后拿到直接证据：**单次 autovacuum 读等待 20~63 秒**（`topic_tag_embeddings` 62.6s / `semantic_labels` 44.1s / `articles` 36.8s 读 + 17.8s 写）。
+  - **仍然不知道** 12-10 那晚的写者是谁——这点没有变，变的是「下次会记下来」。
+- **G2：到了（跨重启那一条待下次重启确认）**——出事前有预警、出事后有证据：
+  - 巡检 7 项（IO 延迟/磁盘/WAL/表体积/取证归档/容器泄漏/journald）已接每日 04:30 定时器，默认只报；`--apply` 只删 testcontainers 残留（真跑验过：9→1，生产库零影响）。
+  - 日志取证：容器重建不再丢 PG 日志（首轮 580 行 → 现在 1,153 行含续行），`~/.syntopica/logs/` 有快照能力。
+  - journald 已从 `volatile` 修成 `persistent`（合并末值实测、`/var/log/journal` 落盘 283MB）。
+  - **待下次重启验证**：任务 4.3 / 9.5 的第二条——重启后能否查到上一轮 boot（巡检已存基线，下一轮自动判定）。这是本次归档唯一的未验项。
+- **N1（不迁到别的存储）**：遵守。**N2（不动业务表保留策略/偏好画像算法）**：遵守——只动了 `otel_spans`/`ai_call_logs` 的删除方式，`ai_embedding_cache` 14 天与偏好画像未改。**N3（不改前端）**：遵守，零前端文件改动。
+
+### 归档时已知的遗留（不是缺陷，是取舍）
+
+1. `WITH ... DELETE FROM otel_spans` 仍会建 span（漏跳），为的是不误跳真实业务 span（R-2 有意取舍）。
+2. `topic_tag_embeddings` TOAST 有 41% 页内空闲、活数据 382MB/661MB；缩文件需 `VACUUM FULL`/`pg_repack`（独占锁），不在本 change。
+3. 4.3/9.5 跨重启验证待下次重启。

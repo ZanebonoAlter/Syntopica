@@ -1,7 +1,9 @@
 ## MODIFIED Requirements
 
 ### Requirement: Scheduled log table cleanup
-The system SHALL run a `LogCleanupScheduler` that executes every 24 hours and deletes rows older than the configured retention (default 3 days for `otel_spans`, see `otel-business-tracing`) from both `ai_call_logs` and `otel_spans` tables, in that order.
+The system SHALL run a `LogCleanupScheduler` that executes every 24 hours and deletes expired rows from `ai_call_logs` (fixed 7-day window) followed by `otel_spans` (configurable, default 3 days — see `otel-business-tracing`).
+
+两表的保留期**必须分开说**：`ai_call_logs` 固定 7 天（AI 审计红线 10），**不跟随** `otel_spans` 的可配值；可配保留期只作用于 `otel_spans`。
 
 删除 MUST 分批执行：单批行数上限 5000 行，每批独立提交，批间等待 2 秒，单次作业总时长有上限。
 
@@ -9,7 +11,7 @@ The system SHALL run a `LogCleanupScheduler` that executes every 24 hours and de
 
 #### Scenario: Cron cleanup removes expired rows from both tables
 - **WHEN** the scheduler ticker fires (every 24h)
-- **THEN** the system deletes rows from `ai_call_logs` older than the configured retention, followed by rows from `otel_spans` older than the same retention
+- **THEN** the system deletes rows from `ai_call_logs` older than **7 days** (fixed), followed by rows from `otel_spans` older than the **configured** retention (default 3 days)
 
 #### Scenario: Startup delay before first cleanup
 - **WHEN** the scheduler starts
