@@ -1,0 +1,67 @@
+# I0 测量栈专用后端配置（脱敏、零外部调用）。
+#
+# 复制到 <I0_DATA_DIR>/configs/config.yaml，配合 start.sh 里的环境变量生效：
+#   SERVER_LISTEN_ADDR=0.0.0.0:5180   DATABASE_MODE=external   DATABASE_DSN=...（DSN 只走环境变量，不落盘）
+#   SERVER_MODE=release
+#
+# 与 backend-go/configs/config.yaml 的差异（都是有意为之，别改回去）：
+#   - database.dsn 留空：由 DATABASE_DSN 环境变量注入 i0 库；防止配置文件误指日常库
+#   - log.file.path / storage.icon_dir 改为仓库外绝对路径（由 start.sh 用 sed 替换 @I0_DATA_DIR@）
+#   - cors.origins：只放行 i0 应用自身（同源）——静态页与 API 同端口，不跨域
+#
+# 有意排除、B-03 必须单列「未覆盖」的竞争：
+#   - 无任何 AI provider（ai_vendors 表为空）→ 打标 / 摘要 / 日报 / 嵌入全部不跑
+#   - analysis_paused=true（由 seed.mjs 经 POST /api/analysis/pause 打开）
+#   - 无 firecrawl、无出站代理 → 抓取只对 127.0.0.1:5181 的构造样本成功
+
+server:
+  port: "5180"
+  mode: "release"
+
+database:
+  driver: "postgres"
+  mode: "external"
+  dsn: ""
+  postgres:
+    max_idle_conns: 10
+    max_open_conns: 20
+    conn_max_lifetime_minutes: 60
+    conn_max_idle_time_minutes: 10
+
+cors:
+  origins:
+    - "http://127.0.0.1:5180"
+  methods:
+    - "GET"
+    - "POST"
+    - "PUT"
+    - "PATCH"
+    - "DELETE"
+    - "OPTIONS"
+  allow_headers:
+    - "Content-Type"
+    - "Authorization"
+
+log:
+  level: "info"
+  file:
+    enabled: true
+    path: "@I0_DATA_DIR@/logs/app.log"
+    max_size_mb: 50
+    max_backups: 3
+    max_age_days: 7
+    compress: true
+
+storage:
+  icon_dir: "@I0_DATA_DIR@/data/icons"
+
+# 下面全部留空 / 关闭：I0 不走外网、不调模型
+bocha:
+  api_key: ""
+  endpoint: "https://api.bochaai.com/v1/web-search"
+
+cross_board_rel:
+  run_timeout_seconds: 900
+
+entity_subject:
+  mode: off
