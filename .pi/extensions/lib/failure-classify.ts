@@ -9,7 +9,7 @@
  *
  * - category 限定白名单枚举，按有序关键词表首中映射；映射不进一律落 unknown，
  *   原始错误文本不透传（仅 ≤512B 安全摘要 diag）
- * - stage 按证据判定：未观察到 tool_call 起点（如 quota-gate 拦截）→ dispatch；
+ * - stage 按证据判定：未观察到 tool_call 起点（如派发前失败）→ dispatch；
  *   起点存在且执行失败 → run；details.status 显示 agent 已完成但结果装配失败 → result
  * - diag：首个非空错误行、剥控制字符、压成单行、≤512 字节（截断加 …）——
  *   gate.check 的 diag 复用同一规范（truncateDiag）
@@ -48,7 +48,7 @@ export interface FailureFact {
 
 /** 有序关键词表：首个命中胜出；不命中 → unknown（不复制原值） */
 const CATEGORY_RULES: readonly (readonly [FailureCategory, RegExp])[] = [
-	// quota-gate block reason 中文文案（"额度不足/剩余情况/窗口剩余/重置时间"）+ 英文 quota
+	// 额度类错误文本（"额度不足/剩余情况/窗口剩余/重置时间"）+ 英文 quota
 	["quota-block", /额度|剩余|窗口|重置|quota|阻断/i],
 	["timeout", /timeout|timed\s*out|超时|ETIMEDOUT/i],
 	["gate-fail", /增量门禁|门禁未通过|quality.?gate/i],

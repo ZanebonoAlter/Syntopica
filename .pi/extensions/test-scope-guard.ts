@@ -67,7 +67,7 @@ function exemptDebtNotice(profile: ProjectProfile): string {
 		`用 \`${register}\` 登记台账后继续（本 change 自身的红仍须修复）；台账汇总看 \`${report}\`。`;
 }
 
-/** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查，见 quota-gate GateCtx） */
+/** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查） */
 type GuardCtx = {
 	ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
 	sessionManager?: {
@@ -143,7 +143,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		}
 
-		// 3. soft：只提醒不阻断（UI 提醒用法同 quota-gate；不可用时静默）
+		// 3. soft：只提醒不阻断（UI 不可用时静默）
 		console.warn(`${GUARD_PREFIX} 非豁免语境跑全量 go test，已软提醒`);
 		auditPolicy(ctx, "warn");
 		try {
