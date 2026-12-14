@@ -11,8 +11,8 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: minimax-cn/MiniMax-M4
-thinking: medium
+model: openai-codex/gpt-6.3-astra
+thinking: high
 name: ui-review
 ---
 
