@@ -33,6 +33,8 @@ doc-impact-applies: _test.go, backend-go/internal/testutil, tests/workflow, test
 
 轻量 CRUD 测试（无 pgvector 依赖）可继续用内存 SQLite（`glebarez/sqlite` + `mode=memory`），参考 `internal/reader/service/feed_service_test.go` 的 `setupFeedsTestDB` 模式。`admin/handler`、`platform/airouter`、`reader/*`、`topicgraph/handler` 等包仍用内存 SQLite。
 
+**夹具不得访问真实外网**（change `fix-refresh-feed-tests-offline`）：测试夹具不得让被测代码访问真实外部主机；需要 HTTP 的用例用 `httptest` 本地服务，包含被测代码内部的二次请求（图标探测、favicon 下载等）——例如 RSS 夹具的频道 `<link>` 也要指向本地服务，否则刷新会去探测真实站点，耗时随外网波动。
+
 ## `testutil.SetupTestDB` 使用模式
 
 集成测试标准入口函数，**进程级「黄金 schema」模型**——首次调用构建一次 schema，后续调用走轻量重置：
