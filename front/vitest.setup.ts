@@ -8,6 +8,14 @@ import { Storage } from 'happy-dom'
 import { beforeEach } from 'vitest'
 import { nuxtUiStubs } from './test/stubs/nuxt-ui'
 
+// happy-dom 未实现 Popover API，测试只验证调用顺序，不模拟 top layer 的绘制。
+if (!HTMLElement.prototype.showPopover) {
+  Object.defineProperties(HTMLElement.prototype, {
+    showPopover: { configurable: true, writable: true, value: () => undefined },
+    hidePopover: { configurable: true, writable: true, value: () => undefined },
+  })
+}
+
 // Node ≥ 22 自带实验性 Web Storage 全局：未传 `--localstorage-file` 时
 // `globalThis.localStorage` 是 undefined，但**键已经存在**。Vitest 的 happy-dom 环境
 // （populateGlobal）只在不冲突时才把 window 上的属性复制到 globalThis，于是浏览器语义的

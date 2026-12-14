@@ -12,7 +12,29 @@
 - **失败降级**：同一能力下多个模型绑定按序尝试，主绑定失败自动切备用，调用方无感。
 - **并发限流**：每能力独立并发上限，避免单能力打爆 LLM 配额。
 - **调用审计**：每次调用（成功/失败）落 `ai_call_logs`，含 operation、prompt、token 用量、供应商、延迟、session，供调试幻觉 / 查错数据 / 重建编排；同一调用的全部尝试共享 trace_id，可还原降级链。
-- **配置可视**：前端「AI」页管理供应商（vendor）与模型清单（刷新/勾选/思考档配置）、能力路由模型绑定链（可按场景覆盖思考档），AI 健康页查看降级观测面板，无需改后端代码。每条能力泳道行头附「供血对象」说明小字（`routeDescriptions`，add-capability-route-descriptions）——重点口径：`digest_polish` 供血日报生成（聚类/要闻/叙事/关键节点 AI 推荐）+ 泳道趋势「近 14 天」档，`topic_tagging` 供血标签提取与版块体检评分，`ai_detection` 供血文章级 AI 生成疑似度判定（不改写日报与标签任何口径），`data_enrichment_news` 供血话题生命线月/年周期归档（泳道趋势「月」「年」档，与日报无关）。
+- **配置可视**：在设置 → 配置 →「AI 模型」管理供应商与模型清单，在「能力路由」调整各能力的降级顺序和思考档，在诊断 → 运行状态 → AI 健康查看降级观测。
+
+### 能力路由：先看缺口，再配模型
+
+左侧按「必填 / 关键 / 可选」列出九条能力（路由层七类加上数据增强域的两条），每项常驻显示「已配 N」或「未配置」。右侧只显示选中能力的详情，原来放在泳道行头的供血说明（`routeDescriptions`）移到详情标题下。窄屏在列表与详情之间切换。URL 用 `capability` 记录选中项，兼容观测面板的 `focus_capability`，缺省或非法值选中向量嵌入。
+
+没有路由记录或绑定已清空都视为未配置。**只有未配置时才显示后果**：必填和关键用警示色，可选用中性说明。三档都不拦截保存。
+
+| 档 | 能力及供血对象 | 缺配后果 |
+| --- | --- | --- |
+| 必填 | 向量嵌入 `embedding`：语义检索 | 全局暂停；语义搜索退回纯关键词，标签向量生成失败后延迟重试 |
+| 必填 | 主题提取 `topic_tagging`：打标签、版块体检评分和文章翻译共用绑定 | 全局暂停；文章没有新标签，也无法生成译文 |
+| 关键 | 日报润色 `digest_polish`：日报聚类、要闻、叙事、关键节点 AI 推荐及泳道趋势「近 14 天」档 | 聚类失败导致整份日报生成失败，不触发全局暂停。单独生成线程失败时改用标签锚定，要闻失败时返回空列表 |
+| 可选 | 文章总结 `summary` | 尝试备用配置直至任一已启用的模型；都不可用时不生成总结，计入配置阻塞统计 |
+| 可选 | 页边注问答 `open_notebook` | 整轮问答报错；若只是联网搜索失败，仍可继续问答 |
+| 可选 | 订阅源发现 `feed_discovery` | 配置预检失败，不调用模型；首页提示「发现引擎没配」 |
+| 可选 | 新闻总结 `data_enrichment_news`：话题生命线周期归档，与日报无关 | 归档摘要生成失败，泳道趋势「月」「年」档没有新数据 |
+| 可选 | 数据分析 `data_enrichment_analysis` | 手动发起解读、分析、评审时直接报错 |
+| 可选 | AI 生成检测 `ai_detection`：文章级 AI 生成疑似度判定 | 文章保持「未判定」，不影响打标签 |
+
+只有两条必填能力进入 `coreHealthCapabilities`。缺任一条，打标、嵌入、翻译、AI 判定停止领取新任务，分析类定时任务跳过。模型从详情的「添加模型」菜单点选加入链尾，支持上移、下移、移除和拖拽调序；向量链不提供思考档。
+
+保存只提交有变动的能力，每条路由的绑定与顺位一起写入。向量绑定列表变化（含调序）且新列表非空时，写入前提示：首次调用前无法预知新维度；已有向量需全量重算，维度不一致时新写入会被拒绝；索引需按新维度重建，否则语义检索退化为精确扫描。取消不发请求，向量草稿恢复为已保存的绑定，其他能力的编辑保留。清空向量链不弹确认。
 
 > **范围说明（已确认过时，仅留路由层）**：本 flow 早期标题为「AI 总结批量生成（队列 + WebSocket 进度推送）」，描述的 `submitQueueSummary` / `AISummariesListView` / `useSummaryWebSocket` 等 feed 级批量总结功能在后端 router 与前端代码中**已不存在**。批量总结能力已被 **`content_completion` 调度器**（兼容别名 `ai_summary`）+ 文章级整理稿 API 取代（见 `flow/content-enrichment.md`）；版块级叙事走日报（见 `flow/daily-report.md`）。当前 `internal/platform/airouter/` + `front/app/features/ai/` 实际承载的是 **AI 调用路由层（airouter）**，本 flow 围绕此真实功能描述。
 
@@ -56,9 +78,12 @@ sequenceDiagram
 
 ```text
 AI 设置页 (front/app/features/ai/ + front/app/features/settings/)
-  → AIProviderManagement: AI 设置主容器（SettingsWorkspace「AI 模型」分区）
+  → AIProviderManagement: 配置区「AI 模型」，管理供应商与「自动拉起本地模型」开关
+    → EmbeddingDimension: GET /api/ai/embedding-dimension 只读展示存量中行数最多的维度、来源模型及该组行数，不调用模型。维度由模型实际输出决定，不能手填。刚换绑还没重算时，看到的仍是旧存量；没有存量时显示「尚未产生向量」，查询失败可就地重试。
   → VendorCard + VendorDialog: 供应商卡片（扇出徽章/展开模型清单）+ 两段式弹窗（预设三步接入/自定义表单）
-  → AIRouterCapabilityRoutes + ThinkingLevelSelect: 能力↔模型绑定链（每绑定可覆盖思考档）
+  → AIRouterCapabilityRoutes: 按 URL 选中能力，管理草稿、向量换绑确认和逐能力保存
+    → CapabilityListItem / CapabilityDetail: 三档列表、供血说明、未配置时的影响
+    → CapabilitySwimlane / ModelPoolStrip / ThinkingLevelSelect: 降级链、添加模型菜单、非向量绑定的思考档覆盖
   → EmbeddingQueuePanel: embedding 队列状态
   → SettingsSectionAiHealth + DegradationPanel: 健康快照 + 降级观测面板
   → useAIVendors / useAIModels / useAIRoutes: 分域读写
@@ -95,12 +120,13 @@ AI 设置页 (front/app/features/ai/ + front/app/features/settings/)
 - **后端 AI 健康（ai-model-health-gate）**：`backend-go/internal/platform/aihealth/aihealth.go`（启动健康检测 + 自动拉起 + 心跳复检 + 内存快照；`Healthy()`/`GetSnapshot()`/`RunStartupProbe`，快照未就绪 fail-closed；`RouteHealth` 承载 `PrimaryModel`+`Vendor`），见 `flow/scheduler.md` §业务约束 #7 健康门。
 - **后端配置/审计**：`internal/models/ai_models.go`（`AIVendor` / `AIModel` / `AIRouteModel` + 废弃保留的 `AIProvider` / `AIRouteProvider`）、`backend-go/internal/admin/routes.go`（AI 端点注册）、`backend-go/internal/admin/handler/ai_handler.go`（vendor/model/route/observability 管理端点）、`ai_health_handler.go`（健康快照查询）、`ai_call_log_handler.go`（调用日志/会话查询）、`backend-go/internal/admin/scheduler/job_log_cleanup.go`（日志清理）、`backend-go/internal/platform/database/postgres_migrations.go`（`vendorModelMigration` = `20261005_0001` 两层表建表 + 存量拆解 + 快照）。
 - **消费方**：`internal/reader/service/content_completion_service.go`（`CapabilitySummary`）、`internal/topicgraph/service/`（`CapabilityDigestPolish` 等日报 LLM）、`internal/tagmanagement/service/`（`CapabilityTopicTagging`）、`internal/reader/service/article_translation_service.go`（`CapabilityTopicTagging` + operation `reader.article_translate`，翻译服务；队列 `translation_queue.go`，入队 `article_translation_enqueue.go`，端点 `internal/reader/handler/article_handler.go:TranslateArticle`，审计落 `ai_call_logs`）。
-- **前端**：`front/app/features/ai/components/`（AIProviderManagement 主容器 / VendorCard / VendorDialog / ThinkingLevelSelect / AIRouterCapabilityRoutes / EmbeddingQueuePanel）、`front/app/features/settings/components/`（SettingsWorkspace「AI 模型」分区、SettingsSectionAiHealth + DegradationPanel 降级观测）、`front/app/features/ai/composables/`（useAIVendors / useAIModels / useAIRoutes）、`front/app/types/ai.ts`、`front/app/api/aiAdmin.ts`。
+- **前端**：`front/app/features/ai/components/`（AIProviderManagement 主容器 / VendorCard / VendorDialog / ThinkingLevelSelect / AIRouterCapabilityRoutes / CapabilityListItem / CapabilityDetail / CapabilitySwimlane / ModelPoolStrip / EmbeddingQueuePanel）、`front/app/features/settings/components/`（SettingsWorkspace「AI 模型」分区、SettingsSectionAiHealth + DegradationPanel 降级观测）、`front/app/features/ai/composables/`（useAIVendors / useAIModels / useAIRoutes）、`front/app/types/ai.ts`、`front/app/api/aiAdmin.ts`。
 
 ## 变更溯源
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
+| 2026-12-14 | rework-settings-ia-and-ai-guidance | 能力路由改为三档列表与单条详情，缺配时说明影响；向量换绑保存前确认重算与重建索引。「AI 模型」新增存量维度只读展示，自动拉起开关从「AI 健康」迁入。 | [当前变更](../../../openspec/changes/archive/2026-12-14-rework-settings-ia-and-ai-guidance/) |
 | 2026-12-10 | add-feed-auto-translate | `topic_tagging` capability 增一个业务用途：文章翻译（operation `reader.article_translate`，思考档 `off`、不开结构化输出，共享打标路由绑定与 3 并发位，不新增 capability）；翻译 worker 并发 1 且打标有活让路；每次尝试无论成败写 `ai_call_logs` 审计 | [`openspec/changes/archive/2026-12-10-add-feed-auto-translate`](../../../openspec/changes/archive/2026-12-10-add-feed-auto-translate) |
 | 2026-11-21 | add-ai-generated-article-detection | capability 枚举由六类扩为七类（新增 `ai_detection`，独立路由与独立默认并发 2，不与 `topic_tagging` 抢位）：供血文章级 AI 生成疑似度判定（operation `tagmanagement.ai_detection`，阈值/样本长度经 `ai_settings` 在线覆盖）；判定走独立 `detection_jobs` 队列，失败只进 `ai_call_logs` 审计、不改文章判定状态、不影响打标 | [`openspec/changes/archive/2026-11-25-add-ai-generated-article-detection`](../../../openspec/changes/archive/2026-11-25-add-ai-generated-article-detection) |
 | 2026-11-11 | normalize-event-subject-entities | 实体二判走统一路由 `topic_tagging` capability + 语义化 operation；技术失败不得降级 none、不得新建、不得半写（有限重试耗尽保持未归一）；每次尝试（成败）写 `ai_call_logs` 审计；稳定短身份说明随第一轮同次产出（仅影子态请求） | [`openspec/changes/archive/2026-11-11-normalize-event-subject-entities`](../../../openspec/changes/archive/2026-11-11-normalize-event-subject-entities) |

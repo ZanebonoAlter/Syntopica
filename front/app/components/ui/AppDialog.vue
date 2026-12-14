@@ -1,5 +1,14 @@
+<script lang="ts">
+import { computed, shallowReactive } from 'vue'
+
+// Teleport 的 DOM 顺序不一定是 showModal 的顺序。
+const openDialogs = shallowReactive<HTMLDialogElement[]>([])
+export const activeModal = computed(() => openDialogs.at(-1))
+</script>
+
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, provide, shallowRef, type VNode } from 'vue'
+import { portalTargetInjectionKey } from '@nuxt/ui/composables/usePortal'
 import { DIALOG_SIZES, Z_INDEX, type DialogSize } from './layout-contract'
 
 interface Props {
@@ -12,7 +21,7 @@ interface Props {
   closeOnOverlay?: boolean
   closeOnEscape?: boolean
   showClose?: boolean
-  /** 遮罩层级：默认取基础档 Z_INDEX.dialog（1000）；高于基础档时显式传入（组件不得手写层级数字） */
+  /** 保留旧浮层查询所用的层级值；模态框在 top layer 的顺序由浏览器决定 */
   zIndex?: number
   /** 可选语义/初始焦点（默认 false 保持旧行为；仅 matrix reader 等显式 opt-in）。 */
   semanticDialog?: boolean
@@ -35,8 +44,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean]
 }>()
 
-const dialogRef = ref<HTMLElement | null>(null)
-
 /** size 优先：注入 --dialog-w 档位变量，宽度由 .is-sized 样式 min(var, 92vw) 统一约束；
  *  旧 width 保持原 maxWidth 行为（渲染兼容，新代码禁用） */
 const dialogStyle = computed(() => {
@@ -48,76 +55,145 @@ function close() {
   emit('update:modelValue', false)
 }
 
-function onOverlayClick() {
-  if (props.closeOnOverlay) close()
-}
+// showModal 会让弹窗外的节点不可交互，USelect 等浮层必须留在当前 dialog 内。
+const portalTarget = shallowRef<HTMLElement | boolean>(false)
+provide(portalTargetInjectionKey, portalTarget)
 
-function onKeydown(e: KeyboardEvent) {
-  if (props.closeOnEscape && e.key === 'Escape') close()
-}
+let trigger: HTMLElement | null = null
+let escapePending = false
 
-watch(() => props.modelValue, (v) => {
-  if (v) {
-    document.addEventListener('keydown', onKeydown)
-    if (props.semanticDialog) {
-      void nextTick(() => dialogRef.value?.focus({ preventScroll: true }))
+// 父组件可能在同一轮更新中先禁用按钮，再挂载 dialog，届时 activeElement 已丢失。
+let disabledTrigger: HTMLElement | null = null
+function rememberDisabledTrigger(event: FocusEvent) {
+  if (!(event.target instanceof HTMLElement) || !event.target.matches(':disabled')) return
+  disabledTrigger = event.target
+  void nextTick(() => { disabledTrigger = null })
+}
+onMounted(() => document.addEventListener('focusout', rememberDisabledTrigger))
+onBeforeUnmount(() => document.removeEventListener('focusout', rememberDisabledTrigger))
+
+async function restoreFocus(target: HTMLElement, parent: HTMLDialogElement | undefined) {
+  await nextTick()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // 外层弹窗已把焦点放回内部按钮时，不再把焦点抢回容器。
+    if (!target.isConnected || activeModal.value !== parent || target.contains(document.activeElement)) return
+    if (!target.matches(':disabled')) {
+      target.focus({ preventScroll: true })
+      return
     }
-  } else {
-    document.removeEventListener('keydown', onKeydown)
+    if (attempt < 2) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
   }
-}, { immediate: true })
+}
 
-onUnmounted(() => {
+function onEscape() {
+  if (!props.closeOnEscape || escapePending) return
+  escapePending = true
+  queueMicrotask(() => { escapePending = false })
+  close()
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  if (activeModal.value !== portalTarget.value) return
+  // 仅尊重到达 document 前已被消费的 Esc；reka-ui 的 window 监听更晚执行。
+  // 阻止浏览器再发一次 cancel。
+  event.preventDefault()
+  onEscape()
+}
+
+function openDialog({ el }: VNode) {
+  const dialog = el as HTMLDialogElement
+  portalTarget.value = dialog
+  trigger = disabledTrigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  dialog.showModal()
+  openDialogs.push(dialog)
+  document.addEventListener('keydown', onKeydown)
+  if (props.semanticDialog) dialog.focus({ preventScroll: true })
+}
+
+function onDialogUnmounted({ el }: VNode) {
+  // Vue 卸载 VNode 时，真实节点可能仍在退场；无过渡或宿主整体卸载时才在这里收尾。
+  if (el && !el.isConnected) closeDialog(el as HTMLDialogElement)
+}
+
+function closeDialog(element: Element) {
+  const dialog = element as HTMLDialogElement
+  if (portalTarget.value !== dialog) return
   document.removeEventListener('keydown', onKeydown)
-})
+  const wasTop = activeModal.value === dialog
+  const index = openDialogs.indexOf(dialog)
+  if (index !== -1) openDialogs.splice(index, 1)
+  portalTarget.value = false
+  dialog.close()
+  if (wasTop && trigger) void restoreFocus(trigger, activeModal.value)
+  trigger = null
+}
+
+function onOverlayClick(event: MouseEvent) {
+  if (!props.closeOnOverlay) return
+  // ::backdrop 的点击目标也是 dialog，排除点在边框上的情况。
+  const { left, right, top, bottom } = (event.currentTarget as HTMLDialogElement).getBoundingClientRect()
+  if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) close()
+}
 </script>
 
 <template>
   <Teleport to="body">
-    <Transition name="dialog">
-      <div v-if="modelValue" class="app-dialog-overlay" :style="{ zIndex }" @click.self="onOverlayClick">
-        <div
-          ref="dialogRef"
-          class="app-dialog"
-          :class="{ 'is-sized': !!size }"
-          :style="dialogStyle"
-          :role="semanticDialog ? 'dialog' : undefined"
-          :aria-modal="semanticDialog ? 'true' : undefined"
-          :aria-label="semanticDialog ? (dialogLabel || title || undefined) : undefined"
-          :tabindex="semanticDialog ? -1 : undefined"
-        >
-          <div v-if="title || $slots.header" class="app-dialog__header">
-            <slot name="header">
-              <h2 class="app-dialog__title">{{ title }}</h2>
-            </slot>
-            <button v-if="showClose" class="app-dialog__close" @click="close">✕</button>
-          </div>
-          <div class="app-dialog__body">
-            <slot />
-          </div>
-          <div v-if="$slots.footer" class="app-dialog__footer">
-            <slot name="footer" />
-          </div>
+    <Transition name="dialog" @after-leave="closeDialog">
+      <dialog
+        v-if="modelValue"
+        class="app-dialog app-dialog-overlay"
+        :class="{ 'is-sized': !!size }"
+        :style="[dialogStyle, { zIndex }]"
+        :role="semanticDialog ? 'dialog' : undefined"
+        :aria-modal="semanticDialog ? 'true' : undefined"
+        :aria-label="(semanticDialog && dialogLabel) || title || undefined"
+        :tabindex="semanticDialog ? -1 : undefined"
+        @vue:mounted="openDialog"
+        @vue:unmounted="onDialogUnmounted"
+        @cancel.prevent="onEscape"
+        @click.self="onOverlayClick"
+      >
+        <div v-if="title || $slots.header" class="app-dialog__header">
+          <slot name="header">
+            <h2 class="app-dialog__title">{{ title }}</h2>
+          </slot>
+          <button v-if="showClose" type="button" class="app-dialog__close" aria-label="关闭" @click="close">✕</button>
         </div>
-      </div>
+        <div class="app-dialog__body">
+          <slot />
+        </div>
+        <div v-if="$slots.footer" class="app-dialog__footer">
+          <slot name="footer" />
+        </div>
+      </dialog>
     </Transition>
   </Teleport>
 </template>
 
 <style scoped>
-.app-dialog-overlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.app-dialog::backdrop {
   background: var(--color-bg-overlay);
   backdrop-filter: blur(4px);
+  transition: opacity var(--duration-base) ease;
 }
 
-.app-dialog {
+.dialog-leave-to::backdrop {
+  opacity: 0;
+}
+
+@starting-style {
+  .app-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+.app-dialog[open] {
+  margin: auto;
+  padding: 0;
+  max-width: none;
+  color: inherit;
   background: var(--color-dialog-bg);
-  backdrop-filter: blur(16px);
   border: 1px solid var(--color-border-subtle);
   border-radius: 12px;
   box-shadow: var(--shadow-strong);
@@ -183,26 +259,13 @@ onUnmounted(() => {
   border-top: 1px solid var(--color-dialog-divider);
 }
 
-/* Transition */
 .dialog-enter-active,
 .dialog-leave-active {
-  transition: opacity var(--duration-base) ease;
-}
-.dialog-enter-active .app-dialog,
-.dialog-leave-active .app-dialog {
   transition: transform var(--duration-base) ease, opacity var(--duration-base) ease;
 }
-.dialog-enter-from {
-  opacity: 0;
-}
-.dialog-enter-from .app-dialog {
-  transform: scale(0.97);
-  opacity: 0;
-}
+
+.dialog-enter-from,
 .dialog-leave-to {
-  opacity: 0;
-}
-.dialog-leave-to .app-dialog {
   transform: scale(0.97);
   opacity: 0;
 }

@@ -2,6 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 import type { AIModel, AIVendor } from '~/types'
+import AppToggle from '~/components/ui/AppToggle.vue'
+import EmbeddingDimension from './EmbeddingDimension.vue'
+
+const admin = vi.hoisted(() => ({
+  getHealth: vi.fn(),
+  setAutoStartModels: vi.fn(),
+  getEmbeddingDimension: vi.fn(),
+}))
+vi.mock('~/api', () => ({ useAIAdminApi: () => admin }))
 
 const composableMocks = vi.hoisted(() => ({
   useAIVendors: vi.fn(),
@@ -111,7 +120,78 @@ function lastToast() {
 describe('AIProviderManagement section 容器', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    admin.getHealth.mockResolvedValue({ success: true, data: { auto_start_models: false } })
+    admin.setAutoStartModels.mockResolvedValue({ success: true, data: { enabled: true } })
+    admin.getEmbeddingDimension.mockResolvedValue({
+      success: true, data: { empty: false, dimension: 1024, model: 'bge-m3', rows: 51234 },
+    })
     installMocks()
+  })
+
+  it('AI 模型页读取自动拉起设置，切换后调用 PUT', async () => {
+    admin.getHealth.mockResolvedValueOnce({ success: true, data: { auto_start_models: true } })
+    admin.setAutoStartModels.mockResolvedValueOnce({ success: true, data: { enabled: false } })
+    const wrapper = mountSection()
+    await flushPromises()
+    const toggle = wrapper.getComponent(AppToggle)
+    expect(wrapper.text()).toContain('自动拉起本地模型')
+    expect(toggle.props('modelValue')).toBe(true)
+    await toggle.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(admin.setAutoStartModels).toHaveBeenCalledWith(false)
+    expect(toggle.props('modelValue')).toBe(false)
+  })
+
+  it('自动拉起保存失败时回滚并提示', async () => {
+    admin.setAutoStartModels.mockResolvedValueOnce({ success: false, error: '保存失败' })
+    const wrapper = mountSection()
+    await flushPromises()
+    const toggle = wrapper.getComponent(AppToggle)
+    await toggle.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(admin.setAutoStartModels).toHaveBeenCalledWith(true)
+    expect(toggle.props('modelValue')).toBe(false)
+    expect(wrapper.text()).toContain('保存失败')
+  })
+
+  it('维度加载显示骨架，成功后只读展示维度、来源模型和存量行数', async () => {
+    const block = mountSection().getComponent(EmbeddingDimension)
+    expect(block.text()).toContain('正在读取当前向量维度')
+    expect(block.findComponent({ name: 'AppSkeleton' }).exists()).toBe(true)
+    await flushPromises()
+    expect(block.text()).toContain('1024')
+    expect(block.text()).toContain('bge-m3')
+    expect(block.text()).toContain('51,234 行')
+    expect(block.text()).toContain('维度由向量模型的实际输出决定，此处只读，不可配置')
+    expect(block.find('input, select, textarea, button, [role="slider"], [role="combobox"], [contenteditable="true"]').exists()).toBe(false)
+  })
+
+  it('存量为空时显示尚未产生向量，不显示错误或重试', async () => {
+    admin.getEmbeddingDimension.mockResolvedValueOnce({
+      success: true, data: { empty: true, dimension: null, model: null, rows: 0 },
+    })
+    const block = mountSection().getComponent(EmbeddingDimension)
+    await flushPromises()
+    expect(block.text()).toContain('尚未产生向量')
+    expect(block.text()).not.toContain('不可用')
+    expect(block.find('button').exists()).toBe(false)
+  })
+
+  it('维度查询失败仍可切换自动拉起，就地重试只重查维度', async () => {
+    admin.getEmbeddingDimension.mockResolvedValueOnce({ success: false, error: '读取失败' })
+    const wrapper = mountSection()
+    await flushPromises()
+    const block = wrapper.getComponent(EmbeddingDimension)
+    expect(block.text()).toContain('暂不可用')
+    expect(block.get('button').text()).toContain('重试')
+    await wrapper.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(admin.setAutoStartModels).toHaveBeenCalledWith(true)
+    await block.get('button').trigger('click')
+    await flushPromises()
+    expect(block.text()).toContain('1024')
+    expect(admin.getEmbeddingDimension).toHaveBeenCalledTimes(2)
+    expect(ctx.vendorsCtx.fetchVendors).toHaveBeenCalledTimes(1)
   })
 
   it('loading：清单加载中显示骨架转圈，不出卡片', () => {

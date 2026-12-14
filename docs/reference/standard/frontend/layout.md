@@ -28,6 +28,10 @@ doc-impact-applies: front/app/pages/, front/app/features/, front/app/components/
 
 治理/设置类浏览筛选页面默认 `contained`（宽屏居中，不随父容器无限拉宽）；带常驻侧栏或列表-详情联动的页面选 `workspace` 或 `split` 并记录各栏最小宽度。
 
+**全高 split（可选）**：设置工作区等需要固定页面、主从栏独立滚动的场景，使用 `<AppPageShell mode="split" full-height>`。壳体高度为 `100dvh` 减去壳体外的页头高度（CSS 变量 `--shell-header-offset`，默认 `0px`），不超过父容器的确定高度。主栏和从栏各自 `overflow-y: auto`。开关默认关闭，仅对 `split` 生效，不改变四种模式的宽度规则。
+
+**嵌套全高**：内层用 `as="section" :gutter="0"` 避免重复主地标和留白。外层的 `--shell-header-offset` 会被继承，按视口计算的高度不一定等于内层剩余空间。参照设置页的能力路由：父容器有确定的可用高度，设 `display: flex; flex-direction: column; height: 100%; min-height: 0`，内层壳体（`.routes-split`）设 `flex: 1; min-height: 0`，让它在扣除同级工具栏后填满剩余空间。
+
 #### Scenario: 新增治理列表页
 
 - **WHEN** 新增以浏览、筛选和治理为主且无需多栏联动的列表页面

@@ -1,56 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
-import { computed, ref } from 'vue'
-import type { AIModel, AIRoute, AIRouteModelBinding, RouteSaveRequest, ThinkingLevel } from '~/types'
-
-const composableMocks = vi.hoisted(() => ({
-  useAIModels: vi.fn(),
-  useAIRoutes: vi.fn(),
-  useAIVendors: vi.fn(),
-  useRouteHealth: vi.fn(),
-}))
-
-// 常量（capabilityOrder/routeLabels）保留真实导出，仅替换 composable 函数
-vi.mock('../composables/useAIModels', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../composables/useAIModels')>()
-  return { ...actual, useAIModels: composableMocks.useAIModels }
-})
-vi.mock('../composables/useAIRoutes', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../composables/useAIRoutes')>()
-  return { ...actual, useAIRoutes: composableMocks.useAIRoutes }
-})
-vi.mock('../composables/useAIVendors', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../composables/useAIVendors')>()
-  return { ...actual, useAIVendors: composableMocks.useAIVendors }
-})
-vi.mock('../composables/useRouteHealth', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../composables/useRouteHealth')>()
-  return { ...actual, useRouteHealth: composableMocks.useRouteHealth }
-})
-
-// focus_capability 深链（观测面板「定位」跳入）；route 需 reactive 以支撑挂载期间 watch 路径
-const routerMocks = vi.hoisted(() => ({
-  push: vi.fn(),
-  replace: vi.fn(),
-  route: null as { query: Record<string, unknown> } | null,
-}))
-vi.mock('vue-router', async () => {
-  const { reactive } = await import('vue')
-  const route = reactive({ query: {} as Record<string, unknown> })
-  routerMocks.route = route
-  return {
-    useRoute: () => route,
-    useRouter: () => ({ push: routerMocks.push, replace: routerMocks.replace }),
-  }
-})
-
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import type { AIModel, AIRoute, AIRouteModelBinding, ThinkingLevel } from '~/types'
+import AppDialog from '~/components/ui/AppDialog.vue'
+import { capabilityOrder, routeDescriptions, routeLabels } from '../composables/useAIRoutes'
 import AIRouterCapabilityRoutes from './AIRouterCapabilityRoutes.vue'
-import { useNotify } from '~/composables/useNotify'
+import CapabilityDetail from './CapabilityDetail.vue'
 
-const stubs = { Icon: true }
-
-/** 挂载过的实例统一在 afterEach unmount：否则旧实例的 watch 仍存活，会响应后续用例的 query 变化 */
-const mountedWrappers: Array<{ unmount: () => void }> = []
+const api = vi.hoisted(() => ({
+  listRoutes: vi.fn(),
+  listModels: vi.fn(),
+  getDegradations: vi.fn(),
+  saveRoute: vi.fn(),
+}))
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<i />' } }))
+vi.mock('~/api', () => ({ useAIAdminApi: () => api }))
+vi.mock('~/api/aiAdmin', () => ({ useAIAdminApi: () => api }))
+vi.mock('~/composables/useNotify', () => ({ useNotify: () => ({ success: vi.fn(), error: vi.fn() }) }))
 
 type VendorSummary = NonNullable<AIModel['vendor']>
 type ModelWithVendor = AIModel & { vendor: VendorSummary }
@@ -76,6 +42,8 @@ const MODELS: ModelWithVendor[] = [
   makeModel({ id: 1, name: 'qwythos', vendor: VENDOR_L, thinking_level: 'medium' }),
   makeModel({ id: 2, name: 'deepseek-flash', vendor: VENDOR_D, thinking_level: 'high', supports_xhigh_max: true }),
   makeModel({ id: 3, name: 'qwen3-embedding', vendor: VENDOR_L, model_kind: 'embedding' }),
+  makeModel({ id: 5, name: 'vector-next', vendor: VENDOR_D, model_kind: 'embedding' }),
+  makeModel({ id: 6, name: 'm-stale', vendor: VENDOR_D, status: 'stale', usable: false }),
   makeModel({ id: 4, name: 'm-disabled', vendor: VENDOR_D, enabled: false, usable: false }),
 ]
 
@@ -112,431 +80,307 @@ function buildRoutesFixture(): AIRoute[] {
   ]
 }
 
-function buildCtx(overrides: { routes?: AIRoute[], models?: ModelWithVendor[] } = {}) {
-  const routes = overrides.routes ?? buildRoutesFixture()
-  const models = overrides.models ?? MODELS
-  const modelsCtx = {
-    models: ref<AIModel[]>(models),
-    loading: ref(false),
-    error: ref<string | null>(null),
-    fetchModels: vi.fn(async () => models),
-    usableModels: computed(() => models.filter(m => m.usable === true)),
-    usableModelsForCapability: vi.fn((capability: string) =>
-      models.filter(m => m.usable === true && (capability === 'embedding' ? m.model_kind === 'embedding' : m.model_kind === 'llm')),
-    ),
-    byVendor: computed(() => []),
-    updateModel: vi.fn(),
-  }
-  const routesCtx = {
-    routes: ref<AIRoute[]>(routes),
-    loading: ref(false),
-    saving: ref(false),
-    error: ref<string | null>(null),
-    fetchRoutes: vi.fn(async () => routes),
-    routeByCapability: computed(() => Object.fromEntries(routes.map(r => [r.capability, r]))),
-    saveRoute: vi.fn(async (_capability: string, _data: RouteSaveRequest) => true),
-  }
-  const vendorsCtx = {
-    vendors: ref<Array<{ id: number, name: string, preset_id?: string }>>([]),
-    fetchVendors: vi.fn(async () => []),
-  }
-  const healthCtx = {
-    fetchHealth: vi.fn(async () => {}),
-    cardHealth: vi.fn((_capability: string, _index: number, _name: string): { fail: number, lastErr: string | null, takeover: number } => ({ fail: 0, lastErr: null, takeover: 0 })),
-    rowHealth: vi.fn((_capability: string, _hasBackup: boolean): { level: 'ok' | 'warn' | 'err', text: string, degradedCount: number } => ({ level: 'ok', text: '正常', degradedCount: 0 })),
-    loaded: ref(false),
-    error: ref<string | null>(null),
-  }
-  return { modelsCtx, routesCtx, vendorsCtx, healthCtx }
-}
-
-type TestCtx = ReturnType<typeof buildCtx>
-
-let ctx: TestCtx
-
-function installMocks(overrides: { routes?: AIRoute[], models?: ModelWithVendor[] } = {}): TestCtx {
-  ctx = buildCtx(overrides)
-  composableMocks.useAIModels.mockReturnValue(ctx.modelsCtx)
-  composableMocks.useAIRoutes.mockReturnValue(ctx.routesCtx)
-  composableMocks.useAIVendors.mockReturnValue(ctx.vendorsCtx)
-  composableMocks.useRouteHealth.mockReturnValue(ctx.healthCtx)
-  return ctx
-}
-
-async function flushAsync() {
-  await vi.advanceTimersByTimeAsync(0)
-  await vi.advanceTimersByTimeAsync(0)
-  await vi.advanceTimersByTimeAsync(0)
-}
-
-/** 挂载并等 onMounted 取数/hydrate 完成（后续交互只动本地编辑态，不再被覆盖） */
-async function mountRoutes() {
-  const wrapper = mount(AIRouterCapabilityRoutes, { global: { stubs } })
-  mountedWrappers.push(wrapper)
-  await flushAsync()
-  return wrapper
-}
-
-function section(wrapper: Awaited<ReturnType<typeof mountRoutes>>, capability: string) {
-  return wrapper.find(`[data-route-section="${capability}"]`)
-}
-
-function laneCards(capabilityRoot: ReturnType<typeof section>) {
-  return capabilityRoot.findAll('.swim-card')
-}
-
-function saveButton(wrapper: Awaited<ReturnType<typeof mountRoutes>>) {
-  return wrapper.findAll('button').find(b => b.text().includes('保存路由'))!
-}
-
-function lastToast() {
-  const { toasts } = useNotify()
-  return toasts.value.at(-1)
-}
-
-function setRouteQuery(next: Record<string, unknown>) {
-  routerMocks.route!.query = { ...next }
-}
-
-function lastReplaceQuery(): Record<string, unknown> {
-  const call = routerMocks.replace.mock.calls.at(-1)![0] as { query: Record<string, unknown> }
-  return call.query
-}
-
+enableAutoUnmount(afterEach)
 beforeEach(() => {
-  vi.useFakeTimers()
-  vi.clearAllMocks()
-  setRouteQuery({})
-  installMocks()
+  vi.resetAllMocks()
+  api.listRoutes.mockResolvedValue({ success: true, data: buildRoutesFixture() })
+  api.listModels.mockResolvedValue({ success: true, data: MODELS })
+  api.getDegradations.mockResolvedValue({ success: true, data: { events: [] } })
+  api.saveRoute.mockResolvedValue({ success: true })
 })
 
-afterEach(() => {
-  vi.useRealTimers()
-  for (const w of mountedWrappers) w.unmount()
-  mountedWrappers.length = 0
-})
+async function open(query: Record<string, string> = {}) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/settings', component: AIRouterCapabilityRoutes }],
+  })
+  await router.push({ path: '/settings', query: { section: 'capability-routes', ...query } })
+  const page = mount(AIRouterCapabilityRoutes, {
+    global: { plugins: [router], stubs: { teleport: true } },
+  })
+  await flushPromises()
+  const select = async (cap: string) => {
+    await page.get(`[data-capability="${cap}"]`).trigger('click')
+    await flushPromises()
+  }
+  const pick = async (id: number) => {
+    await page.get('[aria-label="添加模型"][popovertarget]').trigger('click')
+    await page.get(`[data-model="${id}"]`).trigger('click')
+  }
+  const click = async (label: string) => {
+    const button = page.findAll('button').find(b => b.text() === label)
+    if (!button) throw new Error(`没有找到「${label}」`)
+    await button.trigger('click')
+    await flushPromises()
+  }
+  const names = () => page.findAll('.chain .model').map(n => n.text())
+  const swap = async () => {
+    await select('embedding')
+    await page.get('[aria-label="移除"]').trigger('click')
+    await pick(5)
+    await click('保存路由')
+  }
+  return { page, router, select, pick, click, names, swap }
+}
 
-describe('AIRouterCapabilityRoutes 行式泳道（U7，tasks 8.3）', () => {
-  it('泳道卡：模型名+供应商名分行（告别 model@vendor 文字串）；rank 1 高亮；初始继承/覆盖态来自 route_models', async () => {
-    const wrapper = await mountRoutes()
-    const summary = section(wrapper, 'summary')
-
-    const cards = laneCards(summary)
-    expect(cards).toHaveLength(2)
-    expect(cards[0]!.text()).toContain('qwythos')
-    expect(cards[0]!.text()).toContain('llamacpp-qwen')
-    expect(cards[0]!.text()).not.toContain('@')
-    expect(cards[1]!.text()).toContain('deepseek-flash')
-    expect(cards[1]!.text()).toContain('DeepSeek')
-    expect(cards[0]!.find('.swim-card__rank--first').exists()).toBe(true)
-    expect(summary.find('.swimlane__name').text()).toBe('文章总结')
-    // 初始继承/覆盖态
-    expect((cards[0]!.find('select').element as HTMLSelectElement).value).toBe('inherit')
-    expect((cards[1]!.find('select').element as HTMLSelectElement).value).toBe('low')
-    expect(cards[1]!.find('.swim-card__badge--override').exists()).toBe(true)
-    expect(cards[0]!.find('.swim-card__badge--override').exists()).toBe(false)
+describe('分档与业务说明', () => {
+  it('主从分栏渲染；页面无常驻模型池条', async () => {
+    const { page } = await open()
+    expect(page.get('[data-shell-mode="split"] aside').findAll('[data-capability]')).toHaveLength(9)
+    expect(page.findAllComponents(CapabilityDetail)).toHaveLength(1)
+    expect(page.get('.cap-detail h2').text()).toBe('向量嵌入')
+    expect(page.findAll('.chain')).toHaveLength(1)
+    expect(page.find('.model-pool-strip').exists()).toBe(false)
+    expect(page.find('.cap-detail [popover] [data-model]').exists()).toBe(true)
+    expect(page.find('aside [data-model]').exists()).toBe(false)
   })
 
-  it('泳道行头供血说明：九条能力均渲染非空说明小字；文案与真实供血一致', async () => {
-    const wrapper = await mountRoutes()
-    for (const cap of ['summary', 'topic_tagging', 'digest_polish', 'embedding', 'open_notebook', 'feed_discovery', 'data_enrichment_news', 'data_enrichment_analysis', 'ai_detection']) {
-      const desc = section(wrapper, cap).find('.swimlane__desc')
-      expect(desc.exists(), `${cap} 缺供血说明行`).toBe(true)
-      expect(desc.text().trim()).not.toBe('')
-    }
-    // 关键分工（spec）：新闻总结=生命线月/年归档（不暗示日报）；日报润色=日报+近14天档
-    expect(section(wrapper, 'data_enrichment_news').find('.swimlane__desc').text()).toContain('归档')
-    expect(section(wrapper, 'data_enrichment_news').find('.swimlane__desc').text()).not.toContain('日报')
-    expect(section(wrapper, 'digest_polish').find('.swimlane__desc').text()).toContain('14')
-    // ai_detection 指向文章级判定，不得暗示日报或标签提取
-    const detectionDesc = section(wrapper, 'ai_detection').find('.swimlane__desc').text()
-    expect(detectionDesc).toContain('疑似')
-    expect(detectionDesc).not.toContain('日报')
-    expect(detectionDesc).not.toContain('标签')
+  it('三档分组呈现；必填与关键档文案区分', async () => {
+    const { page } = await open()
+    const groups = page.findAll('.cap-group')
+    expect(groups.map(g => g.get('h2').text())).toEqual(['必填', '关键', '可选'])
+    expect(groups.map(g => g.findAll('[data-capability]').map(item => item.attributes('data-capability')))).toEqual([
+      ['embedding', 'topic_tagging'], ['digest_polish'],
+      ['summary', 'open_notebook', 'feed_discovery', 'data_enrichment_news', 'data_enrichment_analysis', 'ai_detection'],
+    ])
+    expect(groups[0]!.text()).toContain('分析流水线整体停摆')
+    expect(groups[1]!.text()).toContain('日报生成不出来，其余不受影响')
+    expect(groups[1]!.text()).not.toContain('全局暂停')
+    expect(groups[2]!.text()).toContain('不阻断保存')
   })
 
-  it('模型池横条：usable 模型按 vendor 分组渲染；停用模型不出现；行内计数正确', async () => {
-    const wrapper = await mountRoutes()
-    const groups = wrapper.findAll('.pool-strip__group')
-    expect(groups).toHaveLength(2)
-    const poolText = wrapper.find('.pool-strip').text()
-    expect(poolText).toContain('qwythos')
-    expect(poolText).toContain('deepseek-flash')
-    expect(poolText).toContain('qwen3-embedding')
-    expect(poolText).not.toContain('m-disabled')
-    // 行头计数
-    expect(section(wrapper, 'summary').find('.swimlane__count').text()).toBe('2')
-  })
-
-  it('hover 卡片扇出提示：另承载 N 个能力 / 未承载其他能力', async () => {
-    const wrapper = await mountRoutes()
-    const cards = laneCards(section(wrapper, 'summary'))
-    expect(cards[0]!.find('.fanout-tip').text()).toContain('qwythos 另承载 1 个能力')
-    expect(cards[1]!.find('.fanout-tip').text()).toContain('未承载其他能力')
-  })
-
-  it('调档即本地态变化：覆盖徽章出现/消失；未声明 xhigh/max 的模型下拉不含候选（钳制）', async () => {
-    const wrapper = await mountRoutes()
-    const firstSelect = laneCards(section(wrapper, 'summary'))[0]!.find('select')
-
-    await firstSelect.setValue('low')
-    let cards = laneCards(section(wrapper, 'summary'))
-    expect(cards[0]!.find('.swim-card__badge--override').exists()).toBe(true)
-    const values = cards[0]!.findAll('option').map(o => o.element.value)
-    expect(values).not.toContain('xhigh')
-    expect(values).not.toContain('max')
-
-    await cards[0]!.find('select').setValue('inherit')
-    cards = laneCards(section(wrapper, 'summary'))
-    expect(cards[0]!.find('.swim-card__badge--override').exists()).toBe(false)
-  })
-
-  it('点击池卡弹能力菜单（FB-7）：类型不匹配置灰、已在行中标出；选中追加行尾', async () => {
-    const wrapper = await mountRoutes()
-
-    // 点 deepseek-flash（llm）池卡 → 菜单展开
-    const poolCard = wrapper.findAll('.pool-card').find(c => c.text().includes('deepseek-flash'))!
-    await poolCard.trigger('click')
-    const menu = document.body.querySelector('.cap-picker')
-    expect(menu).toBeTruthy()
-    const items = [...menu!.querySelectorAll('.cap-picker__item')]
-    expect(items).toHaveLength(9)
-
-    // embedding 行对 llm 卡置灰（仅 embedding）
-    const embItem = items.find(el => el.textContent?.includes('向量嵌入'))!
-    expect(embItem.className).toContain('cap-picker__item--disabled')
-    expect(embItem.textContent).toContain('仅 embedding')
-    // topic_tagging 可选且显示当前 1 卡
-    const taggingItem = items.find(el => el.textContent?.includes('主题提取'))!
-    expect(taggingItem.textContent).toContain('1 卡')
-    taggingItem.dispatchEvent(new Event('click'))
-    await flushAsync()
-
-    // 追加行尾 + 菜单关闭
-    const cards = laneCards(section(wrapper, 'topic_tagging'))
-    expect(cards).toHaveLength(2)
-    expect(cards[1]!.text()).toContain('deepseek-flash')
-    expect(document.body.querySelector('.cap-picker')).toBeNull()
-
-    // 已在行中：再点池卡菜单该项标「已在行中」
-    await wrapper.findAll('.pool-card').find(c => c.text().includes('deepseek-flash'))!.trigger('click')
-    const again = [...document.body.querySelectorAll('.cap-picker__item')]
-    expect(again.find(el => el.textContent?.includes('主题提取'))!.textContent).toContain('已在行中')
-  })
-
-  it('←→ 换位即时生效；× 移除（FB-3 键盘/按钮双通道）', async () => {
-    const wrapper = await mountRoutes()
-    let cards = laneCards(section(wrapper, 'summary'))
-    expect(cards).toHaveLength(2)
-
-    // 第二张卡 ← 前移 → rank 1
-    await cards[1]!.findAll('.swim-icon-btn').find(b => b.attributes('aria-label') === '前移')!.trigger('click')
-    cards = laneCards(section(wrapper, 'summary'))
-    expect(cards[0]!.text()).toContain('deepseek-flash')
-    expect(cards[0]!.find('.swim-card__rank--first').exists()).toBe(true)
-
-    // 第一张卡 → 后移回去
-    await cards[0]!.findAll('.swim-icon-btn').find(b => b.attributes('aria-label') === '后移')!.trigger('click')
-    cards = laneCards(section(wrapper, 'summary'))
-    expect(cards[0]!.text()).toContain('qwythos')
-
-    // × 移除第二张
-    await cards[1]!.get('button[aria-label="移除"]').trigger('click')
-    cards = laneCards(section(wrapper, 'summary'))
-    expect(cards).toHaveLength(1)
-    expect(cards[0]!.text()).toContain('qwythos')
-  })
-
-  it('embedding 卡不出现思考档下拉（绑定不携带覆盖值），显示 —', async () => {
-    const wrapper = await mountRoutes()
-    const card = laneCards(section(wrapper, 'embedding'))[0]!
-    expect(card.find('select').exists()).toBe(false)
-    expect(card.find('.swim-card__dash').exists()).toBe(true)
-  })
-
-  it('降级内嵌标注（FB-5）：失败卡红边+徽章、接管徽章、行头健康点三态', async () => {
-    // summary：顺位1失败2次（timeout），顺位2接管2次 → 行头 warn「降级中·已兜底」
-    ctx.healthCtx.cardHealth.mockImplementation((_cap: string, index: number, _name: string) => {
-      if (index === 0) return { fail: 2, lastErr: 'timeout 30s · 01:52', takeover: 0 }
-      if (index === 1) return { fail: 0, lastErr: null, takeover: 2 }
-      return { fail: 0, lastErr: null, takeover: 0 }
-    })
-    ctx.healthCtx.rowHealth.mockImplementation((_cap: string, hasBackup: boolean) => {
-      if (_cap === 'summary' && hasBackup) return { level: 'warn', text: '24h 降级 2 次·已兜底', degradedCount: 2 }
-      if (_cap === 'topic_tagging') return { level: 'err', text: '24h 失败 1 次·无兜底', degradedCount: 1 }
-      return { level: 'ok', text: '正常', degradedCount: 0 }
-    })
-    const wrapper = await mountRoutes()
-
-    const cards = laneCards(section(wrapper, 'summary'))
-    expect(cards[0]!.classes()).toContain('swim-card--fail')
-    expect(cards[0]!.find('.swim-card__err-dot').text()).toBe('2')
-    expect(cards[0]!.find('.swim-card__badge--fail').text()).toContain('24h 失败 2')
-    expect(cards[0]!.attributes('title')).toContain('timeout 30s')
-    expect(cards[1]!.find('.swim-card__badge--takeover').text()).toContain('接管 2')
-    // 行头三态
-    expect(section(wrapper, 'summary').find('.swimlane__dot--warn').exists()).toBe(true)
-    expect(section(wrapper, 'summary').text()).toContain('已兜底')
-    expect(section(wrapper, 'topic_tagging').find('.swimlane__dot--err').exists()).toBe(true)
-    expect(section(wrapper, 'topic_tagging').text()).toContain('无兜底')
-    expect(section(wrapper, 'digest_polish').find('.swimlane__dot--ok').exists()).toBe(true)
-  })
-
-  it('保存：逐能力 PUT bindings=[{model_id, thinking_level}]（priority 由行序派生），成功 toast', async () => {
-    const wrapper = await mountRoutes()
-
-    // 点击菜单给 topic_tagging 追加 deepseek-flash（继承档）
-    await wrapper.findAll('.pool-card').find(c => c.text().includes('deepseek-flash'))!.trigger('click')
-    ;[...document.body.querySelectorAll('.cap-picker__item')]
-      .find(el => el.textContent?.includes('主题提取'))!
-      .dispatchEvent(new Event('click'))
-    await flushAsync()
-
-    await saveButton(wrapper).trigger('click')
-    await flushAsync()
-
-    // 逐能力全量 PUT（含 fixture 中无路由的 6 行空链 → bindings:[]；ai_detection 亦在白名单内）
-    expect(ctx.routesCtx.saveRoute).toHaveBeenCalledTimes(9)
-    expect(ctx.routesCtx.saveRoute).toHaveBeenCalledWith('digest_polish', { bindings: [] })
-    expect(ctx.routesCtx.saveRoute).toHaveBeenCalledWith('summary', {
-      bindings: [
-        { model_id: 1, thinking_level: null },
-        { model_id: 2, thinking_level: 'low' },
-      ],
-    })
-    expect(ctx.routesCtx.saveRoute).toHaveBeenCalledWith('topic_tagging', {
-      bindings: [
-        { model_id: 1, thinking_level: null },
-        { model_id: 2, thinking_level: null },
-      ],
-    })
-    expect(ctx.routesCtx.saveRoute).toHaveBeenCalledWith('embedding', {
-      bindings: [{ model_id: 3, thinking_level: null }],
-    })
-    expect(lastToast()?.type).toBe('success')
-  })
-
-  it('清空保存：移除某行最后一个绑定后保存，该能力 PUT bindings=[] 且成功后本地态不复活', async () => {
-    ctx.routesCtx.saveRoute.mockImplementation(async (capability: string, data: RouteSaveRequest) => {
-      const route = ctx.routesCtx.routes.value.find(r => r.capability === capability)
-      if (route) {
-        route.route_models = data.bindings.map((b, i) => ({
-          model_id: b.model_id,
-          thinking_level: b.thinking_level ?? null,
-          priority: i + 1,
-        })) as AIRouteModelBinding[]
+  it('列表项显示配置状态；已配置时不渲染后果', async () => {
+    const { page, select } = await open()
+    for (const cap of capabilityOrder) {
+      const item = page.get(`[data-capability="${cap}"]`)
+      const count = buildRoutesFixture().find(row => row.capability === cap)?.route_models.length
+      expect(item.text()).toContain(routeLabels[cap])
+      expect(item.get('.state').text()).toBe(count ? `已配 ${count}` : '未配置')
+      expect(item.find('.empty').exists()).toBe(!count)
+      if (count) {
+        await select(cap)
+        expect(page.find('.consequence').exists()).toBe(false)
       }
-      return true
-    })
-    const wrapper = await mountRoutes()
-
-    await section(wrapper, 'topic_tagging').find('.swim-icon-btn--danger').trigger('click')
-    await saveButton(wrapper).trigger('click')
-    await flushAsync()
-
-    expect(ctx.routesCtx.saveRoute).toHaveBeenCalledWith('topic_tagging', { bindings: [] })
-    expect(lastToast()?.type).toBe('success')
-    expect(section(wrapper, 'topic_tagging').find('.swimlane__empty').text()).toContain('拖入模型卡片')
-    expect(laneCards(section(wrapper, 'topic_tagging'))).toHaveLength(0)
-  })
-
-  it('保存失败：toast 后端错误原文并停在失败能力（未保存能力本地态保留）', async () => {
-    const wrapper = await mountRoutes()
-    ctx.routesCtx.saveRoute.mockResolvedValueOnce(false)
-    ctx.routesCtx.error.value = 'embedding 路由不能挂 llm 模型「X」'
-
-    await saveButton(wrapper).trigger('click')
-    await flushAsync()
-
-    expect(ctx.routesCtx.saveRoute).toHaveBeenCalledTimes(1)
-    expect(lastToast()?.type).toBe('error')
-    expect(lastToast()?.message).toBe('embedding 路由不能挂 llm 模型「X」')
-  })
-
-  it('空行引导；全部模型停用时池空态引导', async () => {
-    const wrapper = await mountRoutes()
-    expect(section(wrapper, 'digest_polish').find('.swimlane__empty').text()).toContain('拖入模型卡片')
-
-    installMocks({ models: MODELS.map(m => ({ ...m, enabled: false, usable: false })) })
-    const bare = await mountRoutes()
-    expect(bare.find('.pool-strip').text()).toContain('先在「供应商与模型」里启用模型')
-    expect(bare.findAll('.pool-card')).toHaveLength(0)
-  })
-})
-
-describe('AIRouterCapabilityRoutes 定位跳入（observability Scenario: 定位跳转能力路由）', () => {
-  it('focus_capability 到达后对应 route-section 脉冲高亮一次，随后清掉 query 参数（保留 section）', async () => {
-    setRouteQuery({ section: 'capability-routes', focus_capability: 'topic_tagging' })
-    installMocks()
-    const wrapper = await mountRoutes()
-
-    const tagging = section(wrapper, 'topic_tagging')
-    expect(tagging.classes()).toContain('swimlane--pulse')
-    expect(section(wrapper, 'summary').classes()).not.toContain('swimlane--pulse')
-
-    // 聚焦即清参：focus_capability 移除，section 保留（深链不丢）
-    expect(routerMocks.replace).toHaveBeenCalledTimes(1)
-    expect(lastReplaceQuery()).toEqual({ section: 'capability-routes' })
-
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(tagging.classes()).not.toContain('swimlane--pulse')
-  })
-
-  it('未知 focus_capability 忽略：不脉冲、不清参', async () => {
-    setRouteQuery({ section: 'capability-routes', focus_capability: 'nope' })
-    installMocks()
-    const wrapper = await mountRoutes()
-
-    for (const el of wrapper.findAll('.swimlane')) {
-      expect(el.classes()).not.toContain('swimlane--pulse')
     }
-    expect(routerMocks.replace).not.toHaveBeenCalled()
   })
 
-  it('挂载期间 focus_capability 变化（watch 路径）同样定位脉冲并清参', async () => {
-    const wrapper = await mountRoutes()
-    expect(section(wrapper, 'topic_tagging').classes()).not.toContain('swimlane--pulse')
+  it('九条能力均有供血说明；供血文案与后端实际调用方一致', async () => {
+    const { page, select } = await open()
+    const callers: Record<string, string[]> = {
+      summary: ['阅读流', '自动总结'], embedding: ['向量嵌入', '语义检索'],
+      open_notebook: ['页边注问答', '搜索词生成'], feed_discovery: ['订阅源发现', '精排'],
+      data_enrichment_analysis: ['解读', '分析', '评审'], ai_detection: ['文章级', '疑似度判定'],
+      topic_tagging: ['标签提取', '版块体检评分', '文章翻译', '原文 / 译文切换'],
+      digest_polish: ['日报生成', '聚类', '要闻', '叙事', '关键节点 AI 推荐', '近 14 天'],
+      data_enrichment_news: ['话题生命线', '周期归档', '月', '年'],
+    }
+    for (const cap of capabilityOrder) {
+      await select(cap)
+      const description = page.get('.cap-detail .description p').text()
+      expect(description).toBe(routeDescriptions[cap])
+      for (const term of callers[cap]!) expect(description).toContain(term)
+      if (cap === 'ai_detection' || cap === 'data_enrichment_news') expect(description).not.toMatch(/日报|标签/)
+    }
+  })
 
-    setRouteQuery({ section: 'capability-routes', focus_capability: 'topic_tagging' })
-    await flushAsync()
+  it('未收录能力不渲染空说明行', async () => {
+    const { page } = await open()
+    const detail = page.getComponent(CapabilityDetail)
+    const unknown = mount(CapabilityDetail, { props: { ...detail.props(), capability: 'future' }, global: { stubs: { Icon: true } } })
+    expect(unknown.find('.description').exists()).toBe(false)
+  })
 
-    const tagging = section(wrapper, 'topic_tagging')
-    expect(tagging.classes()).toContain('swimlane--pulse')
-    expect(lastReplaceQuery()).toEqual({ section: 'capability-routes' })
-
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(tagging.classes()).not.toContain('swimlane--pulse')
+  it('未配置时渲染后果；必填与可选的呈现权重可区分', async () => {
+    api.listRoutes.mockResolvedValue({ success: true, data: [] })
+    const { page, select } = await open()
+    const effects: Record<string, string> = {
+      embedding: '关键词', topic_tagging: '文章翻译', digest_polish: '整份日报生成失败，不触发全局暂停',
+      summary: '阻塞统计', open_notebook: '整轮问答', feed_discovery: '配置检查',
+      data_enrichment_news: '「月」「年」', data_enrichment_analysis: '手动发起', ai_detection: '未判定',
+    }
+    for (const cap of capabilityOrder) {
+      await select(cap)
+      const block = page.get('.consequence')
+      expect(block.text()).toContain(effects[cap])
+      const core = cap === 'embedding' || cap === 'topic_tagging'
+      if (core) expect(block.text()).toContain('打标、嵌入、翻译和 AI 判定')
+      expect(block.attributes('data-tone')).toBe(core || cap === 'digest_polish' ? 'warning' : 'neutral')
+    }
   })
 })
 
-describe('CapabilitySwimlane 供血说明行（spec Scenario: 未收录能力不渲染空说明行）', () => {
-  it('「主题提取」行的正文说明写明文章翻译及原文 / 译文切换', async () => {
-    installMocks()
-    const wrapper = await mountRoutes()
-    const lane = section(wrapper, 'topic_tagging')
-    expect(lane.get('.swimlane__name').text()).toBe('主题提取')
-    expect(lane.get('.swimlane__desc').text()).toContain('文章翻译（阅读页原文 / 译文切换）')
+describe('绑定链编辑', () => {
+  it('点选添加模型；不可选模型标明原因', async () => {
+    const { page, pick, names } = await open({ capability: 'topic_tagging' })
+    expect(page.findAll('.vendor h4').map(el => el.text())).toEqual([VENDOR_L.name, VENDOR_D.name])
+    for (const [id, reason] of [[1, '已在链中'], [3, '不收该类型']] as const) {
+      const option = page.get(`[data-model="${id}"]`)
+      expect(option.attributes('disabled')).toBeDefined()
+      expect(option.text()).toContain(reason)
+    }
+    expect(page.find('[data-model="4"], [data-model="6"]').exists()).toBe(false)
+    await pick(2)
+    expect(names()).toEqual(['qwythos', 'deepseek-flash'])
   })
 
-  it('不传 description 时不渲染 .swimlane__desc（空占位不出现）', async () => {
-    const { default: CapabilitySwimlane } = await import('./CapabilitySwimlane.vue')
-    const wrapper = mount(CapabilitySwimlane, {
-      global: { stubs },
-      props: {
-        capability: 'future_cap',
-        label: '未来能力',
-        cards: [],
-        healthLevel: 'ok',
-        healthText: '正常',
-        draggingOver: false,
-        rejectFlash: false,
-        pulsing: false,
-      },
-    })
-    mountedWrappers.push(wrapper)
-    expect(wrapper.find('.swimlane__desc').exists()).toBe(false)
+  it('点选调整顺序与移除；保存保留绑定级思考档', async () => {
+    const { page, click, names } = await open({ capability: 'summary' })
+    const toolbar = page.get('.toolbar')
+    expect(toolbar.text()).not.toContain('未保存')
+    expect(page.get('.controls').text()).toContain('思考档')
+    expect(page.get('.controls').text()).toContain('思考：')
+    await page.get('[aria-label="下移"]').trigger('click')
+    expect(toolbar.text()).toContain('未保存')
+    expect(names()).toEqual(['deepseek-flash', 'qwythos'])
+    await page.findAll('[aria-label="上移"]')[1]!.trigger('click')
+    expect(names()).toEqual(['qwythos', 'deepseek-flash'])
+    await page.get('[aria-label="移除"]').trigger('click')
+    expect(names()).toEqual(['deepseek-flash'])
+    await page.get('[data-level="high"]').trigger('click')
+    await click('保存路由')
+    expect(toolbar.text()).not.toContain('未保存')
+    expect(toolbar.text()).toContain('已保存')
+    expect(api.saveRoute).toHaveBeenCalledExactlyOnceWith('summary', { bindings: [{ model_id: 2, thinking_level: 'high' }] })
+  })
 
-    await wrapper.setProps({ description: '供血某功能' })
-    expect(wrapper.find('.swimlane__desc').text()).toBe('供血某功能')
+  it('拖拽候选到链尾、链内调序', async () => {
+    const { page, names } = await open({ capability: 'topic_tagging' })
+    const candidate = page.get('[data-model="2"]')
+    await candidate.trigger('dragstart')
+    await page.get('.chain').trigger('drop')
+    await candidate.trigger('dragend')
+    expect(names()).toEqual(['qwythos', 'deepseek-flash'])
+    const items = page.findAll('ol li')
+    await items[1]!.trigger('dragstart')
+    await items[0]!.trigger('dragover')
+    await items[0]!.trigger('drop')
+    expect(names()).toEqual(['deepseek-flash', 'qwythos'])
+  })
+
+  it('路由加载失败时禁用保存，重试后恢复；模型加载失败不影响列表切换', async () => {
+    api.listRoutes.mockRejectedValueOnce(new Error('路由读取失败'))
+    api.listModels.mockRejectedValueOnce(new Error('模型读取失败'))
+    const { page, select } = await open()
+    expect(page.get('.toolbar button').attributes('disabled')).toBeDefined()
+    expect(page.get('aside [role="alert"]').text()).toContain('路由读取失败')
+    await page.get('aside [role="alert"] button').trigger('click')
+    await flushPromises()
+    await select('summary')
+    expect(page.get('[role="alert"]').text()).toContain('模型读取失败')
+    await page.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(page.get('.cap-detail h2').text()).toBe('文章总结')
+    expect(api.saveRoute).not.toHaveBeenCalled()
+  })
+
+  it('未配置不阻断保存', async () => {
+    api.listRoutes.mockResolvedValue({ success: true, data: [] })
+    const { pick, click, page } = await open({ capability: 'summary' })
+    await pick(1)
+    expect(page.find('.consequence').exists()).toBe(false)
+    await click('保存路由')
+    expect(api.saveRoute).toHaveBeenCalledExactlyOnceWith('summary', { bindings: [{ model_id: 1, thinking_level: null }] })
+    expect(page.get('[data-status]').attributes('data-status')).toBe('saved')
+  })
+})
+
+describe('URL 与主从切换', () => {
+  it('选中态可还原', async () => {
+    const { page, router, select, click } = await open()
+    expect(page.get('.routes-split').attributes('data-view')).toBe('list')
+    await select('summary')
+    expect(page.get('.routes-split').attributes('data-view')).toBe('detail')
+    expect(router.currentRoute.value.query).toEqual({ section: 'capability-routes', capability: 'summary' })
+    const refreshed = await open({ capability: String(router.currentRoute.value.query.capability) })
+    expect(refreshed.page.get('.cap-detail h2').text()).toBe('文章总结')
+    await click('返回能力列表')
+    expect(page.get('.routes-split').attributes('data-view')).toBe('list')
+  })
+
+  it('非法值回退首项', async () => {
+    const { page } = await open({ capability: 'bad' })
+    expect(page.get('[aria-current="true"]').attributes('data-capability')).toBe('embedding')
+    expect(page.get('.cap-detail h2').text()).toBe('向量嵌入')
+  })
+
+  it('定位深链改为选中', async () => {
+    const { page, router } = await open({ focus_capability: 'ai_detection' })
+    expect(page.get('.cap-detail h2').text()).toBe('AI 生成检测')
+    expect(router.currentRoute.value.query).toEqual({ section: 'capability-routes', capability: 'ai_detection' })
+    await router.replace({ query: { focus_capability: 'summary' } })
+    await flushPromises()
+    expect(page.get('.cap-detail h2').text()).toBe('文章总结')
+  })
+})
+
+describe('向量换绑与保存边界', () => {
+  it('更换向量模型弹出确认', async () => {
+    const { page, click, swap } = await open()
+    expect(page.find('.chain [data-level]').exists()).toBe(false)
+    await swap()
+    expect(api.saveRoute).not.toHaveBeenCalled()
+    expect(page.getComponent(AppDialog).props('size')).toBe('md')
+    expect(page.text()).toContain('原模型 qwen3-embedding → 新模型 vector-next')
+    expect(page.text()).toContain('取消则保持当前绑定，不保存本次改动')
+    const effects = page.get('.swap-effects')
+    expect(effects.findAll('li')).toHaveLength(3)
+    for (const term of ['维度可能变化', '首次调用前无法预知', '全量重算', '写入会被拒绝', '重建', '精确扫描']) {
+      expect(effects.text()).toContain(term)
+    }
+    expect(effects.text()).not.toMatch(/\d/)
+    await click('确认换绑')
+    expect(api.saveRoute).toHaveBeenCalledExactlyOnceWith('embedding', { bindings: [{ model_id: 5, thinking_level: null }] })
+    await click('保存路由')
+    expect(page.find('.swap-effects').exists()).toBe(false)
+    expect(api.saveRoute).toHaveBeenCalledTimes(1)
+  })
+
+  it('取消确认不写入，回退向量草稿但保留其他修改', async () => {
+    const { page, pick, swap, click, names } = await open({ capability: 'topic_tagging' })
+    await pick(2)
+    await swap()
+    await click('取消')
+    expect(page.get('.toolbar').text()).toContain('未保存')
+    expect(names()).toEqual(['qwen3-embedding'])
+    expect(page.get('[data-capability="topic_tagging"]').text()).toContain('已配 2')
+    expect(api.saveRoute).not.toHaveBeenCalled()
+  })
+
+  it('清空向量绑定不弹确认，即使所有能力都为空', async () => {
+    api.listRoutes.mockResolvedValue({ success: true, data: [makeRoute('embedding', [makeBinding(MODELS[2]!, 0, null)])] })
+    const { page, click } = await open()
+    await page.get('[aria-label="移除"]').trigger('click')
+    await click('保存路由')
+    expect(page.find('.swap-effects').exists()).toBe(false)
+    expect(api.saveRoute).toHaveBeenCalledExactlyOnceWith('embedding', { bindings: [] })
+    expect(page.get('.consequence').attributes('data-tone')).toBe('warning')
+  })
+
+  it('向量链仅重排也确认；保存失败回退并支持重试', async () => {
+    api.listRoutes.mockResolvedValue({ success: true, data: [makeRoute('embedding', [
+      makeBinding(MODELS[2]!, 0, null), makeBinding(MODELS[3]!, 1, null),
+    ])] })
+    api.saveRoute.mockResolvedValueOnce({ success: false, error: '模型不可用' })
+    const { page, click, names } = await open()
+    await page.get('[aria-label="下移"]').trigger('click')
+    await click('保存路由')
+    await click('确认换绑')
+    expect(page.get('[data-status="error"]').text()).toContain('模型不可用')
+    expect(names()).toEqual(['qwen3-embedding', 'vector-next'])
+    await page.get('[aria-label="重试保存"]').trigger('click')
+    await click('确认换绑')
+    expect(names()).toEqual(['vector-next', 'qwen3-embedding'])
+    expect(api.saveRoute).toHaveBeenCalledTimes(2)
+  })
+
+  it('后续能力写入失败时不重复提交已成功的向量换绑', async () => {
+    api.saveRoute.mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: false, error: '失败' })
+    const { page, pick, swap, click } = await open({ capability: 'topic_tagging' })
+    await pick(2)
+    await swap()
+    await click('确认换绑')
+    await page.get('[aria-label="重试保存"]').trigger('click')
+    await flushPromises()
+    expect(api.saveRoute.mock.calls.map(call => call[0])).toEqual(['embedding', 'topic_tagging', 'topic_tagging'])
   })
 })

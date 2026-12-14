@@ -7,6 +7,9 @@
  */
 import { Icon } from '@iconify/vue'
 import { computed, onMounted, ref } from 'vue'
+import { useAIAdminApi } from '~/api'
+import AppToggle from '~/components/ui/AppToggle.vue'
+import EmbeddingDimension from './EmbeddingDimension.vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppSectionHeader from '~/components/ui/AppSectionHeader.vue'
 import { useNotify } from '~/composables/useNotify'
@@ -181,7 +184,41 @@ function reload() {
   routesCtx.fetchRoutes()
 }
 
+const autoStart = ref<boolean | null>(null)
+const autoStartError = ref<string | null>(null)
+const saving = ref(false)
+
+async function loadAutoStart() {
+  autoStartError.value = null
+  try {
+    const res = await useAIAdminApi().getHealth()
+    if (!res.success || !res.data) throw new Error(res.error || '读取自动拉起设置失败')
+    autoStart.value = res.data.auto_start_models
+  } catch (err) {
+    autoStartError.value = err instanceof Error ? err.message : '读取自动拉起设置失败'
+  }
+}
+
+async function toggleAutoStart(value: boolean) {
+  if (saving.value || autoStart.value === null) return
+  saving.value = true
+  autoStartError.value = null
+  const previous = autoStart.value
+  autoStart.value = value
+  try {
+    const res = await useAIAdminApi().setAutoStartModels(value)
+    if (!res.success || !res.data) throw new Error(res.error || '保存失败')
+    autoStart.value = res.data.enabled
+  } catch (err) {
+    autoStart.value = previous
+    autoStartError.value = err instanceof Error ? err.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
 onMounted(() => {
+  void loadAutoStart()
   reload()
 })
 </script>
@@ -196,6 +233,28 @@ onMounted(() => {
       <AppButton variant="primary" size="sm" class="shrink-0" @click="openCreate">
         <Icon icon="mdi:plus" width="14" height="14" /> 新增供应商
       </AppButton>
+    </div>
+
+    <div class="rounded-xl border border-[var(--color-border-subtle)] p-4">
+      <div class="mb-4 flex items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] pb-4">
+        <div>
+          <p class="text-sm font-medium">自动拉起本地模型</p>
+          <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
+            后端启动时，若本地模型服务无法连通，会在后台执行已配置的启动命令。请确保命令可信。
+          </p>
+          <p v-if="autoStartError" role="alert" class="text-xs text-[var(--color-error)]">{{ autoStartError }}</p>
+        </div>
+        <AppButton v-if="autoStartError && autoStart === null" variant="ghost" size="sm" @click="loadAutoStart">重试</AppButton>
+        <AppToggle
+          v-else
+          aria-label="自动拉起本地模型"
+          class="shrink-0"
+          :model-value="autoStart ?? false"
+          :disabled="autoStart === null || saving"
+          @update:model-value="toggleAutoStart"
+        />
+      </div>
+      <EmbeddingDimension />
     </div>
 
     <!-- loading：卡片骨架行 -->

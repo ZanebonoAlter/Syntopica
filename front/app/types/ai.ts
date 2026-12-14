@@ -157,6 +157,14 @@ export interface VendorDeleteResult {
   detached_bindings: number
 }
 
+/** GET /api/ai/embedding-dimension：已写入向量中行数最多的维度和模型组合。 */
+export interface EmbeddingDimensionInfo {
+  empty: boolean
+  dimension: number | null
+  model: string | null
+  rows: number
+}
+
 /** GET /api/ai/health 的单条路由健康明细 */
 export interface AIHealthRoute {
   route_name: string

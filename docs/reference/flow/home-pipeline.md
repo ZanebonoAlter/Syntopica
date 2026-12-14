@@ -146,3 +146,5 @@ flowchart LR
 | 2026-12-10 | `openspec/changes/archive/2026-12-10-rework-home-dock-visual-first/` | 前景坞重做为「图形为主」并现代化：删「下一步」区、四枚引导动作进格头右端刊头槽；① 图标筏 + 待修托盘，② hero 引擎卡 + 加工线四态 + 失败重试，③ 紧凑排行条（热度未知不排名不填 0）+ 真字段版块卡，④ 寄信轨道 + 已出报落筒；坞高 200 / 折叠 52，零新接口，动效只动 transform / opacity / box-shadow |
 | 2026-12-10 | `openspec/changes/archive/2026-12-10-fix-home-dock-pending-and-track/` | 前景坞两处读数修正：① 待修托盘的浮层粒度从「整托盘列全部报错」降到「悬停单个图标只出该源明细」，汇总行改挂「待修 N」标签（消除嵌套双弹）；④ 寄信轨道实墨段从轨道最左端起步（去掉写死的 8% 内缩），右端仍止于信件 / 投递口；后端零改动 |
 | 2026-12-10 | `openspec/changes/archive/2026-12-10-fix-home-dock-retry-pill/` | 引擎卡「失败 N ⟳」退回格头右端（卡片右上角）；装饰层不吃指针（修「点了没反应」），窄卡藏头像 / 三位数走紧凑形态保卡名，成功后按后端顶层 `message` 提示「已重试 N 个失败任务」 |
+| 2026-12-09 | `openspec/changes/archive/2026-12-09-rework-home-scene-cinematic-lighting/` | 首页场景光照改电影感：主光随日 / 月方向并压低仰角，光比与冷暖分离（新增 `LIGHTS` 表），补轮廓光，动件改受光材质（2026-12-14 补录溯源） |
+| 2026-12-09 | `openspec/changes/archive/2026-12-09-rework-home-scene-terrain-and-spacing/` | 首页场景地形与间距：保留三档台地 + 单站垫高，按功能分组疏密修掉贴死，站体允许 ±8° 小角度旋转（2026-12-14 补录溯源） |

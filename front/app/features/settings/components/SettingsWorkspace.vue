@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import AppButton from '~/components/ui/AppButton.vue'
@@ -8,6 +8,8 @@ import type { Component } from 'vue'
 import { useTheme } from '~/composables/useTheme'
 import { useOnboarding } from '~/composables/useOnboarding'
 import { LEGACY_SECTION_REDIRECT, LEGACY_TAB_REDIRECT } from '~/features/settings/legacyRedirects'
+import AppPageShell from '~/components/ui/AppPageShell.vue'
+import SettingsSectionScheduleSettings from './SettingsSectionScheduleSettings.vue'
 import SettingsSidebar from './SettingsSidebar.vue'
 import SettingsSectionFeeds from './SettingsSectionFeeds.vue'
 import SettingsSectionPreferences from './SettingsSectionPreferences.vue'
@@ -24,12 +26,12 @@ export type SectionKey =
   | 'ai-providers'
   | 'capability-routes'
   | 'datasources-network'
+  | 'schedule-settings'
   | 'runtime-status'
 
 export interface SectionMeta {
   key: SectionKey
-  /** 分组标题（内容管理 / AI 配置 / 数据源与网络 / 运行状态），组标题不可点击 */
-  group: string
+  zone: 'content' | 'config' | 'diagnostics'
   label: string
   description: string
   icon: string
@@ -38,13 +40,14 @@ export interface SectionMeta {
 
 /** sections 单一来源（D3）：导航元数据与渲染组件收敛于此，pages/settings.vue 不再维护映射 */
 const sections: SectionMeta[] = [
-  { key: 'feeds', group: '内容管理', label: '订阅源', description: '管理 RSS 订阅源的刷新、抓取和标签配置', icon: 'mdi:rss', component: SettingsSectionFeeds },
-  { key: 'preferences', group: '内容管理', label: '兴趣画像', description: '按版块查看兴趣标签与权重，驱动订阅源推荐', icon: 'mdi:account-heart-outline', component: SettingsSectionPreferences },
-  { key: 'margin-notes', group: '内容管理', label: '页边注', description: '跨报告的日报划词批注与问答：筛选、跳原日报定位、删除', icon: 'mdi:notebook-outline', component: SettingsSectionMarginNotes },
-  { key: 'ai-providers', group: 'AI 配置', label: 'AI 模型', description: '管理供应商、模型清单与能力路由', icon: 'mdi:brain', component: AIProviderManagement },
-  { key: 'capability-routes', group: 'AI 配置', label: '能力路由', description: '按能力分配模型优先级与降级顺序', icon: 'mdi:routes', component: SettingsSectionCapabilityRoutes },
-  { key: 'datasources-network', group: '数据源与网络', label: '数据源与网络', description: 'Firecrawl、博查、网页搜索、RSSHub、研究数据源与出站代理配置', icon: 'mdi:lan-connect', component: SettingsSectionDatasourcesNetwork },
-  { key: 'runtime-status', group: '运行状态', label: '运行状态', description: 'AI 健康、队列与定时任务的监控与手动触发', icon: 'mdi:monitor-dashboard', component: SettingsSectionRuntimeStatus },
+  { key: 'feeds', zone: 'content', label: '订阅源', description: '管理 RSS 订阅源的刷新、抓取和标签配置', icon: 'mdi:rss', component: SettingsSectionFeeds },
+  { key: 'preferences', zone: 'content', label: '兴趣画像', description: '按版块查看兴趣标签与权重，驱动订阅源推荐', icon: 'mdi:account-heart-outline', component: SettingsSectionPreferences },
+  { key: 'margin-notes', zone: 'content', label: '页边注', description: '跨报告的日报划词批注与问答：筛选、跳原日报定位、删除', icon: 'mdi:notebook-outline', component: SettingsSectionMarginNotes },
+  { key: 'ai-providers', zone: 'config', label: 'AI 模型', description: '管理供应商、模型清单与能力路由', icon: 'mdi:brain', component: AIProviderManagement },
+  { key: 'capability-routes', zone: 'config', label: '能力路由', description: '按能力分配模型优先级与降级顺序', icon: 'mdi:routes', component: SettingsSectionCapabilityRoutes },
+  { key: 'datasources-network', zone: 'config', label: '数据源与网络', description: 'Firecrawl、博查、网页搜索、RSSHub、研究数据源与出站代理配置', icon: 'mdi:lan-connect', component: SettingsSectionDatasourcesNetwork },
+  { key: 'schedule-settings', zone: 'config', label: '定时与自动化', description: '设置日报与版块升级建议的自动生成时刻', icon: 'mdi:clock-outline', component: SettingsSectionScheduleSettings },
+  { key: 'runtime-status', zone: 'diagnostics', label: '运行状态', description: '查看 AI 健康、队列、调度器和数据源连通状态', icon: 'mdi:monitor-dashboard', component: SettingsSectionRuntimeStatus },
 ]
 
 // 旧 section 键深链重定向（D2）与旧子 tab 键重定向（switch-margin-note-search-to-deepseek D6）
@@ -54,36 +57,27 @@ const route = useRoute()
 const { toggleTheme, isDark } = useTheme()
 const { startSettingsTour } = useOnboarding()
 
-onMounted(() => {
-  // 首访自动启动已移除（默认关闭）；手动入口见下方「重看引导」
-})
-
 const sidebarOpen = ref(false)
 
-const activeSection = computed<SectionKey>(() => {
-  const q = route.query.section as string
-  if (q && sections.some(s => s.key === q)) return q as SectionKey
-  return 'feeds'
+const redirect = computed(() => {
+  const { section, tab } = route.query
+  if (typeof section === 'string' && Object.hasOwn(LEGACY_SECTION_REDIRECT, section)) {
+    return LEGACY_SECTION_REDIRECT[section]
+  }
+  if (section === 'datasources-network' && typeof tab === 'string' && Object.hasOwn(LEGACY_TAB_REDIRECT, tab)) {
+    return LEGACY_TAB_REDIRECT[tab]
+  }
 })
 
-// 旧键命中即 router.replace 到新键携带 tab=<旧键/新键>（幂等：replace 后键已合法不再触发）
-watch(
-  () => [route.query.section as string | undefined, route.query.tab as string | undefined] as const,
-  ([section, tab]) => {
-    if (!section) return
-    const redirect = LEGACY_SECTION_REDIRECT[section]
-    if (redirect) {
-      router.replace({ query: { ...route.query, section: redirect.section, tab: redirect.tab } })
-      return
-    }
-    if (section !== 'datasources-network' || !tab) return
-    const tabRedirect = LEGACY_TAB_REDIRECT[tab]
-    if (tabRedirect) {
-      router.replace({ query: { ...route.query, tab: tabRedirect } })
-    }
-  },
-  { immediate: true },
-)
+watch(redirect, (target) => {
+  if (target) router.replace({ query: { ...route.query, ...target } })
+}, { immediate: true })
+
+const activeSection = computed<SectionKey>(() => {
+  const key = redirect.value?.section ?? route.query.section
+  if (key === 'ai-models') return 'ai-providers'
+  return sections.find(s => s.key === key)?.key ?? 'feeds'
+})
 
 const currentMeta = computed(() => {
   const found = sections.find(s => s.key === activeSection.value)
@@ -91,8 +85,12 @@ const currentMeta = computed(() => {
 })
 
 function navigateSection(key: SectionKey) {
-  router.replace({ query: { section: key } })
   sidebarOpen.value = false
+  const navigate = async () => {
+    await router.replace({ query: { ...route.query, section: key, tab: undefined } })
+  }
+  if (typeof document.startViewTransition === 'function') document.startViewTransition(navigate)
+  else void navigate()
 }
 
 function goHome() {
@@ -101,42 +99,42 @@ function goHome() {
 </script>
 
 <template>
-  <div class="settings-workspace">
-    <!-- Header -->
-    <header class="settings-header">
-      <div class="settings-header__left">
-        <AppTooltip content="返回首页">
-          <AppButton variant="ghost" aria-label="返回首页" class="size-9" @click="goHome">
-            <Icon icon="mdi:arrow-left" width="20" height="20" />
-          </AppButton>
-        </AppTooltip>
-        <div class="settings-header__title-group">
-          <h1 class="settings-header__title">{{ currentMeta.label }}</h1>
-          <p class="settings-header__desc">{{ currentMeta.description }}</p>
-        </div>
+  <header class="settings-header">
+    <div class="settings-header__left">
+      <AppTooltip content="返回首页">
+        <AppButton variant="ghost" aria-label="返回首页" class="size-9" @click="goHome">
+          <Icon icon="mdi:arrow-left" width="20" height="20" />
+        </AppButton>
+      </AppTooltip>
+      <div class="settings-header__title-group">
+        <h1 class="settings-header__title">{{ currentMeta.label }}</h1>
+        <p class="settings-header__desc">{{ currentMeta.description }}</p>
       </div>
-      <div class="settings-header__right">
-        <AppTooltip content="切换导航">
-          <AppButton variant="ghost" aria-label="切换导航" class="settings-header__mobile-nav size-9" @click="sidebarOpen = !sidebarOpen">
-            <Icon icon="mdi:menu" width="20" height="20" />
-          </AppButton>
-        </AppTooltip>
-        <AppTooltip content="设置引导">
-          <AppButton variant="ghost" aria-label="设置引导" class="size-9" @click="startSettingsTour">
-            <Icon icon="mdi:compass-outline" width="20" height="20" />
-          </AppButton>
-        </AppTooltip>
-        <AppTooltip :content="isDark ? '切换为浅色模式' : '切换为深色模式'">
-          <AppButton variant="ghost" :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'" class="size-9" @click="toggleTheme">
-            <Icon :icon="isDark ? 'mdi:white-balance-sunny' : 'mdi:weather-night'" width="20" height="20" />
-          </AppButton>
-        </AppTooltip>
-      </div>
-    </header>
+    </div>
+    <div class="settings-header__right">
+      <AppTooltip content="切换导航">
+        <AppButton variant="ghost" aria-label="切换导航" class="settings-header__mobile-nav size-9" @click="sidebarOpen = !sidebarOpen">
+          <Icon icon="mdi:menu" width="20" height="20" />
+        </AppButton>
+      </AppTooltip>
+      <AppTooltip content="设置引导">
+        <AppButton variant="ghost" aria-label="设置引导" class="size-9" @click="startSettingsTour">
+          <Icon icon="mdi:compass-outline" width="20" height="20" />
+        </AppButton>
+      </AppTooltip>
+      <AppTooltip :content="isDark ? '切换为浅色模式' : '切换为深色模式'">
+        <AppButton variant="ghost" :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'" class="size-9" @click="toggleTheme">
+          <Icon :icon="isDark ? 'mdi:white-balance-sunny' : 'mdi:weather-night'" width="20" height="20" />
+        </AppButton>
+      </AppTooltip>
+    </div>
+  </header>
 
-    <!-- Body -->
-    <div class="settings-body">
-      <!-- Sidebar -->
+  <AppPageShell
+    as="main" mode="split" full-height aside-side="left" aside-min="200px"
+    :gutter="0" class="settings-shell"
+  >
+    <template #aside>
       <SettingsSidebar
         :sections="sections"
         :active-section="activeSection"
@@ -144,27 +142,37 @@ function goHome() {
         @select="navigateSection"
         @close="sidebarOpen = false"
       />
-
-      <!-- Content -->
-      <main class="settings-content">
-        <component :is="currentMeta.component" :key="activeSection" />
-      </main>
+    </template>
+    <div :key="activeSection" class="settings-content">
+      <component :is="currentMeta.component" v-if="!redirect" />
     </div>
-  </div>
+  </AppPageShell>
 </template>
 
 <style scoped>
-.settings-workspace {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
+.settings-header,
+.settings-shell {
+  --settings-header-height: 64px;
+}
+
+.settings-shell {
+  --shell-header-offset: var(--settings-header-height);
+  --aside-max: 280px;
+  --shell-gap: 0px;
+  container-type: inline-size;
   background: var(--color-bg-base);
   color: var(--color-text-primary);
 }
 
+.settings-shell :deep(> .app-page-shell__inner > .app-page-shell__aside) {
+  width: clamp(var(--aside-min), 20cqw, var(--aside-max));
+  background: var(--color-bg-elevated);
+  border-right: 1px solid var(--color-border-subtle);
+}
+
 /* Header */
 .settings-header {
+  height: var(--settings-header-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -196,7 +204,7 @@ function goHome() {
 
 .settings-header__desc {
   font-size: 12px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   margin: 0;
   line-height: 1.4;
   white-space: nowrap;
@@ -215,38 +223,27 @@ function goHome() {
   display: none;
 }
 
-/* Body */
-.settings-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-/* Content */
 .settings-content {
-  flex: 1;
-  min-width: 0;
-  overflow-y: auto;
-  padding: 24px 28px;
+  --settings-padding: 24px;
+
+  height: 100%;
+  padding: var(--settings-padding);
 }
 
-/* Narrow viewport */
-@media (max-width: 767.98px) {
+@container (width < 1000px) {
+  .settings-content {
+    --settings-padding: 16px;
+  }
+}
+
+@media (width < 768px) {
   .settings-header__mobile-nav {
     display: inline-flex;
   }
 
-  .settings-header__desc {
+  .settings-header__desc,
+  .settings-shell :deep(> .app-page-shell__inner > .app-page-shell__aside) {
     display: none;
-  }
-
-  .settings-body {
-    flex-direction: column;
-  }
-
-  .settings-content {
-    padding: 16px;
   }
 }
 </style>

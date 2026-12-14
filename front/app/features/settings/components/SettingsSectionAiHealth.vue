@@ -5,7 +5,6 @@ import { useRouter } from 'vue-router'
 import { useAIAdminApi } from '~/api'
 import type { AIHealthSnapshot } from '~/types'
 import AppSectionHeader from '~/components/ui/AppSectionHeader.vue'
-import AppToggle from '~/components/ui/AppToggle.vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import DegradationPanel from './DegradationPanel.vue'
 import { useHealthReprobe } from '~/composables/useHealthReprobe'
@@ -13,10 +12,8 @@ import { useHealthReprobe } from '~/composables/useHealthReprobe'
 const router = useRouter()
 
 const loading = ref(false)
-const saving = ref(false)
 const error = ref<string | null>(null)
 const snapshot = ref<AIHealthSnapshot | null>(null)
-const autoStart = ref(false)
 const { reprobing, reprobeHealth } = useHealthReprobe()
 
 const capabilityLabels: Record<string, string> = {
@@ -44,29 +41,10 @@ async function loadHealth() {
     const res = await useAIAdminApi().getHealth()
     if (!res.success || !res.data) throw new Error(res.error || '加载 AI 健康状态失败')
     snapshot.value = res.data
-    autoStart.value = res.data.auto_start_models
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载 AI 健康状态失败'
   } finally {
     loading.value = false
-  }
-}
-
-async function toggleAutoStart(value: boolean) {
-  if (saving.value) return
-  saving.value = true
-  error.value = null
-  const previous = autoStart.value
-  autoStart.value = value
-  try {
-    const res = await useAIAdminApi().setAutoStartModels(value)
-    if (!res.success || !res.data) throw new Error(res.error || '保存失败')
-    autoStart.value = res.data.enabled
-  } catch (err) {
-    autoStart.value = previous
-    error.value = err instanceof Error ? err.message : '保存失败'
-  } finally {
-    saving.value = false
   }
 }
 
@@ -75,13 +53,12 @@ async function handleReprobe() {
   const snap = await reprobeHealth()
   if (snap) {
     snapshot.value = snap
-    autoStart.value = snap.auto_start_models
   }
 }
 
 onMounted(() => { void loadHealth() })
 
-/** 降级事件「定位」：跳能力路由 section，并携带 focus_capability 供链式卡片滚动+脉冲 */
+/** 降级事件「定位」：跳能力路由 section；路由页把 focus_capability 当选中能力处理 */
 function locateCapability(capability: string) {
   void router.push({ query: { section: 'capability-routes', focus_capability: capability } })
 }
@@ -153,16 +130,6 @@ function locateCapability(capability: string) {
 
         <p class="health-note">健康快照由启动探测刷新；未就绪时后端每 60 秒自动重试，也可点「重新检测」立即重探。</p>
       </template>
-
-      <div class="health-auto-start">
-        <div class="flex items-center gap-2.5">
-          <AppToggle :model-value="autoStart" :disabled="saving" @update:model-value="toggleAutoStart" />
-          <span class="text-sm font-medium" style="color: var(--color-text-primary)">自动拉起本地模型（auto_start_models）</span>
-        </div>
-        <p class="text-xs mt-1.5" style="color: var(--color-text-muted)">
-          开启后，后端启动时会自动拉起配了启动命令且探测不通的本地模型进程（如 llama.cpp）。命令将以后台方式执行，请确保命令可信。
-        </p>
-      </div>
 
       <div v-if="error" class="rounded-lg px-4 py-2.5 text-xs flex items-center gap-2" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
         <Icon icon="mdi:alert-circle" width="14" height="14" /> {{ error }}
@@ -307,10 +274,5 @@ function locateCapability(capability: string) {
   font-size: 11px;
   color: var(--color-text-muted);
   margin: 0;
-}
-
-.health-auto-start {
-  border-top: 1px solid var(--color-border-subtle);
-  padding-top: 16px;
 }
 </style>

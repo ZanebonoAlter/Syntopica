@@ -10,6 +10,7 @@ import type {
   AIHealthSnapshot,
   AIHealthReprobeResult,
   DegradationReport,
+  EmbeddingDimensionInfo,
   RouteSaveRequest,
   VendorDeleteResult,
   VendorModelsRefreshResult,
@@ -105,6 +106,10 @@ export function useAIAdminApi() {
     return apiClient.get(`/ai/observability/degradations${query ? `?${query}` : ''}`)
   }
 
+  async function getEmbeddingDimension(): Promise<ApiResponse<EmbeddingDimensionInfo>> {
+    return apiClient.get('/ai/embedding-dimension')
+  }
+
   // ---- Health ----
 
   async function getHealth(): Promise<ApiResponse<AIHealthSnapshot>> {
@@ -134,6 +139,7 @@ export function useAIAdminApi() {
     listRoutes,
     saveRoute,
     getDegradations,
+    getEmbeddingDimension,
     getHealth,
     reprobeHealth,
     setAutoStartModels,

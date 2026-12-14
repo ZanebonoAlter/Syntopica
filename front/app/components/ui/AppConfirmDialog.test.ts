@@ -101,8 +101,7 @@ describe('AppConfirmDialog', () => {
     const pending = confirmFn({ title: 't', message: 'm' })
     await w.vm.$nextTick()
 
-    // AppDialog 在 document 上监听 keydown
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    document.body.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }))
     await expect(pending).resolves.toBe(false)
   })
 

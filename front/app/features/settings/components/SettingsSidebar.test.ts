@@ -8,16 +8,17 @@ vi.mock('@iconify/vue', () => ({
 }))
 
 const sections: SectionMeta[] = [
-  { key: 'feeds', group: '内容管理', label: '订阅源', description: '', icon: 'mdi:rss', component: { name: 'FeedsStub' } },
-  { key: 'preferences', group: '内容管理', label: '兴趣画像', description: '', icon: 'mdi:account-heart-outline', component: { name: 'PreferencesStub' } },
-  { key: 'margin-notes', group: '内容管理', label: '页边注', description: '', icon: 'mdi:notebook-outline', component: { name: 'MarginNotesStub' } },
-  { key: 'ai-providers', group: 'AI 配置', label: 'AI 模型', description: '', icon: 'mdi:brain', component: { name: 'AiProvidersStub' } },
-  { key: 'capability-routes', group: 'AI 配置', label: '能力路由', description: '', icon: 'mdi:routes', component: { name: 'CapabilityRoutesStub' } },
-  { key: 'datasources-network', group: '数据源与网络', label: '数据源与网络', description: '', icon: 'mdi:lan-connect', component: { name: 'DatasourcesNetworkStub' } },
-  { key: 'runtime-status', group: '运行状态', label: '运行状态', description: '', icon: 'mdi:monitor-dashboard', component: { name: 'RuntimeStatusStub' } },
+  { key: 'feeds', zone: 'content', label: '订阅源', description: '', icon: 'mdi:rss', component: { name: 'FeedsStub' } },
+  { key: 'preferences', zone: 'content', label: '兴趣画像', description: '', icon: 'mdi:account-heart-outline', component: { name: 'PreferencesStub' } },
+  { key: 'margin-notes', zone: 'content', label: '页边注', description: '', icon: 'mdi:notebook-outline', component: { name: 'MarginNotesStub' } },
+  { key: 'ai-providers', zone: 'config', label: 'AI 模型', description: '', icon: 'mdi:brain', component: { name: 'AiProvidersStub' } },
+  { key: 'capability-routes', zone: 'config', label: '能力路由', description: '', icon: 'mdi:routes', component: { name: 'CapabilityRoutesStub' } },
+  { key: 'datasources-network', zone: 'config', label: '数据源与网络', description: '', icon: 'mdi:lan-connect', component: { name: 'DatasourcesNetworkStub' } },
+  { key: 'schedule-settings', zone: 'config', label: '定时与自动化', description: '', icon: 'mdi:clock-outline', component: {} },
+  { key: 'runtime-status', zone: 'diagnostics', label: '运行状态', description: '', icon: 'mdi:monitor-dashboard', component: { name: 'RuntimeStatusStub' } },
 ]
 
-const GROUP_TITLES = ['内容管理', 'AI 配置', '数据源与网络', '运行状态']
+const GROUP_TITLES = ['内容', '配置', '诊断']
 
 function mountSidebar(mobileOpen = false) {
   return mount(SettingsSidebar, {
@@ -27,17 +28,17 @@ function mountSidebar(mobileOpen = false) {
 }
 
 describe('SettingsSidebar（分组导航渲染）', () => {
-  it('渲染 4 个分组标题与全部 7 个导航项', () => {
+  it('渲染 3 个分组标题与全部 8 个导航项', () => {
     const wrapper = mountSidebar()
 
     const titles = wrapper.findAll('.settings-sidebar__group-title')
-    expect(titles).toHaveLength(4)
+    expect(titles).toHaveLength(3)
     for (const title of GROUP_TITLES) {
       expect(titles.map(t => t.text())).toContain(title)
     }
 
     const items = wrapper.findAll('.settings-sidebar__item')
-    expect(items).toHaveLength(7)
+    expect(items).toHaveLength(8)
     // 每个导航项带 data-onboarding 锚（onboarding tour 依赖）
     expect(wrapper.find('[data-onboarding="settings-nav"]').exists()).toBe(true)
     expect(wrapper.find('[data-onboarding="settings-nav-runtime-status"]').exists()).toBe(true)
@@ -67,13 +68,13 @@ describe('SettingsSidebar（分组导航渲染）', () => {
     expect(activeItems[0]!.text()).toContain('订阅源')
   })
 
-  it('抽屉模式分组结构同构（mobileOpen 时抽屉内同样 4 组 7 项）', () => {
+  it('抽屉模式分组结构同构（mobileOpen 时抽屉内同样 3 组 8 项）', () => {
     const wrapper = mountSidebar(true)
     const drawer = wrapper.find('.settings-sidebar-drawer')
     expect(drawer.exists()).toBe(true)
-    expect(drawer.findAll('.settings-sidebar__group-title')).toHaveLength(4)
-    expect(drawer.findAll('.settings-sidebar__item')).toHaveLength(7)
+    expect(drawer.findAll('.settings-sidebar__group-title')).toHaveLength(3)
+    expect(drawer.findAll('.settings-sidebar__item')).toHaveLength(8)
     // 桌面侧栏与抽屉并存时桌面侧栏仍渲染（媒体查询控制显示）
-    expect(wrapper.findAll('.settings-sidebar .settings-sidebar__item')).toHaveLength(7)
+    expect(wrapper.findAll('.settings-sidebar .settings-sidebar__item')).toHaveLength(8)
   })
 })

@@ -32,7 +32,7 @@ const TEST_FILE_RE = /\.(test|spec)\.tsx?$/
  * 以实测为准）。下调时机：试点页收口一批、或某批存量迁移合入。
  */
 const BASELINE = {
-  rawButton: 429, // 裸 `<button`（588 → 453 → 437 → 429；2026-12-04 下调：泳道修正左栏删除，LaneAnchorScope / LaneMemberList 随之删除）
+  rawButton: 413, // 裸 `<button`（588 → 453 → 437 → 429 → 413；2026-12-11 下调：rework-settings-ia 能力路由重做 + 删无引用的 SchedulerStatusPanel）
   rawSelect: 21, // 裸 `<select`（35 → 27 → 21）
   nativeDate: 1, // 原生 `type="date"`（2026-12-03 下调：3 → 1；剩日报生成对话框一处，另开 change）
   transitionAll: 0, // `transition-all`（2026-12-03 下调：6 → 0）
@@ -99,7 +99,6 @@ const PILOT_FILES = [
   'components/dialog/ImportOpmlDialog.vue',
   'components/dialog/FirecrawlConfigPanel.vue',
   'components/dialog/BochaConfigPanel.vue',
-  'components/dialog/SchedulerStatusPanel.vue',
   'components/article/ArticleCard.css',
   'components/layout/ArticleListPanel.css',
   'components/layout/AppHeader.css',

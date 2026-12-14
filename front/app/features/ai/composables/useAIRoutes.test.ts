@@ -73,6 +73,19 @@ describe('useAIRoutes', () => {
     expect(ctx.saving.value).toBe(false)
   })
 
+  it('网络失败（apiClient 透传的 Failed to fetch）映射为中文文案，加载与保存都是', async () => {
+    const ctx = useAIRoutes()
+    apiMocks.listRoutes.mockResolvedValueOnce({ success: false, error: 'Failed to fetch' })
+
+    await ctx.fetchRoutes()
+    expect(ctx.error.value).toBe('加载能力路由失败，请检查网络后重试')
+
+    apiMocks.saveRoute.mockResolvedValueOnce({ success: false, error: 'Failed to fetch' })
+    const ok = await ctx.saveRoute('summary', { bindings: [] })
+    expect(ok).toBe(false)
+    expect(ctx.error.value).toBe('保存路由失败，请检查网络后重试')
+  })
+
   it('capabilityOrder 是渲染白名单：含数据增强两条与 open_notebook（历史遗漏已补）', () => {
     // 迁移自 useAIRouterSettings 白名单用例：这仨 capability 的 route 早已存在于
     // 后端，前端白名单历史性遗漏导致设置页看不到、无法单独配链。
@@ -86,13 +99,13 @@ describe('useAIRoutes', () => {
 
   it('capabilityOrder 顺序稳定且核心能力在前（渲染顺序契约）', () => {
     expect(capabilityOrder).toEqual([
-      'summary', 'topic_tagging', 'digest_polish', 'embedding', 'open_notebook',
+      'embedding', 'topic_tagging', 'digest_polish', 'summary', 'open_notebook',
       'feed_discovery', 'data_enrichment_news', 'data_enrichment_analysis',
       'ai_detection',
     ])
   })
 
-  it('routeDescriptions 覆盖白名单全部能力且非空（行头供血说明）', () => {
+  it('routeDescriptions 覆盖白名单全部能力且非空（详情供血说明）', () => {
     for (const cap of capabilityOrder) {
       expect(routeDescriptions[cap], `capability ${cap} 缺供血说明`).toBeTruthy()
       expect(routeDescriptions[cap]!.trim()).not.toBe('')

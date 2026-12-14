@@ -17,9 +17,33 @@ export const routeLabels: Record<string, string> = {
   ai_detection: 'AI 生成检测',
 }
 
-export const capabilityOrder = ['summary', 'topic_tagging', 'digest_polish', 'embedding', 'open_notebook', 'feed_discovery', 'data_enrichment_news', 'data_enrichment_analysis', 'ai_detection']
+// 必填档只对应 aihealth.coreHealthCapabilities；日报聚类失败不影响全局暂停门。
+export const routeTiers = [
+  { key: 'required', label: '必填', hint: '缺任意一条，分析流水线整体停摆', capabilities: ['embedding', 'topic_tagging'] },
+  { key: 'critical', label: '关键', hint: '缺了日报生成不出来，其余不受影响', capabilities: ['digest_polish'] },
+  {
+    key: 'optional', label: '可选', hint: '未配置不阻断保存',
+    capabilities: ['summary', 'open_notebook', 'feed_discovery', 'data_enrichment_news', 'data_enrichment_analysis', 'ai_detection'],
+  },
+] as const
 
-// routeDescriptions：泳道行「供血对象」说明小字（与 routeLabels 同源维护，
+export type RouteTier = typeof routeTiers[number]
+export const capabilityOrder: string[] = routeTiers.flatMap(tier => [...tier.capabilities])
+
+const paused = '触发全局暂停：打标、嵌入、翻译和 AI 判定停止领取新任务，分析类定时任务跳过。'
+export const routeConsequences: Record<string, string[]> = {
+  embedding: [paused, '语义搜索退回纯关键词搜索，标签向量生成失败后会延迟重试。'],
+  topic_tagging: [paused, '文章无法提取标签。文章翻译与打标签共用这条路由，也无法生成译文。'],
+  digest_polish: ['聚类失败会导致整份日报生成失败，不触发全局暂停。', '单独生成线程失败时改用标签锚定，要闻生成失败时返回空列表。'],
+  summary: ['依次尝试备用配置，最后尝试任一已启用的模型。都不可用时，文章不生成总结，计入配置阻塞统计。'],
+  open_notebook: ['页边注整轮问答会报错。若只是联网搜索失败，仍可继续问答。'],
+  feed_discovery: ['订阅源发现无法通过配置检查，不发起模型调用，首页提示「发现引擎没配」。'],
+  data_enrichment_news: ['周期归档摘要生成失败，泳道趋势的「月」「年」档没有新数据。'],
+  data_enrichment_analysis: ['手动发起数据解读、分析或评审时会直接报错。'],
+  ai_detection: ['文章保持「未判定」，不影响打标签或其他能力。'],
+}
+
+// routeDescriptions：能力详情的「供血对象」说明（与 routeLabels 同源维护，
 // 缺省不渲染说明行）。口径必须与后端真实调用方一致，勿凭名字猜：
 // - digest_polish 供血日报生成 + 泳道动态/泳道趋势「近 14 天」档
 //   （topicgraph daily_report.* / lane_snapshot LLM 调用），含日报关键节点
@@ -62,6 +86,13 @@ export function useAIRoutes() {
     return index
   })
 
+  /** apiClient 对网络失败透传原始 TypeError 文案（如「Failed to fetch」），映射成中文；后端返回的文案原样保留 */
+  function errorMessage(err: unknown, fallback: string): string {
+    const message = err instanceof Error ? err.message : ''
+    if (!message || /^Failed to fetch$|NetworkError|Load failed/i.test(message)) return fallback
+    return message
+  }
+
   async function fetchRoutes(): Promise<AIRoute[]> {
     loading.value = true
     error.value = null
@@ -71,7 +102,7 @@ export function useAIRoutes() {
       routes.value = res.data || []
       return routes.value
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '加载能力路由失败'
+      error.value = errorMessage(err, '加载能力路由失败，请检查网络后重试')
       return []
     } finally {
       loading.value = false
@@ -89,7 +120,7 @@ export function useAIRoutes() {
       await fetchRoutes()
       return true
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '保存路由失败'
+      error.value = errorMessage(err, '保存路由失败，请检查网络后重试')
       return false
     } finally {
       saving.value = false

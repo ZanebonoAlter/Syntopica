@@ -2,6 +2,7 @@ package admin
 
 import (
 	"github.com/gin-gonic/gin"
+	"syntopica-backend/internal/admin/handler"
 )
 
 // RegisterRoutes registers all admin module routes under the given router group.
@@ -24,6 +25,7 @@ func RegisterRoutes(rg *gin.RouterGroup) {
 		ai.POST("/vendors/:id/models/refresh", RefreshAIVendorModels)
 		ai.POST("/vendors/:id/test", TestAIVendor)
 		ai.GET("/models", ListAIModels)
+		ai.GET("/embedding-dimension", handler.GetEmbeddingDimension)
 		ai.PUT("/models/:id", UpdateAIModel)
 		ai.GET("/routes", ListAIRoutes)
 		ai.PUT("/routes/:capability", UpdateAIRoute)

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import SettingsSectionScheduleSettings from './SettingsSectionScheduleSettings.vue'
 import SettingsSectionSchedulers from './SettingsSectionSchedulers.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -18,12 +19,26 @@ vi.mock('~/api', () => ({
   }),
 }))
 
-vi.mock('~/components/dialog/SchedulerStatusPanel.vue', () => ({
-  default: { name: 'SchedulerStatusPanel', template: '<div>调度器状态</div>' },
-}))
+const triggerScheduler = vi.fn()
+const updateScheduleTime = vi.fn()
+vi.mock('~/composables/useSchedulerStatus', async () => {
+  const { ref } = await import('vue')
+  return {
+    useSchedulerStatus: () => ({
+      schedulerStatuses: ref([
+        { name: 'daily_report', schedule_time: '20:45' },
+        { name: 'board_upgrade_suggest', schedule_time: '06:15' },
+      ]),
+      updateScheduleTime,
+      schedulerTriggerFeedback: ref({}),
+      loadSchedulersStatus: vi.fn(),
+      triggerScheduler,
+    }),
+  }
+})
 
 function mountSection() {
-  return mount(SettingsSectionSchedulers)
+  return mount(SettingsSectionScheduleSettings)
 }
 
 function saveButton(wrapper: ReturnType<typeof mountSection>) {
@@ -45,14 +60,35 @@ afterEach(() => {
 })
 
 describe('SettingsSectionSchedulers', () => {
-  it('loads the daily report time and renders the scheduler status section', async () => {
+  it('调度器状态只读，保留执行按钮，不展示日报时刻', async () => {
+    const wrapper = mount(SettingsSectionSchedulers)
+    expect(wrapper.find('input, textarea, select, [role="switch"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toMatch(/20:45|06:15|编辑|日报生成时刻/)
+    expect(wrapper.findAll('button').map(btn => btn.text())).toEqual(['执行', '执行'])
+    expect(mocks.getSettings).not.toHaveBeenCalled()
+    await wrapper.get('button').trigger('click')
+    expect(triggerScheduler).toHaveBeenCalledWith('daily_report')
+  })
+
+  it('定时与自动化加载真实日报生成时刻', async () => {
     const wrapper = mountSection()
     await flushPromises()
 
     expect(mocks.getSettings).toHaveBeenCalledOnce()
     expect((wrapper.get('[type="time"]').element as HTMLInputElement).value).toBe('20:45')
     expect(wrapper.text()).toContain('日报生成时刻')
-    expect(wrapper.text()).toContain('调度器状态')
+    expect(wrapper.text()).not.toContain('执行')
+  })
+
+  it('版块升级建议时刻沿用调度器接口，不改日报设置', async () => {
+    const wrapper = mountSection()
+    await flushPromises()
+    const input = wrapper.get('[aria-label="版块升级建议生成时刻"]')
+    expect((input.element as HTMLInputElement).value).toBe('06:15')
+    await input.setValue('07:30')
+    await wrapper.findAll('button').filter(btn => btn.text() === '保存')[1]!.trigger('click')
+    expect(updateScheduleTime).toHaveBeenCalledWith('board_upgrade_suggest', '07:30')
+    expect(mocks.saveSettings).not.toHaveBeenCalled()
   })
 
   it('saves an edited time explicitly and shows the saved state', async () => {

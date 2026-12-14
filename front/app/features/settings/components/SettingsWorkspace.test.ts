@@ -36,6 +36,7 @@ vi.mock('~/composables/useOnboarding', () => ({
 }))
 
 // 全部 section 实体 stub（本测试只关心导航/重定向，不渲染面板内容）
+vi.mock('./SettingsSectionScheduleSettings.vue', () => ({ default: { template: '<div data-testid="schedule" />' } }))
 vi.mock('./SettingsSectionFeeds.vue', () => ({ default: { name: 'FeedsStub', template: '<div data-testid="sec-feeds" />' } }))
 vi.mock('./SettingsSectionPreferences.vue', () => ({ default: { name: 'PreferencesStub', template: '<div />' } }))
 vi.mock('./SettingsSectionMarginNotes.vue', () => ({ default: { name: 'MarginNotesStub', template: '<div />' } }))
@@ -56,7 +57,7 @@ const LEGACY_CASES: [string, string, string][] = [
   // SearXNG 面板已下线（switch-margin-note-search-to-deepseek）：旧键落到 tab=web-search
   ['searxng', 'datasources-network', 'web-search'],
   ['rsshub', 'datasources-network', 'rsshub'],
-  ['datasources', 'datasources-network', 'datasources'],
+  ['datasources', 'runtime-status', 'datasource-status'],
   ['proxy', 'datasources-network', 'proxy'],
   ['ai-health', 'runtime-status', 'ai-health'],
   ['queues', 'runtime-status', 'queues'],
@@ -69,6 +70,33 @@ beforeEach(() => {
 })
 
 describe('SettingsWorkspace — 旧键深链重定向', () => {
+  it('全高 split 承载三区，定时与自动化可深链直达', () => {
+    routeQuery.section = 'schedule-settings'
+    const wrapper = mountWorkspace()
+    expect(wrapper.get('.settings-header__desc').text()).toBe('设置日报与版块升级建议的自动生成时刻')
+    expect(wrapper.get('[data-shell-mode="split"]').classes()).toContain('is-full-height')
+    expect(wrapper.findAll('aside .settings-sidebar__item')).toHaveLength(8)
+    expect(wrapper.find('main [data-testid="schedule"]').exists()).toBe(true)
+  })
+
+  it.each(['ai-providers', 'ai-models'])('AI 模型深链 %s 保持可用', (section) => {
+    routeQuery.section = section
+    expect(mountWorkspace().get('h1').text()).toBe('AI 模型')
+  })
+
+  it('切换 section 清除 tab 但保留 capability', async () => {
+    Object.assign(routeQuery, { section: 'runtime-status', tab: 'queues', capability: 'summary' })
+    const wrapper = mountWorkspace()
+    await wrapper.get('[data-onboarding="settings-nav-capability-routes"]').trigger('click')
+    expect(routeQuery).toEqual({ section: 'capability-routes', capability: 'summary' })
+  })
+
+  it('研究数据源旧 tab 跳到诊断区并保留 capability', () => {
+    Object.assign(routeQuery, { section: 'datasources-network', tab: 'datasources', capability: 'summary' })
+    mountWorkspace()
+    expect(routeQuery).toEqual({ section: 'runtime-status', tab: 'datasource-status', capability: 'summary' })
+  })
+
   for (const [legacyKey, newSection, tab] of LEGACY_CASES) {
     it(`?section=${legacyKey} → ${newSection}&tab=${tab}`, () => {
       routeQuery.section = legacyKey

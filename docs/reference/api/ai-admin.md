@@ -18,6 +18,7 @@
 | PUT | `/api/ai/models/:id` | 更新模型配置（enabled/kind/thinking_level/supports_xhigh_max） |
 | GET | `/api/ai/routes` | 列出路由（含模型绑定链） |
 | PUT | `/api/ai/routes/:capability` | 保存路由模型绑定链 |
+| GET | `/api/ai/embedding-dimension` | 查询存量向量的主导维度、来源模型和行数（零模型调用） |
 | GET | `/api/ai/health` | 获取 AI 模型健康快照（primary_model + vendor） |
 | PUT | `/api/ai/health/auto-start-models` | 更新本地模型自动拉起总开关 |
 | POST | `/api/ai/health/reprobe` | 手动触发一次异步健康重探（幂等） |
@@ -181,6 +182,24 @@
 `capability` 取值及业务绑定：`summary`（文章自动总结）、`digest_polish`（日报生成）、`topic_tagging`（事件标签提取）、`open_notebook`（页边注问答）、`embedding`（向量嵌入）。
 
 校验在写入前完成（拒绝时不动任何已存绑定），违反返回 `400`（中文文案原样透传）：模型不存在（`ai model not found`）；模型 stale 或未启用（`模型「X」当前不可绑定（stale 或未启用）`）；类型不匹配（embedding 路由不能挂 llm 模型 / llm 路由不能挂 embedding 模型）；embedding 绑定携带思考档（`embedding 绑定不能携带思考档覆盖`）；thinking_level 非法值。
+
+### GET /api/ai/embedding-dimension
+
+只读查询 `topic_tag_embeddings`，忽略 `dimension` 为空的记录，按 `(dimension, model)` 分组，返回行数最多的一组。`rows` 是该组行数，不是全表总数。**零模型调用**：不会探测当前绑定的模型。刚换模型、尚未重算时，结果可能仍来自旧模型。
+
+查询成功返回 HTTP 200，维度信息在 `data` 中。查询失败返回 HTTP 500 和 `{"success":false,"error":"错误信息"}`。
+
+有存量：
+
+```json
+{"success":true,"data":{"empty":false,"dimension":1024,"model":"bge-m3","rows":51234}}
+```
+
+无存量时也返回 HTTP 200：
+
+```json
+{"success":true,"data":{"empty":true,"dimension":null,"model":null,"rows":0}}
+```
 
 ### GET /api/ai/health
 

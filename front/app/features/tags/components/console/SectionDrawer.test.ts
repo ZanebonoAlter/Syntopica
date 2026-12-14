@@ -35,6 +35,8 @@ const SECTIONS: LaneTimelineSection[] = [
 function mountDrawer(overrides: Record<string, unknown> = {}) {
   return mount(SectionDrawer, {
     attachTo: document.body,
+    // VTU 默认插入 <transition-stub>，会让抽屉比真实 DOM 多一层父节点。
+    global: { stubs: { transition: false } },
     props: {
       open: true,
       boardId: 1974,

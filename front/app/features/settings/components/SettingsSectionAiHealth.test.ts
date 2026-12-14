@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import AppToggle from '~/components/ui/AppToggle.vue'
 
 const healthMock = vi.hoisted(() => ({
   getHealth: vi.fn(),
-  setAutoStartModels: vi.fn(),
   getDegradations: vi.fn(),
 }))
 
@@ -48,7 +46,6 @@ describe('SettingsSectionAiHealth', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     healthMock.getHealth.mockResolvedValue({ success: true, data: snapshotFixture })
-    healthMock.setAutoStartModels.mockResolvedValue({ success: true, data: { enabled: true } })
     healthMock.getDegradations.mockResolvedValue({
       success: true,
       data: { window: '24h', stats: { calls: 3, degradations: 1, failures: 0 }, events: [] },
@@ -78,26 +75,12 @@ describe('SettingsSectionAiHealth', () => {
     expect(wrapper.text()).toContain('检测中')
   })
 
-  it('拨动 auto_start_models 开关调用 PUT 接口', async () => {
+  it('AI 健康仅展示诊断信息，不含自动拉起开关或其他配置控件', async () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    await wrapper.findComponent(AppToggle).find('.app-toggle__track').trigger('click')
-    await flushPromises()
-
-    expect(healthMock.setAutoStartModels).toHaveBeenCalledWith(true)
-  })
-
-  it('开关保存失败时回滚并提示', async () => {
-    healthMock.setAutoStartModels.mockResolvedValue({ success: false, error: '保存失败' })
-    const wrapper = mountPanel()
-    await flushPromises()
-
-    await wrapper.findComponent(AppToggle).find('.app-toggle__track').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.findComponent(AppToggle).props('modelValue')).toBe(false)
-    expect(wrapper.text()).toContain('保存失败')
+    expect(wrapper.text()).not.toContain('自动拉起本地模型')
+    expect(wrapper.find('input, select, textarea, [role="switch"], [role="combobox"], [contenteditable="true"]').exists()).toBe(false)
   })
 
   it('主模型+供应商两列对齐 DTO（primary_model+vendor），无「主 provider」残留文案', async () => {
@@ -135,7 +118,9 @@ describe('SettingsSectionAiHealth', () => {
     expect(wrapper.text()).toContain('降级观测')
     expect(wrapper.text()).not.toContain('窗口内无记录') // 事件非空，不显空态
 
-    await wrapper.find('.evt-row__locate').trigger('click')
+    const locate = wrapper.get('.evt-row button')
+    expect(locate.text()).toContain('定位')
+    await locate.trigger('click')
     expect(routerPush).toHaveBeenCalledWith({ query: { section: 'capability-routes', focus_capability: 'topic_tagging' } })
   })
 })

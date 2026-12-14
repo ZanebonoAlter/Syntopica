@@ -127,7 +127,7 @@ features/
 | `queues` | 队列 | `SettingsSectionQueues` | 复用 `features/ai/components/EmbeddingQueuePanel.vue` + 本 feature 的 `TagQueuePanel.vue`（tag-queue / embedding-queue / merge-reembedding-queue 监控与 retry） |
 | `preferences` | 阅读偏好 | `SettingsSectionPreferences` | 阅读统计、来源评分、推荐偏好 |
 | `firecrawl` | Firecrawl | `SettingsSectionFirecrawl` | Firecrawl 服务配置与抓取参数 |
-| `schedulers` | 定时任务 | `SettingsSectionSchedulers` | 复用 `components/dialog/SchedulerStatusPanel.vue`，13 个 scheduler 状态查看与手动触发 |
+| `schedulers` | 定时任务 | `SettingsSectionSchedulers` | `SettingsSectionSchedulers` 自渲染只读状态列表 + 手动触发（`SchedulerStatusPanel` 已删除）；日报时刻迁到 `schedule-settings` |
 
 > `features/settings/` 只提供工作台编排与 section 外壳；AI 路由/队列/调度等具体面板复用 `features/ai/` 与 `components/dialog/` 的现成实现。
 
