@@ -20,7 +20,7 @@ Scheduler 解决「集中调度周期性后台任务」的问题。Syntopica 有
 
 | 注册名 | 中文名 | 触发 | 说明 |
 | ------ | ------ | ------ | ------ |
-| `log_cleanup` | 日志清理 | 86400s（启动延迟 5min） | 清理过期 `ai_call_logs` 与 `otel_spans` |
+| `log_cleanup` | 日志清理 | 86400s（启动延迟 5min） | 清理过期 `ai_call_logs`（7 天）与 `otel_spans`（默认 3 天、可配 `TRACE_RETENTION_DAYS` 上限 30）；**分批删**（≤5000 行/批、批间 2s、总时长上限 10min，超时留剩余量下次再清） |
 | `aux_label_cleanup` | 辅助标签清理 | 3600s（启动延迟 10min） | 先按 `tag_edge_retention_days`（默认 7 天）回收超窗 `article_topic_tags` 边 + `CleanupOrphanedTags` 收孤儿，再清理无活跃 topic_tag 引用的辅助标签 |
 | `blocked_article_recovery` | 阻塞文章恢复 | 3600s | 恢复卡在 blocked 状态的文章 |
 | `preference_profile_update` | 偏好向量画像重算 | 3600s | 以 `reading_behaviors` 为权重源，按 SemanticBoard 聚合偏好向量（纯向量算术，零 LLM）；见 `flow/discovery.md` |
@@ -125,6 +125,7 @@ auto_refresh scheduler
 |------|------|------|----------|
 | 2026-12-09 | add-server-capability-negotiation | 新增 `GET /api/capabilities` 自述端点与 `client_mode` 三态注册期过滤：档位决定哪些调度 job / 后台 worker 被注册（不注册 = 进程内无此能力），job → 能力分组走 `clientmode` 单一映射表，不在 handler 维护第二份清单（2026-12-14 归档 rework-settings-ia 时补录溯源） | [`openspec/changes/archive/2026-12-09-add-server-capability-negotiation`](../../../openspec/changes/archive/2026-12-09-add-server-capability-negotiation) |
 | 2026-12-12 | rework-settings-ia-and-ai-guidance | 日报生成时刻迁到配置区「定时与自动化」，诊断区保留状态和手动执行。 | [change](../../../openspec/changes/archive/2026-12-14-rework-settings-ia-and-ai-guidance) |
+| 2026-12-11 | guard-sd-card-io-pressure | `log_cleanup` 分批删除 + 保留期可配：`otel_spans` 默认 7 天 → **3 天**（`TRACE_RETENTION_DAYS`，上限 30），单条 DELETE 改为 ≤5000 行/批、批间 2s、总时长上限 10min（超时回剩余量）；队列表保留窗口不变。理由：600MB 级表单条 DELETE 是巨型写事务，属 2026-12-10 整机僵死的触发形态。 | [archive/2026-12-11-guard-sd-card-io-pressure](../../../openspec/changes/archive/2026-12-11-guard-sd-card-io-pressure/) |
 | 2026-12-10 | add-feed-auto-translate | 约束 7 暂停判据扩到翻译 worker（`translation_jobs` 队列入 `TranslationQueue`，领取判据同为 `analysispause.IsPaused()`，另加「打标有活即让路」）；启动收敛清单补 `translation_jobs`（`leased → pending`） | [`openspec/changes/archive/2026-12-10-add-feed-auto-translate`](../../../openspec/changes/archive/2026-12-10-add-feed-auto-translate) |
 | 2026-11-06 | enable-unbound-jit-injection | 约束标签辖区补全：补后端漏网目录与前端业务区信号，修 5 条孤儿标签；未激活档编辑路径 JIT 注入见 change（本 flow 无业务行为变更） | [`openspec/changes/archive/2026-11-06-enable-unbound-jit-injection`](../../../openspec/changes/archive/2026-11-06-enable-unbound-jit-injection) |
 | 2026-09-28 | ai-health-gate-tagging-required | 健康门加硬条件：判定由「宽松双类各一条」改为「核心路由硬条件」——embedding 主通 **且** topic_tagging 主通，打标路由缺失/未绑定/不可达一律 NOT 健康（fail-closed，文章入库前置拦截）；其余非核心路由退出判定（不含探测机制改动） | [`openspec/changes/archive/2026-09-28-ai-health-gate-tagging-required`](../../../openspec/changes/archive/2026-09-28-ai-health-gate-tagging-required) |

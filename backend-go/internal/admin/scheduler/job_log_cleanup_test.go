@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/config"
 	"syntopica-backend/internal/platform/testutil"
 	"syntopica-backend/internal/platform/tracing"
 )
@@ -151,4 +153,169 @@ func TestLogCleanupJobRetention(t *testing.T) {
 	var tagCountAfter int64
 	require.NoError(t, db.Model(&models.TagJob{}).Count(&tagCountAfter).Error)
 	require.Equal(t, int64(3), tagCountAfter, "second run must not touch kept rows")
+}
+
+// TestBatchedDeleteExpiredContract covers the batching semantics from the
+// `log-cleanup` spec delta (guard-sd-card-io-pressure 2.3 / task 7.4): a single
+// short batch must not pay the inter-batch pause, long runs must split, and the
+// total-duration ceiling must stop the job leaving a measurable remainder
+// instead of running until the table is empty.
+//
+// The keyword here is *observable*: the pause is injected, so the assertions see
+// exactly which durations the loop asked for rather than wall-clock guessing.
+func TestBatchedDeleteExpiredContract(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	repository.InitRepository(db)
+	require.NoError(t, tracing.EnsureTracingTable(db))
+
+	seedExpiredSpans := func(t *testing.T, n int) {
+		t.Helper()
+		// 3 days is the default retention; everything here is well past it.
+		expired := time.Now().AddDate(0, 0, -10).UnixNano()
+		rows := make([]map[string]any, 0, n)
+		for i := 0; i < n; i++ {
+			rows = append(rows, map[string]any{
+				"trace_id":             fmt.Sprintf("batch-test-%d", i),
+				"span_id":              fmt.Sprintf("span-%d", i),
+				"name":                 "test-span",
+				"start_time_unix_nano": expired + int64(i),
+				"end_time_unix_nano":   expired + int64(i) + 1000,
+			})
+		}
+		require.NoError(t, db.Table("otel_spans").Create(&rows).Error)
+	}
+
+	type clocked struct {
+		now   time.Time
+		slept []time.Duration
+	}
+	newOpts := func(c *clocked, batchSize int, interval, maxDuration time.Duration) batchDeleteOptions {
+		return batchDeleteOptions{
+			BatchSize:   batchSize,
+			Interval:    interval,
+			MaxDuration: maxDuration,
+			now:         func() time.Time { return c.now },
+			sleep: func(d time.Duration) {
+				c.slept = append(c.slept, d)
+				c.now = c.now.Add(d)
+			},
+		}
+	}
+
+	t.Run("single batch does not sleep", func(t *testing.T) {
+		seedExpiredSpans(t, 3)
+		cutoff := time.Now().AddDate(0, 0, -3).UnixNano()
+		c := &clocked{now: time.Now()}
+
+		res, err := batchedDeleteExpired(context.Background(), db, "otel_spans", "start_time_unix_nano", cutoff,
+			newOpts(c, 5000, 2*time.Second, time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, int64(3), res.Deleted)
+		require.Equal(t, 1, res.Batches)
+		require.Equal(t, int64(0), res.Remaining)
+		require.False(t, res.TimedOut)
+		require.Empty(t, c.slept, "a single short batch must not pay the inter-batch pause")
+	})
+
+	t.Run("multiple batches sleep between batches only", func(t *testing.T) {
+		seedExpiredSpans(t, 5)
+		cutoff := time.Now().AddDate(0, 0, -3).UnixNano()
+		c := &clocked{now: time.Now()}
+
+		res, err := batchedDeleteExpired(context.Background(), db, "otel_spans", "start_time_unix_nano", cutoff,
+			newOpts(c, 2, 2*time.Second, time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, int64(5), res.Deleted)
+		require.Equal(t, 3, res.Batches, "5 rows / batch 2 = 3 batches")
+		require.Equal(t, int64(0), res.Remaining)
+		require.False(t, res.TimedOut)
+		// 3 batches produced 2 pauses; the last batch returns before sleeping.
+		require.Len(t, c.slept, 2)
+		for _, d := range c.slept {
+			require.Equal(t, 2*time.Second, d)
+		}
+	})
+
+	t.Run("duration ceiling stops early and reports remainder", func(t *testing.T) {
+		seedExpiredSpans(t, 10)
+		cutoff := time.Now().AddDate(0, 0, -3).UnixNano()
+		c := &clocked{now: time.Now()}
+
+		// Budget of 5s with a 2s pause: batches start at t=0,2,4, then the
+		// deadline (t=5) is reached and the fourth batch never starts.
+		res, err := batchedDeleteExpired(context.Background(), db, "otel_spans", "start_time_unix_nano", cutoff,
+			newOpts(c, 2, 2*time.Second, 5*time.Second))
+		require.NoError(t, err)
+		require.True(t, res.TimedOut)
+		require.Equal(t, 3, res.Batches)
+		require.Equal(t, int64(6), res.Deleted)
+		require.Equal(t, int64(4), res.Remaining, "leftovers must be reported, not silently ignored")
+	})
+}
+
+// TestLogCleanupJobUsesConfiguredTraceRetention proves the retention setting is
+// actually consumed (spec `otel-business-tracing`: a config field nobody reads
+// is not an implementation). Uses a NON-default value on purpose: asserting
+// with 3 days would stay green even if the job hardcoded "now-3d" again.
+func TestLogCleanupJobUsesConfiguredTraceRetention(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	repository.InitRepository(db)
+	require.NoError(t, tracing.EnsureTracingTable(db))
+
+	prev := config.AppConfig
+	t.Cleanup(func() { config.AppConfig = prev })
+	config.AppConfig = &config.Config{}
+	config.AppConfig.Tracing.RetentionDays = 1
+
+	now := time.Now()
+	rows := []map[string]any{
+		// 2 days old → outside a 1-day window → deleted
+		{"trace_id": "retention-old", "span_id": "s1", "name": "old",
+			"start_time_unix_nano": now.AddDate(0, 0, -2).UnixNano(),
+			"end_time_unix_nano":   now.AddDate(0, 0, -2).UnixNano() + 1000},
+		// 12 hours old → inside the window → kept
+		{"trace_id": "retention-fresh", "span_id": "s2", "name": "fresh",
+			"start_time_unix_nano": now.Add(-12 * time.Hour).UnixNano(),
+			"end_time_unix_nano":   now.Add(-12*time.Hour).UnixNano() + 1000},
+	}
+	require.NoError(t, db.Table("otel_spans").Create(&rows).Error)
+
+	result, err := LogCleanupJob(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Data["last_otel_spans_retention_days"],
+		"job must use the configured retention, not a hardcoded default")
+	require.Equal(t, int64(1), result.Data["last_otel_spans_deleted"])
+
+	// trace_id is CHAR(32), so plucked values come back space-padded.
+	var kept []string
+	require.NoError(t, db.Table("otel_spans").Order("trace_id").Pluck("trace_id", &kept).Error)
+	for i := range kept {
+		kept[i] = strings.TrimSpace(kept[i])
+	}
+	require.Equal(t, []string{"retention-fresh"}, kept)
+
+	// Out-of-range values converge instead of silently widening the window.
+	config.AppConfig.Tracing.RetentionDays = 365
+	require.Equal(t, tracing.MaxRetentionDays, traceRetentionDays())
+	config.AppConfig.Tracing.RetentionDays = 0
+	require.Equal(t, tracing.DefaultRetentionDays, traceRetentionDays())
+}
+
+// TestLogCleanupJobEmptyRunSaysNoRows pins the "no rows to clean" wording the
+// log-cleanup spec asks for: an idle run must be distinguishable in the log
+// from a run that deleted nothing because it silently did nothing.
+func TestLogCleanupJobEmptyRunSaysNoRows(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	repository.InitRepository(db)
+	require.NoError(t, tracing.EnsureTracingTable(db))
+
+	prev := config.AppConfig
+	t.Cleanup(func() { config.AppConfig = prev })
+	config.AppConfig = &config.Config{}
+	config.AppConfig.Tracing.RetentionDays = tracing.DefaultRetentionDays
+
+	result, err := LogCleanupJob(context.Background())
+	require.NoError(t, err)
+	require.Contains(t, result.Summary, "no rows to clean")
+	require.Equal(t, int64(0), result.Data["last_otel_spans_deleted"])
 }

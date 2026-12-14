@@ -234,7 +234,9 @@ SQLite 内存测试每次新建**空库**，迁移在有数据时的行为（回
 
 > **泄漏有三类，不是只有 `exited`**：`created`（建了没跑）/ `exited`（跑完没回收）/ **`running`（测试进程已死、容器还在跑，解着一个空转的 postgres）**。2026-12-10 排查时就撞到 8 个 `running` 的残留（已跑 7~8 小时），而当时的清理命令只挑 `exited`，这一类永远清不到。
 >
-> 判据：带 `org.testcontainers` 标签 ∧（`exited` ∨ `created` ∨（`running` 且创建超过 2 小时））。**不带该标签的容器一律不算泄漏物。**
+> 判据（**含四道身份校验**，标签不是所有权证明）：带 `org.testcontainers` 标签 ∧（`exited` ∨ `created` ∨（`running` 且**本次启动**至今超过 2 小时））**且同时**：① 无 `com.docker.compose.*` 标签（Compose 管理的永不算）；② **没有任何 bind mount**（testcontainers 用匿名卷，生产库是 `./data` bind mount）；③ 不是回收器（`org.testcontainers.reaper=true` 或镜像含 `ryuk`）；④ 名称不是 `syntopica-postgres`。**身份不明（inspect 失败/字段缺失）只报不删。**
+>
+> 两个容易搞错的地方：① 超龄看 **`State.StartedAt`** 而不是创建时间——创建很久但刚重启、测试仍在用的容器会被误杀；② `running` 的容器**默认只报告不删除**，要删得显式 `--force-running`。
 >
 > 日常巡检：`bash scripts/harness/sd-card-io-guard.sh`（默认 dry-run）会把三类都列出来；确认后加 `--apply` 才真删。
 
@@ -248,11 +250,13 @@ docker ps -a --filter name=ryuk # 无输出（sidecar 根本没起来）= 命中
 **清理**：只删带 `org.testcontainers` 标签的测试容器，**不要**动 compose 管理的生产库与数据目录：
 
 ```bash
-# 先看清单（含状态与创建时间），确认没有活跃测试容器再动手
+# 先看清单（含状态与启动时间），确认没有活跃测试容器再动手
 docker ps -a --filter label=org.testcontainers=true --format '{{.Names}}\t{{.Status}}\t{{.CreatedAt}}'
 ```
 
-> 更推荐直接用巡检脚本而不是手敲 `docker rm`：它自带「生产容器与回收器永不入候选」的硬保护（`bash scripts/harness/sd-card-io-guard.sh --apply`）。
+> 更推荐直接用巡检脚本而不是手敲 `docker rm`：它自带四道身份校验 + 「running 默认只报」的保护（`bash scripts/harness/sd-card-io-guard.sh --apply`；清 running 需再加 `--force-running`）。
+
+> 删 exited 容器用的是 `docker rm -f -v`，会连匿名卷一起删——这对测试容器是对的（它们的数据本来就是临时的），也因为如此，**任何带 bind mount 的容器必须被排除在候选外**（否则会真删掉挂载目录里的东西）。
 
 > `syntopica-postgres` 是 `docker-compose.pg.yml` 的持久化容器（数据在 `./data/`），MUST NOT 被当泄漏物删除。
 

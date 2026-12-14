@@ -8,7 +8,7 @@ export SDG_FIXTURE HOME="$SDG_FIXTURE/home"
 export BOOT_CURRENT=cccccccc-cccc-cccc-cccc-cccccccccccc BOOT_PREVIOUS=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 mkdir -p "$HOME" "$SDG_FIXTURE/bin"
 export PATH="$SDG_FIXTURE/bin:$PATH"
-unset SDG_IO_WARN_MS SDG_IO_CRIT_MS SDG_DISK_MIN_FREE SDG_WAL_MAX SDG_DEAD_TUP_PCT
+unset SDG_IO_WARN_MS SDG_IO_CRIT_MS SDG_DISK_MIN_FREE SDG_WAL_MAX SDG_DEAD_TUP_PCT SDG_PG_CONTAINER
 
 cat > "$SDG_FIXTURE/bin/docker" <<'STUB'
 #!/usr/bin/env bash
@@ -16,7 +16,8 @@ set -eu
 cd "$SDG_FIXTURE"
 case $1 in
     exec)
-        [[ $2 == -e && $3 == *default_transaction_read_only=on* && $4 == syntopica-postgres && $5 == psql ]]
+        [[ $2 == -e && $3 == *default_transaction_read_only=on* && $4 == "${EXPECT_PG_CONTAINER:-syntopica-postgres}" && $5 == psql ]]
+        [[ ${PG_UNREACHABLE:-0} != 1 ]] || exit 1
         sql=${!#}
         case $sql in
             'SELECT wal_bytes,'*)
@@ -38,6 +39,11 @@ case $1 in
             'SELECT pid,relid,phase,'*) : ;;
             *) printf '%s\n' "$sql" >> unexpected; exit 1 ;;
         esac ;;
+    logs)
+        [[ $* == "logs --timestamps --since ${SDG_FORENSICS_SINCE:-48h} --tail ${SDG_FORENSICS_TAIL:-20000} -- ${EXPECT_PG_CONTAINER:-syntopica-postgres}" ]]
+        touch logs_called
+        if [[ -f pg-logs ]]; then cat pg-logs >&2; fi
+        [[ ${LOGS_FAIL:-0} != 1 ]] ;;
     ps)
         [[ $* == *'--filter label=org.testcontainers=true'* ]]
         cat ids ;;
@@ -203,7 +209,7 @@ contains '[skipped] journald: 已记录基线，待下次重启验证'; excludes
 [[ $(<"$boot_file") == "${BOOT_CURRENT//-/}" ]] || fail '应建立 boot ID 基线'
 ok 'R-10：有更早历史却缺上一轮 ID 报 CRIT；首次记录基线只报 skipped'
 run 0 --quiet
-contains '[INFO] sd-card-io-guard: 检查 6 项，正常 6，跳过 0，越线 0'
+contains '[INFO] sd-card-io-guard: 检查 7 项，正常 7，跳过 0，越线 0；PG 取证追加 0 行'
 [[ $out != *$'\n'* ]] || fail '全正常 quiet 应只有一行摘要'
 STORAGE=unavailable run 0 --quiet
 contains '跳过 1（跳过：journald）'
@@ -268,4 +274,64 @@ snapshot_line=$(grep -F '[WARN] snapshot: ' <<< "$out")
 out=$(<"${snapshot_line##*快照采集不完整：}")
 contains 'INCOMPLETE: IO 采样缺失'
 ok 'R-9：IO 采样缺失同样标 INCOMPLETE 并返回 1'
+archive="$HOME/.syntopica/logs/pg-forensics-$(date +%Y%m).log"
+previous_archive="$HOME/.syntopica/logs/pg-forensics-$(date -d "$(date +%Y-%m-01) -1 day" +%Y%m).log"
+state="$HOME/.syntopica/logs/.pg-forensics-state"
+pg_line='2026-12-10T07:00:00.123456789Z 2026-12-10 07:00:00.123 UTC [42] LOG:  '
+for n in {1..205}; do printf '%scheckpoint starting: fixture %s\n' "$pg_line" "$n"; done > "$SDG_FIXTURE/pg-logs"
+cp "$SDG_FIXTURE/pg-logs" "$SDG_FIXTURE/expected-archive"
+run 0
+contains '[OK] forensics: PG 取证日志本轮追加 205 行'
+cmp -s "$archive" "$SDG_FIXTURE/expected-archive" || fail '第一批归档内容有误'
+[[ $(wc -l < "$state") == 200 ]] || fail '指纹缓存应保留 200 条'
+# 上月已归档但不在指纹缓存里的行不应写入本月。
+vacuum="${pg_line}automatic vacuum of table fixture"
+printf '%s\n' "${pg_line}checkpoint complete: previous month" > "$previous_archive"
+printf '%s\n' "$vacuum" >> "$SDG_FIXTURE/expected-archive"
+{
+    printf '%s\n' "$vacuum"
+    cat "$archive" "$previous_archive"
+    printf '%s\n' "$vacuum" "${pg_line/LOG:/STATEMENT:}SELECT 'automatic vacuum'"
+} > "$SDG_FIXTURE/pg-logs"
+SDG_PG_CONTAINER=fixture-pg EXPECT_PG_CONTAINER=fixture-pg run 0 --quiet --json
+python3 -c 'import json, sys; f=[x for x in json.load(sys.stdin)["findings"] if x["check"] == "forensics"]; assert len(f)==1 and "追加 1 行" in f[0]["message"]' <<< "$out"
+run 0 --quiet
+contains 'PG 取证追加 0 行'
+[[ $out != *$'\n'* ]] || fail '归档成功不应增加 quiet 输出行'
+cmp -s "$archive" "$SDG_FIXTURE/expected-archive" || fail '第二批应只追加一条新日志'
+[[ $(<"$previous_archive") == "${pg_line}checkpoint complete: previous month" ]] || fail '不应修改旧月份归档'
+ok '3.8：两批重叠超过 200 行（含上月重复及同时间戳新行），只追加新行，重跑追加 0 行'
+
+# R-23/R-24：窗口必须比巡检周期宽（否则每轮晚点就永久缺一段），
+# 且 vacuum 的续行（I/O timings / WAL usage）必须一起归档——那才是“多贵”的证据。
+grep -q 'SDG_FORENSICS_SINCE:-48h' "$(dirname "$0")/sd-card-io-guard.sh" || fail 'R-23：归档窗口默认应为 48h（需宽于 24h 巡检周期）'
+vac_header="${pg_line}automatic vacuum of table fixture: index scans: 1"
+{
+    printf '%s\n' "$vac_header"
+    printf '2026-12-10T07:00:01.000000001Z \tpages: 0 removed, 10 remain\n'
+    printf '2026-12-10T07:00:01.000000002Z \tI/O timings: read: 1234.567 ms, write: 8.000 ms\n'
+    printf '2026-12-10T07:00:01.000000003Z \tWAL usage: 3 records, 1 full page images, 4096 bytes\n'
+    # 紧随其后的“别条”多行消息不能被当成续行吞进来
+    printf '%s\n' "${pg_line}recovery finished"
+    printf '2026-12-10T07:00:02.000000001Z \tshould-not-be-archived\n'
+} > "$SDG_FIXTURE/pg-logs"
+rm -f "$SDG_FIXTURE/logs_called"
+run 0
+# 续行进的是归档文件，不是 stdout——要核对文件本身。
+grep -q 'I/O timings: read: 1234.567 ms' "$archive" || fail 'R-24：vacuum 续行 I/O timings 未归档'
+grep -q 'WAL usage: 3 records' "$archive" || fail 'R-24：vacuum 续行 WAL usage 未归档'
+if grep -q 'should-not-be-archived' "$archive"; then fail 'R-24：别条消息的续行被误收'; fi
+# 后面「读取失败不应归档部分日志」以 expected-archive 为基线，这里同步重设基线。
+cp -- "$archive" "$SDG_FIXTURE/expected-archive"
+ok 'R-23/R-24：归档窗口宽于巡检周期；vacuum 续行（I/O timings、WAL usage）随表头归档，别条续行不误收'
+
+printf '%s\n' "${pg_line}checkpoint complete: failed stream" > "$SDG_FIXTURE/pg-logs"
+LOGS_FAIL=1 run 0
+contains '[WARN] forensics:'
+cmp -s "$archive" "$SDG_FIXTURE/expected-archive" || fail 'Docker 读取失败不应归档部分日志'
+rm -f -- "$SDG_FIXTURE/logs_called"
+PG_UNREACHABLE=1 run 0
+contains '[skipped] forensics: PG 不可达'
+[[ ! -e $SDG_FIXTURE/logs_called ]] || fail 'PG 不可达时不应读取 Docker 日志'
+ok '3.8：Docker 读取失败只 WARN，PG 不可达时跳过归档'
 printf 'PASS: sd-card-io-guard smoke\n'

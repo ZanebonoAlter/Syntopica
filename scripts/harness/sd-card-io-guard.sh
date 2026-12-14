@@ -18,6 +18,7 @@
 # 退出码：0 正常、WARN 或跳过；1 阻断或快照不完整；2 参数或安装操作错误。
 set -uo pipefail
 export LC_ALL=C
+PG_CONTAINER=${SDG_PG_CONTAINER:-syntopica-postgres}
 
 usage() {
     printf '%s\n' \
@@ -25,6 +26,7 @@ usage() {
         '                         [--force-running] [--max-running-age SECONDS] [--install|--uninstall] [--help]' \
         '默认 dry-run；只有 --apply --force-running 同用才可能移除超龄运行中容器。' \
         '  --quiet 省略正常/跳过明细，末尾汇总；--snapshot 写入 ~/.syntopica/logs/。' \
+        '每轮（含 dry-run）追加 PG 取证日志到 ~/.syntopica/logs/；SDG_PG_CONTAINER 指定 PG 容器。' \
         '阈值环境变量（默认）: SDG_IO_WARN_MS=40 SDG_IO_CRIT_MS=100 SDG_DEAD_TUP_PCT=30' \
         '  SDG_DISK_MIN_FREE=10%,5000000000（百分比、字节可单填或逗号并列；任一越线即阻断）' \
         '  SDG_WAL_MAX=2000000000（字节）；--max-running-age 默认 7200 秒。' \
@@ -111,7 +113,7 @@ report() {
                 if [[ ${check_levels[$check]:-} != over ]]; then check_levels[$check]=skipped; fi
                 skipped_details+=("$check") ;;
         esac
-        if [[ $level == OK || $level == skipped ]]; then return 0; fi
+        if [[ $level == OK || $level == skipped ]] && [[ $json != 1 || $check != forensics ]]; then return 0; fi
     fi
     if ((json)); then
         findings+=("$level" "$check" "$message")
@@ -122,7 +124,7 @@ report() {
 
 quiet_summary() {
     local check normal=0 skipped=0 over=0 details=
-    for check in io disk wal tables containers journald; do
+    for check in io disk wal tables forensics containers journald; do
         case ${check_levels[$check]:-} in
             OK) ((normal+=1)) ;;
             skipped) ((skipped+=1)) ;;
@@ -138,7 +140,9 @@ quiet_summary() {
         printf -v details '%s、' "${uniq[@]}"
         details="（跳过：${details%、}）"
     fi
-    report INFO sd-card-io-guard "检查 6 项，正常 $normal，跳过 $skipped$details，越线 $over"
+    local forensics=
+    if [[ -n $pg_forensics_count ]]; then forensics="；PG 取证追加 $pg_forensics_count 行"; fi
+    report INFO sd-card-io-guard "检查 7 项，正常 $normal，跳过 $skipped$details，越线 $over$forensics"
 }
 
 emit_json() {
@@ -198,7 +202,7 @@ io_delta() {
 
 pg() {
     timeout -k 1s 2s docker exec -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=1500' \
-        syntopica-postgres psql -X -U postgres -d syntopica -tAc "$1" 2>/dev/null
+        "$PG_CONTAINER" psql -X -U postgres -d syntopica -tAc "$1" 2>/dev/null
 }
 
 wal_sample() {
@@ -260,6 +264,7 @@ check_pg() {
     local data name heap toast indexes total live dead pct level seen='|' table sizes note
     # 仅查询元数据和估计计数，不扫描表或 TOAST。
     if data=$(pg "SELECT coalesce(sum(size),0) FROM pg_ls_waldir()") && uint "$data"; then
+        pg_reachable=1
         level=OK; if ((data > wal_max)); then level=WARN; fi
         report "$level" wal "WAL 目录 ${data}B；告警上限 ${wal_max}B"
     else
@@ -271,6 +276,7 @@ check_pg() {
         AND relname IN ('otel_spans','topic_tag_embeddings','semantic_labels') ORDER BY relname"); then
         report skipped tables '无法读取表统计（PG 不可达、超时或权限不足）'; return
     fi
+    pg_reachable=1
     while IFS='|' read -r name heap toast indexes total live dead; do
         [[ -n $name ]] || continue
         seen+="$name|"
@@ -288,6 +294,93 @@ check_pg() {
     for table in otel_spans topic_tag_embeddings semantic_labels; do
         if [[ $seen != *"|$table|"* ]]; then report skipped tables "$table 无表统计"; fi
     done
+}
+
+archive_pg_forensics() (
+    local dir="$HOME/.syntopica/logs" batch
+    umask 077
+    mkdir -p -- "$dir" && exec 9<"$dir" && flock -n 9 || return 1
+    # 窗口必须比巡检周期（24h）宽：两者相等时零重叠，每轮晚启动几十秒、
+    # 或某一轮失败/机器停机，那一段日志就永远进不了归档（容器一重建就没了）。
+    # 去重是按内容做的，窗口宽一点没有副作用。
+    # 不归档 Docker 诊断与 SQL 语句，但**保留 vacuum 条目的续行**——
+    # `I/O timings` / `WAL usage` / `system usage` 都在续行里，
+    # 丢了它们等于把“这次真空到底多贵”这个唯一线索扔了。
+    batch=$(timeout -k 1s 2s docker logs --timestamps --since "${SDG_FORENSICS_SINCE:-48h}" --tail "${SDG_FORENSICS_TAIL:-20000}" -- "$PG_CONTAINER" 2>&1 |
+        awk '
+            # 注意：--timestamps 给**每一行**都加时间戳（含续行），所以不能靠
+            # “有无时间戳”判续行。真正的标志是： vacuum 条目的续行以 TAB 开头。
+            $1 ~ /^[0-9][0-9][0-9][0-9]-[^ ]+Z$/ {
+                msg = substr($0, length($1) + 2)
+                sub(/^[0-9].* \[[0-9]+\] (LOG|WARNING|ERROR):[[:space:]]+/, "", msg)
+                if (msg ~ /^(checkpoint (starting|complete)|automatic vacuum)([ :]|$)/) {
+                    keep = 1
+                    print
+                    next
+                }
+                if (msg ~ /^\t/) { if (keep) print; next }   # 续行：只跟当前匹配条目
+                keep = 0
+            }
+        ') || return 1
+    if [[ -z $batch ]]; then printf '0\n'; return; fi
+    python3 -c '
+from datetime import date, timedelta
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import sys
+
+root = Path(sys.argv[1])
+today = date.today()
+archive = root / f"{today:pg-forensics-%Y%m.log}"
+previous = root / f"{today.replace(day=1) - timedelta(days=1):pg-forensics-%Y%m.log}"
+state = root / ".pg-forensics-state"
+try:
+    recent = state.read_text(encoding="ascii").splitlines()[-200:]
+except FileNotFoundError:
+    recent = []
+seen = set(recent)
+pending = {}
+for line in sys.stdin.buffer:
+    digest = sha256(line).hexdigest()
+    if digest not in seen:
+        pending[line] = digest
+
+# 指纹缓存不是游标：窗口重叠超过 200 行、月底或上轮写完日志但没更新状态时，
+# 仍以已归档原文为准。不按时间戳截断本轮输入，因此同一时间戳的不同原文不会丢。
+for path in (archive, previous):
+    if not pending:
+        break
+    try:
+        with path.open("rb") as history:
+            for line in history:
+                pending.pop(line, None)
+                if not pending:
+                    break
+    except FileNotFoundError:
+        pass
+if pending:
+    with archive.open("ab") as output:
+        output.writelines(pending)
+    with NamedTemporaryFile(mode="w", encoding="ascii", dir=root, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            output.write("\n".join((recent + list(pending.values()))[-200:]) + "\n")
+            output.close()
+            temp.replace(state)
+        finally:
+            temp.unlink(missing_ok=True)
+print(len(pending))' "$dir" <<< "$batch"
+)
+
+check_pg_forensics() {
+    if ((!pg_reachable)); then
+        report skipped forensics 'PG 不可达或只读检查无结果，跳过取证归档'
+    elif pg_forensics_count=$(archive_pg_forensics 2>/dev/null); then
+        report OK forensics "PG 取证日志本轮追加 $pg_forensics_count 行"
+    else
+        report WARN forensics 'PG 取证日志归档失败（日志读取、目录锁或文件写入），不影响巡检判定'
+    fi
 }
 
 # 1: 受保护或不符合条件；2: 身份不明；3: 在运行、只报告。
@@ -318,7 +411,8 @@ try:
         or "ryuk" in image.lower()):
         sys.exit(1)
     name = name[1:]
-    if name.lower() == "syntopica-postgres":
+    configured_pg = sys.argv[2].lstrip("/").lower()
+    if name.lower() in ("syntopica-postgres", configured_pg) or obj["Id"].startswith(configured_pg):
         sys.exit(1)
     if name.lower().startswith("reaper_") or "ryuk" in name.lower():
         sys.exit(1)
@@ -329,7 +423,7 @@ try:
     print(name, status, started, sep="|")
 except (KeyError, TypeError, ValueError):
     sys.exit(2)
-' "$id" <<< "$data") || return "$?"
+' "$id" "$PG_CONTAINER" <<< "$data") || return "$?"
     IFS='|' read -r name status started <<< "$row"
     if [[ $status == running ]]; then
         epoch=$(date -d "$started" +%s 2>/dev/null) && now=$(date +%s) || return 2
@@ -521,11 +615,13 @@ main() {
     thresholds
     local -A check_levels=()
     local -a skipped_details=()
+    local pg_reachable=0 pg_forensics_count=
     rc=0; findings=()
     check_io
     if ((snapshot)); then write_snapshot; fi
     check_disk
     check_pg
+    check_pg_forensics
     check_containers
     check_journal
     if ((quiet)); then quiet_summary; fi

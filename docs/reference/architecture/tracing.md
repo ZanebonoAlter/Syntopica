@@ -178,6 +178,14 @@ tracing.TraceSchedulerTick("auto_refresh", "cron", func(ctx context.Context) {
 
 所有 span 目前写入 PostgreSQL 表 `otel_spans`（通过 GORM）。
 
+**体量与保留（guard-sd-card-io-pressure，2026-12）**：这张表在树莓派的 SD 卡上，因此有三道约束——
+
+1. **写入瘦身**：`db.statement` 属性按 512 rune 截断（先折叠空白），表名另记 `db.sql.table`；`otel_spans` 自身的写入/删除不产生 span（含 `Raw`/`Exec` 形态，按 SQL 直接目标表判）。
+2. **保留期可配**：默认 **3 天**（`TRACE_RETENTION_DAYS`，上限 30），由 `log_cleanup` 作业消费；早前硬编码 7 天。
+3. **删除分批**：清理作业按 ≤5000 行/批、批间 2s、总时长上限 10min 删除，超时留剩余量下次再清——单条 `DELETE` 作用于这张表本身就是巨型写事务（2026-12-10 整机僵死的形态）。
+
+> 红线量与排查顺序见 [`standard/backend/storage-io.md`](../standard/backend/storage-io.md)。
+
 核心字段如下：
 
 | 字段 | 说明 |

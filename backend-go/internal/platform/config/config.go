@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/spf13/viper"
+
+	"syntopica-backend/internal/platform/tracing"
 )
 
 type Config struct {
@@ -120,6 +122,7 @@ type CORSConfig struct {
 
 type TracingConfig struct {
 	SampleRatio    float64 `mapstructure:"sample_ratio"`
+	RetentionDays  int     `mapstructure:"retention_days"`
 	InstrumentGORM bool    `mapstructure:"instrument_gorm"`
 	InstrumentHTTP bool    `mapstructure:"instrument_http"`
 }
@@ -189,6 +192,7 @@ func LoadConfig(configPath string) error {
 	viper.SetDefault("log.file.compress", true)
 
 	viper.SetDefault("tracing.sample_ratio", 0.05)
+	viper.SetDefault("tracing.retention_days", tracing.DefaultRetentionDays)
 	viper.SetDefault("tracing.instrument_gorm", true)
 	viper.SetDefault("tracing.instrument_http", true)
 
@@ -291,6 +295,18 @@ func applyEnvOverrides(cfg *Config) {
 			cfg.Tracing.SampleRatio = r
 		} else {
 			fmt.Printf("Config: invalid TRACE_SAMPLE_RATIO %q (want 0.0-1.0), keeping default %.2f\n", v, cfg.Tracing.SampleRatio)
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("TRACE_RETENTION_DAYS")); v != "" {
+		if d, err := strconv.Atoi(v); err == nil {
+			if clamped, changed := tracing.NormalizeRetentionDays(d); changed {
+				fmt.Printf("Config: TRACE_RETENTION_DAYS %q out of range (1-%d), using %d days\n", v, tracing.MaxRetentionDays, clamped)
+				cfg.Tracing.RetentionDays = clamped
+			} else {
+				cfg.Tracing.RetentionDays = clamped
+			}
+		} else {
+			fmt.Printf("Config: invalid TRACE_RETENTION_DAYS %q (want integer days), keeping %d\n", v, cfg.Tracing.RetentionDays)
 		}
 	}
 	if v := os.Getenv("TRACE_INSTRUMENT_GORM"); v != "" {

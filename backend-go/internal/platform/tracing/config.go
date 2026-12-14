@@ -1,9 +1,35 @@
 package tracing
 
+// otel_spans retention bounds. The table lives on the SD card, and every
+// retained day costs roughly 90MB of heap at the post-truncation span volume
+// (2026-12-10 measured 647MB / 667,945 rows under the old 7-day window).
+const (
+	// DefaultRetentionDays is used when nobody configures anything. Three days
+	// still covers the routine question "why was yesterday's request slow".
+	DefaultRetentionDays = 3
+	// MaxRetentionDays caps operator overrides: past this the table grows faster
+	// than the daily cleanup can reclaim, which is exactly the SD-card IO risk
+	// this bound exists to prevent.
+	MaxRetentionDays = 30
+)
+
+// NormalizeRetentionDays clamps an operator-provided retention window into
+// [1, MaxRetentionDays] and reports whether the value had to change, so callers
+// can warn once instead of silently honoring an out-of-range setting.
+// Non-positive values mean "unset" and fall back to DefaultRetentionDays.
+func NormalizeRetentionDays(days int) (int, bool) {
+	if days <= 0 {
+		return DefaultRetentionDays, true
+	}
+	if days > MaxRetentionDays {
+		return MaxRetentionDays, true
+	}
+	return days, false
+}
+
 type Config struct {
 	Enabled       bool
 	TableName     string
-	RetentionDays int
 	BufferSize    int
 	FlushInterval int
 	Debug         bool
@@ -22,7 +48,6 @@ func DefaultConfig() Config {
 	return Config{
 		Enabled:        true,
 		TableName:      "otel_spans",
-		RetentionDays:  7,
 		BufferSize:     100,
 		FlushInterval:  5,
 		SampleRatio:    0.05,
