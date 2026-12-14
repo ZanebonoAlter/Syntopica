@@ -8,7 +8,7 @@ name: desktop-shell-windows
 
 on:
   push:
-    branches: [develop, master]
+    branches: [develop, master, ci/desktop-s1-parentwatch-f42b2c45]
     paths:
       - "desktop/shell/**"
       - "front/**"
