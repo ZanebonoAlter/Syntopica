@@ -111,7 +111,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 监听地址与进程级开关（都只走环境变量）：
 
 - **监听地址**：`SERVER_LISTEN_ADDR`（`host:port`）优先于 `:<SERVER_PORT>`；端口写 `0` 由系统分配，实际端口看 `listening` 事件。不设则与以前完全一样，监听全接口。
-- **父进程监视**：`SYNTOPICA_PARENT_PID` 为正整数并且边车 stdin 是管道时，读到 EOF 即优雅关停（`reason=parent-exited`）。Unix 还每秒比较父进程号；Windows 的父进程号不随父进程退出改变，靠管道检测。服务器装法不设这个变量。
+- **父进程监视**：`SYNTOPICA_PARENT_PID` 为正整数时启用，两条信号取先到——① Windows 用 `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject` 等父进程句柄，父进程终止即失效（强杀也必然触发）；② 边车 stdin 是管道时读到 EOF（壳退出关掉写端）。Unix 额外每秒比较父进程号。触发后一律 `RequestShutdown("parent-exited")`。服务器装法不设这个变量；边车 stdin 不是管道时只靠句柄/父进程号。
 - **阶段耗时**：上面每个启动阶段都单独计时，随 `ready` 事件的 `stages` 字段输出——它是「ready 到底慢在哪」的唯一数据源。
 
 ## 当前路由面
@@ -256,7 +256,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 | --- | --- | --- |
 | 信号 | `SIGINT` / `SIGTERM`（`SetupGracefulShutdown` 注册） | `signal` |
 | HTTP | `POST /admin/shutdown`（仅环回 + JSON；先回 200 再 `go` 关停） | `http:<请求体 reason>`，空则 `http:unspecified` |
-| 父进程监视 | `SYNTOPICA_PARENT_PID` 为正整数时，壳接入的 stdin 管道关闭；Unix 上父进程号变化也会触发 | `parent-exited` |
+| 父进程监视 | `SYNTOPICA_PARENT_PID` 为正整数时，父进程句柄失效（Windows）或壳接入的 stdin 管道关闭；Unix 上父进程号变化也会触发 | `parent-exited` |
 
 序列开始与结束各往 stdout 打一行 `shutdown` 事件（`step` 分别是 `start` 与 `done`，`reason` 带触发原因），壳据此知道「已经在下线」还是「已经下完」。序列本身按**固定五步**执行（graceful-shutdown-hardening change 重构、board-health-triage-advice 插入 repair 步；实现见 `backend-go/internal/app/runtime.go`）：
 

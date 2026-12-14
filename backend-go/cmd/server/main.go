@@ -131,6 +131,7 @@ func run() int {
 		if pid := appbootstrap.ParentPID(); pid > 0 {
 			appbootstrap.WatchParent(pid)
 			appbootstrap.WatchParentPipe()
+			appbootstrap.WatchParentProcess(pid)
 		}
 		pg, err := localpg.Ensure(appbootstrap.StartupContext(), localpg.Options{
 			BinDir: binDir, DataDir: dataDir, Logger: sidecarLog, OnStage: progress,
@@ -325,6 +326,7 @@ func run() int {
 		if pid := appbootstrap.ParentPID(); pid > 0 {
 			appbootstrap.WatchParent(pid)
 			appbootstrap.WatchParentPipe()
+			appbootstrap.WatchParentProcess(pid)
 		}
 	}
 

@@ -82,7 +82,7 @@
 ### D13 壳与启动入口
 
 - `--local` 不再需要/不再注入 `DATABASE_DSN`。启动脚本已删除，职责归位：壳旁边只要有 `app\` 目录就按发布包本地模式处理，spawn 前检查 7 个必需文件，缺文件就在失败页列出，绝不退回远程地址询问。命令行只要出现 `--server-url`（合法或非法）就不参与自动本地判定；显式 `--local` / `SYNTOPICA_LOCAL=1` 仍可强制本地。
-- 壳被结束时的清理靠 stdin 管道：壳在整个生命周期里握住边车 stdin 写端，进程死亡后写端关闭，边车读到 EOF 自行优雅关停并停库（D16）。
+- 壳被结束时的清理靠两条信号：stdin 管道 EOF（写端随壳关闭）+ 父进程句柄失效（Windows，内核对象）。强杀时写端可能没关干净，所以句柄是主力，管道是补充（D16、R-42）。
 - **揭窗时机前移**：S0 是「收到 `ready` 才导航并揭窗」，首启 initdb 要几十秒，窗口会一直隐着——前端启动屏根本没机会显示。改为 `listening` 就导航（未就绪期页面与静态资源已放行），`ready` 只收敛状态、不重载页面。`LoopState` 加 `navigated` 保证只导航一次。
 
 ### D14 测试与验收
@@ -101,12 +101,14 @@
 
 **Windows CI 已回填（2026-12-03）。** [Windows CI run 47118734125](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47118734125) 全绿：release 版壳 261 秒编完，包布局自检通过（顶层只有 `Syntopica.exe`、`app\` 齐全、图标非空白且已嵌入 exe），包内库端到端冒烟通过。
 
-### D16 父进程死亡：Windows 靠 stdin 管道（R-37）
+### D16 父进程死亡：Windows 用内核句柄 + stdin 管道两条信号（R-37，R-42 修正）
 
 - **为什么 `os.Getppid()` 不够**：Windows 上父进程结束后，子进程记录的父进程号不会变成 0 或失效值；边车继续运行时那个比较永远成立。任务管理器结束壳之后，sidecar 与 PostgreSQL 会留在后台，sidecar 还握着数据目录锁，下次双击会撞「数据目录被占用」。
 - **协议**：壳用 `Stdio::piped()` 起边车，并把 `ChildStdin` 写端存进 `SidecarHandle`，随句柄存活；边车 stdin 是管道，读到 EOF 就走既有优雅关停序列（含停 PG）并以 0 退出。壳正常关窗仍先发 `/admin/shutdown`，管道只是任何退出方式下的兜底。
 - **生命周期**：spawn 成功即把写端移入句柄；失败页摘句柄、重试重拉、关窗收尾与 `RunEvent::Exit` 都随句柄释放写端。重试只在新边车 spawn 成功后才替换/登记，旧管道不会交接到新进程。
-- **CI 验证**：包内库端到端冒烟第二幕用 `ProcessStartInfo` 重定向 stdin/stdout/stderr，等 `/health` 200 且 `pg=embedded` 后关闭 stdin，断言 30 秒内边车退出码 0、`postmaster.pid` 对应进程退出、本包 postgres 无残留、服务端与数据库端口释放。
+- **R-42 修正（2026-12-11 实机）**：只靠管道不够——壳被任务管理器结束/崩溃时写端可能没关干净，边车永远读不到 EOF（用户实测单杀 `Syntopica.exe` 后 PostgreSQL 仍在，关掉边车那个控制台窗口才一起停）。因此 Windows 上另外用 `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject` 监视父进程句柄：内核对象在父进程终止时必定 signaled，不依赖对方配合。两条信号任一到达即 `RequestShutdown("parent-exited")`。
+- **控制台窗口**：边车是控制台子系统程序，壳拉起时必须 `CREATE_NO_WINDOW`，否则系统给它分配一个黑窗口；用户关掉那个窗口等于给控制台进程组发 `CTRL_CLOSE_EVENT`，数据库被硬杀（R-43）。
+- **CI 验证**：第二幕用 `ProcessStartInfo` 重定向 stdin，正常读到 EOF 后自退（理想路径）；第三幕故意不关 stdin、把 `SYNTOPICA_PARENT_PID` 指向一个已经退出的进程，边车必须在 60 秒内自退、退出码 0、postgres 与端口都释放（强杀路径）。
 
 ## 2. 核心逻辑（伪代码）
 

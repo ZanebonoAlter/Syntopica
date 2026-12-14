@@ -204,6 +204,14 @@ fn local_command(bin: &Path, cwd: &Path) -> Command {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    // 边车是控制台子系统程序：不显式掐掉控制台，Windows 会为它弹一个黑窗口（用户
+    // 关掉那个窗口等于给进程发 CTRL_CLOSE_EVENT，数据库跟着硬死）。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     command
 }
 

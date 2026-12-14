@@ -49,6 +49,22 @@
 - **WHEN** 边车在 `pg_database` 阶段以退出码 1 退出
 - **THEN** 失败页显示「启动失败（退出码 1）」、最后阶段 `pg_database` 与边车日志路径，用户不需要打开控制台
 
+### Requirement: 壳被强杀时边车自行关停
+
+壳 SHALL 把边车 stdin 接成管道并在整个生命周期里握住写端；边车 SHALL 在读到 EOF 时优雅关停。管道 EOF MUST NOT 作为唯一依凭：壳被强杀（任务管理器结束进程、崩溃、被调试器接管）时写端可能没关干净，边车 SHALL 另外监视父进程自身是否还活着（Windows 等父进程内核句柄，Unix 比较父进程号），任一信号到达即自行优雅关停并停库，不得继续占用数据目录锁。父进程在边车启动时就已不存在时，边车 SHALL 直接退出，不停留 PostgreSQL 进程。
+
+边车 MUST NOT 在 Windows 上弹出控制台窗口：用户关掉那个窗口等于给整个控制台进程组发 `CTRL_CLOSE_EVENT`，数据库会被硬杀。
+
+#### Scenario: Windows 上壳被任务管理器结束
+
+- **WHEN** 用户在 Windows 任务管理器里结束 `Syntopica.exe`（写端可能来不及关，EOF 收不到）
+- **THEN** 边车经父进程句柄发现父进程已终止，在数秒内自行优雅关停并停止 PostgreSQL；再次双击能正常启动，不报数据目录被占用
+
+#### Scenario: 父进程已死且 stdin 一直没关
+
+- **WHEN** 边车启动时 `SYNTOPICA_PARENT_PID` 指向的进程已经不存在，而 stdin 管道写端仍被其他进程持有
+- **THEN** 边车不接受业务请求、自行以 0 退出，且不停留 postgres 进程
+
 ## MODIFIED Requirements
 
 ### Requirement: 关闭即退出且不留残留进程
@@ -57,7 +73,6 @@
 
 壳等待边车退出的上限 SHALL 不小于边车各关停步骤的有界超时之和加上停库时间（HTTP 5s + repair 10s + 调度器 30s + workers 10s + 停库 17s），当前为 90 秒；不得在边车还没走到停库步骤前就把边车杀掉。
 
-壳 SHALL 把边车 stdin 接成管道，并在壳的整个生命周期里握住写端。壳被强制结束时，写端 SHALL 随进程结束关闭；边车读到 EOF 后 SHALL 自行优雅关停，本地 PostgreSQL 也 SHALL 随之退出，不得继续占用数据目录锁。
 
 #### Scenario: 调度器关停卡满 30 秒
 
@@ -74,10 +89,6 @@
 - **WHEN** 优雅停库在 12 秒内没有完成（`fast` 超时）
 - **THEN** 降级为立即停止并记录，壳仍然退出
 
-#### Scenario: Windows 上壳被任务管理器结束
-
-- **WHEN** 用户在 Windows 任务管理器里结束 `Syntopica.exe`
-- **THEN** 壳的 stdin 写端关闭，边车在数秒内自行优雅关停并停止 PostgreSQL；再次双击能正常启动，不报数据目录被占用
 
 ### Requirement: Windows 分发约束
 

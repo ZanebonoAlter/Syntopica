@@ -240,7 +240,7 @@ cargo run -j 2 -- --local
 | 边车就绪前退出 | 失败页显示退出码；包文件不全会指出缺项，收到过 `stage` 事件则附上边车日志路径 |
 | 启动超时 | 60s 没收到新事件即超时，每收到一条事件就续期，但总等待不超过 180s。超时结束边车并显示失败页 |
 | 就绪后边车退出 | 转失败页「本地服务已退出」，点「重试」重新启动（新随机端口） |
-| 壳被强杀 | 边车 stdin 管道读到 EOF 后走优雅关停并停库；Unix 还会检测父进程号变化，Windows 靠管道 |
+| 壳被强杀 | 两条信号取先到：父进程句柄失效（Windows，内核对象，强杀也必然触发）、边车 stdin 管道读到 EOF；Unix 还会检测父进程号变化。触发后边车优雅关停并停库，不留孤儿 PostgreSQL |
 
 **已知限制**：
 
@@ -425,6 +425,24 @@ bash scripts/dev/start-dev.sh back --restart   # 或手动重启 go run
 **红线量、排查顺序、明确不该做的事**（例如为什么不能调小 `max_wal_size`、为什么 `write=` 不是卡顿证据、为什么 `autovacuum_count=0` 不能当证据）→ [standard/backend/storage-io.md](./standard/backend/storage-io.md)。
 
 **日常巡检**：`bash scripts/harness/sd-card-io-guard.sh`（默认 dry-run）检查 IO 延迟、磁盘水位、WAL 体积、表膨胀、testcontainers 泄漏、journald 生效状态；`--snapshot` 写现场快照到 `~/.syntopica/logs/`。
+
+#### journald 必须落到磁盘（否则重启后查不到上一轮）
+
+树莓派官方包 `raspberrypi-sys-mods` 在 `/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf` 里写了 `Storage=volatile`，它**排在你改的 `/etc/systemd/journald.conf` 之后**，会把它覆盖掉——这就是「明明配了 persistent、重启后日志还是没了」的原因。正确做法是加一个**文件名排序更靠后**的 drop-in（systemd 按文件名合并，后者覆盖前者）：
+
+```bash
+sudo mkdir -p /etc/systemd/journald.conf.d        # 本机原本没有这个目录
+sudo tee /etc/systemd/journald.conf.d/99-persistent-storage.conf >/dev/null <<'EOF'
+[Journal]
+Storage=persistent
+EOF
+sudo systemctl restart systemd-journald && sudo journalctl --flush
+```
+
+- **不要改 `/usr/lib/` 里那个文件**：`raspberrypi-sys-mods` 一升级就覆盖回去，而且没人会想到是这个原因。
+- 判据取**合并后的末值**且只认 `[Journal]` 段：`systemd-analyze cat-config systemd/journald.conf | awk '/^\[Journal\]/{f=1;next} /^\[/{f=0} f&&/^Storage=/{v=$0} END{print v}'`。
+- 落盘后会占 SD 卡空间，上限由主配置 `SystemMaxUse=1G` 控制（实测 283MB）。这是**有意用少量 SD 写入换重启后的证据**。
+- 跨重启判据不是「`--list-boots` 有两行」（那只证明有历史），而是**上一轮的 boot ID 仍在列表里**——巡检脚本会保存基线并在下一轮核对。
 
 ### PostgreSQL autovacuum 调优（docker-compose.pg.yml）
 
