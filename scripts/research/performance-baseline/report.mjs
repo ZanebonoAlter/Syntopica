@@ -111,6 +111,8 @@ export function analyzeRounds(input) {
     groups.get(k).rounds.push(r)
   }
   const ran = r => Array.isArray(r.leaves) && r.leaves.length > 0
+  // lint / vet / build 这类非测试命令没有「用例」可实跑：正常完成不算未实跑，失败 / 超时 / 中断照列。
+  const notTest = r => r.runner === null && r.outcome === 'completed'
   const groupList = [...groups.values()].map(g => {
     const executed = g.rounds.reduce((a,r)=>a+(r.leaves?.length ?? 0),0)
     const unique = new Set(g.rounds.flatMap(r => r.leaves ?? [])).size
@@ -122,7 +124,7 @@ export function analyzeRounds(input) {
     return { sample, status: !rs.length ? '缺测' : !live.length ? '不可比' : whole ? '有证据' : '有证据（记录有缺字段或无效）',
       runs: rs.length, executed: live.reduce((a,r)=>a+r.leaves.length,0), unique: new Set(live.flatMap(r=>r.leaves)).size,
       cachedPkgs: rs.reduce((a,r)=>a+(r.cached?.length ?? 0),0), skipped: rs.reduce((a,r)=>a+(r.skipped?.length ?? 0),0),
-      sumMs: rs.reduce((a,r)=>a+r.waitMs,0), notRun: rs.filter(r => !ran(r)).map(r => `${r.label}（${r.outcome}）`),
+      sumMs: rs.reduce((a,r)=>a+r.waitMs,0), notRun: rs.filter(r => !notTest(r) && !ran(r)).map(r => `${r.label}（${r.outcome}）`),
       byTrigger: Object.fromEntries([...new Set(rs.map(r=>r.trigger))].map(t => [t, rs.filter(r => r.trigger === t).length])) }
   })
   const clocks = new Set(rounds.map(r => r.clock))

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nearestRank, unionMs, sanitizeArg, buildReport, loadRun, analyzeRounds } from './report.mjs'
-import { samples } from './lib/records.mjs'
+import { samples, validate } from './lib/records.mjs'
 import { diffContainers, planCommand, parseGo, parseVitest } from './measure-verify.mjs'
 
 const browser = 'browser:win11-edge-a', pi = 'pi:boot-a'
@@ -195,6 +195,20 @@ test('Vitest 叶子结果与命令改写：补 -json / json reporter，不插入
   } finally { rmSync(v.tmpDir, { recursive: true, force: true }) }
   assert.throws(() => planCommand(['pnpm','test:unit','--','app/a.test.ts']), /不要插入 --/)
   assert.equal(planCommand(['golangci-lint','run','./...']).runner, null)
+})
+
+test('非测试回合：lint / vet / build 的 runner 为 null 不算缺字段，完成的不列未实跑，失败的照列', () => {
+  const nontest = (label, sample, t, extra = {}) => roundRow(label, sample, 'gate', t, { command: ['go','vet','./...'], argv: ['go','vet','./...'], runner: null, leaves: null, unique: null, cached: null, skipped: null, ...extra })
+  const d = analyzeRounds(input({ round: [nontest('v', 'cross', 0), nontest('b', 'cross', 1000, { tEnd: 2000, waitMs: 1000, outcome: 'failed', exitCode: 1 }), roundRow('t', 'cross', 'gate', 3000)] }))
+  assert.equal(sampleOf(d, 'cross').status, '有证据')
+  assert.deepEqual(sampleOf(d, 'cross').notRun, ['b（failed）'])
+  const rep = buildReport(input({ round: [...fullRound(), nontest('v', 'cross', 90000)] }))
+  assert.equal(rep.devReady, true)
+  assert.ok(!rep.gaps.some(g => g.includes('v（')))
+  const { runner, ...noRunner } = nontest('x', 'cross', 0)
+  assert.ok(validate('round', noRunner).missing.includes('runner'))
+  assert.ok(validate('round', nontest('y', 'cross', 0, { runner: 'make' })).errors.includes('运行器错误'))
+  assert.deepEqual(validate('round', nontest('z', 'cross', 0)), { missing: [], errors: [] })
 })
 
 test('容器回收：只回收本窗口新增（含兜底标签），启动前集合不动', () => {

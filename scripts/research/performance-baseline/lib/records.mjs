@@ -1,6 +1,7 @@
 export const schemaVersion = 1
 export const samples = ['fe-single', 'be-single', 'cross', 'reverify']
 export const triggers = ['controlled', 'manual', 'gate', 'patrol']
+export const runners = ['go', 'vitest'] // null = 非测试命令（lint / vet / build）
 export const outcomes = ['correct', 'wrong', 'timeout', 'failure', 'cancelled']
 export const cells = ['switch/idle', 'open/idle', 'switch/load', 'open/load']
 export const number = x => Number.isFinite(x) && x >= 0
@@ -10,7 +11,7 @@ const fields = {
   plan: 'environment isolationEvidence frozen limits batches rounds diagnostics correctness recommendations',
   web: 'environment source batch op action load clock endClock start end outcome foreground calibrated errorMs',
   window: 'environment batch clock start end covered clean completed oldestMs host',
-  round: 'environment label sample trigger cwd head dirty goVersion command argv runner clock tTrigger tEnd outcome host tree containers',
+  round: 'environment label sample trigger cwd head dirty goVersion command argv clock tTrigger tEnd outcome host tree containers',
 }
 const stringList = x => Array.isArray(x) && x.every(string)
 
@@ -32,6 +33,9 @@ export function validate(kind, r) {
   }
   if (kind === 'round') {
     if (!samples.includes(r.sample) || !triggers.includes(r.trigger) || !string(r.label)) errors.push('样本或入口错误')
+    // runner 是显式三态：go / vitest / null（非测试命令）；缺键才算缺字段。
+    if (!('runner' in r)) missing.push('runner')
+    else if (r.runner !== null && !runners.includes(r.runner)) errors.push('运行器错误')
     const { tTrigger, tFirstFeedback, tEnd } = r
     if (!number(tTrigger) || !number(tEnd) || tEnd < tTrigger) errors.push('回合时间错误')
     if (tFirstFeedback != null && (!number(tFirstFeedback) || tFirstFeedback < tTrigger || tFirstFeedback > tEnd)) errors.push('首反馈时间错误')
