@@ -9,7 +9,8 @@ change `establish-performance-baseline` 的本地工具，只靠 Node 26 自带�
 | `report.mjs` | 读证据目录，按 B-01～B-05 输出「有证据 / 缺测 / 不可比」与缺口清单 |
 | `report.test.mjs` | 离线报告最小回归集（`node --test`），用例对应 spec 的 Scenario |
 | `lib/records.mjs` | 四类记录的字段表与校验；Go / Vitest 叶子结果归并 |
-| `lib/host-sample.mjs` | 树莓派整机与进程树采样器，500 ms 节拍 |
+| `lib/host-sample.mjs` | 树莓派整机与进程树采样器，500 ms 节拍（每个采样点自带 `busyPct` / `iowaitPct`） |
+| `lib/noise.mjs` | 宿主噪声判定：上限取 plan.json 的 `noise` 段，逐采样点比 `busyPct` / `iowaitPct` |
 
 证据根默认 `docs/srs/architecture-evolution/i0-evidence/`（已被 .gitignore 忽略，只留本地）。目录结构：
 
@@ -71,6 +72,7 @@ node --test scripts/research/performance-baseline/report.test.mjs
 | `environment` | 环境与样本指纹 |
 | `isolationEvidence` | 隔离依据（独立实例、测试库、数据目录、浏览器配置） |
 | `frozen` `limits` | 固定的版本、顺序、缓存、种子；误差、异常、资源与队列边界 |
+| `noise` | 宿主噪声上限 `{ hostBusyPctMax, hostIowaitPctMax }`，单位百分比；缺省 `15` / `10` 是**预演后冻结前的临时缺省，Windows 预演时复核** |
 | `batches[]` | 预登记批次，`{ id, ops[] }`，网页记录按 `批次/操作号` 对账 |
 | `rounds[]` | 预登记的验证回合 |
 | `diagnostics` `correctness` `recommendations` | 诊断依据、正确性对照、建议 |
@@ -95,10 +97,13 @@ node --test scripts/research/performance-baseline/report.test.mjs
 | --- | --- |
 | `batch` `clock` `start` `end` | 关联批次；`clock` 是 `pi:<boot_id>`，树莓派单调墙钟 |
 | `covered` | 采样窗口是否覆盖该批 |
-| `clean` | 空闲组没有日常批处理且能确认 |
+| `clean` | 空闲组没有日常批处理、**且没有宿主噪声超限**、且能确认；`false` 是判定结果，不是缺字段 |
 | `completed` | 负载组实际完成量，`> 0` 才算推进 |
 | `oldestMs` | 最老待办年龄 |
-| `host` | `busyPct` `iowaitPct` `readSectors` `writeSectors` `ioTicksMs` `minAvailableBytes` |
+| `host` | `busyPct` `iowaitPct` `readSectors` `writeSectors` `ioTicksMs` `minAvailableBytes`（整窗区间差） |
+| `interference.hostNoise` | 超限时记 `{ sampleTs, busyPct, iowaitPct, limits }`；`sampleTs` 是命中的那个采样点，`null` 表示按整窗区间差判定；未超限记 `null` |
+| `interference.noiseLimits` `noiseLimitsSource` | 本批实际使用的上限与来源（`plan.json` / `缺省值`），报告复算时优先用它 |
+| `interference.contaminated` | 同窗日常实例在跑批 |
 
 **round**（一回合验证）
 
@@ -124,6 +129,8 @@ node --test scripts/research/performance-baseline/report.test.mjs
 - **采样就是证据边界**。500 ms 节拍会漏掉节拍间出生并退出的短命进程（编译、连接器、短命令尤其明显）；进程树 RSS 是同一时刻各进程之和，共享页重复计；`iowait`、`busy`、SD 卡读写是整机区间差，不能冒充单条命令自身，短于一秒的窗口还会受 10 ms tick 粒度影响；本机 cgroup v2 没有 memory 控制器、`/proc/pressure` 不可读，容器内存峰值与 PSI 一律 `null` 并写原因。
 - **跨机时钟不相减**。浏览器记录只用 `browser:` 时钟，树莓派记录只用 `pi:` 时钟；混用直接判记录无效，批间时钟不同不合并。
 - **分位数用最近秩**。排序后第 `ceil(n × p)` 项，`n = 0` 记不可用；合并是对合并样本重新取秩，不平均各批 P95。
+- **噪声是机器判定，不靠人眼看资源字段**。上限读 `<runId>/plan.json` 的 `noise.hostBusyPctMax` / `noise.hostIowaitPctMax`（缺省 15 / 10）；**任一采样点**（间隔 ≥100 ms）或整窗区间差超限即记 `interference.hostNoise`。空闲窗口命中 → `clean=false`（记录仍然合法），该批按 B-02 拒签、整批补测；负载窗口只记录噪声，**不改**负载推进判定——负载本身就会抬高 busy / iowait。
+- **窗口批次逐个判，不看有没有配对的浏览器记录**。`report.mjs` 对每个 `window/*.jsonl` 批次判 `clean=false`（含 `hostNoise`）、来源不是 `win-lan`、负载未推进、`covered=false`，可签收的也列出来（无浏览器记录记「演练/可签收」）。当场没判噪声的老记录（只有整窗 `host`）按同一上限重算，不会因为 `clean` 当年写了 `true` 就放过。
 
 ## 容器硬性回收
 
@@ -147,3 +154,4 @@ docker ps -a --filter label=org.testcontainers=true --format '{{.ID}} {{.Names}}
 - 采样器只能看到自己能读的进程；容器内进程的 `/proc/<pid>/io` 读不到，进程读写量会记 `null` 并写原因。
 - 采样器按进程组归属，命令自己 `setsid` 或交给守护进程的子孙不在进程树里，只能从整机与 Docker scope 侧面看。
 - `report.mjs` 只做离线校验与汇总，不判断性能好不好，也不给优化排位；两条基线任一不齐，顶部就是「未就绪」。
+- 噪声判定按「任一 500 ms 采样点超限」算，**单个尖峰就判整批**：树莓派 SD 卡一阵刷盘就可能把 `iowait` 顶到 90% 以上（本轮改完实测到过一次），空闲窗口会被判不可签收。这是刻意保守——宁可整批补测，不拿污染窗口签收；觉得过严就把 `plan.json` 的 `noise` 上限调高并在 plan 里写清依据。

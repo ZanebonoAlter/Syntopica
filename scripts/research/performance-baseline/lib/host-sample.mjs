@@ -17,10 +17,14 @@ const hz = conf('CLK_TCK'), page = conf('PAGESIZE')
 export const clock = `pi:${read('/proc/sys/kernel/random/boot_id').trim() || 'unknown'}`
 export const now = () => Number(process.hrtime.bigint()) / 1e6
 
-function counters() {
+function cpuCounters() {
   const cpu = read('/proc/stat').split('\n')[0].trim().split(/\s+/).slice(1,9).map(Number)
+  return { total: cpu.reduce((a,b)=>a+b,0), idle: cpu[3], wait: cpu[4] }
+}
+function counters() {
+  const cpu = cpuCounters()
   const disk = read('/proc/diskstats').split('\n').find(l => /\smmcblk0\s/.test(l))?.trim().split(/\s+/).map(Number) ?? []
-  return { total: cpu.reduce((a,b)=>a+b,0), idle: cpu[3], wait: cpu[4], readSectors: disk[5], writeSectors: disk[9], ioTicksMs: disk[12] }
+  return { ...cpu, readSectors: disk[5], writeSectors: disk[9], ioTicksMs: disk[12] }
 }
 const availableBytes = () => Number(read('/proc/meminfo').match(/^MemAvailable:\s+(\d+)/m)?.[1])*1024
 
@@ -29,8 +33,20 @@ export function startSampling() {
   const reasons = new Set(), samples = []
   let group, minAvailable = Infinity, peak = -Infinity, unreadableIo = 0
   const known = (n, reason) => Number.isFinite(n) && n >= 0 ? n : (reasons.add(reason), null)
+  // 逐点整机占用：噪声判定要看「任一采样点超限」，整窗平均会把几秒的突发摊薄掉。
+  let prevCpu = cpuCounters(), prevAt = now()
+  function hostDelta(at) {
+    const cpu = cpuCounters(), total = cpu.total - prevCpu.total, wait = cpu.wait - prevCpu.wait
+    const idle = cpu.idle - prevCpu.idle, span = at - prevAt
+    prevCpu = cpu
+    prevAt = at
+    // 间隔太短（首个点、attach 追加点）受 10 ms tick 粒度干扰，不拿来判噪声。
+    if (!(total > 0) || span < 100) return { busyPct: null, iowaitPct: null }
+    return { busyPct: 100*(total-idle-wait)/total, iowaitPct: 100*wait/total }
+  }
   function tick() {
     const at = now(), available = availableBytes()
+    const point = hostDelta(at)
     minAvailable = Math.min(minAvailable, available)
     let rss = 0, count = 0
     if (group) for (const pid of readdirSync('/proc')) {
@@ -58,7 +74,7 @@ export function startSampling() {
       const prev = scopes.get(id)
       scopes.set(id, { first: prev ? prev.first : usage, last: usage, peak: Math.max(prev ? prev.peak : 0, memory), observations: (prev?.observations ?? 0)+1 })
     }
-    samples.push({ at, count, rssBytes: count ? rss : null, availableBytes: available, scopes: current?.length ?? null })
+    samples.push({ at, ...point, count, rssBytes: count ? rss : null, availableBytes: available, scopes: current?.length ?? null })
   }
   tick()
   const timer = setInterval(tick, intervalMs)

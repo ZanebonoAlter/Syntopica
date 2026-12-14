@@ -233,3 +233,72 @@ test('从证据目录读取：无法解析的行、缺目录都计入缺口并�
     assert.deepEqual([empty.gaps.length, empty.webReady, empty.devReady], [9, false, false])
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+// ——— 宿主噪声：把「靠人眼看资源字段」变成脚本判定（design.md B-02/B-03） ———
+const noiseCaps = { hostBusyPctMax: 15, hostIowaitPctMax: 10 }
+const noiseOf = (busyPct, iowaitPct, sampleTs = 12000) => ({ sampleTs, busyPct, iowaitPct, limits: { ...noiseCaps } })
+const sceneOf = (report, batch) => report.windows.batches.find(b => b.batch === batch)
+
+test('空闲窗口宿主噪声：超限判不可签收并单列，老记录（clean=true）按同一口径重算，上限来自 plan', () => {
+  const noisy = winRow('b-idle', 0, 30000, { mode: 'idle', clean: false, interference: { hostNoise: noiseOf(19.46, 1.09), noiseLimits: noiseCaps } })
+  assert.deepEqual(validate('window', noisy), { missing: [], errors: [] })
+  const rep = buildReport(input({ window: [noisy] }))
+  const s = sceneOf(rep, 'b-idle')
+  assert.deepEqual([s.label, s.signable], ['不可签收', false])
+  assert.match(s.reasons.join(), /空闲组 clean=false/)
+  assert.match(s.reasons.join(), /宿主噪声超限：busy 19\.5%（上限 15%）/)
+  assert.ok(rep.gaps.includes(`窗口批 b-idle 不可签收：${s.reasons.join('；')}`))
+  assert.match(rep.markdown, /\| b-idle \| idle \| 0 \| 是 \| 否 \|/)
+
+  // 预演那批的实际形态：当场没判噪声（clean=true），只有整窗 host 超限，报告不得放过。
+  const legacy = winRow('b-legacy', 0, 30000, { mode: 'idle', host: { busyPct: 19.46, iowaitPct: 1.09, readSectors: 1, writeSectors: 1, ioTicksMs: 1, minAvailableBytes: 1e9 } })
+  const old = buildReport(input({ p: planFor([]), window: [legacy] }))
+  assert.equal(legacy.clean, true)
+  assert.equal(sceneOf(old, 'b-legacy').label, '不可签收')
+  assert.match(sceneOf(old, 'b-legacy').reasons.join(), /clean 记为 true，但宿主噪声超限/)
+
+  // 上限写进 plan 就按 plan 判：25% 时同一批不再是噪声。
+  const relaxed = buildReport(input({ p: { ...plan(), noise: { hostBusyPctMax: 25, hostIowaitPctMax: 10 } }, window: [legacy] }))
+  assert.deepEqual([sceneOf(relaxed, 'b-legacy').signable, sceneOf(relaxed, 'b-legacy').label], [true, '演练/可签收'])
+
+  // 契约自洽：idle 记了宿主噪声却仍 clean=true 的记录直接判无效（这是本轮要堵的那个洞）。
+  const contradictory = winRow('b-bad', 0, 30000, { mode: 'idle', clean: true, interference: { hostNoise: noiseOf(19.46, 1.09) } })
+  assert.ok(validate('window', contradictory).errors.includes('空闲窗口宿主噪声超限却仍标 clean'))
+})
+
+test('空闲窗口干净：有 win-lan 记录记可签收，只有窗口记录记演练/可签收', () => {
+  const clean = winRow('b-idle-clean', 0, 30000, { mode: 'idle' })
+  const w = webRow('b-idle-clean', 'op0', 'switch', 'idle', 1000, 5)
+  const s = sceneOf(buildReport(input({ p: planFor([w]), web: [w], window: [clean] })), 'b-idle-clean')
+  assert.deepEqual([s.signable, s.label, s.reasons, s.notes.length], [true, '可签收', [], 0])
+  const solo = buildReport(input({ window: [clean] }))
+  assert.deepEqual([sceneOf(solo, 'b-idle-clean').label, solo.gaps.filter(g => g.startsWith('窗口批')).length], ['演练/可签收', 0])
+})
+
+test('负载窗口噪声超限：只记 hostNoise 不改 clean，也不阻断负载推进判定', () => {
+  const loadWin = winRow('b-load-noise', 0, 30000, {
+    mode: 'load', completed: 12, progress: { completed: 12, failed: 0 },
+    host: { busyPct: 31.5, iowaitPct: 2, readSectors: 9, writeSectors: 9, ioTicksMs: 9, minAvailableBytes: 1e9 },
+    interference: { hostNoise: noiseOf(31.5, 2, null), noiseLimits: noiseCaps },
+  })
+  assert.deepEqual(validate('window', loadWin), { missing: [], errors: [] })
+  const s = sceneOf(buildReport(input({ window: [loadWin] })), 'b-load-noise')
+  assert.deepEqual([loadWin.clean, s.signable, s.reasons, s.label], [true, true, [], '演练/可签收'])
+  assert.match(s.notes.join(), /宿主噪声超限：busy 31\.5%（上限 15%）/)
+  assert.match(s.notes.join(), /只记录不改负载推进判定/)
+  assert.match(s.notes.join(), /整窗区间差/)
+})
+
+test('没有 web 批次记录时：缺口清单逐个单列窗口批原因（未覆盖 / 负载未推进 / 来源不符）', () => {
+  const cov = winRow('b-uncovered', 0, 30000, { mode: 'idle', covered: false })
+  const stalled = winRow('b-stalled', 0, 30000, { mode: 'load', completed: 0, progress: { completed: 0, failed: 0 } })
+  const rep = buildReport(input({ window: [cov, stalled] }))
+  assert.equal(rep.windows.batches.length, 2)
+  assert.ok(!rep.web.cells.some(c => c.batches.length))
+  assert.ok(rep.gaps.some(g => g.startsWith('窗口批 b-uncovered 不可签收：') && g.includes('covered=false')))
+  assert.ok(rep.gaps.some(g => g.startsWith('窗口批 b-stalled 不可签收：') && g.includes('负载未实际推进')))
+  assert.match(rep.markdown, /## 窗口批次逐批判定/)
+  const offLan = buildReport(input({ web: [webRow('b-src', 'op0', 'open', 'idle', 1000, 5, 'correct', { source: 'loopback' })], window: [winRow('b-src', 0, 30000, { mode: 'idle' })] }))
+  assert.match(sceneOf(offLan, 'b-src').reasons.join(), /来源不是 win-lan（loopback）/)
+  assert.equal(sceneOf(offLan, 'b-src').webRows, 1)
+})

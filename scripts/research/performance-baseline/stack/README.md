@@ -63,11 +63,19 @@
 - **批次**：`batch`、`mode`（`idle`/`load`）、`environment`
 - **时段**：`clock`（`pi:<boot_id>`）、`start`、`end`、`wallStartIso`、`wallEndIso`、`covered`
 - **空闲依据**：`idleBasis`（`analysisPausedBefore/After`、`aiHealthyBefore`、`timingFeedsAutoRefreshCount`、`initialTagQueue`/`finalTagQueue`、`initialRefreshingIds`/`finalRefreshingIds`）
-- **干扰观测**：`interference`（`dailyHealthBefore/After`、`dailySchedulersActive`、`dailyTagQueuePendingBefore/After`、`contaminated`）
+- **干扰观测**：`interference`（`dailyHealthBefore/After`、`dailySchedulersActive`、`dailyTagQueuePendingBefore/After`、`contaminated`、`hostNoise`、`noiseLimits`、`noiseLimitsSource`）
 - **负载证据**：`loadEvidence`（`loadSources`、`timingSourcesUntouched`、`intervalMs`、`ticks`、`feedRefreshesSent`、`feedRefreshesSkippedBusy`、`schedulerTriggers` 含每次 `accepted`/`status`/`reason`、`fixtureRevisionRange`、`fixtureRequestsDelta`、`excludedCompetition`）
 - **进度**：`progress`（`completed`、`failed`、`inFlightAtEnd`、`oldestMs`）与顶层 `completed`、`oldestMs`、`clean`
 - **资源**：`host`（`busyPct`、`iowaitPct`、`readSectors`、`writeSectors`、`ioTicksMs`、`minAvailableBytes`）与 `appProcess`（`unit`、`pid`、`tree`）
 - **计量范围**：`measurementScope`（`hostSource`、`sampleIntervalMs: 500`、`sampleCount`、`cgroupMemoryAvailable: false`、`psiAvailable: false`、`reasons`）
+
+### 5.1 宿主噪声判定（`lib/noise.mjs`）
+
+- **上限从 `plan.json` 读**：`<runId>/plan.json` 的 `noise.hostBusyPctMax` / `noise.hostIowaitPctMax`（百分比），缺席时用缺省 `15` / `10`——这是**预演后冻结前的临时缺省，Windows 预演时复核**。启动日志会打一行 `噪声上限：…（来源 plan.json / 缺省值）`。
+- **判的是「任一采样点」**：`host-sample.mjs` 每个 500 ms 采样点自带区间差 `busyPct` / `iowaitPct`（间隔 <100 ms 的点记 `null`，受 10 ms tick 粒度干扰，不拿来判）。任一点超限，或整窗区间差超限，就记 `interference.hostNoise = { sampleTs, busyPct, iowaitPct, limits }`；整窗判定时 `sampleTs` 记 `null`。
+- **空闲窗口（A 组）**：命中噪声就把 `clean` 置 `false`（记录仍然过 `validate('window')`），stdout 打 `⚠ 该批不可签收：…`，按 B-02 保留记录、整批补测。`clean=true` 却带 `hostNoise` 的记录会被 `records.validate` 判无效。
+- **负载窗口（B 组）**：只记录 `hostNoise`，**不改** `clean` 的负载推进判定——负载本身就会抬高 busy / iowait，拿同一上限卡会把真实负载当噪声。stdout 只打一行 `注意：…`。
+- **离线报告同口径**：`report.mjs` 对每个 window 批次重算/复用该判定，`interference.noiseLimits` 优先于 plan（记的是当场生效的上限）；老记录只有整窗 `host` 时按整窗区间差重算。
 
 ## 6. 启动验收步骤（下一轮派发直接执行，对应 task 3.2）
 
@@ -102,8 +110,8 @@
    ```
    期望与证据核对：
    - 产出 `docs/srs/architecture-evolution/i0-evidence/$RUN_ID/window/A-smoke.jsonl` 与 `B-smoke.jsonl`；
-   - A 组：`clean=true`（若窗口内日常实例正在跑批则 `interference.contaminated=true` 且 `clean=false`，按 B-01 拒签补测）、`idleBasis.timingFeedsAutoRefreshCount=0`、`host` 六项与 `measurementScope.cgroupMemoryAvailable=false` 完整；
-   - B 组：`loadEvidence.feedRefreshesSent > 0`、`progress.completed > 0`、`loadEvidence.fixtureRevisionRange[1] > 0`、`loadEvidence.schedulerTriggers` 有 `accepted` 记录、`loadEvidence.excludedCompetition` 明列未测竞争、`timingSourcesUntouched` 全部未刷新。
+   - A 组：`clean=true`（若窗口内日常实例正在跑批则 `interference.contaminated=true` 且 `clean=false`；若宿主无关进程噪声超限则 `interference.hostNoise` 有值、`clean=false`、stdout 打 `⚠ 该批不可签收`——两种情况都按 B-01 拒签补测）、`idleBasis.timingFeedsAutoRefreshCount=0`、`host` 六项与 `measurementScope.cgroupMemoryAvailable=false` 完整；
+   - B 组：`loadEvidence.feedRefreshesSent > 0`、`progress.completed > 0`、`loadEvidence.fixtureRevisionRange[1] > 0`、`loadEvidence.schedulerTriggers` 有 `accepted` 记录、`loadEvidence.excludedCompetition` 明列未测竞争、`timingSourcesUntouched` 全部未刷新；若 `interference.hostNoise` 有值，只核对它是负载自身抬高（不改 `clean`），不据此拒签。
 5. **停栈与日常实例核对**
    ```bash
    bash scripts/research/performance-baseline/stack/stop.sh

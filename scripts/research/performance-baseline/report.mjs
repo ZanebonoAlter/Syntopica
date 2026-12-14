@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cells, outcomes, samples, validate } from './lib/records.mjs'
+import { describeNoise, findHostNoise, noiseLimits } from './lib/noise.mjs'
 
 // 最近秩：排序后第 ceil(n × p) 项；n = 0 → null，不补零。
 export const nearestRank = (values, p) => {
@@ -103,6 +104,39 @@ export function analyzeWeb(input) {
 }
 
 const groupKey = r => JSON.stringify([r.sample, r.trigger, r.cwd, r.head, (r.argv ?? []).map(sanitizeArg), r.env ?? {}])
+
+// 窗口批次逐批判定：不依赖是否匹配到浏览器记录（design.md B-02/B-03：噪声或无法确认 → 整批补测）。
+export function analyzeWindows(input) {
+  const windows = checked('window', input.window), web = checked('web', input.web)
+  const planLimits = noiseLimits(input.plan)
+  const batches = windows.map(win => {
+    const rows = web.filter(w => w.batch === win.batch)
+    const sources = [...new Set(rows.map(r => r.source).filter(s => typeof s === 'string'))]
+    // 当场落盘的结论优先，老记录（只有整窗 host）按同一口径重算，不能因为没标记就当成干净。
+    const limits = win.interference?.noiseLimits ? noiseLimits({ noise: win.interference.noiseLimits }) : planLimits
+    const noise = win.interference?.hostNoise ?? findHostNoise({ host: win.host }, limits)
+    const completed = win.completed ?? null, failed = win.progress?.failed ?? null
+    const load = win.mode === 'load', reasons = [], notes = []
+    if (win.errors.length || win.missing.length) reasons.push(`窗口记录无效或缺字段（${[...win.errors, ...win.missing.map(m => `缺 ${m}`)].join('；')}）`)
+    if (win.covered !== true) reasons.push('采样窗口未覆盖该批（covered=false）')
+    if (load && !(win.completed > 0)) reasons.push(`负载未实际推进（completed=${completed ?? 'null'}）`)
+    if (sources.some(s => s !== 'win-lan')) reasons.push(`来源不是 win-lan（${sources.join('，')}）`)
+    const dirty = load
+      ? `负载窗口 clean=false（日常干扰或刷新失败：completed=${completed ?? 'null'}，failed=${failed ?? 'null'}）`
+      : '空闲组 clean=false（日常实例跑批或无法确认窗口未被污染）'
+    if (win.clean !== true) reasons.push(noise && !load ? `${dirty}；${describeNoise(noise, limits)}` : dirty)
+    else if (noise) {
+      if (load) notes.push(`${describeNoise(noise, limits)}；负载本身会抬高 busy / iowait，只记录不改负载推进判定`)
+      else reasons.push(`空闲组 clean 记为 true，但${describeNoise(noise, limits)}`)
+    }
+    const signable = reasons.length === 0
+    return { batch: win.batch, mode: win.mode ?? null, webRows: rows.length, sources, covered: win.covered === true, clean: win.clean === true,
+      completed, oldestMs: win.oldestMs ?? null, host: win.host ?? null, limits, noise, signable, notes, reasons,
+      label: signable ? (rows.length ? '可签收' : '演练/可签收') : '不可签收' }
+  })
+  return { limits: planLimits, batches, broken: input.window.filter(r => !r.ok).map(r => r.where) }
+}
+
 export function analyzeRounds(input) {
   const rounds = checked('round', input.round), groups = new Map()
   for (const r of rounds) {
@@ -135,7 +169,7 @@ export function analyzeRounds(input) {
 }
 
 export function buildReport(input) {
-  const web = analyzeWeb(input), dev = analyzeRounds(input)
+  const web = analyzeWeb(input), dev = analyzeRounds(input), win = analyzeWindows(input)
   const pc = input.plan ? validate('plan', input.plan) : null
   const b01 = pc && !pc.errors.length && !pc.missing.length ? '有证据' : '缺测'
   const webReady = b01 === '有证据' && web.cells.every(c => c.status === '有证据' && c.merged.comparable)
@@ -156,10 +190,14 @@ export function buildReport(input) {
   }
   for (const k of dev.broken) gaps.push(`回合记录无法解析：${k}`)
   if (dev.mixedClocks) gaps.push('回合跨多次开机（pi 时钟标识不一致），时段不能合并')
-  return { ready, webReady, devReady, b01, web, dev, gaps, markdown: render({ ready, webReady, devReady, b01, web, dev, gaps, dir: input.dir, plan: input.plan }) }
+  // 没有 web 记录的窗口批次也要单列：只出现 window/*.jsonl 的批次法走网页格那条路。
+  for (const b of win.batches) if (!b.signable) gaps.push(`窗口批 ${b.batch} 不可签收：${b.reasons.join('；')}`)
+  for (const k of win.broken) gaps.push(`窗口记录无法解析：${k}`)
+  const unique = [...new Set(gaps)]
+  return { ready, webReady, devReady, b01, web, dev, windows: win, gaps: unique, markdown: render({ ready, webReady, devReady, b01, web, dev, windows: win, gaps: unique, dir: input.dir, plan: input.plan }) }
 }
 
-function render({ ready, webReady, devReady, b01, web, dev, gaps, dir, plan }) {
+function render({ ready, webReady, devReady, b01, web, dev, windows, gaps, dir, plan }) {
   const dash = v => v == null ? '—' : v
   const out = [`# I0 性能基线报告 — ${basename(dir)}`, '', `**状态：${ready ? '就绪（可人工对账）' : '未就绪'}**（网页基线 ${webReady ? '齐' : '未齐'}；日常验证基线 ${devReady ? '齐' : '未齐'}）`, '']
   out.push('## 缺口清单', ...(gaps.length ? gaps.map(g => `- ${g}`) : ['- 无']), '')
@@ -172,6 +210,12 @@ function render({ ready, webReady, devReady, b01, web, dev, gaps, dir, plan }) {
     out.push(`| ${c.cell} | 合并 | ${m.attempts} | ${m.n} | | | | | ${show(m.p50)} | ${show(m.p95)} | | | ${m.comparable ? '可比' : '不可比'}（${c.status}；重复访问 ${c.repeats}，冷启动 ${c.cold}） |`)
   }
   out.push('', `预登记对账：${web.reconcile.planned === null ? '无 plan，无法对账' : `预定 ${web.reconcile.planned}，丢失 ${web.reconcile.missing.length}，重复 ${web.reconcile.duplicate.length}，计划外 ${web.reconcile.unplanned.length}`}`, '')
+  out.push('## 窗口批次逐批判定（不依赖是否匹配到浏览器记录）', '')
+  out.push(`噪声上限：busy ≤${windows.limits.hostBusyPctMax}%、iowait ≤${windows.limits.hostIowaitPctMax}%（plan.json 的 \`noise\` 段，缺席用预演期缺省值）`, '')
+  out.push('| 批次 | 模式 | 浏览器记录 | covered | clean | 采样 busy / iowait | 执行完成 | 判定 | 原因 |', '| --- | --- | ---: | --- | --- | --- | ---: | --- | --- |')
+  if (!windows.batches.length) out.push('| — | — | 0 | — | — | — | — | 无窗口记录 | — |')
+  for (const b of windows.batches) out.push(`| ${b.batch} | ${b.mode ?? '—'} | ${b.webRows} | ${b.covered ? '是' : '否'} | ${b.clean ? '是' : '否'} | ${b.host ? `${pct(b.host.busyPct)} / ${pct(b.host.iowaitPct)}` : '—'} | ${b.completed ?? '—'} | ${b.label} | ${[...b.reasons, ...b.notes].join('；') || '—'} |`)
+  out.push('')
   out.push('## B-05 日常验证成本（与网页测量分开的时间窗）', '', '| 样本 | 状态 | 回合 | 实跑 | 唯一 | 缓存包 | 跳过 | 等待合计 | 未实跑 |', '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
   for (const s of dev.bySample) out.push(`| ${s.sample} | ${s.status} | ${s.runs}（${Object.entries(s.byTrigger).map(([k,v])=>`${k} ${v}`).join('，') || '—'}） | ${s.executed} | ${s.unique} | ${s.cachedPkgs} | ${s.skipped} | ${ms(s.sumMs)} | ${s.notRun.length ? s.notRun.join('，') : '无'} |`)
   out.push('', `回合等待：分列合计 ${ms(dev.sumMs)}，同窗并集 ${dev.unionMs === null ? '不可比' : ms(dev.unionMs)}（并行区间不叠加）`, '')

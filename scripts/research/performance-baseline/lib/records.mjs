@@ -55,6 +55,16 @@ export function validate(kind, r) {
     if (!string(r.clock) || !r.clock.startsWith('pi:')) errors.push('不是树莓派时钟')
     for (const key of hostFields) if (!number(r.host?.[key])) missing.push(`host.${key}`)
   }
+  // 噪声判定是结论，不是缺字段：idle 窗口一旦记了 hostNoise 就必须 clean=false（load 窗口只记录、不改负载推进判定）。
+  const noise = r.interference?.hostNoise
+  if (kind === 'window' && noise != null) {
+    const lim = noise.limits
+    if (typeof noise !== 'object' || !Number.isFinite(lim?.hostBusyPctMax) || !Number.isFinite(lim?.hostIowaitPctMax))
+      errors.push('宿主噪声字段错误')
+    else if (!(noise.busyPct > lim.hostBusyPctMax) && !(noise.iowaitPct > lim.hostIowaitPctMax))
+      errors.push('宿主噪声未超过记录的上限')
+    else if (r.mode !== 'load' && r.clean !== false) errors.push('空闲窗口宿主噪声超限却仍标 clean')
+  }
   if (kind === 'round' && r.containers?.consistent === false) errors.push('回收后容器集合与启动前不一致')
   return { missing, errors }
 }

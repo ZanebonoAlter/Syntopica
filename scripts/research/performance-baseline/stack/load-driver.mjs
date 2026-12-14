@@ -17,12 +17,13 @@
 //                        [--daily http://127.0.0.1:5100]
 //                        [--evidence <dir>] [--environment pi5-i0]
 
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { clock, intervalMs as sampleIntervalMs, now, startSampling } from '../lib/host-sample.mjs'
 import { schemaVersion, validate } from '../lib/records.mjs'
+import { describeNoise, findHostNoise, noiseLimits, noiseLimitsSource } from '../lib/noise.mjs'
 import { apiJson, assertIsolatedAppBase, DEFAULT_APP_BASE, DEFAULT_FIXTURE_BASE, sleep, triggerScheduler } from './api-client.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -68,6 +69,17 @@ function parseArgs(argv) {
 }
 
 const log = (...a) => console.log('[i0-load]', ...a)
+
+// 噪声上限来自本批证据目录的 plan.json（与报告同一份），缺席则用预演期缺省值。
+function loadPlanNoise(evidence, run) {
+  const path = join(evidence, run, 'plan.json')
+  if (!existsSync(path)) return { plan: null, path, error: '缺 plan.json' }
+  try {
+    return { plan: JSON.parse(readFileSync(path, 'utf8')), path, error: null }
+  } catch (err) {
+    return { plan: null, path, error: `plan.json 无法解析：${err?.message || err}` }
+  }
+}
 
 function findUnitPid(unit) {
   try {
@@ -146,6 +158,10 @@ async function main() {
   const opt = parseArgs(process.argv.slice(2))
   const app = assertIsolatedAppBase(opt.app)
 
+  const planFile = loadPlanNoise(opt.evidence, opt.run)
+  const noise = noiseLimits(planFile.plan)
+  const limitsSource = noiseLimitsSource(planFile.plan)
+
   const h = await apiJson(app, '/health')
   if (!(h.status === 200 && h.body?.status === 'ready' && h.body?.pg === 'external')) {
     throw new Error(`I0 应用未就绪：HTTP ${h.status}`)
@@ -196,6 +212,9 @@ async function main() {
   process.on('SIGTERM', () => { stopRequested = true })
 
   log(`开始 ${opt.mode} 窗口：run=${opt.run} batch=${opt.batch} duration=${opt.durationSec}s interval=${opt.intervalMs}ms loadFeeds=${loadFeeds.length} appPid=${appPid}`)
+  log(
+    `噪声上限：busy ≤${noise.hostBusyPctMax}%、iowait ≤${noise.hostIowaitPctMax}%（来源 ${limitsSource}${planFile.error ? `；${planFile.error}` : ''}）`,
+  )
 
   while (!stopRequested && now() < deadlineMs) {
     ticks++
@@ -284,7 +303,7 @@ async function main() {
   for (const name of dailyAfter.executingSchedulers) dailyActiveDuring.add(name)
 
   const dailyContaminated = dailyActiveDuring.size > 0
-  const idleClean =
+  const basisClean =
     opt.mode === 'idle'
       ? !dailyContaminated &&
         initial.analysisPaused &&
@@ -293,6 +312,11 @@ async function main() {
         finalSnap.tagQueue.pending === 0 &&
         finalSnap.refreshingIds.length === 0
       : !dailyContaminated && completed > 0 && failed === 0
+  // 噪声判定：任一采样点（间隔 ≥100 ms）或整窗区间差超限即命中。
+  const hostNoise = findHostNoise({ host: sampled.host, samples: sampled.samples }, noise)
+  // 负载本身就会抬高 busy / iowait，所以 load 窗口的噪声只记录、不改负载推进判定（见 stack/README §5）。
+  const blockedByNoise = opt.mode === 'idle' && hostNoise !== null
+  const clean = basisClean && !blockedByNoise
 
   const record = {
     schemaVersion,
@@ -305,7 +329,7 @@ async function main() {
     wallStartIso,
     wallEndIso,
     covered: opt.covered,
-    clean: idleClean,
+    clean,
     completed,
     oldestMs: maxOldestMs,
     idleBasis: {
@@ -325,6 +349,9 @@ async function main() {
       dailyTagQueuePendingBefore: dailyBefore.tagQueuePending,
       dailyTagQueuePendingAfter: dailyAfter.tagQueuePending,
       contaminated: dailyContaminated,
+      hostNoise,
+      noiseLimits: noise,
+      noiseLimitsSource: limitsSource,
     },
     loadEvidence: {
       loadSources: loadFeeds.map((f) => ({ id: f.id, title: f.title, url: f.url })),
@@ -381,6 +408,13 @@ async function main() {
   log(
     `完成：mode=${opt.mode} clean=${record.clean} completed=${completed} failed=${failed} oldestMs=${maxOldestMs} hostBusy=${record.host.busyPct?.toFixed(1)}% iowait=${record.host.iowaitPct?.toFixed(1)}% -> ${outPath}`,
   )
+  if (blockedByNoise) {
+    log(`⚠ 该批不可签收：${describeNoise(hostNoise, noise)}。保留记录、整批补测，不要挑掉慢样本。`)
+  } else if (opt.mode === 'idle' && !basisClean) {
+    log('⚠ 该批不可签收：空闲依据不成立（日常实例跑批 / 队列未清 / 计时源自刷新未关），保留记录、整批补测。')
+  } else if (opt.mode === 'load' && hostNoise) {
+    log(`注意：${describeNoise(hostNoise, noise)}；负载窗口只记录、不改负载推进判定。`)
+  }
 }
 
 main().catch((err) => {
