@@ -35,7 +35,6 @@ type (
 	TagResolutionRequest         = core.TagResolutionRequest
 	TagResolutionResponse        = core.TagResolutionResponse
 	SimilarTagInfo               = core.SimilarTagInfo
-	SimilarityEdge               = core.SimilarityEdge
 	TagMatchResult               = core.TagMatchResult
 	TagCandidate                 = core.TagCandidate
 	AuxiliaryLabel               = core.AuxiliaryLabel
@@ -85,7 +84,6 @@ var (
 )
 
 var (
-	ComputeAllQualityScores             = core.ComputeAllQualityScores
 	NewEmbeddingService                 = core.NewEmbeddingService
 	NewEmbeddingQueueService            = core.NewEmbeddingQueueService
 	NewEmbeddingConfigService           = core.NewEmbeddingConfigService

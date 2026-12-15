@@ -22,7 +22,7 @@
 | `content_completion` | `ai_summary` | 文章内容补全 |
 | `firecrawl` | - | Firecrawl 全文抓取 |
 | `daily_report` | - | 生成每日叙事摘要 |
-| `tag_quality_score` | - | 重算标签质量分数 |
+| `topic_tag_maintenance` | - | 对账辅助标签 ref_count、仅更新有变化的标签 feed_count、清理孤儿辅助标签 |
 | `log_cleanup` | - | 清理过期的 AI 调用日志和追踪数据 |
 | `aux_label_cleanup` | - | 清理无活跃标签引用的辅助标签 |
 | `blocked_article_recovery` | - | 恢复被阻塞的文章 |

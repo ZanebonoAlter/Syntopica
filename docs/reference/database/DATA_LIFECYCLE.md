@@ -135,7 +135,7 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 └─────────────────────────────────────────────────────────────────────────┘
                               ↓
 ┌─ Tag 合并（源 DELETE）───────────────────────────────────────────────────┐
-│  手动触发或 tag_quality_score 调度器定期重算                              │
+│  手动触发，定时标签维护不执行合并                                        │
 │                                                                          │
 │  pgvector 余弦相似度 > 0.97 的标签对:                                    │
 │  → 迁移 article_topic_tags (source → target)                             │
@@ -243,7 +243,7 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 | `blocked_article_recovery` | 3600s（每时） | 恢复卡在 `articles.firecrawl_status IN ('waiting_for_firecrawl','blocked')` 且其 `feed.firecrawl_enabled=true` 的文章 → 置回 `pending` 重试。另含 STAT-05 告警（阻塞数>50 时 WARN）。 |
 | ~~`preference_update`~~ | ~~1800s（每30min）~~ | **已废弃（无此调度器）**：聚合 `reading_behaviors`→`user_preferences` 的旧偏好体系已随 preference-vector-feed-discovery 整体拆除（代码零引用）；`user_preferences` 表本身也可能仍残留在未开启 `MIGRATIONS_ALLOW_DESTRUCTIVE` 的环境。现状：行为数据仅作偏好**向量画像**的权重源，无此调度器。 |
 | `board_upgrade_suggest` | 墙钟（默认每日06:30） | 生成 discover_new 升级建议 + **watch GC**：`board_upgrade_suggestions` 中 `decision='watch' AND status='pending'` 且创建超过观察期（`ai_settings.semantic_board_upgrade_watch_gc_days`，默认30天）→ `status='dismissed'`、`resolved_by='watch_gc'`。**软回收，不硬删**。 |
-| `tag_quality_score` | 3600s | 重算 `topic_tags` 质量分并执行 tag 合并（源 Tag 硬删，见“主题标签生命周期”）。 |
+| `topic_tag_maintenance` | 3600s | 对账辅助标签 ref_count、仅更新有变化的标签 feed_count、清理孤儿辅助标签。 |
 
 ### 进程启动状态重置（resetStaleStates）
 

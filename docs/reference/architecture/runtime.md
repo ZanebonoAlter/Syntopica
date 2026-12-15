@@ -67,7 +67,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 - `Firecrawl`：抓取文章完整正文（readability 进程内主力，Firecrawl 仅在 readability 不合格时兜底 SPA 站点）
 - `BlockedArticleRecovery`：恢复因 Firecrawl 配置变更等原因阻塞的文章
 - `DailyReport`：基于活跃主题标签生成每日叙事摘要
-- `TagQualityScore`：重算 `topic_tags.quality_score`
+- `TopicTagMaintenance`：对账辅助标签引用数和标签来源数，清理孤儿辅助标签
 - `LogCleanup`：清理过期日志
 - `AuxLabelCleanup`：清理辅助标签
 
@@ -98,7 +98,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 - `content_completion`：60 秒检查一次
 - `firecrawl`：300 秒检查一次
 - `blocked_article_recovery`：3600 秒检查一次
-- `tag_quality_score`：3600 秒检查一次
+- `topic_tag_maintenance`：3600 秒检查一次
 - `daily_report`：86400 秒检查一次（每天一次）
 - `log_cleanup`：86400 秒检查一次（每天一次）
 - `aux_label_cleanup`：3600 秒检查一次
@@ -168,7 +168,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 - `rsshub_catalog_sync`
 - `content_completion`
 - `firecrawl`
-- `tag_quality_score`
+- `topic_tag_maintenance`
 - `daily_report`
 - `log_cleanup`
 - `aux_label_cleanup`
@@ -180,9 +180,9 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 
 但能力不是完全对称的：
 
-- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`tag_quality_score`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一状态查询
-- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`tag_quality_score`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一 trigger
-- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`tag_quality_score`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持 `reset` / `interval`
+- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`topic_tag_maintenance`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一状态查询
+- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`topic_tag_maintenance`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一 trigger
+- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`topic_tag_maintenance`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持 `reset` / `interval`
 
 ## Scheduler 状态现在能看到什么
 
@@ -199,7 +199,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 
 ### 数据库存档状态
 
-当前 10 个调度器（`auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`blocked_article_recovery`、`daily_report`、`tag_quality_score`、`log_cleanup`、`aux_label_cleanup`）都通过 `NewTaskPersistence` 把最近一轮执行结果写进 `scheduler_tasks`，包含：
+当前 10 个调度器（`auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`blocked_article_recovery`、`daily_report`、`topic_tag_maintenance`、`log_cleanup`、`aux_label_cleanup`）都通过 `NewTaskPersistence` 把最近一轮执行结果写进 `scheduler_tasks`，包含：
 
 - `last_execution_time`
 - `next_execution_time`

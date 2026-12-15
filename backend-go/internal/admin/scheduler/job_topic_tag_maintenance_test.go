@@ -2,19 +2,18 @@ package scheduler
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/testutil"
 )
 
-// TestRecalculateTopicTagFeedCounts verifies the periodic feed_count
-// reconciliation added in fix-quality-audit-p0: the denormalized counter is
-// rebuilt as COUNT(DISTINCT articles.feed_id) via article_topic_tags, fixing
-// drift left by tagging paths that never maintain it incrementally.
-func TestRecalculateTopicTagFeedCounts(t *testing.T) {
+func TestTopicTagMaintenanceFeedCounts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
 	db := testutil.SetupTestDB(t)
 
 	feeds := []models.Feed{
@@ -34,7 +33,7 @@ func TestRecalculateTopicTagFeedCounts(t *testing.T) {
 		require.NoError(t, db.Create(&articles[i]).Error)
 	}
 
-	// Seed feed_count with stale values to prove full recalculation.
+	// Seed feed_count with stale values to prove reconciliation.
 	tags := []models.TopicTag{
 		{Label: "tagA", Slug: "tag-a", Category: "keyword", FeedCount: 99},
 		{Label: "tagB", Slug: "tag-b", Category: "keyword", FeedCount: 5},
@@ -47,34 +46,51 @@ func TestRecalculateTopicTagFeedCounts(t *testing.T) {
 	links := []models.ArticleTopicTag{
 		{ArticleID: articles[0].ID, TopicTagID: tags[0].ID},
 		{ArticleID: articles[1].ID, TopicTagID: tags[0].ID},
+		{ArticleID: articles[2].ID, TopicTagID: tags[0].ID}, // same feed as a1
 		{ArticleID: articles[2].ID, TopicTagID: tags[1].ID},
 	}
 	for i := range links {
 		require.NoError(t, db.Create(&links[i]).Error)
 	}
 
-	require.NoError(t, RecalculateTopicTagFeedCounts(db))
+	updated, err := reconcileTopicTagFeedCounts(db)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, updated)
 
 	var got []int
 	require.NoError(t, db.Model(&models.TopicTag{}).Order("id").Pluck("feed_count", &got).Error)
 	require.Equal(t, []int{2, 1, 0}, got)
+
+	timestamps := func() []time.Time {
+		t.Helper()
+		var times []time.Time
+		require.NoError(t, db.Model(&models.TopicTag{}).Order("id").Pluck("updated_at", &times).Error)
+		return times
+	}
+	before := timestamps()
+	updated, err = reconcileTopicTagFeedCounts(db)
+	require.NoError(t, err)
+	require.Zero(t, updated)
+	require.Equal(t, before, timestamps())
+
+	require.NoError(t, db.Exec("DELETE FROM article_topic_tags WHERE topic_tag_id = ?", tags[1].ID).Error)
+	updated, err = reconcileTopicTagFeedCounts(db)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, updated)
+	got = nil
+	require.NoError(t, db.Model(&models.TopicTag{}).Order("id").Pluck("feed_count", &got).Error)
+	require.Equal(t, []int{2, 0, 0}, got)
 }
 
-// TestRecalculateTopicTagFeedCountsFailure ensures the function surfaces SQL
-// errors to its caller (TagQualityScoreJob logs a warning and continues,
-// mirroring the auxiliary ref_count reconcile's fault tolerance).
-func TestRecalculateTopicTagFeedCountsFailure(t *testing.T) {
+func TestTopicTagMaintenanceFeedCountsFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
 	db := testutil.SetupTestDB(t)
-
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		return tx.Exec("DROP TABLE article_topic_tags").Error
-	}))
-	t.Cleanup(func() {
-		// Restore the golden schema for sibling tests sharing this DB:
-		// recreate the table from the live model definition.
-		require.NoError(t, db.Migrator().CreateTable(&models.ArticleTopicTag{}))
-	})
-
-	err := RecalculateTopicTagFeedCounts(db)
-	require.Error(t, err, "reconcile must surface SQL failure to the caller")
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("DROP TABLE article_topic_tags").Error)
+	_, err := reconcileTopicTagFeedCounts(tx)
+	require.Error(t, err)
 }

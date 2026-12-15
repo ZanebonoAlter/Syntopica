@@ -253,13 +253,13 @@ func StartRuntime() *Runtime {
 	// （回滚边界：只停后台任务，ask/refresh 推荐主链与已发布推荐不受影响）。
 	registerDiscoveryV2Jobs(registry, discovery.LoadDiscoveryV2Enabled(database.DB))
 
-	registry.Register("tag_quality_score", psched.New(psched.Config{
-		Name:        "Tag Quality Score",
-		Description: "Recompute persistent quality scores for topic tags",
+	registry.Register("topic_tag_maintenance", psched.New(psched.Config{
+		Name:        "Topic Tag Maintenance",
+		Description: "Reconcile tag feed counts, auxiliary label ref counts and remove orphan auxiliary labels",
 		Interval:    3600 * time.Second,
-		Job:         psched.PauseAware(admin.TagQualityScoreJob),
-		Persistence: admin.NewTaskPersistence("tag_quality_score",
-			"Recompute persistent quality scores for topic tags"),
+		Job:         admin.TopicTagMaintenanceJob,
+		Persistence: admin.NewTaskPersistence("topic_tag_maintenance",
+			"Reconcile tag feed counts, auxiliary label ref counts and remove orphan auxiliary labels"),
 	}))
 
 	registry.Register("auto_refresh", psched.New(psched.Config{

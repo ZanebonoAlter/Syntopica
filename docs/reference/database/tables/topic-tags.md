@@ -16,12 +16,12 @@
 | `description` | TEXT | — | LLM 生成的标签描述 |
 | `is_canonical` | BOOLEAN | DEFAULT false | 是否为规范标签 |
 | `source` | VARCHAR(20) | DEFAULT 'llm' | 来源：`llm` / `manual`（`heuristic` 已于 2026-11-12 随 retire-heuristic-tag-fallback 退役，存量值由该 change 的清理清零） |
-| `feed_count` | INTEGER | DEFAULT 0 | 引用此标签的不重复 Feed 数；打标路径不增量维护，由 TagQualityScoreJob 周期对账重算 |
+| `feed_count` | INTEGER | DEFAULT 0 | 引用此标签的不重复 Feed 数；打标路径不增量维护，由 TopicTagMaintenanceJob 每小时对账，按不同来源数只写变化行（无关联则归零） |
 | `status` | VARCHAR(20) | NOT NULL DEFAULT 'active'; index | 状态：`active` / `merged` |
 | `merged_into_id` | INTEGER | index | 合并目标标签 ID（**唯一真实 DB FK**：`topic_tags_merged_into_id_fkey ... ON DELETE CASCADE`） |
 | `is_watched` | BOOLEAN | DEFAULT false | 是否为用户关注标签 |
 | `watched_at` | TIMESTAMP | —（`*time.Time`） | 关注时间 |
-| `quality_score` | FLOAT | DEFAULT 0 | 质量评分 |
+| `quality_score` | FLOAT | DEFAULT 0 | 已冻结，2026-12 下线，无消费方，保留历史值 |
 | `metadata` | JSONB | DEFAULT '{}'（serializer:json） | 扩展元数据（见下方 metadata 结构约定） |
 | `kind` | VARCHAR(20) | DEFAULT 'keyword' | **已废弃**，映射到 `category`，保留兼容 |
 | `created_at` | TIMESTAMP | — | 创建时间 |

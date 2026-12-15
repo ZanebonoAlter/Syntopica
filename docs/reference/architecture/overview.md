@@ -179,7 +179,7 @@ my-robot/
 | PreferenceUpdate | 1800 秒 | 更新阅读偏好分数 |
 | BlockedArticleRecovery | 3600 秒 | 恢复因 Firecrawl 配置变更等原因阻塞的文章 |
 | DailyReport | 86400 秒 | 基于活跃主题标签生成每日叙事摘要 |
-| TagQualityScore | 3600 秒 | 重算 topic_tags.quality_score |
+| TopicTagMaintenance | 3600 秒 | 对账辅助标签 ref_count、仅更新有变化的标签 feed_count、清理孤儿辅助标签 |
 | LogCleanup | 86400 秒 | 清理过期日志 |
 | AuxLabelCleanup | 3600 秒 | 清理辅助标签 |
 

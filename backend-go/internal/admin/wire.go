@@ -142,7 +142,7 @@ var (
 	BlockedArticleRecoveryJob  = scheduler.BlockedArticleRecoveryJob
 	PreferenceProfileUpdateJob = scheduler.PreferenceProfileUpdateJob
 	RSSHubCatalogSyncJob       = scheduler.RSSHubCatalogSyncJob
-	TagQualityScoreJob         = scheduler.TagQualityScoreJob
+	TopicTagMaintenanceJob     = scheduler.TopicTagMaintenanceJob
 	AutoRefreshJob             = scheduler.AutoRefreshJob
 	ContentCompletionJob       = scheduler.ContentCompletionJob
 	DailyReportJob             = scheduler.DailyReportJob

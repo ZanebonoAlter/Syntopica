@@ -109,7 +109,7 @@ tracing.TraceSchedulerTick("auto_refresh", "cron", func(ctx context.Context) {
 - `preference_update`
 - `daily_report`
 - `blocked_article_recovery`
-- `tag_quality_score`
+- `topic_tag_maintenance`
 - `log_cleanup`
 - `aux_label_cleanup`
 

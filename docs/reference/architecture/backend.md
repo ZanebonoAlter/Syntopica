@@ -251,7 +251,7 @@ internal/<domain>/
 
 - `platform/airouter`：管理 provider 和 capability route
 - 调度器采用 `BaseScheduler` + `JobFunc` 工厂模式：新增调度任务只需写一个 `JobFunc` 函数 + 一行注册
-- 9 个调度任务：`auto_refresh`、`aux_label_cleanup`、`blocked_article_recovery`、`content_completion`、`daily_report`、`firecrawl`、`log_cleanup`、`preference_update`、`tag_quality_score`
+- 9 个调度任务：`auto_refresh`、`aux_label_cleanup`、`blocked_article_recovery`、`content_completion`、`daily_report`、`firecrawl`、`log_cleanup`、`preference_update`、`topic_tag_maintenance`
 
 ### 标签系统（`tagmanagement` 域）
 
@@ -319,7 +319,7 @@ Event 标签采用多行 embedding 策略：
 合并相似 Tag 时采用硬删除策略，不再使用 `status='merged'` 或 `status='inactive'`：
 
 - `HardMergeTags(sourceID, targetID)` 迁移 article_topic_tags → 迁移 topic_tag_relations (children) → DELETE topic_tag_embeddings → DELETE topic_tags 源行
-- `tag_quality_score` 调度器定期重算标签质量分
+- `topic_tag_maintenance` 每小时对账辅助标签 ref_count、仅更新有变化的标签 feed_count、清理孤儿辅助标签
 
 #### SemanticBoard 匹配（`tagmanagement/service/board`）
 
@@ -457,7 +457,7 @@ favicon 获取走 RSS channel link（`parsed.Link`，站点首页）的 host 拼
 - `ai_providers` / `ai_routes` / `ai_route_providers`：AI 路由配置
 - `scheduler_tasks`：scheduler 最近执行状态、耗时、错误、结果摘要
 - 主题图谱相关模型：`topic_tags`、`topic_tag_analyses`、`topic_tag_embeddings` 等
-  - `topic_tags.quality_score`：按频率、共现、来源分散度、语义默认分得到的客观质量分
+  - `topic_tags.quality_score`：已冻结，2026-12 下线，无消费方，历史值保留
 - 叙事板相关模型：`narrative_boards`、`semantic_labels`（label_type=board）
   - `narrative_boards.semantic_board_id`：关联持久化 SemanticBoard
   - `topic_tag_board_labels`：tag-SemanticBoard 匹配结果

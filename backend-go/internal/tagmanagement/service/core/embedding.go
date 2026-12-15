@@ -458,51 +458,6 @@ func (s *EmbeddingService) TagMatch(ctx context.Context, label, category string,
 	}, nil
 }
 
-// FindSimilarTagsAmongSet finds pairs of tags within a set whose embedding
-// cosine similarity meets the given threshold. Uses pgvector pairwise distance.
-func (s *EmbeddingService) FindSimilarTagsAmongSet(ctx context.Context, tagIDs []uint, threshold float64) ([]SimilarityEdge, error) {
-	_, span := otel.Tracer(tracing.ServiceName).Start(ctx, "EmbeddingService.FindSimilarTagsAmongSet")
-	defer span.End()
-	if len(tagIDs) < 2 {
-		return nil, nil
-	}
-
-	type pairRow struct {
-		TagAID   uint    `gorm:"column:tag_a_id"`
-		TagBID   uint    `gorm:"column:tag_b_id"`
-		Distance float64 `gorm:"column:distance"`
-	}
-	var rows []pairRow
-	query := `
-		SELECT a.topic_tag_id AS tag_a_id,
-		       b.topic_tag_id AS tag_b_id,
-		       a.embedding <=> b.embedding AS distance
-		FROM topic_tag_embeddings a
-		JOIN topic_tag_embeddings b
-		  ON a.topic_tag_id < b.topic_tag_id
-		  AND a.embedding_type = b.embedding_type
-		WHERE a.embedding_type = 'semantic'
-		  AND a.topic_tag_id IN ?
-		  AND b.topic_tag_id IN ?
-		  AND a.embedding IS NOT NULL
-		  AND b.embedding IS NOT NULL
-		  AND a.embedding <=> b.embedding < ?
-	`
-	if err := repository.Repo.DB().Raw(query, tagIDs, tagIDs, 1.0-threshold).Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("pairwise similarity query: %w", err)
-	}
-
-	edges := make([]SimilarityEdge, 0, len(rows))
-	for _, r := range rows {
-		edges = append(edges, SimilarityEdge{
-			TagAID:     r.TagAID,
-			TagBID:     r.TagBID,
-			Similarity: 1.0 - r.Distance,
-		})
-	}
-	return edges, nil
-}
-
 func bestSimilarity(candidates []TagCandidate) float64 {
 	if len(candidates) == 0 {
 		return 0

@@ -30,60 +30,6 @@ func (s *EmbeddingConfigService) LoadConfig() (map[string]string, error) {
 	return m, nil
 }
 
-// ClusterConfig holds tuning parameters for tag clustering.
-type ClusterConfig struct {
-	MaxTags             int
-	SimilarityThreshold float64
-	MaxClusterSize      int
-	KwMinOverlap        int
-	SemThreshold        float64
-}
-
-// DefaultClusterConfig provides sensible defaults.
-var DefaultClusterConfig = ClusterConfig{
-	MaxTags:             500,
-	SimilarityThreshold: 0.85,
-	MaxClusterSize:      8,
-	KwMinOverlap:        2,
-	SemThreshold:        0.80,
-}
-
-// LoadClusterConfig loads cluster configuration from the database,
-// falling back to defaults for any missing keys.
-func (s *EmbeddingConfigService) LoadClusterConfig() ClusterConfig {
-	cfg := DefaultClusterConfig
-	config, err := s.LoadConfig()
-	if err != nil {
-		return cfg
-	}
-	if v, ok := config["cluster_max_tags"]; ok {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.MaxTags = n
-		}
-	}
-	if v, ok := config["cluster_similarity_threshold"]; ok {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f <= 1.0 {
-			cfg.SimilarityThreshold = f
-		}
-	}
-	if v, ok := config["cluster_max_size"]; ok {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.MaxClusterSize = n
-		}
-	}
-	if v, ok := config["event_cluster_kw_min_overlap"]; ok {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.KwMinOverlap = n
-		}
-	}
-	if v, ok := config["event_cluster_sem_threshold"]; ok {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f <= 1.0 {
-			cfg.SemThreshold = f
-		}
-	}
-	return cfg
-}
-
 // UpdateConfig updates a single config value by key
 func (s *EmbeddingConfigService) UpdateConfig(key, value string) error {
 	// Validate threshold values

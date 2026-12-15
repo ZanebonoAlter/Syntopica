@@ -98,7 +98,6 @@ type (
 	TagResolutionRequest     = service.TagResolutionRequest
 	TagResolutionResponse    = service.TagResolutionResponse
 	SimilarTagInfo           = service.SimilarTagInfo
-	SimilarityEdge           = service.SimilarityEdge
 	TagMatchResult           = service.TagMatchResult
 	TagCandidate             = service.TagCandidate
 	SemanticBoardMatchResult = service.SemanticBoardMatchResult
@@ -179,7 +178,7 @@ var (
 
 // ============================================================================
 // Cross-domain facade additions (decouple-backend-domains Batch 3):
-// admin (poll_handler, board upgrade job, tag quality job) and reader
+// admin (poll_handler, board upgrade job) and reader
 // (article_handler, feed_board_stats_handler) previously reached into
 // tagmanagement/handler + service/{watched,sourcestats,board} subpackages
 // directly. They now consume these root re-exports only.
@@ -206,9 +205,6 @@ var (
 	FeedBoardHitStats = sourcestats.FeedBoardHitStats
 	ParseWindow       = sourcestats.ParseWindow
 )
-
-// Quality scoring (was: admin job → tagmanagement/service).
-var ComputeAllQualityScores = service.ComputeAllQualityScores
 
 // Semantic board upgrade (was: admin job → tagmanagement/service/board).
 type (
