@@ -414,6 +414,24 @@ func newDedupeTestService(t *testing.T) *FeedService {
 	return service
 }
 
+// lookupExistingForTest fetches the same projection row the refresh batch
+// lookup hands to refreshExistingArticle, for tests that drive the update path
+// directly.
+func lookupExistingForTest(t *testing.T, feedID uint, link string) repository.FeedArticleProjection {
+	t.Helper()
+	rows, err := repository.Repo.LookupFeedArticlesByLinks(feedID, []string{link})
+	if err != nil {
+		t.Fatalf("lookup projection %q: %v", link, err)
+	}
+	for _, row := range rows {
+		if row.Link == link {
+			return row
+		}
+	}
+	t.Fatalf("no stored article for link %q in feed %d", link, feedID)
+	return repository.FeedArticleProjection{}
+}
+
 // TestRefreshFeedDedupesByBaseLinkWhenFragmentDrifts covers the v2ex case:
 // the entry link carries a drifting #replyN anchor (reply count at
 // feed-generation time), so consecutive refreshes of one topic arrive with a
@@ -742,7 +760,7 @@ func TestRefreshExistingArticleSkipsUnchangedHTMLDescription(t *testing.T) {
 
 	// Same title, same source markup, same body → the row is a no-op hit.
 	unchanged := ParsedEntry{Title: "headline", Description: sourceHTML, Content: sourceHTML, Link: article.Link}
-	if err := service.refreshExistingArticle(feed, unchanged); err != nil {
+	if err := service.refreshExistingArticle(feed, unchanged, lookupExistingForTest(t, feed.ID, unchanged.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (unchanged): %v", err)
 	}
 
@@ -773,7 +791,7 @@ func TestRefreshExistingArticleSkipsUnchangedHTMLDescription(t *testing.T) {
 	// The body source changed while the summary did not (the change sits past
 	// the 300-rune summary cap) → the row must refresh.
 	changedBody := ParsedEntry{Title: "headline", Description: sourceHTML, Content: sourceHTML + "<p>新增段落</p>", Link: article.Link}
-	if err := service.refreshExistingArticle(feed, changedBody); err != nil {
+	if err := service.refreshExistingArticle(feed, changedBody, lookupExistingForTest(t, feed.ID, changedBody.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (changed body): %v", err)
 	}
 
@@ -831,7 +849,7 @@ func TestRefreshExistingArticleStatusMatrix(t *testing.T) {
 
 			service := newDedupeTestService(t)
 			entry := ParsedEntry{Title: "v2", Description: "v2", Link: article.Link}
-			if err := service.refreshExistingArticle(feed, entry); err != nil {
+			if err := service.refreshExistingArticle(feed, entry, lookupExistingForTest(t, feed.ID, entry.Link)); err != nil {
 				t.Fatalf("refreshExistingArticle: %v", err)
 			}
 
@@ -958,7 +976,7 @@ func TestRefreshExistingArticleFreezesArchivedRow(t *testing.T) {
 
 	service := newDedupeTestService(t)
 	revised := ParsedEntry{Title: "源站修订后的标题", Description: "源站修订后的摘要", Content: "<p>源站修订后的正文</p>", Link: article.Link}
-	if err := service.refreshExistingArticle(feed, revised); err != nil {
+	if err := service.refreshExistingArticle(feed, revised, lookupExistingForTest(t, feed.ID, revised.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle: %v", err)
 	}
 
@@ -1100,7 +1118,7 @@ func TestRefreshExistingArticleNormalizesStoredHTMLDescription(t *testing.T) {
 
 	// Source unchanged: same markup, same body → the stored projection matches.
 	unchanged := ParsedEntry{Title: "headline", Description: sourceHTML, Content: sourceHTML, Link: article.Link}
-	if err := service.refreshExistingArticle(feed, unchanged); err != nil {
+	if err := service.refreshExistingArticle(feed, unchanged, lookupExistingForTest(t, feed.ID, unchanged.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (unchanged): %v", err)
 	}
 
@@ -1129,7 +1147,7 @@ func TestRefreshExistingArticleNormalizesStoredHTMLDescription(t *testing.T) {
 	// Source genuinely changed → the row refreshes and the summary is stored in
 	// the cleaning projection (same key the next refresh compares against).
 	changed := ParsedEntry{Title: "headline", Description: `<p>摘要<b>新文本</b></p>`, Content: sourceHTML + "<p>新增段落</p>", Link: article.Link}
-	if err := service.refreshExistingArticle(feed, changed); err != nil {
+	if err := service.refreshExistingArticle(feed, changed, lookupExistingForTest(t, feed.ID, changed.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (changed): %v", err)
 	}
 
