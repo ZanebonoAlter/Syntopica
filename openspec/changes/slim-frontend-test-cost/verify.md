@@ -72,3 +72,17 @@ before 77 77 after 77 77 removed {} added {} equal True
  front/vitest.setup.ts                              |    2 +-
  15 files changed, 1661 insertions(+), 1757 deletions(-)
 ```
+
+## 主线程安静窗口对照（2026-12-15 10:05–10:13，load 1.0–2.0、iowait <1%、无 go test/postgres 等待）
+
+改前版本 = `git archive bd9fff07 front` 导出到临时目录（`node_modules`、`.nuxt` 软链到主仓库），改后 = 工作树 522c565d；同机、`--maxWorkers=2`、measure-verify 样本 fe-batch / fe-shard。
+
+| 组 | 文件 | 改前墙钟 / CPU | 改后墙钟 / CPU | 差 |
+| --- | --- | --- | --- | --- |
+| S1 减重组（原 10 文件去掉已合并的 BoardConsoleShellRepair） | 9 | 13.68 s / 26.00 s | 13.36 s / 25.88 s | −0.32 s（无差别；该组本就不拉 katex） |
+| S2 Shell 家族 | 8 → 2 | 20.24 s / 45.09 s（含 1 红） | 16.72 s / 30.19 s（全绿） | −3.52 s（−17%）/ CPU −33% |
+| tags 分片 | 169 → 163 | 307.41 s / 356.63 s（iowait 16.9%，被日常库任务污染，不可比） | 295.80 s / 353.38 s，3033 例全绿，iowait 0.6% | 干净改前缺；按每文件模型预期约 −3.5 s |
+
+记录：`round/slimA2-before-s1.jsonl`、`slimA2-before-s2.jsonl`、`slimA1-after-s1.jsonl`、`slimA2-after-s2.jsonl`、`fe-tags-shard-after.jsonl`（均在本机证据目录）。
+
+**结论**：合并试点的收益与模型一致——省的是每个文件的固定开销（约 0.6 s/文件/2 并发），6 个文件 ≈ 3.5 s；对 169 文件的分片只有 1% 量级。桩 KaTeXRender 对不含公式链的文件无影响。要让全量/分片明显变快，需要大幅减少文件数（169 → 几十）或降低单文件加载成本，而不是删用例。
