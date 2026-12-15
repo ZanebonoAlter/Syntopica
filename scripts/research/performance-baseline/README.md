@@ -48,7 +48,7 @@ node --test scripts/research/performance-baseline/report.test.mjs
 
 | 参数 | 说明 |
 | --- | --- |
-| `--sample` | `fe-single` 单点前端 / `be-single` 单点后端 / `cross` 跨模块 / `reverify` 同输入复验 |
+| `--sample` | `fe-single` 单点前端 / `fe-batch` 前端小批（固定开销对照）/ `fe-full` 前端全量 / `be-single` 单点后端 / `cross` 跨模块 / `reverify` 同输入复验 |
 | `--trigger` | `controlled` 专门安排 / `manual` 手动验证 / `gate` 门禁 / `patrol` 巡检 |
 | `--label` `--round` | 回合标识与 runId，都不能含路径分隔符；同一 label 不覆盖旧记录 |
 | `--cwd` | 命令工作目录（相对仓库根） |

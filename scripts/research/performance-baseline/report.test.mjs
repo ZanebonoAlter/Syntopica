@@ -230,7 +230,8 @@ test('从证据目录读取：无法解析的行、缺目录都计入缺口并�
     assert.match(rep.markdown, /未就绪/)
     const empty = buildReport(loadRun(join(dir, 'nope')))
     assert.equal(empty.ready, false)
-    assert.deepEqual([empty.gaps.length, empty.webReady, empty.devReady], [9, false, false])
+    // 四格 + 每个开发侧样本各一条「缺测」，外加目录不存在时的 B-01 缺口
+    assert.deepEqual([empty.gaps.length, empty.webReady, empty.devReady], [5 + samples.length, false, false])
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

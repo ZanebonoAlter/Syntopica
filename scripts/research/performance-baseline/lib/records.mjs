@@ -1,5 +1,5 @@
 export const schemaVersion = 1
-export const samples = ['fe-single', 'be-single', 'cross', 'reverify']
+export const samples = ['fe-single', 'fe-batch', 'fe-full', 'be-single', 'cross', 'reverify']
 export const triggers = ['controlled', 'manual', 'gate', 'patrol']
 export const runners = ['go', 'vitest'] // null = 非测试命令（lint / vet / build）
 export const outcomes = ['correct', 'wrong', 'timeout', 'failure', 'cancelled']

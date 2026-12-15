@@ -71,3 +71,31 @@ scripts/dev/start-dev.sh:35 写死 BACK_PORT=5100，start_back 在发现该端�
 - 出站代理：本机 shell 有 HTTP_PROXY/HTTPS_PROXY/NO_PROXY 环境；failoverTransport「未配置 SetProxy 时遵循 ProxyFromEnvironment」。i0 用 `--setenv=no_proxy` 无关，应 `UnsetEnvironment=HTTP_PROXY HTTPS_PROXY http_proxy https_proxy` 并以 Landlock 只放行 fixture 端口做硬阻断。
 
 <!-- pinned 2026-12-14T12:25:34Z -->
+
+## reader/service 刷新用例 10～20 秒在等真实外网（断网对照实测）
+<!-- goal: G2 -->
+
+2026-12-14 主线程定向实测（GOMAXPROCS=2，-short -count=1，-run TestRefreshFeed，只跑 ./internal/reader/service）：联网环境 10 个用例全过、包耗时 10.90s 与 20.20s 两次（波动大），最慢单用例 2.42s / 8.03s；在 `unshare -rn` + `ip link set lo up`（真实断网、回环可用）下同命令 10 个用例同样全过、包耗时 0.23s。结论：这些用例的 10～20 秒是在等真实外网请求（RefreshFeed 路径里 verifySubscriptionURL/safefetch 对 example.com 一类地址的解析/连接超时），网络结果不被断言，纯属浪费，且随网络状况波动。这是 B-05 be-single 样本 22.4s 等待的主要来源（原「假设」升级为「实测」）。注意：纯 `unshare -n` 不行——回环 down 会让 httptest 夹具失败，必须先把 lo 拉起，否则结论被混淆。修复属后续 change（给夹具注入假验证器或 httptest 地址），I0 不改测试。两次直跑均未创建 testcontainers 容器。
+
+**引用**：backend-go/internal/reader/service/feed_service.go:verifySubscriptionURL、backend-go/internal/platform/safefetch
+
+<!-- pinned 2026-12-14T13:58:59Z -->
+
+## 前端全量单测 12.6 分钟，82% 是每文件固定开销而非用例执行
+<!-- goal: G2 -->
+
+2026-12-15 主线程实测（树莓派空闲 load 0.26，measure-verify 样本 fe-full，证据 i0-evidence/2026-12-14-b05/round/fe-full-1.jsonl + raw/fe-full-1.vitest.json + fe-full-analysis.txt）：
+
+**全量**：`pnpm test:unit --maxWorkers=2`（vitest 3.2.4，默认 forks 池 + isolate:true，happy-dom）墙钟 759.5 s，首反馈 4.19 s，exit=1；4935 用例（4931 过 / 4 败）+ 1 套件失败（spa-loading-template HTMLElement is not defined）；进程树 CPU 616 s、RSS 峰值 1646 MiB；整机 busy 26.3%、iowait 2.0%；零容器。
+
+**成本在文件不在用例**：348 个文件里用例自身执行合计只有 136 s，其余约 620 s（82%）是每个文件的固定开销（独立 worker 进程 + 重新转换/求值该文件的 import 图）。322/348 个文件用例耗时 < 1 s；最慢 2 个文件 BoardComposeOverlay.correction 17.6 s / BoardComposeOverlay 12.6 s；tags/components 138 个文件占串行 88.8 s（2351 用例）。vitest JSON 的文件 startTime/endTime 只覆盖运行期，不含收集/转换期。
+
+**小批对照（fe-batch，各 10 文件，2 并发）**：单文件启动 ≈ 2.1 s；utils 边际 ≈ 0.6 s/文件；tags 组件边际 ≈ 1.45 s/文件。`--isolate=false`：utils 7.59 → 2.67 s（CPU 13.5 → 4.1 s）；tags 15.29 → 9.65 s 但 248 用例里 29 个失败（9 套件）—— tags 测试依赖文件间共享的隐藏全局状态。
+
+**推论**：删用例几乎不省时间；省时间要靠减少文件数（合并）、降低单文件 import 重量、或在修好测试卫生后关隔离。日常门禁只跑受影响文件（单文件 ≈ 3 s），全量只在巡检/归档/pre-push 出现；巡检 fe-tags 分片占大头。
+
+**样本枚举**：`lib/records.mjs` samples 增 `fe-batch`、`fe-full`；report.test 空目录缺口数改为 `5 + samples.length`（四格 + 每样本一条 + 缺 plan.json 时 B-01）。
+
+**引用**：scripts/research/performance-baseline/measure-verify.mjs、front/vitest.config.ts、front/package.json:scripts.test:unit、scripts/harness/test-patrol.sh:shard_setup
+
+<!-- pinned 2026-12-15T00:34:54Z -->
