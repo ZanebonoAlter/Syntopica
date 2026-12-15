@@ -218,6 +218,7 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 
 	ctx, span := otel.Tracer(tracing.ServiceName).Start(ctx, "Router.Chat")
 	defer span.End()
+	ctx = ensureTraceID(ctx)
 	defer func() {
 		if err != nil {
 			span.SetStatus(otelCodes.Error, "error")
@@ -446,6 +447,7 @@ func (r *Router) LogLocalFailure(ctx context.Context, req ChatRequest, failure L
 	if r == nil || r.store == nil {
 		return
 	}
+	ctx = ensureTraceID(ctx)
 	meta := make(map[string]any, len(req.Metadata)+1)
 	for k, v := range req.Metadata {
 		meta[k] = v
@@ -545,8 +547,9 @@ func (r *Router) Embed(ctx context.Context, req EmbeddingRequest, capability Cap
 		return nil, errors.New("airouter: Operation is required")
 	}
 
-	_, span := otel.Tracer(tracing.ServiceName).Start(ctx, "Router.Embed")
+	ctx, span := otel.Tracer(tracing.ServiceName).Start(ctx, "Router.Embed")
 	defer span.End()
+	ctx = ensureTraceID(ctx)
 	span.SetAttributes(attribute.String("ai.capability", string(capability)))
 	span.SetAttributes(attribute.String("ai.operation", req.Operation))
 	if req.SessionID != "" {

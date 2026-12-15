@@ -16,16 +16,15 @@ import (
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/database"
-	"syntopica-backend/internal/platform/tracing"
 )
 
-// setupSessionTestDB mirrors setupCallLogTestDB but also migrates the
-// otel_spans table, since the session endpoint aggregates spans + call logs.
+// setupSessionTestDB migrates ai_call_logs only: retire-otel-tracing dropped
+// otel_spans, so GetSession no longer joins a span timeline.
 func setupSessionTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.AICallLog{}, &tracing.OtelSpan{}))
+	require.NoError(t, db.AutoMigrate(&models.AICallLog{}))
 	database.DB = db
 	repository.InitRepository(database.DB)
 	return db
@@ -56,11 +55,11 @@ func TestGetSession_EmptyState(t *testing.T) {
 	data := body["data"].(map[string]interface{})
 	require.Equal(t, "no-such-session", data["session_id"])
 	require.Empty(t, data["call_logs"].([]interface{}))
-	require.Empty(t, data["timeline"].([]interface{}))
+	require.NotContains(t, data, "timeline", "retire-otel-tracing D4: timeline key is gone")
 
 	summary := data["summary"].(map[string]interface{})
 	require.Equal(t, float64(0), summary["call_count"])
-	require.Equal(t, float64(0), summary["span_count"])
+	require.NotContains(t, summary, "span_count", "span_count counted otel_spans rows; it is gone with the timeline")
 	require.Equal(t, float64(0), summary["error_count"])
 	require.Nil(t, summary["started_at"])
 	require.Nil(t, summary["ended_at"])
@@ -70,15 +69,15 @@ func TestGetSession_EmptyState(t *testing.T) {
 	require.Equal(t, float64(0), tokens["total"])
 }
 
-// TestGetSession_AggregatesCallLogsAndTimeline verifies call_logs + spans are
-// joined via trace_id, the timeline tree is assembled (parent→child), and the
-// shared trace_id is de-duplicated (span_count reflects actual spans, not 2x).
-func TestGetSession_AggregatesCallLogsAndTimeline(t *testing.T) {
+// TestGetSession_AggregatesCallLogs verifies the session response still
+// aggregates the business call logs (unchanged ai_call_logs query, shared
+// trace_id kept on each item) and no longer carries the span timeline.
+func TestGetSession_AggregatesCallLogs(t *testing.T) {
 	db := setupSessionTestDB(t)
 	const sessionID = "sess-aggregate"
 	const traceID = "trace-aaa"
 
-	// Two call logs sharing ONE trace_id (dedup must query the trace once).
+	// Two call logs sharing ONE trace_id.
 	now := time.Now()
 	require.NoError(t, db.Create(&models.AICallLog{
 		Operation: "daily_report.cluster_tags", SessionID: sessionID, TraceID: traceID,
@@ -87,20 +86,6 @@ func TestGetSession_AggregatesCallLogsAndTimeline(t *testing.T) {
 	require.NoError(t, db.Create(&models.AICallLog{
 		Operation: "daily_report.highlights", SessionID: sessionID, TraceID: traceID,
 		Capability: "summary", Success: true, LatencyMs: 200, CreatedAt: now.Add(time.Second),
-	}).Error)
-
-	// Parent + child span on the same trace.
-	require.NoError(t, db.Create(&tracing.OtelSpan{
-		TraceID: traceID, SpanID: "span-root", ParentSpanID: "",
-		Name:              "workflow.daily_report.generate",
-		StartTimeUnixNano: now.Add(-500 * time.Millisecond).UnixNano(),
-		EndTimeUnixNano:   now.Add(5 * time.Second).UnixNano(),
-	}).Error)
-	require.NoError(t, db.Create(&tracing.OtelSpan{
-		TraceID: traceID, SpanID: "span-child", ParentSpanID: "span-root",
-		Name:              "workflow.daily_report.cluster_tags",
-		StartTimeUnixNano: now.UnixNano(),
-		EndTimeUnixNano:   now.Add(2 * time.Second).UnixNano(),
 	}).Error)
 
 	ctx, recorder := newSessionContext(sessionID)
@@ -113,14 +98,17 @@ func TestGetSession_AggregatesCallLogsAndTimeline(t *testing.T) {
 
 	data := body["data"].(map[string]interface{})
 	require.Equal(t, sessionID, data["session_id"])
+	require.NotContains(t, data, "timeline")
 
 	summary := data["summary"].(map[string]interface{})
 	require.Equal(t, float64(2), summary["call_count"])
-	// Dedup: two call logs share one trace_id → spans queried once → 2 spans.
-	require.Equal(t, float64(2), summary["span_count"])
+	require.NotContains(t, summary, "span_count")
 	require.Equal(t, float64(0), summary["error_count"])
 	require.NotNil(t, summary["started_at"])
 	require.NotNil(t, summary["ended_at"])
+	// The call-log time window bounds the summary now that spans are gone.
+	require.Equal(t, now.Format(time.RFC3339Nano), summary["started_at"])
+	require.Equal(t, now.Add(time.Second).Format(time.RFC3339Nano), summary["ended_at"])
 
 	callLogs := data["call_logs"].([]interface{})
 	require.Len(t, callLogs, 2)
@@ -128,15 +116,6 @@ func TestGetSession_AggregatesCallLogsAndTimeline(t *testing.T) {
 		m := cl.(map[string]interface{})
 		require.Equal(t, traceID, m["trace_id"])
 	}
-
-	// Timeline: one root whose Children holds the nested span.
-	timeline := data["timeline"].([]interface{})
-	require.Len(t, timeline, 1)
-	root := timeline[0].(map[string]interface{})
-	require.Equal(t, "workflow.daily_report.generate", root["Name"])
-	children := root["children"].([]interface{})
-	require.Len(t, children, 1)
-	require.Equal(t, "workflow.daily_report.cluster_tags", children[0].(map[string]interface{})["Name"])
 }
 
 // TestGetSession_TokenAggregationAndErrorCount verifies total_tokens sums
@@ -217,8 +196,9 @@ func TestGetSession_FailureRowUsageCountedAndReasoningKeyIgnored(t *testing.T) {
 	require.Equal(t, float64(1696), tokens["total"])
 }
 
-// TestGetSession_MultipleTraceIDs verifies the IN query spans multiple traces
-// for one session and the timeline includes spans from every trace.
+// TestGetSession_MultipleTraceIDs verifies one session spanning two trace_ids
+// still returns every call log (the ai_call_logs query is trace-agnostic), with
+// no timeline key in the response.
 func TestGetSession_MultipleTraceIDs(t *testing.T) {
 	db := setupSessionTestDB(t)
 	const sessionID = "sess-multi"
@@ -231,16 +211,6 @@ func TestGetSession_MultipleTraceIDs(t *testing.T) {
 		Operation: "op2", SessionID: sessionID, TraceID: "trace-2", Success: true, CreatedAt: now.Add(time.Second),
 	}).Error)
 
-	// One root span per trace.
-	require.NoError(t, db.Create(&tracing.OtelSpan{
-		TraceID: "trace-1", SpanID: "s1", ParentSpanID: "", Name: "root-1",
-		StartTimeUnixNano: now.UnixNano(), EndTimeUnixNano: now.Add(time.Second).UnixNano(),
-	}).Error)
-	require.NoError(t, db.Create(&tracing.OtelSpan{
-		TraceID: "trace-2", SpanID: "s2", ParentSpanID: "", Name: "root-2",
-		StartTimeUnixNano: now.Add(2 * time.Second).UnixNano(), EndTimeUnixNano: now.Add(3 * time.Second).UnixNano(),
-	}).Error)
-
 	ctx, recorder := newSessionContext(sessionID)
 	GetSession(ctx)
 
@@ -251,8 +221,6 @@ func TestGetSession_MultipleTraceIDs(t *testing.T) {
 	data := body["data"].(map[string]interface{})
 	summary := data["summary"].(map[string]interface{})
 	require.Equal(t, float64(2), summary["call_count"])
-	// Both traces contribute their span.
-	require.Equal(t, float64(2), summary["span_count"])
-	timeline := data["timeline"].([]interface{})
-	require.Len(t, timeline, 2)
+	require.Len(t, data["call_logs"].([]interface{}), 2)
+	require.NotContains(t, data, "timeline")
 }

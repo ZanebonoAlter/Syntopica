@@ -122,34 +122,26 @@ func TestAllowDestructiveMigrationsEnvOverride(t *testing.T) {
 	}
 }
 
-func TestTracingSampleRatioDefaultsAndOverrides(t *testing.T) {
-	cases := []struct {
-		name string
-		env  string
-		set  bool
-		want float64
-	}{
-		{name: "defaults to 0.05 when unset", env: "", set: false, want: 0.05},
-		{name: "env override raises to full sampling", env: "1.0", set: true, want: 1.0},
-		{name: "unparseable value falls back to default", env: "abc", set: true, want: 0.05},
-		{name: "out-of-range value falls back to default", env: "2.5", set: true, want: 0.05},
-		{name: "negative value falls back to default", env: "-0.1", set: true, want: 0.05},
-		{name: "zero is a valid ratio", env: "0", set: true, want: 0.0},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.set {
-				t.Setenv("TRACE_SAMPLE_RATIO", tc.env)
-			}
-			viper.Reset()
-			t.Cleanup(func() {
-				viper.Reset()
-				AppConfig = nil
-			})
+// TestRetiredTracingConfigKeysIgnored — retire-otel-tracing 场景「配置残留不致启动失败」：
+// 旧部署的 config.yaml 仍带 `tracing:` 段，环境变量也还设着 TRACE_*，
+// 加载必须照常成功、未知键被忽略（AppConfig 里已经没有 Tracing 字段）。
+func TestRetiredTracingConfigKeysIgnored(t *testing.T) {
+	t.Setenv("TRACE_SAMPLE_RATIO", "1.0")
+	t.Setenv("TRACE_RETENTION_DAYS", "not-a-number")
+	t.Setenv("TRACE_INSTRUMENT_GORM", "0")
+	t.Setenv("TRACE_INSTRUMENT_HTTP", "0")
 
-			require.NoError(t, LoadConfig("./definitely-missing"))
-			require.NotNil(t, AppConfig)
-			require.InDelta(t, tc.want, AppConfig.Tracing.SampleRatio, 1e-9)
-		})
-	}
+	viper.Reset()
+	t.Cleanup(func() {
+		viper.Reset()
+		AppConfig = nil
+	})
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"),
+		[]byte("tracing:\n  sample_ratio: 1.0\n  retention_days: 30\n  instrument_gorm: true\n  instrument_http: true\n"), 0o600))
+
+	require.NoError(t, LoadConfig(dir))
+	require.NotNil(t, AppConfig)
+	require.Equal(t, "5100", AppConfig.Server.Port)
 }

@@ -25,4 +25,4 @@
 | [board-signals.md](board-signals.md) | 板块信号解读报告（发现/候选/深入研究/报告，两阶段人工流程，无评审） | `/api/semantic-boards/:id/enrichment/analysis/{signal-discoveries,signals,signal-reports}` |
 | [tag-ops.md](tag-ops.md) | 标签队列与标签运维（打标队列、嵌入队列、合并再嵌入、标签搜索/合并/关注） | `/api/embedding/queue`, `/api/embedding/merge-reembedding`, `/api/tag-queue`, `/api/topic-tags` |
 | [datasources.md](datasources.md) | 研究数据源目录与 probe | `/api/datasources` |
-| [traces.md](traces.md) | 链路追踪 | `/api/traces` |
+| [traces.md](traces.md) | 链路追踪（**已下线**，六接口 404） | ~~`/api/traces`~~ |

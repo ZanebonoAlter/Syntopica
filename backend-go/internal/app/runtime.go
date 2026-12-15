@@ -199,12 +199,12 @@ func StartRuntime() *Runtime {
 
 	registry.Register("log_cleanup", psched.New(psched.Config{
 		Name:         "Log Cleanup",
-		Description:  "Clean up expired ai_call_logs and otel_spans rows",
+		Description:  "Clean up expired ai_call_logs and ai_embedding_cache rows",
 		Interval:     86400 * time.Second,
 		StartupDelay: 5 * time.Minute,
 		Job:          admin.LogCleanupJob,
 		Persistence: admin.NewTaskPersistence("log_cleanup",
-			"清理过期的 AI 调用日志和追踪数据"),
+			"清理过期的 AI 调用日志和向量缓存"),
 	}))
 
 	registry.Register("aux_label_cleanup", psched.New(psched.Config{

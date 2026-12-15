@@ -29,7 +29,6 @@ case $1 in
             'SELECT relname, pg_relation_size(relid),'*)
                 [[ $sql == *'pg_table_size(relid) - pg_relation_size(relid)'* && $sql == *pg_indexes_size* && $sql == *pg_total_relation_size* ]]
                 printf '%s\n' \
-                    "otel_spans|512|256|256|1024|${LIVE_COUNT:-60}|${DEAD_COUNT:-2}" \
                     "semantic_labels|1024|512|512|2048|${SEM_LIVE:-100}|${SEM_DEAD:-0}" \
                     'topic_tag_embeddings|4096|1800000000|512|1800004608|80|0' ;;
             'SELECT coalesce(state,'*)
@@ -194,8 +193,8 @@ SEM_LIVE=0 SEM_DEAD=213 run 0
 contains '[skipped] tables: semantic_labels heap=1024B toast≈512B（含 FSM/VM） index=512B 总=2048B；死元组占比不判定（活元组=0'
 excludes '死元组占比=100.00%'
 printf '%s\n' "$(grep 'semantic_labels' <<< "$out")"
-LIVE_COUNT=1000 DEAD_COUNT=500 run 0 --quiet
-contains '[WARN] tables: otel_spans heap=512B toast≈256B（含 FSM/VM） index=256B 总=1024B；死元组占比=33.33%（代理指标，非膨胀率'
+SEM_LIVE=1000 SEM_DEAD=500 run 0 --quiet
+contains '[WARN] tables: semantic_labels heap=1024B toast≈512B（含 FSM/VM） index=512B 总=2048B；死元组占比=33.33%（代理指标，非膨胀率'
 ok 'R-8：活元组为 0 时只报分项体积；有活元组且死元组越线时明示是代理指标'
 
 STORAGE=volatile run 1

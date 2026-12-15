@@ -30,7 +30,7 @@
 | [tables/margin-notes.md](tables/margin-notes.md) | 页边注域（批注锚点 / 问答轮 / 术语库） | daily-report |
 | [tables/data-enrichment.md](tables/data-enrichment.md) | 数据增强域 | data-enrichment |
 | [tables/preference-discovery.md](tables/preference-discovery.md) | 用户行为与偏好发现域 | discovery |
-| [tables/tracing.md](tables/tracing.md) | 链路追踪域 | — |
+| [tables/tracing.md](tables/tracing.md) | 链路追踪域（`otel_spans` 已删，2026-12-16） | — |
 | [tables/deprecated-framework.md](tables/deprecated-framework.md) | 已废弃 / 预留 / 框架表 | — |
 
 另：[DATA_LIFECYCLE.md](DATA_LIFECYCLE.md)（数据状态字段流转，独立于域文档）、[RESTORE.md](RESTORE.md)（灾备恢复流程：备份档恢复契约 + 可照做步骤 + 已知失败模式 + 实测耗时）、[RESTORE_DRILL.md](RESTORE_DRILL.md)（恢复演练留痕：演练时间/档来源/count 校验/迁移对账/耗时）。
@@ -197,11 +197,9 @@
 | ------ | ------ | ---------- |
 | `reading_behaviors` | 阅读行为 | `models.ReadingBehavior` |
 
-#### 追踪 → [`tables/tracing.md`](tables/tracing.md)
+#### 追踪 → [`tables/tracing.md`](tables/tracing.md)（表已删）
 
-| 表名 | 说明 | 对应模型 |
-| ------ | ------ | ---------- |
-| `otel_spans` | OpenTelemetry 链路追踪 | `tracing.OtelSpan` |
+`otel_spans` 已随 retire-otel-tracing 退役，迁移 `20261216_0001` 执行 `DROP TABLE IF EXISTS otel_spans`（台账见 [`SCHEMA_CHANGELOG.md`](SCHEMA_CHANGELOG.md)）。本域现在无表。
 
 ### 废弃 / 已删表（8 张，均无对应 model）
 
@@ -279,8 +277,8 @@
 │ section_relations                                  │  ai_call_logs/  │
 │  board_persistent│                                 │  ai_settings/   │
 │   topics        │                                 │  scheduler_tasks│
-│  board_topic_   │                                 │  otel_spans     │
-│   watches       │                                 └─────────────────┘
+│  board_topic_   │                                 └─────────────────┘
+│   watches       │
 │  topic_watch_   │
 │   hits          │
 └─────────────────┘

@@ -181,13 +181,8 @@ export function formatLastRunSummary(
 		case "log_cleanup": {
 			const logs = (summary as Record<string, unknown>)
 				.last_ai_call_logs_deleted as number | undefined;
-			const spans = (summary as Record<string, unknown>)
-				.last_otel_spans_deleted as number | undefined;
-			const parts: string[] = [];
-			if (logs !== undefined) parts.push(`${logs} 条 AI 日志`);
-			if (spans !== undefined) parts.push(`${spans} 条追踪`);
-			return parts.length > 0
-				? `清理了 ${parts.join("、")}`
+			return logs !== undefined
+				? `清理了 ${logs} 条 AI 日志`
 				: summary.reason || "";
 		}
 		case "aux_label_cleanup": {

@@ -1,43 +1,18 @@
-# 链路追踪 Traces
+# 链路追踪 Traces（已下线）
+> **2026-12-16 起（change `retire-otel-tracing`，迁移 `20261216_0001`）**：`otel_spans` 表与整条写入链退役，下面六个接口全部删除。
+> 现在请求这些路径一律 **404**（同组其它 `/api/*` 路由不受影响）；前端对它们本来就是零引用。
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/api/traces` | 按 trace_id 查询 |
-| GET | `/api/traces/recent` | 最近链路 |
-| GET | `/api/traces/search` | 搜索链路 |
-| GET | `/api/traces/stats` | 追踪统计 |
-| GET | `/api/traces/:trace_id/timeline` | 时间线 |
-| GET | `/api/traces/:trace_id/otlp` | OTLP 导出 |
+| 方法 | 路径 | 以前的作用 | 现在 |
+|------|------|------|------|
+| GET | `/api/traces` | 按 trace_id 查询 | 404 |
+| GET | `/api/traces/recent` | 最近链路 | 404 |
+| GET | `/api/traces/search` | 搜索链路 | 404 |
+| GET | `/api/traces/stats` | 追踪统计 | 404 |
+| GET | `/api/traces/:trace_id/timeline` | 时间线 | 404 |
+| GET | `/api/traces/:trace_id/otlp` | OTLP 导出 | 404 |
 
----
-
-### GET /api/traces
-
-查询参数：`trace_id`（必填）。返回该 trace 下所有 span。
-
-### GET /api/traces/recent
-
-查询参数：`limit`（默认 `50`）
-
-### GET /api/traces/search
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `operation` | string | 按操作名过滤 |
-| `status` | string | `error` 查错误链路 |
-| `min_duration_ms` | int64 | 按最小耗时过滤 |
-| `limit` | int | 默认 `50` |
-
-优先级：`status=error` > `operation` > `min_duration_ms` > 默认 recent。
-
-### GET /api/traces/stats
-
-追踪统计汇总。
-
-### GET /api/traces/:trace_id/timeline
-
-span 树形结构时间线。
-
-### GET /api/traces/:trace_id/otlp
-
-OTLP JSON 格式导出。
+## 替代去哪里看
+- AI 调用业务日志：`ai_call_logs` 表 + [`ai-call-logs.md`](ai-call-logs.md) 的端点（`/api/ai/call-logs`、`/api/ai/sessions/:session_id`）。
+- 降级观测与 AI 健康：`GET /api/ai/observability/degradations`、设置页 AI 健康卡片。
+- 调度器状态：`GET /api/schedulers/status`。
+- 退役全貌见 [`architecture/tracing.md`](../architecture/tracing.md)。

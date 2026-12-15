@@ -1,7 +1,9 @@
 # 方法级 OTel span 自动织入器（AST 织入器）
 
 > 给 service 层方法**自动**加 OpenTelemetry span，开发者不用手写一行埋点代码。
-> 源码：`backend-go/cmd/instrumenter/` · 架构定位见 [tracing.md](tracing.md) §2
+> 源码：`backend-go/cmd/instrumenter/` · 架构定位见 [tracing.md](tracing.md)
+>
+> **状态（2026-12-16，`retire-otel-tracing`）**：`otel_spans` 表、写入链与 `/api/traces` 接口已退役。织入器与它注入的 `otel.Tracer(...).Start(...)` 代码原样保留，但 provider 未注册 → span 是 no-op（`IsRecording()==false`），不再落库。下文「与其他埋点的边界」里 DB / 出站 HTTP / `otelgin` 三层已删除，「数据库里怎么验证」的 SQL 已查不到表。
 
 ## 它解决什么问题
 
@@ -100,9 +102,11 @@ func (s *FeedService) RefreshFeed(ctx context.Context, feedID uint) (err error) 
 
 织入器只管"方法本身有没有 span"，**不管业务 attributes/events**（那是独立 change 的事）。手写业务 span 不会被织入器覆盖（排除规则保护）。
 
-## 数据库里怎么验证
+## span 落库验证（已随 `otel_spans` 退役失效）
 
-注入的 span 运行时会写入 `otel_spans` 表。方法级 span 的 `name` 形如 `TypeName.Method`（首字母大写 + 点），和基础设施 span（`gorm.*`、`HTTP *`，全小写/含空格）好区分：
+> **2026-12-16 起这张表已 DROP**（`retire-otel-tracing`），下面的 SQL 与查询 API 都跑不通了，仅作历史参考。现在织入器仍照旧改源码，但 span 是 no-op、不落任何地方；能看到它的只剩源码本身（`make instrument-check`）。
+
+当年注入的 span 会写入 `otel_spans` 表。方法级 span 的 `name` 形如 `TypeName.Method`（首字母大写 + 点），和基础设施 span（`gorm.*`、`HTTP *`，全小写/含空格）好区分：
 
 ```sql
 -- 看有哪些方法级 span、各调了多少次
@@ -116,7 +120,7 @@ WHERE trace_id = '<trace_id>' AND name LIKE '%.%'
 ORDER BY start_time_unix_nano;
 ```
 
-也可以走查询 API：`GET /api/traces/recent`、`GET /api/traces/:trace_id/timeline`（见 [tracing.md](tracing.md) §查询 API）。
+（历史上的查询 API `GET /api/traces/recent`、`GET /api/traces/:trace_id/timeline` 已随接口下线返回 404，见 [tracing.md](tracing.md)。）
 
 ## 排错 FAQ
 

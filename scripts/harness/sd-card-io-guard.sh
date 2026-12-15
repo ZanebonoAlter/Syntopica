@@ -273,7 +273,7 @@ check_pg() {
     if ! data=$(pg "SELECT relname, pg_relation_size(relid), pg_table_size(relid) - pg_relation_size(relid),
         pg_indexes_size(relid), pg_total_relation_size(relid), n_live_tup, n_dead_tup
         FROM pg_stat_user_tables WHERE schemaname='public'
-        AND relname IN ('otel_spans','topic_tag_embeddings','semantic_labels') ORDER BY relname"); then
+        AND relname IN ('topic_tag_embeddings','semantic_labels') ORDER BY relname"); then
         report skipped tables '无法读取表统计（PG 不可达、超时或权限不足）'; return
     fi
     pg_reachable=1
@@ -291,7 +291,7 @@ check_pg() {
         if [[ $level == WARN ]]; then note='；建议人工核查 vacuum 是否跟上'; fi
         report "$level" tables "$sizes；死元组占比=${pct}%（代理指标，非膨胀率；上限 ${dead_pct}%；精确膨胀需 pgstattuple）$note"
     done <<< "$data"
-    for table in otel_spans topic_tag_embeddings semantic_labels; do
+    for table in topic_tag_embeddings semantic_labels; do
         if [[ $seen != *"|$table|"* ]]; then report skipped tables "$table 无表统计"; fi
     done
 }

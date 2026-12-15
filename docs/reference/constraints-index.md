@@ -12,6 +12,7 @@
 | **前端控件与动效（强制）** | 控件只用 `App*` 外壳、动效只用时长 token：组件速查与禁写对象见 [`theming.md`](standard/frontend/theming.md)「统一组件」；交互模式词表见 [`interaction.md`](standard/frontend/interaction.md)；红线与「新增控件三步」见 [`code-style.md`](standard/frontend/code-style.md) §12；守卫 `front/app/components/ui/primitives-contract.test.ts`（基线只降不升） |
 | 页面布局 · 交互模式 · 原型内容质量 | [`layout.md`](standard/frontend/layout.md) · [`interaction.md`](standard/frontend/interaction.md) · [`prototype-content.md`](standard/frontend/prototype-content.md) |
 | 共享（测试准入 / 提交 PR / 文档规范与汇报叙事） | [`standard/shared/`](standard/shared/) |
+| 数据库表结构变更 / 迁移 | [`database/_conventions.md`](database/_conventions.md)「表结构变更规范」（台账：[`database/SCHEMA_CHANGELOG.md`](database/SCHEMA_CHANGELOG.md)） |
 | harness 扩展机制（注入通道 / 门禁分层 / 记账口径） | [`harness/pi-extensions.md`](harness/pi-extensions.md) |
 
 ## 业务规范（what，理解任务）

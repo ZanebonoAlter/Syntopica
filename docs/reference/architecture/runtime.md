@@ -11,14 +11,13 @@
 4. `database.RunAutoMigrate` + `RunMigrations` 建表与版本化迁移（监听之后才跑；失败语义不变：AutoMigrate 失败只 warn，版本化迁移失败致命）
 5. 各业务域 `InitRepository(database.DB)`：`admin`、`reader`、`taggingdomain`、`topicgraph`
 6. `taggingdomain.EnsureVectorDimensionOnce()` 校正 `semantic_labels.embedding` 向量维度与 embedder 一致
-7. `tracing.InitTracerProvider(database.DB, traceCfg)` 初始化 OpenTelemetry tracing
-8. 根据配置切换 Gin `debug/release` 模式
-9. 创建**完整** `gin.Engine`（CORS / Recovery / otelgin / Compress / 就绪门 + `app.SetupStaticFiles` + `app.SetupRoutes`），再用 `SwapHandler` 原子替掉 bootstrap 路由——完整路由的 handler 会解引用域单例，只能在域初始化之后建
-10. `app.StartRuntime()` 启动后台 scheduler 与内容补全服务（`DEMO_READ_ONLY=1` 时跳过，`runtime` 传 nil）
-11. `app.SetupGracefulShutdown(runtime, srv)` 注册优雅退出（所有模式都注册；这一步同时标记「初始化结束」，degraded 期挂起的关停请求从这里才能开跑）
-12. 置 ready：`gate.SetReady()` + `{"event":"ready","port":N,"stages":{...}}`
-13. 外部库模式在这时启动父进程监视（需设置有效的 `SYNTOPICA_PARENT_PID`）
-14. `app.RunServer(srv, done)` 等关停序列完成；main 正常 return（不再 `os.Exit`，`tracer Shutdown` / `logging.Close` 等 defer 真实执行）
+7. 根据配置切换 Gin `debug/release` 模式
+8. 创建**完整** `gin.Engine`（CORS / Recovery / Compress / 就绪门 + `app.SetupStaticFiles` + `app.SetupRoutes`），再用 `SwapHandler` 原子替掉 bootstrap 路由——完整路由的 handler 会解引用域单例，只能在域初始化之后建
+9. `app.StartRuntime()` 启动后台 scheduler 与内容补全服务（`DEMO_READ_ONLY=1` 时跳过，`runtime` 传 nil）
+10. `app.SetupGracefulShutdown(runtime, srv)` 注册优雅退出（所有模式都注册；这一步同时标记「初始化结束」，degraded 期挂起的关停请求从这里才能开跑）
+11. 置 ready：`gate.SetReady()` + `{"event":"ready","port":N,"stages":{...}}`
+12. 外部库模式在这时启动父进程监视（需设置有效的 `SYNTOPICA_PARENT_PID`）
+13. `app.RunServer(srv, done)` 等关停序列完成；main 正常 return（不再 `os.Exit`，`logging.Close` 等 defer 真实执行）
 
 所以 `cmd/server` 现在只是薄入口，真正的运行时装配已经集中在 `internal/app/`。
 

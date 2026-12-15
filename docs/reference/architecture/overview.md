@@ -91,9 +91,9 @@ Feed 管理（`backend-go/internal/reader/`）和文章管理构成系统的基�
 
 行为追踪与偏好分析（`backend-go/internal/admin/`），前端批量上报阅读事件，后端计算偏好分数并更新排序权重。
 
-### 6. 链路追踪
+### 6. 链路追踪（已退役，2026-12-16）
 
-OpenTelemetry 集成（`backend-go/internal/platform/tracing/`），HTTP 请求和调度器入口自动创建 span，自定义 GORM Span Exporter 落库到 PostgreSQL 的 `otel_spans` 表，提供 trace 查询和统计 API。
+原 `otel_spans` 表 + 写入链与 `/api/traces` 六接口已随 change `retire-otel-tracing` 整体退役（迁移 `20261216_0001` DROP 表）；业务代码里的 `otel.Tracer(...).Start(...)` 调用保留但返回 no-op span。现状与保留项见 [链路追踪](tracing.md)。
 
 ## 数据流
 
@@ -202,7 +202,7 @@ my-robot/
 | `/api/embedding` | Embedding 配置与队列管理 |
 | `/api/topic-tags` | 关注标签、标签合并预览 |
 | ~~`/api/narratives`~~ | 已废弃（并入 daily_report；历史数据经 `/api/semantic-boards/:id/narratives` 只读） |
-| `/api/traces` | 链路追踪查询与统计 |
+| ~~`/api/traces`~~ | 已下线（2026-12-16 `retire-otel-tracing`，六接口 404） |
 | `/ws` | WebSocket 实时推送 |
 
 ## 部署方式
@@ -222,7 +222,7 @@ my-robot/
 - [前端组件分工](frontend-components.md)：各 feature 组件职责与交互关系
 - [业务流程](../flow/README.md)：主链路、前端状态职责、定时任务链路、叙事数据流
 - [详细设计地图](map.md)：业务域 → 流程文档 → 架构骨架 / 代码入口
-- [链路追踪](tracing.md)：OpenTelemetry 集成、埋点分层、查询 API
+- [链路追踪](tracing.md)：已退役（`otel_spans` / `/api/traces` 下线后的保留项与替代观测入口）
 - [数据库文档](../database/_index.md)：域文档导航 + 56 张表清单（字段字典与 ER 图按域拆分在 `tables/`）
 - [数据库全局约定](../database/tables/_conventions.md)：FK 真相、6 条真实 DB FK、索引与约束总览、FK 引用矩阵
 - [数据生命周期](../database/DATA_LIFECYCLE.md)：6 条数据链路的状态字段流转

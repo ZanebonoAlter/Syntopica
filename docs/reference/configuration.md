@@ -22,10 +22,6 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 | `MIGRATIONS_ALLOW_DESTRUCTIVE` | 否 | *(未设置)* | 仅设为 `"1"` 时启用破坏性数据库迁移（含 `TRUNCATE`/`DROP` 的历史数据清理迁移）。**生产环境绝不设置**；dev/本地开发设 `"1"` 以执行历史数据清理。见 [部署指南](deployment.md#破坏性迁移开关)。 |
 | `DEMO_READ_ONLY` | 否 | *(未设置)* | 公开只读 demo 开关，**仅裸 `1` 生效**（`middleware.IsDemoReadOnly()` 去空白后比较，但 `cmd/server/main.go` 用原值比较——写成 ` 1 ` 会出现「API 只读已生效、后台调度却照常启动」的半开状态）。置 `1` 时：① `/api` 挂 `middleware.ReadOnly()`——放行 OPTIONS 与 GET，其余方法 405 `read-only demo`，两个 merge-preview SSE GET 流也拦；② 不注册 `/ws`；③ 整个 `StartRuntime()` 跳过（无调度器、无启动自愈/序列对齐/孤儿收敛，保证演示快照零写入）。见[部署指南](deployment.md)「公开只读 Demo」与 `demo/docker-compose.demo.yml`（`DEMO_READ_ONLY: "1"`） |
 | `SYNTOPICA_PARENT_PID` | 否 | *(未设置 = 不监视)* | 要监视的父进程号，必须是正整数。设置后每秒比较自身父进程号，一旦不一致即触发优雅关停（stdout 的 `shutdown` 事件 `reason` 为 `parent-exited`）。桌面壳 spawn sidecar 时自动注入壳的 pid，壳被强杀后 sidecar 数秒内自尽。非整数或 ≤0 记一条 Warn 后忽略。**服务器装法不要设**——nohup / setsid / systemd / 容器拉起时父进程先退是常态，设了会被误杀 |
-| `TRACE_SAMPLE_RATIO` | 否 | `0.05` | OTel root span 采样比例（`ParentBased(TraceIDRatioBased)`）。`1.0`=全采；`<1.0` 按比例降采样；被采 root 的所有子 span（DB/出站 HTTP/业务）完整保留。非法值（不可解析或超出 0.0–1.0）回退默认 `0.05` 并打 warn。全采样下 otel_spans 日增 ~82 万行/600MB，故默认低采样；排障时临时设 `1.0` 重启即可恢复全采。 |
-| `TRACE_RETENTION_DAYS` | 否 | `3` | `otel_spans` 保留天数（清理作业按此值算删除阈值，不再硬编码）。上限 **30**：`≤0` 或 `>30` 会被收敛（`≤0 → 3`、`>30 → 30`）并打一行 warn，不静默采纳。每多保留一天约多 90MB heap——这张表在 SD 卡上，别拿它当长期归档；另作长期分析请落到别的存储。见 [standard/backend/storage-io.md](standard/backend/storage-io.md)。 |
-| `TRACE_INSTRUMENT_GORM` | 否 | *(未设置，等效启用)* | 设为 `"0"` 关闭 GORM DB 操作自动埋点（自写 `GORMTracePlugin`）。非 `"0"` 均视为启用。 |
-| `TRACE_INSTRUMENT_HTTP` | 否 | *(未设置，等效启用)* | 设为 `"0"` 关闭出站 HTTP 自动埋点（`httpclient` 工厂的 otelhttp 包装）。非 `"0"` 均视为启用。 |
 | `STORAGE_ICON_DIR` | 否 | `"data/icons"` | feed 图标本地化存储根目录（实际文件在 `feeds/` 子目录），由后端 `/icons` 静态路由对外服务 |
 | `IMAGE_CACHE_MAX_MB` | 否 | `256` | 图片代理（`GET /api/image-proxy`）磁盘缓存总量上限（MB，整数）。超限按最近访问时间（mtime）从旧淘汰到 90% 水位；`"0"` 禁用缓存（每次回源）；负数/非法值回落默认。缓存目录固定 `data/image-cache/`（URL SHA-256 命名），**整目录删除即可热清缓存**（图床内容变更需强一致时），下次访问自动重建。 |
 | `COMPRESS_MIN_BYTES` | 否 | `1024`（1 KiB） | 响应体 gzip 压缩的最小阈值（字节，整数）：小于该值的响应保持 identity（gzip 帧开销超过收益）。压缩在应用进程内做内容协商（`middleware.Compress()`，不交给反代）：每响应写 `Vary: Accept-Encoding`，跳过已压缩媒体类型/已带 `Content-Encoding` 的响应/WebSocket 升级/Range 请求/两个 merge-preview SSE 流。`0` = 全部压缩；负数/非法值回落默认 |
@@ -34,6 +30,8 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 | `COMTRADE_API_KEY` | 否 | *(空)* | UN Comtrade 订阅 key 的**兜底**（研究数据源域，change integrate-research-data-sources）。**首选在设置界面「研究数据源」配**（存 `ai_settings` 表 `comtrade_config`，动态生效免重启，同博查语义）；优先级：界面 DB > env > `configs/config.yaml` `comtrade.api_key`。全空→`un_comtrade` 源在目录中 disabled 且取数报「配置缺失」型 SOURCE_UNAVAILABLE（消息指向配置项），其余三源（EIA/JODI/WDI）匿名可用不受影响。key 获取：comtradedeveloper.un.org 订阅 Free APIs 产品（详见下方「研究数据源」节） |
 | `FINGENIUS_API_KEY` | 否 | *(空)* | FinGenius 个股辩论服务的凭据（可选外部服务：分析员输出 `sectors[].symbols` 后由用户手动触发，6 角色 agent 多轮辩论 + 投票，结果经 `data_enrichment.debate_distill` 提炼存入 `stock_debate_result`）；非空时以 `Authorization: Bearer <key>` 发给 `FINGENIUS_BASE_URL`（默认 `http://localhost:8000`）。**仅环境变量可配**（`configs/config.yaml` 无对应键）；留空 = 不带鉴权头。辩论失败不阻塞循环 B 主流程（non-fatal，见 [flow/data-enrichment.md](flow/data-enrichment.md) §FinGenius 可选辩论） |
 | `FRED_API_KEY` | 否 | *(空)* | FRED API key 的**兜底**（研究数据源域，change add-fast-frequency-datasources，同 Comtrade 动态链）。**首选在设置界面「研究数据源」配**（存 `ai_settings` 表 `fred_config`，动态生效免重启）；优先级：界面 DB > env > `configs/config.yaml` `fred.api_key`。全空→`fred` 源在目录中 disabled 且取数报「配置缺失」型 SOURCE_UNAVAILABLE，其余六源匿名可用不受影响。key 获取：stlouisfed.org 免费注册（1 分钟，详见下方「研究数据源」节） |
+
+> **已退役（retire-otel-tracing，2026-12-16）**：`TRACE_SAMPLE_RATIO` / `TRACE_RETENTION_DAYS` / `TRACE_INSTRUMENT_GORM` / `TRACE_INSTRUMENT_HTTP` 四个环境变量与 `config.yaml` 的 `tracing:` 段已不再被读取——`otel_spans` 表与整条写入链退役了。旧部署里残留这些键只是被忽略，不影响启动。
 
 ### 演示数据导出（dump-sanitizer CLI）
 
@@ -193,11 +191,6 @@ entity_subject:
 | CORS origins | `localhost:3000`, `localhost:3000` | `viper.SetDefault` in `config.go` |
 | CORS methods | `GET, POST, PUT, DELETE, OPTIONS` | `viper.SetDefault` in `config.go` |
 | CORS headers | `Content-Type, Authorization` | `viper.SetDefault` in `config.go` |
-| Tracing enabled | `true` | `tracing.DefaultConfig()` |
-| Tracing retention | `7` days | `tracing.DefaultConfig()` |
-| Tracing sample ratio | `0.05` | `viper.SetDefault("tracing.sample_ratio")` in `config.go`（optimize-pg-storage：全采样日产 82 万 span/600MB，降为 0.05） |
-| Tracing instrument GORM | `true` | `tracing.DefaultConfig()` / viper `tracing.instrument_gorm` |
-| Tracing instrument HTTP | `true` | `tracing.DefaultConfig()` / viper `tracing.instrument_http` |
 | Image cache max MB | `256`（`IMAGE_CACHE_MAX_MB` env） | `imageproxy.maxBytesFromEnv`（目录固定 `data/image-cache/`） |
 | Entity subject mode | `"off"` | `viper.SetDefault("entity_subject.mode", "off")` in `config.go`，`configs/config.yaml` 的 `entity_subject.mode` 可覆盖（2026-11-10 决策：影子实验后默认关闭，实体层不接入事件线判定；`shadow` = 实验态，需显式配置开启；`active` 本期显式拒绝） |
 

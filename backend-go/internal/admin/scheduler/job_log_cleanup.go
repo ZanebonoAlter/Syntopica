@@ -10,15 +10,13 @@ import (
 	"gorm.io/gorm"
 
 	"syntopica-backend/internal/admin/repository"
-	"syntopica-backend/internal/platform/config"
 	"syntopica-backend/internal/platform/scheduler"
-	"syntopica-backend/internal/platform/tracing"
 )
 
 // Log-retention batching knobs (guard-sd-card-io-pressure 2.3).
 //
-// Why batching at all: a single DELETE over 647MB / 667k rows of `otel_spans`
-// is itself one giant write transaction; the 2026-12-10 freeze was driven by
+// Why batching at all: a single DELETE over a multi-hundred-MB log table is
+// itself one giant write transaction; the 2026-12-10 freeze was driven by
 // dirty-page volume turning into checkpoint fsync pressure, not by raw write
 // throughput. 5000 rows/batch with a 2s pause keeps each commit small enough
 // that checkpoint work interleaves instead of pile-driving the card.
@@ -37,20 +35,6 @@ const (
 // what `SET LOCAL statement_timeout` raises when a batch outlives its budget.
 // It is a normal stop signal here, not a job failure.
 const sqlStateQueryCanceled = "57014"
-
-// traceRetentionDays resolves the effective `otel_spans` retention: config value
-// when present, otherwise the tracing default, always clamped into the supported
-// range. Read here rather than threaded through the registry signature: jobs are
-// plain `func(ctx)` values, and adding a parameter would touch every caller for
-// one read-only setting.
-func traceRetentionDays() int {
-	days := 0
-	if config.AppConfig != nil {
-		days = config.AppConfig.Tracing.RetentionDays
-	}
-	days, _ = tracing.NormalizeRetentionDays(days)
-	return days
-}
 
 // batchDeleteResult reports what a batched delete actually accomplished. A
 // timed-out run is not an error: the leftovers wait for the next tick.
@@ -197,8 +181,10 @@ func queryBudget(opts batchDeleteOptions, deadline time.Time) time.Duration {
 	return left
 }
 
-// LogCleanupJob deletes expired ai_call_logs, otel_spans, ai_embedding_cache
+// LogCleanupJob deletes expired ai_call_logs, ai_embedding_cache
 // and queue-job rows (add-notification-center: queue retention daily reset).
+// `otel_spans` was dropped from the cleanup list in retire-otel-tracing (the
+// table itself is retired by migration 20261216_0001).
 //
 // Queue retention (白盒 C, spec log-cleanup delta):
 //   - completed rows: kept 1 day (daily reset — total counts then reflect
@@ -207,27 +193,15 @@ func queryBudget(opts batchDeleteOptions, deadline time.Time) time.Duration {
 func LogCleanupJob(ctx context.Context) (*scheduler.JobResult, error) {
 	db := repository.Repo.DB()
 
-	// ai_call_logs keeps its historical 7-day window; only otel_spans became
-	// configurable (guard-sd-card-io-pressure 2.4). Both deletions are batched
-	// because either table can be large enough that a single DELETE would itself
-	// be the kind of giant write transaction that triggered the 2026-12-10 freeze.
+	// ai_call_logs keeps its historical 7-day window. The deletion is batched
+	// because a large table makes a single DELETE itself the kind of giant write
+	// transaction that triggered the 2026-12-10 freeze.
 	aiCallLogsCutoff := time.Now().AddDate(0, 0, -7)
 	aiCallLogsResult, err := batchedDeleteExpired(ctx, db, "ai_call_logs", "created_at", aiCallLogsCutoff, defaultBatchDeleteOptions())
 	if err != nil {
 		return nil, fmt.Errorf("failed to clean ai_call_logs: %w", err)
 	}
 	aiCallLogsDeleted := aiCallLogsResult.Deleted
-
-	// Retention is read from config (default 3 days, hard cap 30): keeping the
-	// old hardcoded 7 days was the difference between ~650MB and ~280MB of heap
-	// on a card whose fsync latency drives whole-machine stalls.
-	otelRetentionDays := traceRetentionDays()
-	otelCutoff := time.Now().AddDate(0, 0, -otelRetentionDays)
-	otelSpansResult, err := batchedDeleteExpired(ctx, db, "otel_spans", "start_time_unix_nano", otelCutoff.UnixNano(), defaultBatchDeleteOptions())
-	if err != nil {
-		return nil, fmt.Errorf("failed to clean otel_spans: %w", err)
-	}
-	otelSpansDeleted := otelSpansResult.Deleted
 
 	// Embedding cache rows older than 14 days are stale: same-name model
 	// upgrades repopulate fresh vectors anyway, and old ones would shadow-hit.
@@ -266,7 +240,7 @@ func LogCleanupJob(ctx context.Context) (*scheduler.JobResult, error) {
 		return nil, err
 	}
 
-	totalDeleted := aiCallLogsDeleted + otelSpansDeleted + embeddingCacheDeleted +
+	totalDeleted := aiCallLogsDeleted + embeddingCacheDeleted +
 		embeddingCompletedDeleted + embeddingFailedDeleted +
 		tagJobsCompletedDeleted + tagJobsFailedDeleted +
 		translationJobsCompletedDeleted + translationJobsFailedDeleted +
@@ -282,27 +256,21 @@ func LogCleanupJob(ctx context.Context) (*scheduler.JobResult, error) {
 	return &scheduler.JobResult{
 		Data: map[string]interface{}{
 			"last_ai_call_logs_deleted": aiCallLogsDeleted,
-			"last_otel_spans_deleted":   otelSpansDeleted,
 			// 分批删除的可观测面：保留期真的被读了、有没有因总时长到顶而留下尾巴。
 			// 没有这三项就无法区分「表本来就干净」与「作业提早收工」。
-			"last_otel_spans_retention_days": otelRetentionDays,
-			"last_otel_spans_batches":        otelSpansResult.Batches,
-			"last_otel_spans_remaining":      otelSpansResult.Remaining,
-			"last_otel_spans_timed_out":      otelSpansResult.TimedOut,
-			"last_ai_call_logs_batches":      aiCallLogsResult.Batches,
-			"last_ai_call_logs_remaining":    aiCallLogsResult.Remaining,
-			"last_ai_call_logs_timed_out":    aiCallLogsResult.TimedOut,
-			"last_embedding_cache_deleted":   embeddingCacheDeleted,
-			"last_embedding_queue_deleted":   embeddingCompletedDeleted,
-			"last_tag_jobs_deleted":          tagJobsCompletedDeleted + tagJobsFailedDeleted,
-			"last_translation_jobs_deleted":  translationJobsCompletedDeleted + translationJobsFailedDeleted,
-			"last_firecrawl_jobs_deleted":    firecrawlCompletedDeleted + firecrawlFailedDeleted,
-			"last_queue_completed_deleted":   embeddingCompletedDeleted + tagJobsCompletedDeleted + translationJobsCompletedDeleted + firecrawlCompletedDeleted,
-			"last_queue_failed_deleted":      embeddingFailedDeleted + tagJobsFailedDeleted + translationJobsFailedDeleted + firecrawlFailedDeleted,
+			"last_ai_call_logs_batches":     aiCallLogsResult.Batches,
+			"last_ai_call_logs_remaining":   aiCallLogsResult.Remaining,
+			"last_ai_call_logs_timed_out":   aiCallLogsResult.TimedOut,
+			"last_embedding_cache_deleted":  embeddingCacheDeleted,
+			"last_embedding_queue_deleted":  embeddingCompletedDeleted,
+			"last_tag_jobs_deleted":         tagJobsCompletedDeleted + tagJobsFailedDeleted,
+			"last_translation_jobs_deleted": translationJobsCompletedDeleted + translationJobsFailedDeleted,
+			"last_firecrawl_jobs_deleted":   firecrawlCompletedDeleted + firecrawlFailedDeleted,
+			"last_queue_completed_deleted":  embeddingCompletedDeleted + tagJobsCompletedDeleted + translationJobsCompletedDeleted + firecrawlCompletedDeleted,
+			"last_queue_failed_deleted":     embeddingFailedDeleted + tagJobsFailedDeleted + translationJobsFailedDeleted + firecrawlFailedDeleted,
 		},
-		Summary: prefix + fmt.Sprintf("ai_call_logs=%d (batches=%d, remaining=%d, timedOut=%t), otel_spans=%d/%dd (batches=%d, remaining=%d, timedOut=%t), ai_embedding_cache=%d, embedding_queues=%d, tag_jobs=%d, translation_jobs=%d, firecrawl_jobs=%d",
+		Summary: prefix + fmt.Sprintf("ai_call_logs=%d (batches=%d, remaining=%d, timedOut=%t), ai_embedding_cache=%d, embedding_queues=%d, tag_jobs=%d, translation_jobs=%d, firecrawl_jobs=%d",
 			aiCallLogsDeleted, aiCallLogsResult.Batches, aiCallLogsResult.Remaining, aiCallLogsResult.TimedOut,
-			otelSpansDeleted, otelRetentionDays, otelSpansResult.Batches, otelSpansResult.Remaining, otelSpansResult.TimedOut,
 			embeddingCacheDeleted,
 			embeddingCompletedDeleted+embeddingFailedDeleted, tagJobsCompletedDeleted+tagJobsFailedDeleted,
 			translationJobsCompletedDeleted+translationJobsFailedDeleted, firecrawlCompletedDeleted+firecrawlFailedDeleted),

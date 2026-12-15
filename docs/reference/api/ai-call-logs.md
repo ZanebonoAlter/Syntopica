@@ -1,6 +1,6 @@
 # AI 调用日志 Call Logs
 
-AI 调用业务日志（`ai_call_logs` 表，`models.AICallLog`）。按 session 回放编排、按 operation 分组查询。与 [`/api/traces`](traces.md)（OTel 链路 span）正交：本端点记业务侧（prompt/token/operation/session），traces 记代码侧（span 树/耗时）。
+AI 调用业务日志（`ai_call_logs` 表，`models.AICallLog`）。按 session 回放编排、按 operation 分组查询。本端点记业务侧（prompt/token/operation/session）。专用代码侧的 OTel 链路 span（`otel_spans` + `/api/traces`）已于 2026-12-16 整体退役（见 [`traces.md`](traces.md)），本表与端点不受影响。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|

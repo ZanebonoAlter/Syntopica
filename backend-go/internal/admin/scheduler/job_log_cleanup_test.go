@@ -3,7 +3,6 @@ package scheduler
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,9 +10,7 @@ import (
 
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
-	"syntopica-backend/internal/platform/config"
 	"syntopica-backend/internal/platform/testutil"
-	"syntopica-backend/internal/platform/tracing"
 )
 
 // TestLogCleanupJobRetention verifies the queue-job retention policy from
@@ -24,9 +21,6 @@ import (
 func TestLogCleanupJobRetention(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	repository.InitRepository(db)
-	// otel_spans 不在 AutoMigrate 模型清单里，由 tracing 初始化建表；测试中手动补齐
-	// LogCleanupJob 触及的表，对齐生产 schema。
-	require.NoError(t, tracing.EnsureTracingTable(db))
 
 	now := time.Now()
 	over24h := now.Add(-25 * time.Hour)  // completed: expired (>24h) → deleted
@@ -141,6 +135,11 @@ func TestLogCleanupJobRetention(t *testing.T) {
 	require.Equal(t, int64(2), data["last_firecrawl_jobs_deleted"])
 	require.Equal(t, int64(4), data["last_queue_completed_deleted"])
 	require.Equal(t, int64(4), data["last_queue_failed_deleted"])
+	// retire-otel-tracing D3：otel_spans 清理段已删，Data 里不得再有 otel 键。
+	require.NotContains(t, data, "last_otel_spans_deleted")
+	for key := range data {
+		require.NotContains(t, key, "otel", "log_cleanup Data must not carry otel_spans keys anymore")
+	}
 
 	// ── 幂等：第二次运行删除 0 行且不报错（白盒 C 空跑） ──
 	result2, err := LogCleanupJob(context.Background())
@@ -166,23 +165,23 @@ func TestLogCleanupJobRetention(t *testing.T) {
 func TestBatchedDeleteExpiredContract(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	repository.InitRepository(db)
-	require.NoError(t, tracing.EnsureTracingTable(db))
 
-	seedExpiredSpans := func(t *testing.T, n int) {
+	// 分批删除现在只剩 ai_call_logs 这条路（otel_spans 已退役），拿它做契约测试。
+	seedExpiredCallLogs := func(t *testing.T, n int) {
 		t.Helper()
-		// 3 days is the default retention; everything here is well past it.
-		expired := time.Now().AddDate(0, 0, -10).UnixNano()
-		rows := make([]map[string]any, 0, n)
+		expired := time.Now().AddDate(0, 0, -10)
+		rows := make([]models.AICallLog, 0, n)
 		for i := 0; i < n; i++ {
-			rows = append(rows, map[string]any{
-				"trace_id":             fmt.Sprintf("batch-test-%d", i),
-				"span_id":              fmt.Sprintf("span-%d", i),
-				"name":                 "test-span",
-				"start_time_unix_nano": expired + int64(i),
-				"end_time_unix_nano":   expired + int64(i) + 1000,
+			rows = append(rows, models.AICallLog{
+				Operation:    "batch-contract-test",
+				Capability:   "test",
+				RouteName:    "test-route",
+				ProviderName: "test-provider",
+				Success:      true,
+				CreatedAt:    expired.Add(time.Duration(i) * time.Second),
 			})
 		}
-		require.NoError(t, db.Table("otel_spans").Create(&rows).Error)
+		require.NoError(t, db.Create(&rows).Error)
 	}
 
 	type clocked struct {
@@ -203,11 +202,11 @@ func TestBatchedDeleteExpiredContract(t *testing.T) {
 	}
 
 	t.Run("single batch does not sleep", func(t *testing.T) {
-		seedExpiredSpans(t, 3)
-		cutoff := time.Now().AddDate(0, 0, -3).UnixNano()
+		seedExpiredCallLogs(t, 3)
+		cutoff := time.Now().AddDate(0, 0, -7)
 		c := &clocked{now: time.Now()}
 
-		res, err := batchedDeleteExpired(context.Background(), db, "otel_spans", "start_time_unix_nano", cutoff,
+		res, err := batchedDeleteExpired(context.Background(), db, "ai_call_logs", "created_at", cutoff,
 			newOpts(c, 5000, 2*time.Second, time.Minute))
 		require.NoError(t, err)
 		require.Equal(t, int64(3), res.Deleted)
@@ -218,11 +217,11 @@ func TestBatchedDeleteExpiredContract(t *testing.T) {
 	})
 
 	t.Run("multiple batches sleep between batches only", func(t *testing.T) {
-		seedExpiredSpans(t, 5)
-		cutoff := time.Now().AddDate(0, 0, -3).UnixNano()
+		seedExpiredCallLogs(t, 5)
+		cutoff := time.Now().AddDate(0, 0, -7)
 		c := &clocked{now: time.Now()}
 
-		res, err := batchedDeleteExpired(context.Background(), db, "otel_spans", "start_time_unix_nano", cutoff,
+		res, err := batchedDeleteExpired(context.Background(), db, "ai_call_logs", "created_at", cutoff,
 			newOpts(c, 2, 2*time.Second, time.Minute))
 		require.NoError(t, err)
 		require.Equal(t, int64(5), res.Deleted)
@@ -237,13 +236,13 @@ func TestBatchedDeleteExpiredContract(t *testing.T) {
 	})
 
 	t.Run("duration ceiling stops early and reports remainder", func(t *testing.T) {
-		seedExpiredSpans(t, 10)
-		cutoff := time.Now().AddDate(0, 0, -3).UnixNano()
+		seedExpiredCallLogs(t, 10)
+		cutoff := time.Now().AddDate(0, 0, -7)
 		c := &clocked{now: time.Now()}
 
 		// Budget of 5s with a 2s pause: batches start at t=0,2,4, then the
 		// deadline (t=5) is reached and the fourth batch never starts.
-		res, err := batchedDeleteExpired(context.Background(), db, "otel_spans", "start_time_unix_nano", cutoff,
+		res, err := batchedDeleteExpired(context.Background(), db, "ai_call_logs", "created_at", cutoff,
 			newOpts(c, 2, 2*time.Second, 5*time.Second))
 		require.NoError(t, err)
 		require.True(t, res.TimedOut)
@@ -253,69 +252,16 @@ func TestBatchedDeleteExpiredContract(t *testing.T) {
 	})
 }
 
-// TestLogCleanupJobUsesConfiguredTraceRetention proves the retention setting is
-// actually consumed (spec `otel-business-tracing`: a config field nobody reads
-// is not an implementation). Uses a NON-default value on purpose: asserting
-// with 3 days would stay green even if the job hardcoded "now-3d" again.
-func TestLogCleanupJobUsesConfiguredTraceRetention(t *testing.T) {
-	db := testutil.SetupTestDB(t)
-	repository.InitRepository(db)
-	require.NoError(t, tracing.EnsureTracingTable(db))
-
-	prev := config.AppConfig
-	t.Cleanup(func() { config.AppConfig = prev })
-	config.AppConfig = &config.Config{}
-	config.AppConfig.Tracing.RetentionDays = 1
-
-	now := time.Now()
-	rows := []map[string]any{
-		// 2 days old → outside a 1-day window → deleted
-		{"trace_id": "retention-old", "span_id": "s1", "name": "old",
-			"start_time_unix_nano": now.AddDate(0, 0, -2).UnixNano(),
-			"end_time_unix_nano":   now.AddDate(0, 0, -2).UnixNano() + 1000},
-		// 12 hours old → inside the window → kept
-		{"trace_id": "retention-fresh", "span_id": "s2", "name": "fresh",
-			"start_time_unix_nano": now.Add(-12 * time.Hour).UnixNano(),
-			"end_time_unix_nano":   now.Add(-12*time.Hour).UnixNano() + 1000},
-	}
-	require.NoError(t, db.Table("otel_spans").Create(&rows).Error)
-
-	result, err := LogCleanupJob(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, 1, result.Data["last_otel_spans_retention_days"],
-		"job must use the configured retention, not a hardcoded default")
-	require.Equal(t, int64(1), result.Data["last_otel_spans_deleted"])
-
-	// trace_id is CHAR(32), so plucked values come back space-padded.
-	var kept []string
-	require.NoError(t, db.Table("otel_spans").Order("trace_id").Pluck("trace_id", &kept).Error)
-	for i := range kept {
-		kept[i] = strings.TrimSpace(kept[i])
-	}
-	require.Equal(t, []string{"retention-fresh"}, kept)
-
-	// Out-of-range values converge instead of silently widening the window.
-	config.AppConfig.Tracing.RetentionDays = 365
-	require.Equal(t, tracing.MaxRetentionDays, traceRetentionDays())
-	config.AppConfig.Tracing.RetentionDays = 0
-	require.Equal(t, tracing.DefaultRetentionDays, traceRetentionDays())
-}
-
 // TestLogCleanupJobEmptyRunSaysNoRows pins the "no rows to clean" wording the
 // log-cleanup spec asks for: an idle run must be distinguishable in the log
 // from a run that deleted nothing because it silently did nothing.
 func TestLogCleanupJobEmptyRunSaysNoRows(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	repository.InitRepository(db)
-	require.NoError(t, tracing.EnsureTracingTable(db))
-
-	prev := config.AppConfig
-	t.Cleanup(func() { config.AppConfig = prev })
-	config.AppConfig = &config.Config{}
-	config.AppConfig.Tracing.RetentionDays = tracing.DefaultRetentionDays
 
 	result, err := LogCleanupJob(context.Background())
 	require.NoError(t, err)
 	require.Contains(t, result.Summary, "no rows to clean")
-	require.Equal(t, int64(0), result.Data["last_otel_spans_deleted"])
+	require.Equal(t, int64(0), result.Data["last_ai_call_logs_deleted"])
+	require.NotContains(t, result.Data, "last_otel_spans_deleted")
 }
