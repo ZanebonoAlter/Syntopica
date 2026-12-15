@@ -1,15 +1,10 @@
 /**
- * BoardConsoleShell 测试装配（8C G4b 从巨型壳测试按 §8 抽出）：模块 mock、路由/media 桩、
- * 挂载与全局 hooks。测试断言与故事留在各分组子套件：
- *  - `BoardConsoleShell.test.ts`：骨架与最新日报独立锚
- *  - `BoardConsoleShellSelection.test.ts`：唯一选中日/就地下读、档 vs 自由观察范围
- *  - `BoardConsoleShellNavigation.test.ts`：入口/管理/真实路由（含返回上下文与滚动）
- *  - `BoardConsoleShellStates.test.ts`：版块切换/归档/失败态
- *  - `BoardConsoleShell.integration.test.ts`：G4b 真实组件链（报日列头/其他组/阅读槽/重试）
+ * BoardConsoleShell 与右轨视图切换套件共用装配。
  *
  * `vi.mock` 按 Vitest 约定提升到本模块顶部，故测试文件只要先 import 本 harness 再 import
  * 组件，mock 一定先注册；fixture 由本文件转出，子套件无需二次引用。
  */
+import './vitest.consoleStubs'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { reactive } from 'vue'
 import { mount } from '@vue/test-utils'
@@ -32,6 +27,15 @@ vi.mock('vue-router', () => ({
   useRoute: () => routeState,
   useRouter: () => router,
 }))
+
+const getBoardKeyEvents = vi.hoisted(() => vi.fn())
+vi.mock('~/api/boardKeyEvents', async (importOriginal) => {
+  const original = await importOriginal<typeof import('~/api/boardKeyEvents')>()
+  return {
+    ...original,
+    useBoardKeyEventsApi: () => ({ getBoardKeyEvents }),
+  }
+})
 
 const getBoards = vi.fn()
 const getBoardHealthCheckup = vi.fn()
@@ -182,7 +186,7 @@ function mountShell(boardId = 1974) {
   return wrapper
 }
 
-/** 每个子套件在模块顶层调用一次：注册通用 afterEach（卸载窗口/清 body/media 复位）与 beforeEach（重置 mock）。 */
+/** 每个 describe 内调用一次：注册通用 afterEach（卸载窗口/清 body/media 复位）与 beforeEach（重置 mock）。 */
 export function installShellTestHooks(): void {
   afterEach(() => {
     for (const wrapper of mounted.splice(0)) wrapper.unmount()
@@ -199,6 +203,7 @@ export function installShellTestHooks(): void {
     router.replace.mockImplementation(applyQuery)
     window.sessionStorage.clear()
     openArticlePreviewMock.mockClear()
+    getBoardKeyEvents.mockReset().mockResolvedValue({ success: true, data: { events: [] } })
     getBoards.mockReset().mockResolvedValue({
       success: true,
       data: {
@@ -251,6 +256,7 @@ export {
   openArticlePreviewMock,
   mounted,
   mountShell,
+  getBoardKeyEvents,
   getBoards,
   getBoardHealthCheckup,
   addComposition,

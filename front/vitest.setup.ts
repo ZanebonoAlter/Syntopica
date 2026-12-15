@@ -9,7 +9,7 @@ import { beforeEach } from 'vitest'
 import { nuxtUiStubs } from './test/stubs/nuxt-ui'
 
 // happy-dom 未实现 Popover API，测试只验证调用顺序，不模拟 top layer 的绘制。
-if (!HTMLElement.prototype.showPopover) {
+if (typeof HTMLElement !== 'undefined' && !HTMLElement.prototype.showPopover) {
   Object.defineProperties(HTMLElement.prototype, {
     showPopover: { configurable: true, writable: true, value: () => undefined },
     hidePopover: { configurable: true, writable: true, value: () => undefined },
