@@ -276,3 +276,11 @@ ok  	syntopica-backend/internal/platform/database	18.401s
 | `front: pnpm test:unit app/utils/schedulerMeta.test.ts --maxWorkers=2` | `9 passed (9)` |
 
 （开跑前 load1 在 0.15～7.6 间波动，跑测试时 1.48；未跑全量 `go test ./...`、未碰日常库、未 commit。）
+
+## 主线程收尾（2026-12-16 01:05）
+
+- 5.1 code-review 首轮不通过（阻断 1 / 应修 4 / 建议 6），R-1～R-5 及两个建议已整改，G2 改为到了。
+- 主线程另删 `tracing/scheduler.go` 的 `tracing not recording` 噪声日志与 logging import。
+- 提交 `74091bb2`，索引态在临时 worktree `go build ./...` 通过。`router.go` / `postgres_migrations.go` 按 hunk 挑选，未混入其他会话的 aiModelSpec 改动。
+- `docs/reference/deployment.md` 与 `scripts/db/backup-key-tables.sh` 的 otel 排除项删除属本 change，但与 harden-pg-backup 的改动交织，随该 change 一并提交。
+- **待用户批准**：部署（重启执行 DROP，33 万行约 1～3 秒锁表，与停机重叠）。
