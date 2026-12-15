@@ -60,7 +60,6 @@ type TopicTag struct {
 	FeedCount    int      `json:"feed_count,omitempty"`  // Distinct feed count referencing this tag
 	IsAbstract   bool     `json:"is_abstract,omitempty"` // True if this is an abstract (parent) tag
 	ChildSlugs   []string `json:"child_slugs,omitempty"` // Slugs of child tags (only for abstract tags)
-	IsLowQuality bool     `json:"is_low_quality,omitempty"`
 	IsWatched    bool     `json:"is_watched,omitempty"`
 	ArticleCount int      `json:"article_count,omitempty"`
 }

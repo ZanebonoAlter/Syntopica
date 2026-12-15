@@ -23,9 +23,15 @@
 ### Modified Capabilities
 
 - `tag-matching`：「所有 tagmanagement 测试迁移到 Postgres」的文件清单去掉已删除的两份测试（14 → 12）。
+- `tagging`：「topic_tags.feed_count 周期对账」改由 `topic_tag_maintenance` 承载，ref_count / feed_count 对账只写变化行。
+- `analysis-pause-control`：分析类清单去掉 `tag_quality_score`；新增「暂停时标签维护照常执行」。
+- `scheduler-observability`：持久化清单以 runtime.go 注册为准（含 `topic_tag_maintenance`），新增其结果持久化场景。
+- `api-docs` / `architecture-docs` / `database-docs`：调度器清单与合并流程描述改为现状（含新任务、不含旧任务，质量分冻结）。
 
 ## Impact
 
 - 代码：`backend-go/internal/tagmanagement/{service/core,service,wire.go}`、`backend-go/internal/admin/scheduler`、`backend-go/internal/admin/wire.go`、`backend-go/internal/app/runtime.go`、`front/app/utils/schedulerMeta.ts`（及测试）、`front/app/api/abstractTags.ts`、`front/app/types/topicTag.ts`、`docs/reference/` 若干。
-- 行为：每小时不再有持续数分钟的负载/磁盘尖峰；`topic_tags.updated_at` 不再被整表刷新；标签列表/排序所用 `feed_count` 的修正照常；接口响应少一个无人使用的 `quality_score` 字段。
+- 行为：每小时不再有持续数分钟的负载/磁盘尖峰（首版实测 728 s → 93 s；ref_count 改为只写变化行后待复测）；`topic_tags.updated_at` 不再被整表刷新；标签列表/排序所用 `feed_count` 的修正照常。
+- **有意的行为变化**：新任务不受 analysis_paused 影响——暂停分析时三件维护照常跑（原先随旧任务整轮跳过），符合调度器红线 7「维护类不受影响」。
+- 接口：标签 DTO 去掉从未被赋值的 `quality_score` 字段（此前响应里就没有值）；调度器状态接口不再返回 `tag_quality_score`。
 - 部署：后端重新构建并重启日常实例（由用户确认时机）；前端静态产物重新铺盘。无需迁移、无需清理数据；旧值冻结在列里。

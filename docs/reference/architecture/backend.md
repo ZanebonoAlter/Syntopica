@@ -251,7 +251,7 @@ internal/<domain>/
 
 - `platform/airouter`：管理 provider 和 capability route
 - 调度器采用 `BaseScheduler` + `JobFunc` 工厂模式：新增调度任务只需写一个 `JobFunc` 函数 + 一行注册
-- 9 个调度任务：`auto_refresh`、`aux_label_cleanup`、`blocked_article_recovery`、`content_completion`、`daily_report`、`firecrawl`、`log_cleanup`、`preference_update`、`topic_tag_maintenance`
+- 调度任务以 `runtime.go` 的 Registry 注册为准，包括 `auto_refresh`、`aux_label_cleanup`、`blocked_article_recovery`、`content_completion`、`daily_report`、`firecrawl`、`log_cleanup`、`preference_profile_update`、`rsshub_catalog_sync`、`topic_tag_maintenance` 等。
 
 ### 标签系统（`tagmanagement` 域）
 

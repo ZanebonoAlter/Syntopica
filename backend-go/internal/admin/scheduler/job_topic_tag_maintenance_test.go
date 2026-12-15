@@ -4,11 +4,81 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/testutil"
 )
+
+func useMaintenanceDB(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	previous := repository.Repo
+	repository.InitRepository(db)
+	t.Cleanup(func() { repository.Repo = previous })
+}
+
+func TestTopicTagMaintenanceContinuesAfterFailure(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	useMaintenanceDB(t, db)
+
+	// Missing counter tables force both reconciliations to fail, but cleanup can succeed.
+	require.NoError(t, db.Exec(`CREATE TABLE semantic_labels (
+		id INTEGER PRIMARY KEY, label_type TEXT, ref_count INTEGER, protected BOOLEAN, status TEXT, created_at DATETIME
+	)`).Error)
+	require.NoError(t, db.Exec("CREATE TABLE board_composition (auxiliary_label_id INTEGER)").Error)
+	require.NoError(t, db.Exec("INSERT INTO semantic_labels VALUES (1, 'auxiliary', 0, false, 'active', '2000-01-01')").Error)
+
+	result, err := TopicTagMaintenanceJob(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, result.Data["ref_count_error"])
+	require.NotEmpty(t, result.Data["feed_count_error"])
+	require.NotContains(t, result.Data, "orphan_aux_error")
+	require.EqualValues(t, 1, result.Data["orphan_aux_deleted"])
+}
+
+func TestTopicTagMaintenanceRefCounts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	db := testutil.SetupTestDB(t).Begin()
+	require.NoError(t, db.Error)
+	defer db.Rollback()
+	useMaintenanceDB(t, db)
+	tag := models.TopicTag{Label: "tag", Slug: "tag", Category: "keyword"}
+	require.NoError(t, db.Create(&tag).Error)
+	for i, count := range []int{9, 1, 2, 0, 0, 7} {
+		slug := string(rune('a' + i))
+		kind := "auxiliary"
+		if slug == "f" {
+			kind = "board"
+		}
+		require.NoError(t, db.Create(&models.SemanticLabel{
+			Label: slug, Slug: slug, LabelType: kind, RefCount: count, Status: "active",
+		}).Error)
+	}
+	// Exercise nullable legacy rows even on schemas that enforce NOT NULL.
+	require.NoError(t, db.Exec("ALTER TABLE semantic_labels ALTER COLUMN ref_count DROP NOT NULL").Error)
+	require.NoError(t, db.Exec("UPDATE semantic_labels SET ref_count = NULL WHERE slug = 'e'").Error)
+	require.NoError(t, db.Exec(`INSERT INTO topic_tag_semantic_labels (topic_tag_id, semantic_label_id)
+		SELECT ?, id FROM semantic_labels WHERE slug IN ('a', 'b')`, tag.ID).Error)
+
+	for _, expected := range []int64{3, 0} {
+		result, err := TopicTagMaintenanceJob(t.Context())
+		require.NoError(t, err)
+		require.NotContains(t, result.Data, "ref_count_error")
+		require.Equal(t, expected, result.Data["ref_count_updated"])
+		var counts []int
+		require.NoError(t, db.Model(&models.SemanticLabel{}).Order("slug").Pluck("ref_count", &counts).Error)
+		require.Equal(t, []int{1, 1, 0, 0, 0, 7}, counts)
+	}
+}
 
 func TestTopicTagMaintenanceFeedCounts(t *testing.T) {
 	if testing.Short() {
@@ -42,6 +112,8 @@ func TestTopicTagMaintenanceFeedCounts(t *testing.T) {
 	for i := range tags {
 		require.NoError(t, db.Create(&tags[i]).Error)
 	}
+
+	require.NoError(t, db.Model(&tags[1]).UpdateColumn("feed_count", nil).Error)
 
 	links := []models.ArticleTopicTag{
 		{ArticleID: articles[0].ID, TopicTagID: tags[0].ID},

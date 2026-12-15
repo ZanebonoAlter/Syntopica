@@ -15,7 +15,7 @@
 | `updated_at` | TIMESTAMP | — | 更新时间 |
 
 > ⚠️ **默认配置项已变更**：`high_similarity_threshold` / `low_similarity_threshold` / `embedding_dimension` / `embedding_model` 曾由迁移 `20260413_0002` seed，但已被迁移 `20260614_0001` **DELETE 清除**，现由运行时代码管理，不再 seed。`narrative_board_embedding_threshold` / `narrative_board_hotspot_threshold` 亦已删（迁移 `20260522_0001`，已废弃）。
-> 当前仍 seed 的键：`event_cluster_kw_min_overlap`、`event_cluster_sem_threshold`（迁移 `20260514_0002`）。
+> 迁移 `20260514_0002` 曾写入 `event_cluster_kw_min_overlap`、`event_cluster_sem_threshold`；聚类逻辑已下线，保留的配置值不再被读取。
 
 ### 6.2 embedding_queues（向量生成队列）
 

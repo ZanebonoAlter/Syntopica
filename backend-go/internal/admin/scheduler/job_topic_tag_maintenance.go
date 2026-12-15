@@ -25,15 +25,20 @@ func TopicTagMaintenanceJob(ctx context.Context) (*scheduler.JobResult, error) {
 		data[step+"_error"] = err.Error()
 	}
 
-	if err := db.Exec(`
-		UPDATE semantic_labels
-		SET ref_count = (
-			SELECT COUNT(*) FROM topic_tag_semantic_labels
-			WHERE semantic_label_id = semantic_labels.id
-		)
-		WHERE label_type = 'auxiliary'`).Error; err != nil {
-		recordError("ref_count", err)
+	refs := db.Exec(`
+		UPDATE semantic_labels AS s SET ref_count = c.cnt
+		FROM (
+			SELECT l.id, COUNT(tsl.topic_tag_id) AS cnt
+			FROM semantic_labels l
+			LEFT JOIN topic_tag_semantic_labels tsl ON tsl.semantic_label_id = l.id
+			WHERE l.label_type = 'auxiliary'
+			GROUP BY l.id
+		) c
+		WHERE s.id = c.id AND s.label_type = 'auxiliary' AND s.ref_count IS DISTINCT FROM c.cnt`)
+	if refs.Error != nil {
+		recordError("ref_count", refs.Error)
 	}
+	data["ref_count_updated"] = refs.RowsAffected
 
 	updated, err := reconcileTopicTagFeedCounts(db)
 	if err != nil {
@@ -48,6 +53,8 @@ func TopicTagMaintenanceJob(ctx context.Context) (*scheduler.JobResult, error) {
 	).Delete(&models.SemanticLabel{})
 	if result.Error != nil {
 		recordError("orphan_aux", result.Error)
+	} else if result.RowsAffected > 0 {
+		logging.Infof("TopicTagMaintenance: cleaned up %d orphan auxiliary labels", result.RowsAffected)
 	}
 	data["orphan_aux_deleted"] = result.RowsAffected
 	data["finished_at"] = time.Now().Format(time.RFC3339)

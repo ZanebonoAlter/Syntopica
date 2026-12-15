@@ -17,7 +17,7 @@
 
 ## 5. Review → G2 G3
 
-- [ ] 5.1 派 `code-review` 子线程对照本 change 的 specs/design 审 diff（重点：三件维护条件是否原样、feed_count 变化行与清零分支、死代码删除是否误伤、PauseAware 取舍）；意见处置后在 review.md 建账。
+- [x] 5.1 派 `code-review` 子线程对照本 change 的 specs/design 审 diff（重点：三件维护条件是否原样、feed_count 变化行与清零分支、死代码删除是否误伤、PauseAware 取舍）；意见处置后在 review.md 建账。
 
 ## 6. 文档 → G3
 

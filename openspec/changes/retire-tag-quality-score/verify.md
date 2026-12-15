@@ -85,6 +85,60 @@ flow/scheduler.md 保留 2026-08-23 历史记录。flow/data-enrichment.md 的�
 
 未因负载跳过命令。未跑全量测试、前端构建、非短测 PG 用例。5.1 评审、7.1 部署前后三项逐行对账、负载曲线及调度耗时待主线程补证。未据此宣称已消除尖峰。
 
+## 首版部署与整改复核
+
+4dfd5e25 后端重启后 /health 200，/api/schedulers/status 仅列新任务、不列旧任务。14:03 手动运行持久化 success，92.98 s；前后快照 feed_count 变化 122 行、ref_count 变化 1 行、孤儿候选均为 0。快照只能证明变化量，不证明与旧算法逐行相等。整改后代码与参考文档相对该提交 5 文件 +89/-11（不含 change 制品）。六份规范增量已补。第二次部署、实际耗时及自然调度窗口仍待验证。
+
 ## 主线程补记：前端类型检查（2026-12-15 13:50）
 
 子线程的 `pnpm exec nuxi typecheck` 因 Node 默认堆上限（约 2 GiB）耗尽未完成。主线程在负载 1.7 时以 `NODE_OPTIONS=--max-old-space-size=3584` 重跑：**exit 0、`error TS` 0 条**，耗时 76 s，负载峰值约 2.1。删除 `api/abstractTags.ts`、`types/topicTag.ts` 与改 `schedulerMeta.ts` 未引入任何类型错误。
+
+## 整改轮（2026-12-15）
+
+| 项 | 处置 |
+| --- | --- |
+| R-1 | 待主线程补规划制品。主规范命中 7 处能力，其中 tag-matching 是测试清单，已有 delta；另 6 项见下。 |
+| R-2 | 已实跑临时 PG，4 项通过，Ryuk 自动回收。 |
+| R-3 | 已补短测：SQLite 内存库缺两组计数表，调用 Job 本体，断言两个错误均记入 Data，最后仍删除 1 个孤儿。 |
+| R-4 | 部署影响已记入 verify；proposal 待主线程同步。 |
+| R-5 | PG 夹具将有关联的 feed_count 置 NULL，验证重算为 1；仅成功且删除数大于 0 时记 Info。 |
+| R-6 | 删除唯一声明 IsLowQuality；embeddings.md 标明两项历史 seed 无读者，backend.md 改正任务名并补 RSSHub。DTO 说明见 verify，proposal 待同步。 |
+
+### 部署后影响
+
+首版 4dfd5e25 移除 PauseAware 后，即使 analysis_paused 开启，引用数对账、来源数重算和孤儿清理也照常执行；此前整轮跳过。这是调度器红线 7 对维护类任务的要求。旧 DTO 的 quality_score 从未赋值且带 omitempty，原响应就没有该字段；数据库列保留，旧值冻结。无需手动迁移或重算。
+
+主线程提供的首版实测：13:31 旧任务 727.96 s，部署后手动触发成功，92.98 s，feed_count_updated=122、orphan_aux_deleted=0。快照对比 feed 修正 122 行、aux 变化 1 行、孤儿 0→0。此数据不是整改后耗时，整点负载和本轮部署效果待复测。
+
+本轮将 auxiliary 标签左连接到关联表，按标签统计非空的 topic_tag_id（复合主键成员），无关联计为 0；IS DISTINCT FROM 只写不同值，包括 NULL。临时 PG 测试在回滚事务内放宽 ref_count 非空限制以覆盖 NULL，验证关联值变化/不变、无关联非零/零/NULL、非辅助标签，首轮写 3 行、次轮 0 行。未连接日常库。
+
+### 验证输出
+
+逐条执行，GOMAXPROCS=2，每次启动前 load < 2.5，无并行 Go 测试或编译。后端目录下：
+
+```text
+go build -p 2 ./...                                               exit 0
+go vet -p 2 ./internal/admin/scheduler/... ./internal/tagmanagement/...    exit 0
+GOFLAGS="-p=2" golangci-lint run ./internal/admin/scheduler/... ./internal/tagmanagement/...    0 issues.
+go test -short -count=1 -p 2 ./internal/admin/scheduler/... ./internal/tagmanagement/...    exit 0
+ok  syntopica-backend/internal/admin/scheduler  1.343s
+ok  syntopica-backend/internal/tagmanagement/service/core  0.194s
+
+go test -count=1 -p 2 ./internal/admin/scheduler -run 'TopicTagMaintenance' -v
+--- PASS: TestTopicTagMaintenanceContinuesAfterFailure (0.00s)
+--- PASS: TestTopicTagMaintenanceRefCounts (19.59s)
+--- PASS: TestTopicTagMaintenanceFeedCounts (0.14s)
+--- PASS: TestTopicTagMaintenanceFeedCountsFailure (0.14s)
+PASS
+ok  	syntopica-backend/internal/admin/scheduler	19.891s
+docker ps -aq --filter label=org.testcontainers=true | wc -l
+0
+openspec validate retire-tag-quality-score --strict
+Change 'retire-tag-quality-score' is valid
+```
+
+PG 首跑发现夹具漏填 label，改用模型创建后重跑通过。失败路径用例的缺表日志是预期结果。容器跑前 0、回收后 0，未手动删除。strict 仅验证现有 change 的格式，不能证明 R-1 已解决。
+
+### 相对 4dfd5e25 的范围
+
+按禁止 Git 操作的要求未执行 git diff --stat，待主线程只读补录。本轮涉及 job_topic_tag_maintenance.go 及其测试、tagmanagement/service/core/types.go、database/tables/embeddings.md、architecture/backend.md，以及 change 下 review.md 与 verify.md。5.1 和 7.1 仍有规划同步、统计或整点观察未完成。
