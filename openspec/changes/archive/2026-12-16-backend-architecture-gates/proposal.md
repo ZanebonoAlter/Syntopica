@@ -1,7 +1,7 @@
 <!-- complexity: medium -->
+<!-- intent: pinned -->
 <!-- ui-impact: none -->
 <!-- diagrams: none(纯 lint 配置与架构测试，无数据流/链路变化) -->
-<!-- constraint-domains: scheduler -->
 
 ## Why
 

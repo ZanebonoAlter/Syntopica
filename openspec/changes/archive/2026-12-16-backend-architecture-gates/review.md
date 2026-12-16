@@ -12,7 +12,7 @@
 ## 阻断
 
 ### R-1 2026-12-16【High】A1 六处豁免用了文件级 `//nolint:depguard`，整文件 depguard 被关掉；行级实测有效，应收窄
-- **状态**：已处理（2026-12-16 整改，见 verify.md「审查整改」）
+- **状态**：已修复（2026-12-16 整改，见 verify.md「审查整改」）
 - **位置**：`backend-go/internal/admin/handler/comtrade_settings_handler.go:1`（违规 import 在 :11）、`admin/handler/fred_settings_handler.go:1`（:11）、`dataenrichment/wire.go:1`（:14）、`tagmanagement/service/core/article_tagger.go:1`（:18）、`tagmanagement/service/core/hard_merge.go:1`（:10）、`tagmanagement/service/core/tagger.go:1`（:16）；连带措辞 `docs/reference/architecture/coupling-map.md:69,71`、`docs/reference/standard/backend/package-layout.md:62`、`verify.md`「A1 基线清单」标题都写了「文件级」
 - **问题**：nolint 放在 `package` 行上方 = 作用于整个文件。这 6 个文件以后再 import 任何他域深路径（四层或自定义子包）depguard 都不报——G2「基线只降不升：新代码违规立刻红」在这 6 个文件不成立，且 design/注释都没写「本文件整体豁免、新 import 需人工核对」。违反 spec Scenario「跨域深路径 import 全覆盖」的意图 + intent G2 的验收（「再故意加一处看它变红」）。`verify.md` 只用「全仓 lint 不报这 6 处」证明了文件级有效，没验证行级。
 - **证据**：`/tmp` 副本 `internal/reader/service/` 下两份探针，`golangci-lint run ./internal/reader/service/`：
@@ -24,21 +24,21 @@
 ## 应修
 
 ### R-2 2026-12-16【High】A2 门禁只认 `database.DB` / `.Raw(` / `.Exec(` 三种写法，21 个 handler 文件经 `repository.Repo.DB()` / 注入 `*gorm.DB` 直接查库它看不见，但文档写成「已守门」
-- **状态**：已登记盲区（2026-12-16 整改，见 verify.md「A2 已知盲区」；盲区本身留 B 档）
+- **状态**：已采纳（2026-12-16 整改，见 verify.md「A2 已知盲区」；盲区本身留 B 档）
 - **位置**：`backend-go/internal/archtest/handler_db_test.go:16`（正则）、`:20-32`（基线 11 文件）；`docs/reference/standard/backend/package-layout.md:63`（「handler 不直接访问 DB … 基线 11 文件」）；`verify.md`「A2：11 个 handler 直接 DB 文件」；design Context「A2 handler 直接 DB 11 文件」
 - **问题**：先回答 brief 两问：① `db.Raw(` **不会漏**——`\.Raw\(` 不看接收者；② `*gorm.DB` 参数后 `db.Exec(` 也**不会漏**。真正的盲区是 gorm 查询链：`repository.Repo.DB().Model/Where/Find/Create/First/Updates/Transaction(...)`、`h.db.WithContext(...).Table(...)`、`reader.db.Preload(...)`，这些行三个 token 一个都不含。按「handler 文件里出现 DB 句柄」这个口径（基线里 `service.NewXxxService(database.DB)` 就是这么算的），真实是 **11 + 21 = 32 / 61 个 handler 文件**，基线只登记了 11。spec 条款字面是三个 token，所以实现没违约；但「机器守门」表和 verify.md 让人以为 handler 碰 DB 已经守住了，这是「守门过窄 + 文档过宽」。按 brief 不要求本 change 修代码，要求登记。
 - **证据**：非基线 handler 文件（非 `_test.go`）里含 `Repo.DB()` / `X.db.` 查询链的共 21 个、约 260 行：admin `ai_call_log_handler.go`(11) `ai_handler.go`(20，HEAD 已有 18) `preferences_handler.go`(10) `scheduler_handler.go`(3) `session_handler.go`(2)；dataenrichment `handler.go`(1)；reader `article_handler.go`(54) `feed_handler.go`(23) `firecrawl_handler.go`(10) `opml.go`(6) `article_excerpt.go`(1) `feed_board_stats_handler.go`(1)；tagmanagement `board_crud_handler.go`(38) `board_match_handler.go`(25) `tag_queue_handler.go`(14) `tag_merge_preview_handler.go`(15) `board_upgrade_handler.go`(8) `tag_management_handler.go`(5) `composite_label_handler.go`(1)；topicgraph `daily_report_handler.go`(9) `key_event_handler.go`(2)。样例：`reader/handler/opml.go:132 repository.Repo.DB().Create(&category)`、`admin/handler/preferences_handler.go:57 repository.Repo.DB().Create(&behavior)`、`tagmanagement/handler/board_upgrade_handler.go:249 h.db.WithContext(ctx).Where("id IN ?", ids)…Find(&labels)`。`/tmp` 副本实证：`reader/handler/` 放一份 `repository.Repo.DB().Where("id = ?", 1).Find(&rows)` 的文件，`go test ./internal/archtest/` **PASS**；同目录放 `database.DB.Raw("select 1")` 才 FAIL。
 - **建议**：① `verify.md` 加「已知盲区」节，写清 21 文件 / 约 260 行与口径；design Risks 补一条；`package-layout.md:63` 该行「工具」列加一句「只认三种 token，`Repo.DB()`/`*gorm.DB` 查询链不在内，21 文件未登记」。② 不在本 change 修；要修的话正则加 `\.DB\(\)` 与 `\*gorm\.DB`（或 handler 文件 import `gorm.io/gorm` 即命中）并补 21 条基线，那是 B 档的活。③ 若主线程决定把 21 个文件现在就登进基线，请同步改 spec 的「11 个文件」。
 
 ### R-3 2026-12-16【Medium】主规范 `backend-package-boundaries`「共享模型白名单」还写着「depguard 配置旁的白名单注释为唯一权威登记处（18 项）」，与本 change「唯一权威登记处 = whitelist_test.go（24 条）」打架
-- **状态**：已处理（2026-12-16 补 delta spec，见 verify.md「审查整改」）
+- **状态**：已修复（2026-12-16 补 delta spec，见 verify.md「审查整改」）
 - **位置**：`openspec/specs/backend-package-boundaries/spec.md:41-49`；对照 `backend-go/.golangci.yml:468`、`internal/models/whitelist_test.go:21-23`、`package-layout.md:65`、`coupling-map.md:76`
 - **问题**：本 change 把登记处搬到了测试表，但 specs 目录只有 ADDED，没有对旧 Requirement 的 MODIFIED。归档 sync 之后主规范会继续要求「迁回 models 时 MUST 在白名单**注释**登记」「当前 18 项」，下一个 change 照旧规范做就会改错地方。属于跨制品一致性问题（C 类）。
 - **证据**：spec.md:41 原文「SHALL 以 depguard 配置旁的白名单注释为唯一权威登记处（当前 18 项 = …）」；:47-49 Scenario「MUST 同步在白名单注释登记模型名与消费域」；而 `.golangci.yml:468` 只剩一行指针、`whitelist_test.go:23` 自称唯一权威登记处、实际 24 个 struct。
 - **建议**：在本 change 的 `specs/backend-package-boundaries/spec.md` 补一段 `## MODIFIED Requirements`：「共享模型白名单」改为「唯一权威登记处 = `internal/models/whitelist_test.go` 的 `sharedModelWhitelist` 表，由 `go test ./internal/models/` 双向校验；当前 24 项」，Scenario「白名单模型新增需登记」的 THEN 改成「同步更新白名单表（模型名 | 消费域 | 理由）」。tasks 2.1 的 doc-impact 加上这份 spec。
 
 ### R-4 2026-12-16【Low】design Risks 的 A3 耗时缓解条件已触发却没执行也没写决策
-- **状态**：已处理（2026-12-16 已实装 `--fast-only` 缓解，见 verify.md「审查整改」）
+- **状态**：已修复（2026-12-16 已实装 `--fast-only` 缓解，见 verify.md「审查整改」）
 - **位置**：`design.md` Risks 第 1 条（「若 >2 倍则在 quality-gate 的增量路径里对 `_test.go` 走 `--fast-only`」）；`verify.md`「lint 耗时前后」表末句「未动 quality-gate」
 - **问题**：实测热跑 3.5s→10.3s（约 3×）、冷跑 1m40s，已经过了 design 自己定的 2× 阈值；quality-gate 后端侧每个回合末跑的就是全仓 `golangci-lint run --concurrency=2 ./...`（`.pi/project.json` `qualityGate.sides.backend.commands[0]`），树莓派上冷缓存回合会多等一分半。verify.md 只说「未动」，没说「为什么不按 Risks 做」，下个人读 design 会以为做了。
 - **证据**：`verify.md` 耗时表 4 行；`.pi/project.json` lint 命令 argv 为 `./...`；`quality-gate.ts:13` 注释「turn_end 增量门禁」但 lint 命令本身是全仓。
