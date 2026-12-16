@@ -22,7 +22,7 @@
 
 ## 5. Review → G1 G2
 
-- [ ] 5.1 派 code-review 对照 delta 与 D1–D4：确认业务代码里的 `otel.Tracer(...).Start` 零改动、`ai_call_logs` / `ai_embedding_cache` 零改动、迁移幂等、无遗漏的 `otel_spans` 字面引用（grep 全仓非测试非 archive）。review.md 建账。
+- [x] 5.1 派 code-review 对照 delta 与 D1–D4：确认业务代码里的 `otel.Tracer(...).Start` 零改动、`ai_call_logs` / `ai_embedding_cache` 零改动、迁移幂等、无遗漏的 `otel_spans` 字面引用（grep 全仓非测试非 archive）。review.md 建账。
 
 ## 6. 验证 → G1 G2
 
