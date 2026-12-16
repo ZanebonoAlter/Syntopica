@@ -26,9 +26,9 @@
 
 ## 5. Review → G1 G2
 
-- [ ] 5.1 派 code-review：对照 spec 增量与 D1～D4，重点审「7 段 SQL 是否一字不差」「日志文案/顺序/时点是否零变化」「app 零 SQL 守卫是否真能拦住」。review.md 建账。
+- [x] 5.1 派 code-review：对照 spec 增量与 D1～D4，重点审「7 段 SQL 是否一字不差」「日志文案/顺序/时点是否零变化」「app 零 SQL 守卫是否真能拦住」。review.md 建账。（验证：阻断 0 / 应修 2 / 建议 2，review.md 已建账）
 - [x] 5.2 收 review 发现 R-1～R-4：守卫改方法名集合 + 合成字符串自检；删聚合门面 `ResetStaleState`/`StaleResetStats` 并回写 design/proposal/tasks；reader 门面 nil-Repo 改为返回错误；app 层探针转正为 `internal/app/reset_stale_states_test.go`。（验证：`go test -short` 影响包全 ok；PG 用例 `-run 'ResetStaleStates|StaleReset'` 三包 ok）
 
 ## 6. 验证 → G1 G2
 
-- [ ] 6.1 verify.md：改前/改后 SQL 对照、`git diff --stat`、影响包测试输出。**部署另征许可**；部署后重启日志核对 7 段（若当时无残留行则零日志，正常）。（verify.md 待写；部署待用户许可）
+- [x] 6.1 verify.md：改前/改后 SQL 对照、`git diff --stat`、影响包测试输出。**部署另征许可**；部署后重启日志核对 7 段（若当时无残留行则零日志，正常）。（verify.md 已写；部署待用户许可后由主线程执行）
