@@ -673,6 +673,7 @@ handler 出处：`tagmanagement/handler/{tag_queue,embedding_queue,merge_reembed
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 | ------ | ------ | ------ | ---------- |
+| 2026-12-16 | extract-queue-claim-skeleton | 三同构队列（detection/firecrawl/tag_job）`Claim` 泛型骨架与 `MarkCompleted`/`MarkFailed` 收敛到 `platform/queueutil`，排序/守卫/Enqueue 与其它队列零变化（arch-remediation B4 第二刀）。 | [change](../../openspec/changes/archive/2026-12-16-extract-queue-claim-skeleton/verify.md) |
 | 2026-12-16 | extract-queue-base-helpers | 抽 `platform/queueutil`：三个同构队列（detection/firecrawl/tag_job）的过期租约回收、耗尽置 failed、Stats 计数与三处分钟指数退避收敛为公共 helper，SQL 与行为零变化（arch-remediation B4 第一刀 A；translation/embedding/merge 队列与 firecrawl 命名未动）。 | [change](../../openspec/changes/archive/2026-12-16-extract-queue-base-helpers/verify.md) |
 | 2026-12-16 | unify-cosine-math | 余弦合一第一刀：5 处同契约余弦实现（board `CosineSimilarity` / boardhealth `cosineSim` / watch `cosineSimilarity` 与 assignment `cosineDistance` / lane `cosineFloats`）收敛到 `platform/vecutil` 内核，边界返回值与调用点零变化（arch-remediation B3 第一刀）。 | [change](../../openspec/changes/archive/2026-12-16-unify-cosine-math/verify.md) |
 | 2026-12-07 | add-daily-report-regenerate-entry | 泳道修正工作面的首义生效时机口径：人工重设首义与归属变更在**落库提交后立即重算质心**（旧的「次日生效」语义作废，`effective_from` 由 `next_report` 改 `immediate`） | [`openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry`](../../../openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry) |

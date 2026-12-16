@@ -47,3 +47,5 @@
 ## 5. 部署验证（待用户许可）
 
 纯内部骨架等价替换，无接口/表/配置/前端变化；获批后重启后端核对 `/health` 200 与启动日志无新增 ERROR。
+
+实际部署（2026-12-16 22:48:46）：负载 load1 0.48（< 2.5，无 go test/vitest/nuxi，容器数 1）→ `env -u GOMAXPROCS -u GOFLAGS bash scripts/dev/start-dev.sh back --restart` 重启成功（PID 624153，`/health` 200、首页 200、`Server listening on :5100` 22:48:46.695）。启动后日志 0 条 `level=ERROR`；纯骨架等价替换，无接口/表/配置/前端变化。

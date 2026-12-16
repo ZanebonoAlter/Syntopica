@@ -75,3 +75,8 @@
 ## 移交
 
 无（纯后端骨架去重，无 UI 面）。
+
+## 目标对账
+
+- G1：到了 —— detection/firecrawl/tag_job 的 Claim/MarkCompleted/MarkFailed 均只剩参数装配与一行委托；排序、守卫、CAS、租约与时间语义与改前逐字一致（verify.md §1/§3）；helper 与控制点测试全绿。
+- G2：到了 —— `git diff --name-only c76a6b11^..a4a00c14` 恰 8 文件；Enqueue、其它队列、ResetStale*、Stats/backoff、schema/迁移/retention、firecrawl 命名零变化（verify.md §2）。

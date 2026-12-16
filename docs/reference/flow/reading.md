@@ -275,6 +275,7 @@ UI 图标（mdi:*）同为本地化机制：启动时 `app/plugins/iconify-local
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
+| 2026-12-16 | extract-queue-claim-skeleton | 三同构队列（detection/firecrawl/tag_job）`Claim` 泛型骨架与 `MarkCompleted`/`MarkFailed` 收敛到 `platform/queueutil`，排序/守卫/Enqueue 与其它队列零变化（arch-remediation B4 第二刀）。 | [change](../../openspec/changes/archive/2026-12-16-extract-queue-claim-skeleton/verify.md) |
 | 2026-12-16 | extract-queue-base-helpers | 抽 `platform/queueutil`：三个同构队列（detection/firecrawl/tag_job）的过期租约回收、耗尽置 failed、Stats 计数与三处分钟指数退避收敛为公共 helper，SQL 与行为零变化（arch-remediation B4 第一刀 A；translation/embedding/merge 队列与 firecrawl 命名未动）。 | [change](../../openspec/changes/archive/2026-12-16-extract-queue-base-helpers/verify.md) |
 | 2026-12-16 | move-stale-state-reset-to-domains | 启动残留状态重置（feeds refreshing / articles processing / firecrawl·detection·translation_jobs leased）从 `app/runtime.go` 下放 `reader` 域门面，SQL 与行为零变化（arch-remediation B2）。 | [change](../../openspec/changes/archive/2026-12-16-move-stale-state-reset-to-domains/verify.md) |
 | 2026-12-15 | batch-feed-refresh-lookups | 刷新查重改为本批链接分批投影：`RefreshFeed` 先选变体再按首现位置每 50 个非空 link 一批，经 `LookupFeedArticlesByLinks` 单条 `feed_id + link IN` 投影取比较字段，不再 Pluck 全源历史 link、不再逐篇 `First` 整行（归档行三列内容在 SQL 置空，不带回抓取正文/译文/AI 摘要）。修订写入以 id+本源+link+未归档+原始 title/description/content 为守卫，影响 0 行即不失效翻译/不清标签/不入队；批查询失败按刷新失败停止。隔离对照 101 链接 80 命中：查重 81→3 次、返回 180/10080→80 行；部署后自然刷源差分两条旧 SQL 各 +0，新批量查询 48 次 / 2029 行。未测并发阅读 P95。 | [归档](../../openspec/changes/archive/2026-12-15-batch-feed-refresh-lookups/) |

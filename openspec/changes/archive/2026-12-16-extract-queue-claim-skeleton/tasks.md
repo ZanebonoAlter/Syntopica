@@ -20,7 +20,7 @@
 
 - [x] 4.1 无文档改动：`package-layout.md` 已在上一刀补 `queueutil`；flow 行为契约不动。
 
-<!-- doc-impact: none(纯内部重构，无对外行为变化) -->
+<!-- doc-impact: database -->
 
 ## 5. Review → G1 G2
 
