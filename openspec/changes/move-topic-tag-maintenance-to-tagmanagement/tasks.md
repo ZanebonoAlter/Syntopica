@@ -21,7 +21,7 @@
 
 ## 5. Review → G1 G2
 
-- [ ] 5.1 派 code-review：对照 spec 增量与 D1～D4，重点审「SQL 是否一字不差」「data 键名与 Summary 是否零变化」「缝的替换在测试里是否恢复」。review.md 建账。
+- [x] 5.1 派 code-review：对照 spec 增量与 D1～D4，重点审「SQL 是否一字不差」「data 键名与 Summary 是否零变化」「缝的替换在测试里是否恢复」。review.md 建账。
 
 ## 6. 验证 → G1 G2
 
