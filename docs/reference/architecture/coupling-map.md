@@ -77,6 +77,23 @@
 
 ---
 
+## §4 admin/scheduler → tagmanagement.RunTopicTagMaintenance（维护写入权归 tagmanagement，B1）
+
+| 项 | 内容 |
+|----|------|
+| **源功能** | admin/scheduler `topic_tag_maintenance` job（`job_topic_tag_maintenance.go` 编排 + 调 `tagmanagement.RunTopicTagMaintenance`） |
+| **目标功能** | tagmanagement 标签维护写入（`tagmanagement/maintenance.go` → `tagmanagement/repository/tag_maintenance.go` 三段 SQL：`semantic_labels.ref_count` / `topic_tags.feed_count` 重算、孤儿辅助标签清理） |
+| **耦合性质** | 跨域调用（admin → tagmanagement root 门面，A1 depguard 合法）：标签表全量维护写入权归 tagmanagement，admin 只编排 |
+| **守卫测试** | `internal/archtest/admin_tag_write_test.go` `TestAdminHasNoTagWriteSQL`（admin 非测试代码零命中 `UPDATE semantic_labels` / `UPDATE topic_tags` / `.Delete(&models.SemanticLabel`，新增即 fail）+ depguard `admin-boundary` 规则 |
+
+**传导链**：`admin/scheduler/job_topic_tag_maintenance.go → tagmanagement.RunTopicTagMaintenance → tagmanagement/repository/tag_maintenance.go`。改 tagmanagement 维护 SQL、`TagMaintenanceStats` 字段或执行顺序，会直接改变 `scheduler_tasks.last_execution_result` 的键与计数（设置页调度器列表消费），且影响 `semantic_labels.ref_count` / `topic_tags.feed_count` 的入库值。
+
+**触发条件**：改 `topic_tags` / `semantic_labels` 表结构、维护 SQL、或 `TagMaintenanceStats` 字段时。
+
+**注意事项**：SQL 字面与顺序属运行时零变化契约（move-topic-tag-maintenance-to-tagmanagement N1）；单步失败记 `Stats` 对应 Err 继续下一步，不得升级为 job 失败（松耦合 job）。
+
+---
+
 <!-- 后续耦合点按 §4、§5... 增量登记。模板：
 ## §N <耦合名>
 
