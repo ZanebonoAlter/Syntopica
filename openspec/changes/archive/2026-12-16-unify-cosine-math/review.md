@@ -34,42 +34,48 @@
 ## 问题
 
 ### R-1 2026-12-16【Low】`boardhealth.cosineSim` 的「非法输入→0」没有测试钉住
-- **状态**：已修复 —— 新增 `boardhealth/cosine_wrapper_test.go` 钉住非法输入→0（长度不等/空/零模长/同向 1）。
+- **状态**：已修复
+- **修复说明**：新增 `boardhealth/cosine_wrapper_test.go` 钉住非法输入→0（长度不等/空/零模长/同向 1）。
 - **位置**：`backend-go/internal/tagmanagement/service/boardhealth/metrics.go:21`；对照 `openspec/changes/unify-cosine-math/specs/cosine-math/spec.md:19`
 - **问题**：spec Scenario「相似度族非法输入返回 0」点名 3 个函数，design D3 的目的是「防以后有人把包装改回 error 或改哨兵」。新增的 3 个包装测试只覆盖 `board.CosineSimilarity`，watch 那个靠既有用例，`boardhealth.cosineSim` 没有任何直接用例——5 个包装里它是唯一没被钉住的。行为本身没问题（本次 overlay 对拍 30,526 组 0 不一致），缺的只是回归防线。
 - **证据**：`grep -rn 'cosineSim' backend-go/internal/tagmanagement/service/boardhealth/*_test.go` 为空；`go test -run Wrapper -v ./internal/tagmanagement/service/boardhealth/` 输出 `[no tests to run]`。
 - **建议**：加 `boardhealth/cosine_wrapper_test.go`，照抄 `board/cosine_wrapper_test.go` 那 4 行断言（长度不等 / nil / 零模长 → 0，同向 → 1）。
 
 ### R-2 2026-12-16【Low】`cosineDistance` 的注释仍写 `return +Inf`，与代码和 spec 的 `MaxFloat64` 不符
-- **状态**：已修复 —— 注释改为 `return math.MaxFloat64`。
+- **状态**：已修复
+- **修复说明**：注释改为 `return math.MaxFloat64`。
 - **位置**：`backend-go/internal/topicgraph/repository/daily_report_assignment.go:39-40`
 - **问题**：注释是「Mismatched or zero-length vectors return +Inf so the caller treats them as non-matches」，但函数一直返回 `math.MaxFloat64`；本次重写了函数体却没顺手改注释。spec 明确写「不是 `1.0`、不是 `+Inf`」，归档后这条注释就是规范与代码打架的源头。`daily_report_lane.go:95-96` 的同类注释是对的。
 - **证据**：`sed -n '38,47p' backend-go/internal/topicgraph/repository/daily_report_assignment.go`；旧实现（`git show d5a1255c^:…` 第 40-44 行）同样返回 `math.MaxFloat64`，注释一直是错的。
 - **建议**：把 `+Inf` 改成 `math.MaxFloat64`。
 
 ### R-3 2026-12-16【Low】spec Requirement 1 第一句写得太宽，与「其余实现零改动」相抵
-- **状态**：已修复 —— Requirement 1 限定为「本 change 收敛的 5 处」，明确其余实现不在本要求范围。
+- **状态**：已修复
+- **修复说明**：Requirement 1 限定为「本 change 收敛的 5 处」，明确其余实现不在本要求范围。
 - **位置**：`openspec/changes/unify-cosine-math/specs/cosine-math/spec.md:5`
 - **问题**：「纯余弦相似度与距离计算 MUST 由 `platform/vecutil` 的单一内核实现；相似度族与距离族调用方 MUST NOT 再各自手写 `dot/(√na·√nb)` 循环」——按字面，`airouter.CosineSimilarity`（`platform/airouter/embedding.go:32`）、`entity_repository.CosineSimilarity`（`:303`）、`discovery.cosineSim`（`preference_profile_service.go:555`）都在「违规」，可 N2 与同文件 Scenario 5（`:27`）又要求它们零改动。change 存活期靠 proposal/intent 兜着没问题，归档进主规范后这句话会单独被人读。
 - **证据**：`grep -rn -E 'func (Cosine[A-Za-z]*|cosine[A-Za-z]*)\(' backend-go --include='*.go' | grep -v _test.go` 仍列出上述 3 份手写实现（均为非 error 即 `(0,false)` 契约，按本 change 决定留待后续刀次）。
 - **建议**：把主语收窄成「本 change 收编的 5 处调用方」，或补一句「其余实现（airouter / entity / discovery / merge / dedup / thread_relations / parity / float32 / SQL 侧）不在本要求范围」。
 
 ### R-4 2026-12-16【Low】仓库内的随机对拍取样偏窄，极值路径没进回归
-- **状态**：已修复 —— `vecutil/cosine_test.go` 新增 `TestCosineRandomRegimesParity`（长度 1 / 长度 1024 / 1e-150 / 1e150 四档各 50 组，`Float64bits` 逐位比）。
+- **状态**：已修复
+- **修复说明**：`vecutil/cosine_test.go` 新增 `TestCosineRandomRegimesParity`（长度 1 / 长度 1024 / 1e-150 / 1e150 四档各 50 组，`Float64bits` 逐位比）。
 - **位置**：`backend-go/internal/platform/vecutil/cosine_test.go:83-104`（`n := 2 + rng.IntN(15)`、`rng.Float64()*4 - 2`）
 - **问题**：对拍只取 uniform[-2,2)、维度 2~16，参考公式 `refCosine` 是同文件里的逐字拷贝（冻结公式守门，可以接受）。NaN / ±Inf / 次正规 / 模长上溢 / 点积下溢这些最容易在「有人换写法」时分叉的路径没覆盖。本次审查用 overlay 补测过，全部逐位一致（记录 #3），所以当前没问题，只是回归网眼偏大。
 - **证据**：记录 #3：60,796 组含极值与全比特空间，0 不一致。
 - **建议**：在 `TestCosineRandomParityWithReference` 里加 1~2 个 regime（如 `(rng.Float64()*2-1)*1e150` 与 `math.Float64frombits(rng.Uint64())`），维度上限抬到 1024。可选。
 
 ### R-5 2026-12-16【Low】tasks.md 2.1 自相矛盾、2.2 错字
-- **状态**：已修复 —— 2.1 改「`math` import 保留」、2.2「确认」错字改正。
+- **状态**：已修复
+- **修复说明**：2.1 改「`math` import 保留」、2.2「确认」错字改正。
 - **位置**：`openspec/changes/unify-cosine-math/tasks.md:8-9`
 - **问题**：2.1 写「删不再用的 `math` import」，同条验证注记又写「同文件仍有 `math.Round/Max/Inf`，保留 import」——实际 diff 是保留。2.2「确認」是繁体错字。
 - **证据**：`git show d5a1255c -- backend-go/internal/tagmanagement/service/board/semantic_board_matching.go` 的 import 块只加 `vecutil`、未删 `math`。
 - **建议**：2.1 改成「确认 `math` 仍被使用，import 保留」；2.2 改「确认」。
 
 ### R-6 2026-12-16【Low】`vecutil.CosineDistance` 内部把 `Cosine` 的校验+循环整段复制了一遍
-- **状态**：已驳回 —— D1 明确选内联以保持与旧式同形求值；review 实测 `1 - s` 与内联逐位等价，留内联无行为影响。
+- **状态**：已驳回
+- **修复说明**：D1 明确选内联以保持与旧式同形求值；review 实测 `1 - s` 与内联逐位等价，留内联无行为影响。
 - **位置**：`backend-go/internal/platform/vecutil/cosine.go:10-41`
 - **问题**：一个以「单一实现」为目的的内核，自己里面有两份 12 行的同款循环；以后改一处漏一处的风险就在这。`1 - s`（`s` 已舍入到 float64）与内联的 `1 - dot/(√na·√nb)` 是同一组运算、同一舍入点，逐位等价——所以 `s, ok := Cosine(a, b); …; return 1 - s, true` 不会改变任何一位。design D1 明确选了内联（`:40`），所以只是建议，不改也成立。
 - **证据**：overlay 测试 `1 - Cosine` vs `CosineDistance` 在合法输入上 100,675 组（含 NaN/Inf/极值）`Float64bits` 全等。
@@ -85,3 +91,8 @@
 ## 移交
 
 无（纯后端函数替换，不涉及 UI）。
+
+## 目标对账
+
+- G1：到了 —— 5 个函数体只剩一行转发到 `vecutil`（verify.md §1），边界返回值由 4 个包装测试钉住（含 boardhealth 补测）。
+- G2：到了 —— review 对拍 6 万+组 `Float64bits` 零不一致，未动清单与 `git diff --name-only` 一致（verify.md §2），影响 5 包测试全绿。
