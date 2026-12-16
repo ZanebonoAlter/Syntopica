@@ -175,21 +175,21 @@ func computeCoreSubjects(board *models.SemanticLabel, labels []tagmodels.BoardHe
 		}
 		// description / aliases 命中即成立（不限字数）。
 		if description != "" && strings.Contains(description, name) {
-			labels[i].CoreSubject = true
+			labels[i].CoreSubject = true //nolint:gosec // 误报：i 来自 for i := range labels，恒在界内
 			continue
 		}
 		for _, alias := range aliases {
 			if strings.Contains(alias, name) {
-				labels[i].CoreSubject = true
+				labels[i].CoreSubject = true //nolint:gosec // 误报：i 来自 for i := range labels，恒在界内
 				break
 			}
 		}
-		if labels[i].CoreSubject {
+		if labels[i].CoreSubject { //nolint:gosec // 误报：i 来自 for i := range labels，恒在界内
 			continue
 		}
 		// 仅标题命中：需标签名 ≥ 3 字符（简称/泛化词不据标题推断）。
 		if title != "" && strings.Contains(title, name) && utf8.RuneCountInString(name) >= coreSubjectTitleMinRunes {
-			labels[i].CoreSubject = true
+			labels[i].CoreSubject = true //nolint:gosec // 误报：i 来自 for i := range labels，恒在界内
 		}
 	}
 }
