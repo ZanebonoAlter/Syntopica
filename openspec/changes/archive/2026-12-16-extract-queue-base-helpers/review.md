@@ -73,3 +73,8 @@
 
 代码侧可归档。建议归档前做 R-1 的第 1 条（改 tasks/verify 措辞），第 2 条补测试由主线程取舍。
 - **处理**：tasks 3.2 文案按事实改写（去掉「有既有测试覆盖」）；design D1 依赖说明补 `fmt`；是否补队列级变异测试留作可选后续。
+
+## 目标对账
+
+- G1：到了 —— 三个队列 Claim 回收/耗尽与 firecrawl/tag_job Stats、三处 backoff 包装均只调 `queueutil` helper；SQL 文本与旧内联逐字一致（review 探针）、backoff 16 输入全等、影响 6 包测试全绿（verify.md §3）。
+- G2：到了 —— `git diff --name-only 8b1cf688^..8b1cf688` 恰 9 文件，translation/embedding/merge_reembedding、ResetStale*、schema/索引/迁移、retention 名单、firecrawl 命名零变化（verify.md §2）。

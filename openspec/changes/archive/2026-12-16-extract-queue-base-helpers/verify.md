@@ -39,3 +39,5 @@
 ## 5. 部署验证（待用户许可）
 
 纯 helper 等价替换，无接口/表/配置/前端变化；获批后重启后端核对 `/health` 200 与启动日志无新增 ERROR 即可。
+
+实际部署（2026-12-16 20:55:59）：负载 load1 0.03（< 2.5，无 go test/vitest/nuxi，容器数 1）→ `env -u GOMAXPROCS -u GOFLAGS bash scripts/dev/start-dev.sh back --restart` 重启成功（PID 576674，`/health` 200、首页 200、`Server listening on :5100` 20:55:59.891）。启动后日志 0 条 `level=ERROR`；纯 helper 等价替换，无接口/表/配置/前端变化。
