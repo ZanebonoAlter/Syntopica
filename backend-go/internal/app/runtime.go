@@ -19,7 +19,6 @@ import (
 	"syntopica-backend/internal/admin/scheduler"
 	"syntopica-backend/internal/dataenrichment"
 	"syntopica-backend/internal/discovery"
-	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/aihealth"
 	"syntopica-backend/internal/platform/airouter"
 	"syntopica-backend/internal/platform/aisettings"
@@ -42,86 +41,43 @@ type Runtime struct {
 }
 
 func resetStaleStates() {
-	resetCount := 0
+	ctx := context.Background()
 
-	result := database.DB.Model(&psched.SchedulerTask{}).
-		Where("status = ?", "running").
-		Updates(map[string]interface{}{
-			"status":     "idle",
-			"last_error": "reset on startup: previous process terminated unexpectedly",
-		})
-	resetCount += int(result.RowsAffected)
-
+	resetCount, _ := psched.ResetStaleTasks(ctx)
 	if resetCount > 0 {
 		logging.Infof("Reset %d scheduler task(s) stuck in 'running' state", resetCount)
 	}
 
-	feedResult := database.DB.Model(&models.Feed{}).
-		Where("refresh_status = ?", "refreshing").
-		Updates(map[string]interface{}{
-			"refresh_status": "idle",
-			"refresh_error":  "reset on startup: previous process terminated unexpectedly",
-		})
-	if feedResult.RowsAffected > 0 {
-		logging.Infof("Reset %d feed(s) stuck in 'refreshing' state", feedResult.RowsAffected)
+	feedCount, _ := content.ResetStaleFeeds(ctx)
+	if feedCount > 0 {
+		logging.Infof("Reset %d feed(s) stuck in 'refreshing' state", feedCount)
 	}
 
-	articleResult := database.DB.Model(&models.Article{}).
-		Where("firecrawl_status = ?", "processing").
-		Updates(map[string]interface{}{
-			"firecrawl_status": "pending",
-			"firecrawl_error":  "reset on startup: previous process terminated unexpectedly",
-		})
-	if articleResult.RowsAffected > 0 {
-		logging.Infof("Reset %d article(s) stuck in 'processing' firecrawl state", articleResult.RowsAffected)
+	articleCount, _ := content.ResetStaleArticlesFirecrawl(ctx)
+	if articleCount > 0 {
+		logging.Infof("Reset %d article(s) stuck in 'processing' firecrawl state", articleCount)
 	}
 
-	jobResult := database.DB.Model(&models.FirecrawlJob{}).
-		Where("status = ?", "leased").
-		Updates(map[string]interface{}{
-			"status":           "pending",
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if jobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d firecrawl job(s) stuck in 'leased' state", jobResult.RowsAffected)
+	jobCount, _ := content.ResetStaleFirecrawlJobs(ctx)
+	if jobCount > 0 {
+		logging.Infof("Reset %d firecrawl job(s) stuck in 'leased' state", jobCount)
 	}
 
-	tagJobResult := database.DB.Model(&models.TagJob{}).
-		Where("status = ?", "leased").
-		Updates(map[string]interface{}{
-			"status":           "pending",
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if tagJobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d tag job(s) stuck in 'leased' state", tagJobResult.RowsAffected)
+	tagJobCount, _ := tagging.ResetStaleTagJobs(ctx)
+	if tagJobCount > 0 {
+		logging.Infof("Reset %d tag job(s) stuck in 'leased' state", tagJobCount)
 	}
 
-	// 判定作业与 tag job 同款启动收敛：租约最长 10min，不重置的话崩溃重启后
-	// 残留作业要等租约自然过期才能重领（add-ai-generated-article-detection）。
-	detectionJobResult := database.DB.Model(&models.DetectionJob{}).
-		Where("status = ?", "leased").
-		Updates(map[string]interface{}{
-			"status":           "pending",
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if detectionJobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d detection job(s) stuck in 'leased' state", detectionJobResult.RowsAffected)
+	detectionJobCount, _ := content.ResetStaleDetectionJobs(ctx)
+	if detectionJobCount > 0 {
+		logging.Infof("Reset %d detection job(s) stuck in 'leased' state", detectionJobCount)
 	}
 
-	translationJobResult := database.DB.Model(&models.TranslationJob{}).
-		Where("status = ?", models.TranslationJobStatusLeased).
-		Updates(map[string]any{
-			"status":           models.TranslationJobStatusPending,
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if translationJobResult.Error != nil {
-		logging.Warnf("Reset translation job leases: %v", translationJobResult.Error)
-	} else if translationJobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d translation job(s) stuck in 'leased' state", translationJobResult.RowsAffected)
+	translationJobCount, translationErr := content.ResetStaleTranslationJobs(ctx)
+	if translationErr != nil {
+		logging.Warnf("Reset translation job leases: %v", translationErr)
+	} else if translationJobCount > 0 {
+		logging.Infof("Reset %d translation job(s) stuck in 'leased' state", translationJobCount)
 	}
 }
 

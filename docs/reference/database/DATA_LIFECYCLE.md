@@ -247,14 +247,15 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 
 ### 进程启动状态重置（resetStaleStates）
 
-服务启动时一次性清理上一进程残留的“进行中”状态（非定时，仅启动时跑）：
+服务启动时一次性清理上一进程残留的“进行中”状态（非定时，仅启动时跑）。重置 SQL 归属各表所属域，`internal/app/runtime.go` 的 `resetStaleStates()` 只做域门面调用与日志：
 
-- `scheduler_tasks.status: running → idle`
-- `feeds.refresh_status: refreshing → idle`
-- `articles.firecrawl_status: processing → pending`
-- `firecrawl_jobs.status: leased → pending`（清 leased_at / lease_expires_at）
-- `tag_jobs.status: leased → pending`（清 leased_at / lease_expires_at）
-- `translation_jobs.status: leased → pending`（清 leased_at / lease_expires_at，add-feed-auto-translate）
+- `scheduler_tasks.status: running → idle`（`platform/scheduler` — `ResetStaleTasks`）
+- `feeds.refresh_status: refreshing → idle`（`reader` — `ResetStaleFeeds`）
+- `articles.firecrawl_status: processing → pending`（`reader` — `ResetStaleArticlesFirecrawl`）
+- `firecrawl_jobs.status: leased → pending`（清 leased_at / lease_expires_at，`reader` — `ResetStaleFirecrawlJobs`）
+- `tag_jobs.status: leased → pending`（清 leased_at / lease_expires_at，`tagmanagement` — `ResetStaleTagJobs`）
+- `detection_jobs.status: leased → pending`（清 leased_at / lease_expires_at，`reader` — `ResetStaleDetectionJobs`，add-ai-generated-article-detection）
+- `translation_jobs.status: leased → pending`（清 leased_at / lease_expires_at，add-feed-auto-translate，`reader` — `ResetStaleTranslationJobs`）
 
 同一启动阶段（`StartRuntime`，`internal/app/runtime.go`）还会做**自增序列漂移自愈**（fix-feed-delete-and-sequence-drift，2026-09-28）：扫描「有 `id` 列且存在 `<table>_id_seq`」的表，凡「下一次 `nextval` 分配值 ≤ 表内 `max(id)`」即执行 `setval(seq, max(id)+1, false)` 并打 WARN 日志（无漂移时不写入；单表失败不阻塞启动）。漂移成因与手工核对/兜底见 [deployment.md](../deployment.md#序列漂移与启动自愈sequence-drift)。
 
