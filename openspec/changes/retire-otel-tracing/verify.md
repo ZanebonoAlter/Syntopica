@@ -284,3 +284,10 @@ ok  	syntopica-backend/internal/platform/database	18.401s
 - 提交 `74091bb2`，索引态在临时 worktree `go build ./...` 通过。`router.go` / `postgres_migrations.go` 按 hunk 挑选，未混入其他会话的 aiModelSpec 改动。
 - `docs/reference/deployment.md` 与 `scripts/db/backup-key-tables.sh` 的 otel 排除项删除属本 change，但与 harden-pg-backup 的改动交织，随该 change 一并提交。
 - **待用户批准**：部署（重启执行 DROP，33 万行约 1～3 秒锁表，与停机重叠）。
+
+## 部署验证（2026-12-16 08:44）
+
+- 时间线：00:49 其他会话重启过后端，当时工作树已含本 change 迁移，DROP 已在那次执行（`schema_migrations` 含 `20261216_0001`），但二进制是审查整改前版本（仍有 `tracing not recording` 噪声日志、无 R-1 trace_id 修复）。
+- 08:44:43 主线程 `start-dev.sh back --restart`（load1 0.24），线上二进制 = 提交 `74091bb2` + 工作树中其他会话的 `aiModelSpecFieldsMigration()` 注册行（纯加列 5 个，`20261214_0001` 已执行，属 rework-ai-model-manager-and-nav-badges，用户批准连带）。
+- 结果：`/health` 200、页面 200、`/api/traces/recent` 404、`/api/ai/observability/degradations` 200；`pg_tables` 无 `otel_spans`；新进程启动后 `INSERT INTO otel_spans` 0 条、`tracing not recording` 0 条；库大小 6017 → 5657 MB（−360 MB）。
+- 待观察：R-1 trace_id 自铸——部署后尚无 AI 调用（`ai_call_logs` 近 2 小时 0 行），需等首次调用后核对 `trace_id` 非空。
