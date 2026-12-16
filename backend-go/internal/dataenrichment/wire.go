@@ -10,7 +10,7 @@ import (
 	"syntopica-backend/internal/dataenrichment/handler"
 	"syntopica-backend/internal/dataenrichment/repository"
 	"syntopica-backend/internal/dataenrichment/service"
-	wiring "syntopica-backend/internal/datasources/wiring"
+	wiring "syntopica-backend/internal/datasources/wiring" //nolint:depguard // backend-architecture-gates: 临时豁免 dataenrichment/wire.go→datasources/wiring（datasources↔dataenrichment 结构性互嵌），解除条件=后续 B 档拆解两域互嵌（回调反转/注入）后删除
 	"syntopica-backend/internal/platform/airouter"
 	"syntopica-backend/internal/platform/aisettings"
 	"syntopica-backend/internal/platform/config"

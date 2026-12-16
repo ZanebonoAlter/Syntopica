@@ -319,7 +319,7 @@ func TestMatchBoardDimensionMismatchSkipped(t *testing.T) {
 	require.Nil(t, id)
 	require.Empty(t, skipped)
 	// 零向量板与有效板并存：返回有效板。
-	id, skipped = MatchBoardDetailed([]float64{1, 0, 0}, []BoardVec{
+	id, _ = MatchBoardDetailed([]float64{1, 0, 0}, []BoardVec{
 		{ID: 5, Vec: []float64{0, 0, 0}},
 		{ID: 6, Vec: []float64{1, 0, 0}},
 	}, cfg)

@@ -53,6 +53,18 @@ internal/<domain>/
 
 > `internal/app`、`internal/models`、`internal/platform` 是**基础设施层**，不是业务 domain，不走三层结构，也不在 domain 白名单校验范围内。
 
+## 机器守门
+
+五条架构规则不是靠自觉，逐条有机器检查（change `backend-architecture-gates` 登记）：
+
+| 规则 | 工具 | 基线在哪 | 怎么解除 | 对应 B 档项 |
+|------|------|----------|----------|-------------|
+| 跨域深路径 import（含自定义子包 `reader/search`、`discovery/models`、`datasources/wiring`、`admin/scheduler`） | golangci-lint depguard（`.golangci.yml` 7 条 `*-boundary` 规则） | 6 处调用方行级（import 行尾）`//nolint:depguard`（admin→datasources/wiring 2、dataenrichment→datasources/wiring 1、tagmanagement→reader/search 3）+ `datasources-boundary` 的 exclude-rules 历史豁免 | 改走对方 root 门面 re-export 后删注释 / 删豁免 | 随 B 档收口（B1/B2 后）或 C2 拆域 |
+| handler 不直接访问 DB | `go test ./internal/archtest/`（正则 `database\.DB\b|\.Raw\(|\.Exec\(`）；盲区：经 repository 暴露的 DB 句柄（`Repo.DB()` / `*gorm.DB` 查询链）查库不拦，21 文件见 arch-boundaries（verify.md「A2 已知盲区」） | `internal/archtest/handler_db_test.go` 的 `handlerDBBaseline`（11 文件，只降不升） | 改走 service/repository 后从基线删条目 | 随 B 档收口（写入权归位） |
+| 测试文件参与 lint | `.golangci.yml` `run.tests: true` | 无新增排除（存量 18 条已修）；`_test.go` 原有 linters 排除保留 | 修复代码而非扩排除 | B6（测试 DB 搭建统一） |
+| 共享模型白名单与实际一致 | `go test ./internal/models/`（`go/parser` 扫描导出 struct，双向等价断言） | `internal/models/whitelist_test.go` 的 `sharedModelWhitelist`（24 条） | 新增/下沉模型时同步改白名单表 | 随 C2 九域重划（模型下沉） |
+| 白名单域三层齐全 | `scripts/harness/check-standards.sh` B 段 | 脚本内 `THREE_TIER_EXEMPT`（admin 缺 service/、discovery 缺 repository/、datasources 平铺，缺失只 WARN 不 fail） | 补齐缺失子包后从列表删项 | 随 B 档收口（各域补三层） |
+
 ## Anti-Patterns（硬禁）
 
 - ❌ 业务逻辑写进 `router.go`

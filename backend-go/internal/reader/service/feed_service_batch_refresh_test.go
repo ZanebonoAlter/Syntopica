@@ -282,10 +282,9 @@ func TestRefreshFeedDedupeQueryBudgetDoesNotGrowWithHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cap, db := setupCapturedFeedsDB(t)
 
-			base := "http://127.0.0.1:0"
 			var body string
 			server := startSwitchableRSSServer(t, &body)
-			base = server.URL
+			base := server.URL
 			items := make([]batchRSSItem, 0, 101)
 			for i := 0; i < 101; i++ {
 				link := fmt.Sprintf("%s/articles/item-%d", base, i)
@@ -1030,10 +1029,9 @@ func TestRefreshFeedCompetitionAfterPreRead(t *testing.T) {
 
 	t.Run("deleted after pre-read", func(t *testing.T) {
 		_, db := setupCapturedFeedsDB(t)
-		base := "http://127.0.0.1:0"
 		var body string
 		server := startSwitchableRSSServer(t, &body)
-		base = server.URL
+		base := server.URL
 		link := fmt.Sprintf("%s/articles/race-delete", base)
 		feed := createExactFeed(t, models.Feed{Title: "Race Delete", URL: base, FirecrawlEnabled: true, TaggingEnabled: true})
 		seedArticlesForTest(t, []models.Article{{

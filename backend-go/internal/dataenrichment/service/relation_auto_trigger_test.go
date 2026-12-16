@@ -25,7 +25,6 @@ type autoExecRecorder struct {
 	batches   [][]service.RelationSourceRef
 	boards    []uint
 	parentIDs []uint
-	err       error // returned error to simulate per-run failure
 }
 
 func (r *autoExecRecorder) record(ctx context.Context, boardID, parentID uint, sources []service.RelationSourceRef) {

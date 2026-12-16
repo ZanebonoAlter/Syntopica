@@ -114,15 +114,6 @@ func auxRepairTestVectorB() string {
 	return core.FloatsToPgVector(testutil.PadVector([]float64{0, 0, 1}, testutil.TestEmbeddingDim))
 }
 
-// auxRepairTestVectorFloats is the same vector as floats (the comparison
-// against a stored vector must be numeric — Postgres normalizes the literal).
-func auxRepairTestVectorFloats(t *testing.T) []float64 {
-	t.Helper()
-	vec, err := auxlabel.ParsePgVector(auxRepairTestVector())
-	require.NoError(t, err)
-	return vec
-}
-
 // auxRepairStoredFloats parses a vector read back from Postgres.
 func auxRepairStoredFloats(t *testing.T, value string) []float64 {
 	t.Helper()

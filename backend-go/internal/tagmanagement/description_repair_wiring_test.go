@@ -85,12 +85,6 @@ func (m *wiringFailMatcher) MatchTopicTag(ctx context.Context, topicTagID uint) 
 	return nil, nil
 }
 
-func (m *wiringFailMatcher) callCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.calls)
-}
-
 // wiringSetup wires the domain lifecycle over the testcontainer and registers
 // the domain routes — the SAME path the app uses (app → domain → handler).
 func wiringSetup(t *testing.T, matcher *wiringFailMatcher) (*gorm.DB, *gin.Engine, *wiringStubEmbedder) {

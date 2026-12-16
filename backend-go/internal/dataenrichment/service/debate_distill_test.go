@@ -33,12 +33,6 @@ func newDistiller(ar service.AirRouter) *service.DebateDistiller {
 
 // cannedDistillJSON builds a complete distill response JSON.
 func cannedDistillJSON(agents []map[string]any, verdict, consensus string, up, flat, down int) string {
-	type agent struct {
-		Role    string `json:"role"`
-		Stance  string `json:"stance"`
-		Note    string `json:"note"`
-		RawVote string `json:"raw_vote"`
-	}
 	list := make([]map[string]any, len(agents))
 	for i, a := range agents {
 		list[i] = a

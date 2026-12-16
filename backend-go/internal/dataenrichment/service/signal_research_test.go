@@ -529,7 +529,6 @@ func TestSignalResearch_ContextCancelFailsWithoutResult(t *testing.T) {
 	tool := &srToolStub{replies: []srToolReply{{body: srEiaBody(srEiaObs("2026-07-31", 420.0))}}}
 	candidate, discovery := srFixturePair(7)
 	store := &srStubStore{candidate: candidate, discovery: discovery}
-	svc := srNewService(router, newSRRegistry(map[string]*srToolStub{"eia_wpsr_table1": tool}), store)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	toolExecutes := make(chan struct{})
@@ -542,7 +541,7 @@ func TestSignalResearch_ContextCancelFailsWithoutResult(t *testing.T) {
 		close(toolExecutes)
 		return out, err
 	}}
-	svc = srNewService(router, reg, store)
+	svc := srNewService(router, reg, store)
 
 	var stages []string
 	_, err := svc.ResearchCandidate(ctx, 5, 7, "", func(stage string) { stages = append(stages, stage) })

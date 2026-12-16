@@ -78,20 +78,3 @@ func refsIDs(t *testing.T, db *gorm.DB, id uint) []int64 {
 		ORDER BY e.ord`, id).Scan(&ids).Error)
 	return ids
 }
-
-// refsXMins records each thread's xmin — the transaction that last wrote the row.
-// It is the write detector for the "no UPDATE" scenarios: daily_report_threads
-// stores no updated_at, and a raw UPDATE is invisible to GORM callbacks.
-func refsXMins(t *testing.T, db *gorm.DB) map[uint]string {
-	t.Helper()
-	rows := []struct {
-		ID   uint
-		Xmin string
-	}{}
-	require.NoError(t, db.Raw(`SELECT id, xmin::text AS xmin FROM daily_report_threads ORDER BY id`).Scan(&rows).Error)
-	out := make(map[uint]string, len(rows))
-	for _, row := range rows {
-		out[row.ID] = row.Xmin
-	}
-	return out
-}

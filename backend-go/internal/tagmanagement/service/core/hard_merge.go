@@ -6,7 +6,7 @@ import (
 
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/logging"
-	"syntopica-backend/internal/reader/search"
+	"syntopica-backend/internal/reader/search" //nolint:depguard // backend-architecture-gates: 临时豁免 tagmanagement→reader/search，解除条件=B 档收口时 reader root 门面 re-export 或 search 下沉 platform
 	tagmodels "syntopica-backend/internal/tagmanagement/models"
 
 	"gorm.io/gorm"
