@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm/clause"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/queueutil"
 )
 
 const defaultDetectionJobMaxAttempts = 5
@@ -214,22 +215,11 @@ func (q *DetectionJobQueue) Claim(limit int, lease time.Duration) ([]models.Dete
 	var jobs []models.DetectionJob
 
 	err := q.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.DetectionJob{}).
-			Where("status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?", string(models.JobStatusLeased), now).
-			Updates(map[string]any{
-				"status":           string(models.JobStatusPending),
-				"leased_at":        nil,
-				"lease_expires_at": nil,
-			}).Error; err != nil {
+		if err := queueutil.ReclaimExpiredLeases(tx, &models.DetectionJob{}, string(models.JobStatusLeased), string(models.JobStatusPending), now); err != nil {
 			return err
 		}
 
-		if err := tx.Model(&models.DetectionJob{}).
-			Where("status = ? AND attempt_count >= max_attempts", string(models.JobStatusPending)).
-			Updates(map[string]any{
-				"status":       string(models.JobStatusFailed),
-				"available_at": now,
-			}).Error; err != nil {
+		if err := queueutil.FailExhaustedPending(tx, &models.DetectionJob{}, string(models.JobStatusPending), string(models.JobStatusFailed), now); err != nil {
 			return err
 		}
 

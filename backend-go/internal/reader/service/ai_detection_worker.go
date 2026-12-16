@@ -10,6 +10,7 @@ import (
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/analysispause"
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/queueutil"
 	"syntopica-backend/internal/reader/repository"
 )
 
@@ -222,12 +223,5 @@ func (w *AIDetectionWorker) processJob(ctx context.Context, job models.Detection
 
 // aiDetectionFailureBackoff 与打标队列同款指数退避（1min 起，上限 30min）。
 func aiDetectionFailureBackoff(attempt int) time.Duration {
-	if attempt <= 1 {
-		return time.Minute
-	}
-	backoff := time.Duration(1<<min(attempt-1, 4)) * time.Minute
-	if backoff > 30*time.Minute {
-		return 30 * time.Minute
-	}
-	return backoff
+	return queueutil.BackoffMinute(attempt)
 }

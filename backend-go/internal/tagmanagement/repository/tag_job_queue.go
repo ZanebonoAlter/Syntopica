@@ -1,13 +1,13 @@
 package repository
 
 import (
-	"fmt"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/queueutil"
 )
 
 const defaultTagJobMaxAttempts = 5
@@ -166,22 +166,11 @@ func (q *TagJobQueue) Claim(limit int, lease time.Duration) ([]models.TagJob, er
 	now := time.Now()
 	var jobs []models.TagJob
 	err := q.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.TagJob{}).
-			Where("status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?", string(models.JobStatusLeased), now).
-			Updates(map[string]any{
-				"status":           string(models.JobStatusPending),
-				"leased_at":        nil,
-				"lease_expires_at": nil,
-			}).Error; err != nil {
+		if err := queueutil.ReclaimExpiredLeases(tx, &models.TagJob{}, string(models.JobStatusLeased), string(models.JobStatusPending), now); err != nil {
 			return err
 		}
 
-		if err := tx.Model(&models.TagJob{}).
-			Where("status = ? AND attempt_count >= max_attempts", string(models.JobStatusPending)).
-			Updates(map[string]any{
-				"status":       string(models.JobStatusFailed),
-				"available_at": now,
-			}).Error; err != nil {
+		if err := queueutil.FailExhaustedPending(tx, &models.TagJob{}, string(models.JobStatusPending), string(models.JobStatusFailed), now); err != nil {
 			return err
 		}
 
@@ -258,17 +247,9 @@ func (q *TagJobQueue) MarkFailed(job models.TagJob, errMsg string, backoff time.
 }
 
 func (q *TagJobQueue) Stats() (map[string]int64, error) {
-	stats := map[string]int64{}
-	for key, status := range map[string]string{
+	return queueutil.CountJobStatuses(q.db, &models.TagJob{}, "tag jobs", map[string]string{
 		"pending": string(models.JobStatusPending),
 		"leased":  string(models.JobStatusLeased),
 		"failed":  string(models.JobStatusFailed),
-	} {
-		var count int64
-		if err := q.db.Model(&models.TagJob{}).Where("status = ?", status).Count(&count).Error; err != nil {
-			return nil, fmt.Errorf("count %s tag jobs: %w", key, err)
-		}
-		stats[key] = count
-	}
-	return stats, nil
+	})
 }
