@@ -48,7 +48,7 @@ internal/<domain>/
 | `cmd/server/` | 应用入口 |
 | `internal/app/` | HTTP 路由、中间件、运行时装配 |
 | `internal/models/` | 共享 GORM 模型 |
-| `internal/platform/` | 共享基础设施（config, database, ws, airouter, aisettings, middleware, tracing, jsonutil, testutil） |
+| `internal/platform/` | 共享基础设施（config, database, ws, airouter, aisettings, middleware, tracing, jsonutil, testutil, vecutil） |
 | `configs/` | 配置文件 |
 
 > `internal/app`、`internal/models`、`internal/platform` 是**基础设施层**，不是业务 domain，不走三层结构，也不在 domain 白名单校验范围内。
