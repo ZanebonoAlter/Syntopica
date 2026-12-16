@@ -343,3 +343,40 @@ func TestMarkJobFailedAtMaxAttempts(t *testing.T) {
 		t.Errorf("available_at = %v, want near now (backoff ignored at max attempts)", got.AvailableAt)
 	}
 }
+
+func TestClaimJobsSkipsRowWhenCASLosesRace(t *testing.T) {
+	db := setupClaimTestDB(t)
+	now := time.Now()
+	row := claimTestJob{Status: "pending", MaxAttempts: 5, AvailableAt: now.Add(-time.Minute)}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatalf("create row: %v", err)
+	}
+
+	opts := testClaimOptions([]string{"priority DESC", "created_at DESC"})
+	opts.ID = func(*claimTestJob) uint { return row.ID + 9999 }
+	called := false
+	baseOnClaimed := opts.OnClaimed
+	opts.OnClaimed = func(job *claimTestJob, now, leaseExpiry time.Time) {
+		called = true
+		baseOnClaimed(job, now, leaseExpiry)
+	}
+
+	claimed, err := ClaimJobs(db, &claimTestJob{}, 5, time.Minute, opts)
+	if err != nil {
+		t.Fatalf("ClaimJobs: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed = %d rows, want 0 when CAS affects no row", len(claimed))
+	}
+	if called {
+		t.Fatal("OnClaimed called despite RowsAffected=0")
+	}
+
+	var got claimTestJob
+	if err := db.First(&got, row.ID).Error; err != nil {
+		t.Fatalf("reload row: %v", err)
+	}
+	if got.Status != "pending" || got.AttemptCount != 0 || got.LeasedAt != nil || got.LeaseExpiresAt != nil {
+		t.Errorf("row must stay untouched, got status=%q attempt=%d leased_at=%v lease_expires_at=%v", got.Status, got.AttemptCount, got.LeasedAt, got.LeaseExpiresAt)
+	}
+}

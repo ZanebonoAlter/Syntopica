@@ -163,9 +163,10 @@ func applyTagJobUpdates(tx *gorm.DB, job models.TagJob, req TagJobRequest) error
 // 消费顺序（night-window-alignment D2）：新任务优先——priority 可插队，
 // 同顺位内按入队时间新→旧（created_at DESC；入队时间与到达时间近似单调
 // 同步，避免 join articles 的成本与 pub_date 缺失边界）。
-// 注：退避语义由上方 WHERE available_at <= now 保证（未来时刻不可 lease，
-// B3）；不把 available_at ASC 作排序键——Enqueue 时 available_at =
-// created_at，对 due 任务按它升序等于旧任务先出，会复活 FIFO。
+// 注：退避语义由 queueutil.ClaimJobs 的 WHERE available_at <= now 过滤
+// 保证（未来时刻不可 lease，B3）；不把 available_at ASC 作排序键——
+// Enqueue 时 available_at = created_at，对 due 任务按它升序等于旧任务
+// 先出，会复活 FIFO。
 func (q *TagJobQueue) Claim(limit int, lease time.Duration) ([]models.TagJob, error) {
 	return queueutil.ClaimJobs(q.db, &models.TagJob{}, limit, lease, queueutil.ClaimOptions[models.TagJob]{
 		PendingStatus: string(models.JobStatusPending),
