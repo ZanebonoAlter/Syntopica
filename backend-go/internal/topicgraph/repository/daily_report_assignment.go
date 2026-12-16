@@ -37,7 +37,7 @@ func repoParsePgVector(s string) ([]float64, error) {
 }
 
 // cosineDistance = 1 - cosineSimilarity. Mismatched or zero-length vectors
-// return +Inf so the caller treats them as non-matches.
+// return math.MaxFloat64 so the caller treats them as non-matches.
 func cosineDistance(a, b []float64) float64 {
 	if d, ok := vecutil.CosineDistance(a, b); ok {
 		return d
