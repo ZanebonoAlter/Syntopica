@@ -156,3 +156,12 @@ EXIT=0
   `UPDATE topic_tags` 的文件 → FAIL 并打印文件名；删除后恢复 ok。
 - 复测：`go test -short -count=1 -p 2 ./internal/tagmanagement/ ./internal/archtest/ ./internal/admin/scheduler/` 三包全 ok；
   `golangci-lint run ./internal/tagmanagement/ ./internal/archtest/ ./internal/admin/scheduler/` → 0 issues。
+
+## 部署验证（2026-12-16 13:32–13:33）
+
+- 13:32:26 主线程 `start-dev.sh back --restart`（load1 2.30，闸门内）；`/health` 200、页面 200。
+- 13:33 手动触发 `POST /api/schedulers/topic_tag_maintenance/trigger` → `accepted=true`，耗时 **2.85s**，
+  结果 `feed_count_updated=78 / orphan_aux_deleted=11 / ref_count_updated=0`，JSON 键与 Summary 文案
+  （`tag maintenance (feed_count_updated=78, orphan_aux_deleted=11)`）与改前一致（改前 12:44:51 一次：2.28s，99/15/0）。
+- 下次自然周期 14:32；已确认调度注册与周期未变（next_execution_time 13:32 重启后为 14:32:31）。
+- 提交：`3947f697` + `f4b67477` + `e1fc1976`（fixup 补漏加的 5 个核心文件）。
