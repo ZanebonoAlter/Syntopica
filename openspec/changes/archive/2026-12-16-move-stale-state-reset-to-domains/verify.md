@@ -61,3 +61,5 @@ code-review 机械对照（review.md 实测表）：7/7 SAME——Where 条件�
 ## 4. 部署验证（待用户许可）
 
 部署获批后执行 `env -u GOMAXPROCS -u GOFLAGS bash scripts/dev/start-dev.sh back --restart`，重启后核对日志中 7 段重置（若当时无残留行则零日志，属正常），补记于本节。
+
+实际部署（2026-12-16 16:55:31）：负载 load1 1.32（< 2.5，无 go test/vitest/nuxi，容器数 1）→ `env -u GOMAXPROCS -u GOFLAGS bash scripts/dev/start-dev.sh back --restart` 重启成功（PID 470286，`/health` 200、首页 200、`Server listening on :5100` 16:55:31.086）。启动日志无 `Reset ... stuck` 行（当时 7 张表无残留行，`RowsAffected=0` 本就不打日志，符合「日志触发条件不变」）；启动后只读查询 `scheduler_tasks running / feeds refreshing / articles processing / firecrawl_jobs leased / tag_jobs leased / detection_jobs leased / translation_jobs leased` 均为 0（其中 tag_jobs 一条为重启后 worker 新领租约、随即完成）。API 与页面均 200。

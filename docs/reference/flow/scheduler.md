@@ -124,6 +124,7 @@ auto_refresh scheduler
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
+| 2026-12-16 | move-stale-state-reset-to-domains | 启动残留状态重置从 `app/runtime.go` `resetStaleStates()` 下放各域：`scheduler_tasks` → `platform/scheduler.ResetStaleTasks`，另 6 表 → `reader` / `tagmanagement`；状态映射、错误文案、日志文案与触发条件、调用顺序与时点零变化（arch-remediation B2）。 | [change](../../openspec/changes/archive/2026-12-16-move-stale-state-reset-to-domains/verify.md) |
 | 2026-12-16 | move-topic-tag-maintenance-to-tagmanagement | `topic_tag_maintenance` 三段维护 SQL（`semantic_labels.ref_count` / `topic_tags.feed_count` 重算、孤儿辅助标签清理）搬入 `tagmanagement/repository/tag_maintenance.go`，门面 `tagmanagement.RunTopicTagMaintenance(ctx)`；admin job 只编排（零 SQL，Data 键与 Summary 不变）；守卫测试 `archtest/admin_tag_write_test.go` | [change](../../openspec/changes/archive/2026-12-16-move-topic-tag-maintenance-to-tagmanagement/) |
 | 2026-12-16 | retire-otel-tracing | `log_cleanup` 去掉 `otel_spans` 清理段、`traceRetentionDays` 与 `JobResult.Data` 里的 `last_otel_spans_*` 键（`otel_spans` 表由迁移 `20261216_0001` DROP；`ai_call_logs` 7 天 / `ai_embedding_cache` 14 天 / 队列表保留期不变） | [当前变更](../../../openspec/changes/retire-otel-tracing/) |
 | 2026-12-09 | add-server-capability-negotiation | 新增 `GET /api/capabilities` 自述端点与 `client_mode` 三态注册期过滤：档位决定哪些调度 job / 后台 worker 被注册（不注册 = 进程内无此能力），job → 能力分组走 `clientmode` 单一映射表，不在 handler 维护第二份清单（2026-12-14 归档 rework-settings-ia 时补录溯源） | [`openspec/changes/archive/2026-12-09-add-server-capability-negotiation`](../../../openspec/changes/archive/2026-12-09-add-server-capability-negotiation) |

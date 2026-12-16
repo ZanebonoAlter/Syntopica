@@ -277,3 +277,8 @@ func TestReviewProbe_ResetStaleStates_TranslationErrorNotFatal(t *testing.T) {
 	t.Logf("all emitted lines: %v", probeMsgs(buf.String()))
 }
 ```
+
+## 目标对账
+
+- G1：到了 —— `internal/app/` 零写库 SQL（archtest `TestAppDoesNotWriteSQLDirectly` 基线空 + 自检），7 段重置分居 `platform/scheduler`、`reader`、`tagmanagement` 三个域门面（verify.md §1/§3）。
+- G2：到了 —— 7 段 SQL 逐字对照 SAME、8 条日志文案/顺序/时点/失败不阻断实测一致（review.md 实测表 + app 层隔离 PG 用例），16:55 部署重启后 `/health` 200、库内 7 张表无残留态（verify.md §4）。
