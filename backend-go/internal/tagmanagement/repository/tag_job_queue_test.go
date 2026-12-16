@@ -455,3 +455,220 @@ func TestEnqueueTagJobUpgradesActiveJobInPlace(t *testing.T) {
 			got.ForceRetag, got.FeedNameSnapshot, got.CategoryNameSnapshot, got.Reason)
 	}
 }
+
+// seedTagJobSQLiteRow 在 sqlite 内存库中插入一条 tag job 并把 created_at 钉到
+// 指定时刻（GORM 会用当前时间自动填充，排序断言需要可控时间）。
+func seedTagJobSQLiteRow(t *testing.T, db *gorm.DB, job models.TagJob, createdAt time.Time) uint {
+	t.Helper()
+	job.CreatedAt = createdAt
+	if job.MaxAttempts == 0 {
+		job.MaxAttempts = 5
+	}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatalf("seed tag job: %v", err)
+	}
+	if err := db.Model(&models.TagJob{}).Where("id = ?", job.ID).Update("created_at", createdAt).Error; err != nil {
+		t.Fatalf("pin created_at: %v", err)
+	}
+	return job.ID
+}
+
+// Claim 接线回归：过期租约回收后参与领取、耗尽行置 failed 不领取、排序
+// priority DESC → created_at DESC、due 过滤（未来 available_at 不领取）与租约字段写回。
+func TestClaimTagJobsReclaimsExhaustedOrdersAndLeases(t *testing.T) {
+	db := setupTagJobQueueSQLite(t)
+	queue := NewTagJobQueue(db)
+	base := time.Now().Truncate(time.Second)
+
+	highOld := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 701, Status: string(models.JobStatusPending), Priority: 10, AvailableAt: base.Add(-30 * time.Minute),
+	}, base.Add(-100*time.Hour))
+	newer := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 702, Status: string(models.JobStatusPending), Priority: 0, AvailableAt: base.Add(-time.Hour),
+	}, base.Add(-time.Hour))
+	expiredLease := base.Add(-2 * time.Hour)
+	leasedAt := base.Add(-3 * time.Hour)
+	expired := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 703, Status: string(models.JobStatusLeased), Priority: 0, AttemptCount: 1,
+		AvailableAt: expiredLease, LeasedAt: &leasedAt, LeaseExpiresAt: &expiredLease,
+	}, base.Add(-5*time.Hour))
+	older := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 704, Status: string(models.JobStatusPending), Priority: 0, AvailableAt: base.Add(-2 * time.Hour),
+	}, base.Add(-10*time.Hour))
+	exhausted := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 705, Status: string(models.JobStatusPending), Priority: 100, AttemptCount: 5, MaxAttempts: 5,
+		AvailableAt: base.Add(-time.Hour),
+	}, base.Add(-time.Hour))
+	future := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 706, Status: string(models.JobStatusPending), Priority: 100, AvailableAt: base.Add(time.Hour),
+	}, base.Add(-time.Minute))
+
+	empty, err := queue.Claim(0, time.Minute)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("Claim(0) = (%#v, %v), want non-nil empty slice and nil error", empty, err)
+	}
+
+	lease := 5 * time.Minute
+	before := time.Now()
+	jobs, err := queue.Claim(10, lease)
+	after := time.Now()
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if len(jobs) != 4 {
+		t.Fatalf("claimed %d jobs, want 4 (ids=%v)", len(jobs), jobIDs(jobs))
+	}
+	wantOrder := []uint{highOld, newer, expired, older}
+	for i, id := range wantOrder {
+		if jobs[i].ID != id {
+			t.Fatalf("claimed order = %v, want %v", jobIDs(jobs), wantOrder)
+		}
+	}
+	for _, job := range jobs {
+		if job.Status != string(models.JobStatusLeased) {
+			t.Errorf("claimed job %d status = %q, want leased", job.ID, job.Status)
+		}
+		if job.LeasedAt == nil || job.LeaseExpiresAt == nil {
+			t.Fatalf("claimed job %d missing lease timestamps", job.ID)
+		}
+		if !job.LeaseExpiresAt.Equal(job.LeasedAt.Add(lease)) {
+			t.Errorf("job %d lease expiry = %v, want %v", job.ID, job.LeaseExpiresAt, job.LeasedAt.Add(lease))
+		}
+		if job.LeasedAt.Before(before.Add(-2*time.Second)) || job.LeasedAt.After(after.Add(2*time.Second)) {
+			t.Errorf("job %d leased_at = %v, want near now", job.ID, job.LeasedAt)
+		}
+	}
+	if jobs[2].ID != expired || jobs[2].AttemptCount != 2 {
+		t.Errorf("reclaimed job = id %d attempt %d, want id %d attempt 2", jobs[2].ID, jobs[2].AttemptCount, expired)
+	}
+	for _, job := range jobs {
+		if job.ID == exhausted {
+			t.Fatalf("exhausted job must not be claimed")
+		}
+		if job.ID == future {
+			t.Fatalf("future job must not be claimed")
+		}
+	}
+
+	var gotExhausted models.TagJob
+	if err := db.First(&gotExhausted, exhausted).Error; err != nil {
+		t.Fatalf("reload exhausted job: %v", err)
+	}
+	if gotExhausted.Status != string(models.JobStatusFailed) {
+		t.Errorf("exhausted job status = %q, want failed", gotExhausted.Status)
+	}
+	var gotFuture models.TagJob
+	if err := db.First(&gotFuture, future).Error; err != nil {
+		t.Fatalf("reload future job: %v", err)
+	}
+	if gotFuture.Status != string(models.JobStatusPending) || gotFuture.AttemptCount != 0 {
+		t.Errorf("future job must stay untouched pending: %+v", gotFuture)
+	}
+	var gotExpired models.TagJob
+	if err := db.First(&gotExpired, expired).Error; err != nil {
+		t.Fatalf("reload reclaimed job: %v", err)
+	}
+	if gotExpired.Status != string(models.JobStatusLeased) || gotExpired.AttemptCount != 2 || gotExpired.LeaseExpiresAt == nil || !gotExpired.LeaseExpiresAt.After(time.Now()) {
+		t.Errorf("reclaimed job not persisted: %+v", gotExpired)
+	}
+}
+
+func TestMarkCompletedTagJobClearsLeaseAndError(t *testing.T) {
+	db := setupTagJobQueueSQLite(t)
+	now := time.Now()
+	leaseExpiry := now.Add(time.Minute)
+	id := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 801, Status: string(models.JobStatusLeased), Priority: 2, AttemptCount: 2,
+		MaxAttempts: 5, AvailableAt: now, LeasedAt: &now, LeaseExpiresAt: &leaseExpiry,
+		LastError: "previous failure", FeedNameSnapshot: "feed", Reason: "article_created",
+	}, now)
+
+	if err := NewTagJobQueue(db).MarkCompleted(id); err != nil {
+		t.Fatalf("mark completed: %v", err)
+	}
+
+	var got models.TagJob
+	if err := db.First(&got, id).Error; err != nil {
+		t.Fatalf("reload job: %v", err)
+	}
+	if got.Status != string(models.JobStatusCompleted) {
+		t.Errorf("status = %q, want completed", got.Status)
+	}
+	if got.LeasedAt != nil || got.LeaseExpiresAt != nil {
+		t.Errorf("lease must be cleared, got leased_at=%v lease_expires_at=%v", got.LeasedAt, got.LeaseExpiresAt)
+	}
+	if got.LastError != "" {
+		t.Errorf("last_error = %q, want empty", got.LastError)
+	}
+	if got.Priority != 2 || got.AttemptCount != 2 || got.MaxAttempts != 5 || got.FeedNameSnapshot != "feed" {
+		t.Errorf("MarkCompleted changed unrelated fields: %+v", got)
+	}
+}
+
+func TestMarkFailedTagJobBranches(t *testing.T) {
+	db := setupTagJobQueueSQLite(t)
+	base := time.Now()
+	leaseExpiry := base.Add(time.Minute)
+	oldAvailable := base.Add(-time.Hour)
+	belowID := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 901, Status: string(models.JobStatusLeased), AttemptCount: 1, MaxAttempts: 5,
+		AvailableAt: oldAvailable, LeasedAt: &base, LeaseExpiresAt: &leaseExpiry, LastError: "old",
+	}, base)
+	maxID := seedTagJobSQLiteRow(t, db, models.TagJob{
+		ArticleID: 902, Status: string(models.JobStatusLeased), AttemptCount: 5, MaxAttempts: 5,
+		AvailableAt: oldAvailable, LeasedAt: &base, LeaseExpiresAt: &leaseExpiry, LastError: "old",
+	}, base)
+
+	var belowJob, maxJob models.TagJob
+	if err := db.First(&belowJob, belowID).Error; err != nil {
+		t.Fatalf("load below job: %v", err)
+	}
+	if err := db.First(&maxJob, maxID).Error; err != nil {
+		t.Fatalf("load max job: %v", err)
+	}
+
+	queue := NewTagJobQueue(db)
+	backoff := 2 * time.Minute
+	before := time.Now()
+	if err := queue.MarkFailed(belowJob, "transient", backoff); err != nil {
+		t.Fatalf("mark failed below max: %v", err)
+	}
+	if err := queue.MarkFailed(maxJob, "exhausted", 10*time.Minute); err != nil {
+		t.Fatalf("mark failed at max: %v", err)
+	}
+	after := time.Now()
+
+	var gotBelow models.TagJob
+	if err := db.First(&gotBelow, belowID).Error; err != nil {
+		t.Fatalf("reload below-max job: %v", err)
+	}
+	if gotBelow.Status != string(models.JobStatusPending) {
+		t.Errorf("below-max status = %q, want pending", gotBelow.Status)
+	}
+	if gotBelow.LeasedAt != nil || gotBelow.LeaseExpiresAt != nil {
+		t.Errorf("below-max lease must be cleared: %+v", gotBelow)
+	}
+	if gotBelow.LastError != "transient" {
+		t.Errorf("below-max last_error = %q, want transient", gotBelow.LastError)
+	}
+	if gotBelow.AvailableAt.Before(before.Add(backoff-2*time.Second)) || gotBelow.AvailableAt.After(after.Add(backoff+2*time.Second)) {
+		t.Errorf("below-max available_at = %v, want near %v", gotBelow.AvailableAt, before.Add(backoff))
+	}
+
+	var gotMax models.TagJob
+	if err := db.First(&gotMax, maxID).Error; err != nil {
+		t.Fatalf("reload max-attempt job: %v", err)
+	}
+	if gotMax.Status != string(models.JobStatusFailed) {
+		t.Errorf("max-attempt status = %q, want failed", gotMax.Status)
+	}
+	if gotMax.LeasedAt != nil || gotMax.LeaseExpiresAt != nil {
+		t.Errorf("max-attempt lease must be cleared: %+v", gotMax)
+	}
+	if gotMax.LastError != "exhausted" {
+		t.Errorf("max-attempt last_error = %q, want exhausted", gotMax.LastError)
+	}
+	if gotMax.AvailableAt.Before(before.Add(-2*time.Second)) || gotMax.AvailableAt.After(after.Add(2*time.Second)) {
+		t.Errorf("max-attempt available_at = %v, want near now", gotMax.AvailableAt)
+	}
+}

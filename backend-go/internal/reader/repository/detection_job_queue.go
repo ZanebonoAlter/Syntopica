@@ -210,55 +210,19 @@ func (q *DetectionJobQueue) Claim(limit int, lease time.Duration) ([]models.Dete
 	if q == nil || q.db == nil {
 		return nil, gorm.ErrInvalidDB
 	}
-
-	now := time.Now()
-	var jobs []models.DetectionJob
-
-	err := q.db.Transaction(func(tx *gorm.DB) error {
-		if err := queueutil.ReclaimExpiredLeases(tx, &models.DetectionJob{}, string(models.JobStatusLeased), string(models.JobStatusPending), now); err != nil {
-			return err
-		}
-
-		if err := queueutil.FailExhaustedPending(tx, &models.DetectionJob{}, string(models.JobStatusPending), string(models.JobStatusFailed), now); err != nil {
-			return err
-		}
-
-		if err := tx.Where("status = ? AND available_at <= ?", string(models.JobStatusPending), now).
-			Order("priority DESC").
-			Order("created_at DESC").
-			Limit(limit).
-			Find(&jobs).Error; err != nil {
-			return err
-		}
-
-		leaseExpiry := now.Add(lease)
-		claimed := jobs[:0]
-		for i := range jobs {
-			job := &jobs[i]
-			res := tx.Model(&models.DetectionJob{}).
-				Where("id = ? AND status = ?", job.ID, string(models.JobStatusPending)).
-				Updates(map[string]any{
-					"status":           string(models.JobStatusLeased),
-					"attempt_count":    gorm.Expr("attempt_count + 1"),
-					"leased_at":        now,
-					"lease_expires_at": leaseExpiry,
-				})
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected == 0 {
-				continue
-			}
+	return queueutil.ClaimJobs(q.db, &models.DetectionJob{}, limit, lease, queueutil.ClaimOptions[models.DetectionJob]{
+		PendingStatus: string(models.JobStatusPending),
+		LeasedStatus:  string(models.JobStatusLeased),
+		FailedStatus:  string(models.JobStatusFailed),
+		Order:         []string{"priority DESC", "created_at DESC"},
+		ID:            func(job *models.DetectionJob) uint { return job.ID },
+		OnClaimed: func(job *models.DetectionJob, now, leaseExpiry time.Time) {
 			job.Status = string(models.JobStatusLeased)
 			job.AttemptCount++
 			job.LeasedAt = &now
 			job.LeaseExpiresAt = &leaseExpiry
-			claimed = append(claimed, *job)
-		}
-		jobs = claimed
-		return nil
+		},
 	})
-	return jobs, err
 }
 
 // MarkCompleted 把作业标记为完成并释放租约。
@@ -266,14 +230,7 @@ func (q *DetectionJobQueue) MarkCompleted(jobID uint) error {
 	if q == nil || q.db == nil {
 		return gorm.ErrInvalidDB
 	}
-	return q.db.Model(&models.DetectionJob{}).
-		Where("id = ?", jobID).
-		Updates(map[string]any{
-			"status":           string(models.JobStatusCompleted),
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-			"last_error":       "",
-		}).Error
+	return queueutil.MarkJobCompleted(q.db, &models.DetectionJob{}, jobID, string(models.JobStatusCompleted))
 }
 
 // MarkFailed 记录失败并按退避重新排队；尝试次数达上限时终止为 failed。
@@ -284,17 +241,5 @@ func (q *DetectionJobQueue) MarkFailed(job models.DetectionJob, errMsg string, b
 	if q == nil || q.db == nil {
 		return gorm.ErrInvalidDB
 	}
-
-	updates := map[string]any{
-		"status":           string(models.JobStatusPending),
-		"leased_at":        nil,
-		"lease_expires_at": nil,
-		"last_error":       errMsg,
-		"available_at":     time.Now().Add(backoff),
-	}
-	if job.AttemptCount >= job.MaxAttempts {
-		updates["status"] = string(models.JobStatusFailed)
-		updates["available_at"] = time.Now()
-	}
-	return q.db.Model(&models.DetectionJob{}).Where("id = ?", job.ID).Updates(updates).Error
+	return queueutil.MarkJobFailed(q.db, &models.DetectionJob{}, job.ID, job.AttemptCount, job.MaxAttempts, errMsg, backoff, string(models.JobStatusPending), string(models.JobStatusFailed))
 }

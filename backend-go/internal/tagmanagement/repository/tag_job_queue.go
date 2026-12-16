@@ -158,92 +158,36 @@ func applyTagJobUpdates(tx *gorm.DB, job models.TagJob, req TagJobRequest) error
 	return tx.Model(&job).Updates(updates).Error
 }
 
+// Claim 领取一批到期作业并把它们标记为 leased（attempt_count + 1、写租约）。
+//
+// 消费顺序（night-window-alignment D2）：新任务优先——priority 可插队，
+// 同顺位内按入队时间新→旧（created_at DESC；入队时间与到达时间近似单调
+// 同步，避免 join articles 的成本与 pub_date 缺失边界）。
+// 注：退避语义由上方 WHERE available_at <= now 保证（未来时刻不可 lease，
+// B3）；不把 available_at ASC 作排序键——Enqueue 时 available_at =
+// created_at，对 due 任务按它升序等于旧任务先出，会复活 FIFO。
 func (q *TagJobQueue) Claim(limit int, lease time.Duration) ([]models.TagJob, error) {
-	if limit <= 0 {
-		return []models.TagJob{}, nil
-	}
-
-	now := time.Now()
-	var jobs []models.TagJob
-	err := q.db.Transaction(func(tx *gorm.DB) error {
-		if err := queueutil.ReclaimExpiredLeases(tx, &models.TagJob{}, string(models.JobStatusLeased), string(models.JobStatusPending), now); err != nil {
-			return err
-		}
-
-		if err := queueutil.FailExhaustedPending(tx, &models.TagJob{}, string(models.JobStatusPending), string(models.JobStatusFailed), now); err != nil {
-			return err
-		}
-
-		// 消费顺序（night-window-alignment D2）：新任务优先——priority 可插队，
-		// 同顺位内按入队时间新→旧（created_at DESC；入队时间与到达时间近似单调
-		// 同步，避免 join articles 的成本与 pub_date 缺失边界）。
-		// 注：退避语义由上方 WHERE available_at <= now 保证（未来时刻不可 lease，
-		// B3）；不把 available_at ASC 作排序键——Enqueue 时 available_at =
-		// created_at，对 due 任务按它升序等于旧任务先出，会复活 FIFO。
-		if err := tx.Where("status = ? AND available_at <= ?", string(models.JobStatusPending), now).
-			Order("priority DESC").
-			Order("created_at DESC").
-			Limit(limit).
-			Find(&jobs).Error; err != nil {
-			return err
-		}
-
-		leaseExpiry := now.Add(lease)
-		claimed := jobs[:0]
-		for i := range jobs {
-			job := &jobs[i]
-			res := tx.Model(&models.TagJob{}).
-				Where("id = ? AND status = ?", job.ID, string(models.JobStatusPending)).
-				Updates(map[string]any{
-					"status":           string(models.JobStatusLeased),
-					"attempt_count":    gorm.Expr("attempt_count + 1"),
-					"leased_at":        now,
-					"lease_expires_at": leaseExpiry,
-				})
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected == 0 {
-				continue
-			}
+	return queueutil.ClaimJobs(q.db, &models.TagJob{}, limit, lease, queueutil.ClaimOptions[models.TagJob]{
+		PendingStatus: string(models.JobStatusPending),
+		LeasedStatus:  string(models.JobStatusLeased),
+		FailedStatus:  string(models.JobStatusFailed),
+		Order:         []string{"priority DESC", "created_at DESC"},
+		ID:            func(job *models.TagJob) uint { return job.ID },
+		OnClaimed: func(job *models.TagJob, now, leaseExpiry time.Time) {
 			job.Status = string(models.JobStatusLeased)
 			job.AttemptCount++
 			job.LeasedAt = &now
 			job.LeaseExpiresAt = &leaseExpiry
-			claimed = append(claimed, *job)
-		}
-		jobs = claimed
-		return nil
+		},
 	})
-	return jobs, err
 }
 
 func (q *TagJobQueue) MarkCompleted(jobID uint) error {
-	return q.db.Model(&models.TagJob{}).
-		Where("id = ?", jobID).
-		Updates(map[string]any{
-			"status":           string(models.JobStatusCompleted),
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-			"last_error":       "",
-		}).Error
+	return queueutil.MarkJobCompleted(q.db, &models.TagJob{}, jobID, string(models.JobStatusCompleted))
 }
 
 func (q *TagJobQueue) MarkFailed(job models.TagJob, errMsg string, backoff time.Duration) error {
-	status := string(models.JobStatusPending)
-	availableAt := time.Now().Add(backoff)
-	updates := map[string]any{
-		"status":           status,
-		"leased_at":        nil,
-		"lease_expires_at": nil,
-		"last_error":       errMsg,
-		"available_at":     availableAt,
-	}
-	if job.AttemptCount >= job.MaxAttempts {
-		updates["status"] = string(models.JobStatusFailed)
-		updates["available_at"] = time.Now()
-	}
-	return q.db.Model(&models.TagJob{}).Where("id = ?", job.ID).Updates(updates).Error
+	return queueutil.MarkJobFailed(q.db, &models.TagJob{}, job.ID, job.AttemptCount, job.MaxAttempts, errMsg, backoff, string(models.JobStatusPending), string(models.JobStatusFailed))
 }
 
 func (q *TagJobQueue) Stats() (map[string]int64, error) {

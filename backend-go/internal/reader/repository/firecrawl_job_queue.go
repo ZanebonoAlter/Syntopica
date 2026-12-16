@@ -48,87 +48,27 @@ func (q *FirecrawlJobQueue) Enqueue(article models.Article) error {
 }
 
 func (q *FirecrawlJobQueue) Claim(limit int, lease time.Duration) ([]models.FirecrawlJob, error) {
-	if limit <= 0 {
-		return []models.FirecrawlJob{}, nil
-	}
-
-	now := time.Now()
-	var jobs []models.FirecrawlJob
-	err := q.db.Transaction(func(tx *gorm.DB) error {
-		if err := queueutil.ReclaimExpiredLeases(tx, &models.FirecrawlJob{}, string(models.JobStatusLeased), string(models.JobStatusPending), now); err != nil {
-			return err
-		}
-
-		if err := queueutil.FailExhaustedPending(tx, &models.FirecrawlJob{}, string(models.JobStatusPending), string(models.JobStatusFailed), now); err != nil {
-			return err
-		}
-
-		if err := tx.Where("status = ? AND available_at <= ?", string(models.JobStatusPending), now).
-			Order("priority DESC").
-			Order("available_at ASC").
-			Order("id ASC").
-			Limit(limit).
-			Find(&jobs).Error; err != nil {
-			return err
-		}
-
-		leaseExpiry := now.Add(lease)
-		claimed := jobs[:0]
-		for i := range jobs {
-			job := &jobs[i]
-			res := tx.Model(&models.FirecrawlJob{}).
-				Where("id = ? AND status = ?", job.ID, string(models.JobStatusPending)).
-				Updates(map[string]any{
-					"status":           string(models.JobStatusLeased),
-					"attempt_count":    gorm.Expr("attempt_count + 1"),
-					"leased_at":        now,
-					"lease_expires_at": leaseExpiry,
-				})
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected == 0 {
-				continue
-			}
+	return queueutil.ClaimJobs(q.db, &models.FirecrawlJob{}, limit, lease, queueutil.ClaimOptions[models.FirecrawlJob]{
+		PendingStatus: string(models.JobStatusPending),
+		LeasedStatus:  string(models.JobStatusLeased),
+		FailedStatus:  string(models.JobStatusFailed),
+		Order:         []string{"priority DESC", "available_at ASC", "id ASC"},
+		ID:            func(job *models.FirecrawlJob) uint { return job.ID },
+		OnClaimed: func(job *models.FirecrawlJob, now, leaseExpiry time.Time) {
 			job.Status = string(models.JobStatusLeased)
 			job.AttemptCount++
 			job.LeasedAt = &now
 			job.LeaseExpiresAt = &leaseExpiry
-			claimed = append(claimed, *job)
-		}
-		jobs = claimed
-		return nil
+		},
 	})
-
-	return jobs, err
 }
 
 func (q *FirecrawlJobQueue) MarkCompleted(jobID uint) error {
-	return q.db.Model(&models.FirecrawlJob{}).
-		Where("id = ?", jobID).
-		Updates(map[string]any{
-			"status":           string(models.JobStatusCompleted),
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-			"last_error":       "",
-		}).Error
+	return queueutil.MarkJobCompleted(q.db, &models.FirecrawlJob{}, jobID, string(models.JobStatusCompleted))
 }
 
 func (q *FirecrawlJobQueue) MarkFailed(job models.FirecrawlJob, errMsg string, backoff time.Duration) error {
-	status := string(models.JobStatusPending)
-	availableAt := time.Now().Add(backoff)
-	updates := map[string]any{
-		"status":           status,
-		"leased_at":        nil,
-		"lease_expires_at": nil,
-		"last_error":       errMsg,
-		"available_at":     availableAt,
-	}
-	if job.AttemptCount >= job.MaxAttempts {
-		updates["status"] = string(models.JobStatusFailed)
-		updates["available_at"] = time.Now()
-	}
-	return q.db.Model(&models.FirecrawlJob{}).Where("id = ?", job.ID).Updates(updates).Error
+	return queueutil.MarkJobFailed(q.db, &models.FirecrawlJob{}, job.ID, job.AttemptCount, job.MaxAttempts, errMsg, backoff, string(models.JobStatusPending), string(models.JobStatusFailed))
 }
 
 func (q *FirecrawlJobQueue) Stats() (map[string]int64, error) {
