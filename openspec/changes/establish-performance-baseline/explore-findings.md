@@ -99,3 +99,109 @@ scripts/dev/start-dev.sh:35 写死 BACK_PORT=5100，start_back 在发现该端�
 **引用**：scripts/research/performance-baseline/measure-verify.mjs、front/vitest.config.ts、front/package.json:scripts.test:unit、scripts/harness/test-patrol.sh:shard_setup
 
 <!-- pinned 2026-12-15T00:34:54Z -->
+
+## 前端单测体检：七成护真契约、两成贴实现；降本候选 7 条
+<!-- goal: G3 -->
+
+2026-12-15 explore 子线程只读体检（报告 i0-evidence/2026-12-14-b05/fe-audit.md，88 行）：
+
+**价值构成**（分层抽样 30 文件 / 1086 例 = 22% 用例）：A 接口/数据契约 32.0%、B 有来源的真实回归 7.7%、C 行为级组件/状态机 37.8%、D 贴实现（class/像素/style 变量/.vm/源码正则）20.0%、E 重复覆盖 2.5%。全量启发式与抽样吻合：`.classes(` 75 文件/1461 例（29.6%）、`.vm` 35 文件/601 例（12.2%）、源码 readFileSync 38 文件/870 例（17.6%）、snapshot 0、`vi.mock` 208 文件/536 次（多为 API 边界 mock，合理）。现红的 `BoardConsoleShellRailViewSwitch.test.ts:110`（`.kev-row-head` 选择器已不存在）是 D 类脆断言实例。
+
+**成本来源 = 每文件 app 模块闭包**：tags/components/console 80 文件平均 53.4 模块（最大 269），BoardConsoleShell 家族 8 文件共用 harness 各 268–269 模块，链路 harness→Shell→Body→Stage→ArchiveMatchPopover→KaTeXRender→katex；Shell→ArticlePreviewModal→useArticleContentView→marked+stores/feeds→pinia；BoardRail→useNameHoverCard→@floating-ui/vue；BoardSettingsForm→AppToggle→reka-ui；AppDialog→@nuxt/ui；+vue-router。home 18 文件平均 84.1（最大 233：three+marked+pinia+@vueuse）；tags/composables 31 文件平均 20.5，测试体均 0.05s。tags 组件 138 文件闭包触达：@iconify/vue 78、vue-router 42、@nuxt/ui 30、floating-ui 17、marked 16、katex 16、reka-ui 13。`@iconify/vue` 全仓 160 组件直连、121/348 测试文件各自 vi.mock。
+
+**isolate=false 的 29 条失败根因**：全是 Teleport-to-body/`document.body` 断言，每个 worker 首文件通过、其后必挂 → 隔离关闭时 happy-dom 环境重建但模块缓存保留，Vue runtime-dom 顶层抓到旧 `document`，Teleport 写进脱离的旧 body（不是业务状态互污）。真实共享状态嫌疑 8 处：`vitest.setup.ts:12`（HTMLElement.prototype.showPopover 无环境守卫，= spa-loading-template 套件崩的根因）、`vitest.setup.ts:37-57`（模块级 useStateRegistry，init 闭包跨文件）、`useTopicKeyEvents.ts:46-50`（5 个模块级 Map）、`useThreadRelatedEvents.ts:22-24`、`useArchiveDailyCounts.ts:27`、`useBoardCRUD.ts:20`/`useConfirm.ts:37`/`useOnboarding.ts:31`、`ThreadRelatedEvents.vue:179`（导入即挂 keydown 永不解绑）、`AppDialog.vue:4` openDialogs 栈。
+
+**欠账对照**：全量 4 文件/5 例失败全部已在 test-patrol 台账 open（多有重复登记，最早 2026-11-16/11-25）。
+
+**降本候选（按证据）**：① setup 统一桩 @iconify/vue；② shell/归档测试 mock 叶组件 KaTeXRender、ArticlePreviewModal（一次去掉 katex/marked/pinia）；③ 组件测试轻量 vue-router stub；④ KaTeXRender/ArticlePreviewModal 宿主改异步组件；⑤ 拆 harness，纯逻辑子测试不 import 整壳；⑥ home 面板测试不拉 HomeMap.vue 整图（three/scene 走 mock，`useHomeScene.test.ts:34` 已有先例）；⑦ BoardConsoleShell* 8 文件合并为 1 integration + 纯逻辑归位。最慢用例体：BoardComposeOverlay 17.6s+12.6s（SVG 几何/多次 attachTo body）、HomeMap 6.4s、KeyEventTimelineView 4.6s。
+
+**引用**：front/vitest.setup.ts:12、front/vitest.setup.ts:37、front/app/features/tags/components/console/boardConsoleShellTestHarness.ts、front/app/features/tags/composables/useTopicKeyEvents.ts:46、front/app/features/tags/components/daily-report/ThreadRelatedEvents.vue:179
+
+<!-- pinned 2026-12-15T00:47:13Z -->
+
+## 每小时 8 分钟的 tag_quality_score 是机器尖峰来源（逐条 UPDATE 1.6 万行）
+<!-- goal: G3 -->
+
+2026-12-15 只读核实（READ ONLY 事务查日常库 `scheduler_tasks` + 代码阅读）：
+
+**每小时拖垮机器 8 分钟的是 `tag_quality_score` 定时任务，不是订阅源刷新，也不是 AI 分析。**
+- `scheduler_tasks`：`tag_quality_score` check_interval 3600，last_execution_time 2026-12-15 09:27:58，last_execution_duration **494.16 s**（09:19:44 起）；`topic_tags` 16,425 行中 16,073 行在 09:20–09:25 被更新。同窗观察：load 6～7、iowait 最高 67%、vmstat 阻塞进程 65～69、日常 postgres 后端长时间处于 UPDATE（先 D 后 R）。
+- 代码：`internal/app/runtime.go:256` 注册（Interval 3600 s，`psched.PauseAware(admin.TagQualityScoreJob)`，受 analysis_paused 总闸）→ `admin/scheduler/job_tag_quality_score.go:18` → `tagmanagement/service/core/quality_score.go:51 ComputeAllQualityScores`：
+  1. 一条大聚合 SELECT（topic_tags LEFT JOIN article_topic_tags LEFT JOIN articles + 按文章聚合的相关子查询 cooc）取每个标签的 article_count / feed_diversity / avg_cooccurrence；
+  2. 再查全部 active 标签与 abstract 关系；
+  3. 对每个非父标签调 `computeQualityScore(percentileRank(...)×4)`——`percentileRank` 每次调用重新排序（O(n² log n)，约 1.6 万标签）；
+  4. **逐条** `database.DB.Model(&TopicTag{}).Where("id = ?", id).Update("quality_score", score)`——约 1.6 万条独立 UPDATE，每条自带事务与 WAL 落盘（SD 卡），即使分数没变也写；父（abstract）标签再逐条 `First` 子标签后同样逐条 UPDATE。
+- 其余排查：`auto_refresh` 每 60 s 扫一次（due_feeds 0；33 个源近 3 小时都正常刷新，refresh_interval>0）；近 3 小时 tag_jobs 更新 167、article_topic_tags 更新 485、firecrawl_jobs 8、translation_jobs 1——本地 AI 服务起来后的正常打标量，很轻。累计更新最多的表：semantic_labels 143 万、topic_tags 17 万。
+- 调度状态接口实际路径是 `GET /api/admin/schedulers/status`（之前打 /api/scheduler/status 无返回）。
+
+**I1 首选候选**：① 分数只更新发生变化的行；② 逐条 UPDATE 改为一条批量 UPDATE（`UPDATE ... FROM (VALUES ...)` 或 CASE）；③ 百分位只排序一次（四次排序替代每标签四次）；④ 父标签聚合不再逐条 `First`。验证口径：`scheduler_tasks.last_execution_duration` 从 ~494 s 降到秒级；运行窗口 load/iowait 不再尖峰；分数结果与改前逐行相等（对账 SQL 只读）。属业务代码改动，须单开 change；受 analysis_paused 总闸的既有语义不变。
+
+**引用**：backend-go/internal/app/runtime.go:256、backend-go/internal/admin/scheduler/job_tag_quality_score.go:18、backend-go/internal/tagmanagement/service/core/quality_score.go:51
+
+<!-- pinned 2026-12-15T02:14:14Z -->
+
+## tag_quality_score：唯一业务读点是死代码，公式语义项恒为常数 0.7
+<!-- goal: G3 -->
+
+报告：docs/srs/architecture-evolution/i0-evidence/2026-12-14-b05/tag-quality-score.md（只读调研，2026-12-15）。
+
+1) 公式：0.4*freqPct + 0.2*coocPct + 0.2*feedDivPct + 0.2*semanticPct。前 3 项是 percentileRank（≤自己的个数/总数，集合<3 给 0.5），semanticPct 直接取 semantic_match_avg（SQL 恒 0 → 兜底 0.7 → 常数项 0.14；自 2026-04-15 首个 commit 7ebbb698 起就写死 0，从未有真实值，与 2026-07-25 删除的旧偏好分数体系 user_preferences/preference_score 无关）。父标签按子标签 quality_score×文章数加权平均，但 topic_tag_relations relation_type='abstract' 实测 0 行、source/kind='abstract' 标签 0 个。
+2) 消费者：唯一业务读点是 tagmanagement/service/board/tag_clustering.go:168,253（collectUnclassifiedTagIDs 排序 + 聚类截断），但 ClusterUnclassifiedTags 全仓无调用方（死代码）；front 的 qualityScore 只存在于 api/abstractTags.ts（useAbstractTagApi 无调用方，/topic-tags/hierarchy 路由已删）；daily_report_rebucket.go:355 bucketQualityScores 读的是 TagInput.Score（打标匹配分）不是 quality_score；7ebbb698 引入时零消费方。
+3) job_tag_quality_score.go 里挂着 3 件真在用的维护：RecalculateTopicTagFeedCounts 全量重算 topic_tags.feed_count、auxiliary semantic_labels.ref_count 对账、孤儿 auxiliary label 清理 —— 下线/冻结 quality_score 前必须拆出。
+4) updated_at 副作用：GORM .Update("quality_score", score) 自动刷 UpdatedAt，每小时重写全部 16568 active 行（实测 11:19:44–11:31:25 全表刷新）。依赖 topic_tags.updated_at 的只有 cmd/dump-sanitizer/tables.go:78,126（近 N 天导出筛选），无同步/缓存/重嵌入消费者。
+5) 数据：topic_tags 16568 全 active；quality_score=0 共 2176（无关联 2089）；avg 0.7344，distinct 237，0.8642905 占 8342 行；article_topic_tags 18992 行、近 24h 新增 3167 行涉及 2646 标签。
+6) 三档：A 批量 UPDATE+只写变化行+百分位只排一次（改 quality_score.go，改前/改后逐行对账相等）；B 降频/改触发（百分位须仍按全量集合算）；C 下线 quality_score（先拆三件维护，列可留，清 schedulerMeta.ts 条目与 abstractTags 死字段）。取舍要点：冻结分对业务零可见变化。
+
+**引用**：backend-go/internal/tagmanagement/service/core/quality_score.go:ComputeAllQualityScores、backend-go/internal/admin/scheduler/job_tag_quality_score.go:TagQualityScoreJob、backend-go/internal/tagmanagement/service/board/tag_clustering.go:collectUnclassifiedTagIDs、backend-go/cmd/dump-sanitizer/tables.go:75
+
+<!-- pinned 2026-12-15T03:56:07Z -->
+
+## 日常库刷源读放大与归档写入成本
+<!-- goal: G3 -->
+
+2026-12-15 15:10 pg_stat_statements（12-14 00:23 起，存在淘汰）刷源全历史 link 858 次返回 1785245 行，feed_id+link 详情 67912 次；批量 archived 更新 142 次涉及 932 行、累计 564s，WAL 139.9 MiB。reader/service/feed_service.go:76,216,389；不能把 SQL 指纹直接等同调用次数或前台等待。优先在隔离库按 feed 历史规模和本批重复率验证批量查询，保留收藏、归档、内容变更及清标签语义。
+
+<!-- pinned 2026-12-15T07:11:08Z -->
+
+## 重启后统计：先区分冷读与持续读放大
+<!-- goal: G3 -->
+
+12-15 17:24:42—17:45:26 pg_stat_statements 日常库 toplevel 累计执行 226.76s，shared_blk_read_time 200.07s。刷新 link 27次执行24.53s/读24.45s，逐篇2261次38.08s/读37.87s，ai_settings 15165次仅0.63s。含冷启动，非前台等待或SD卡物理耗时。下一步同指纹差分。16:12备份计数三张空表：tag_category_meta、topic_tag_analyses、topic_analysis_cursors；user_preferences 22行且FK指向feeds/categories，term_notes 35行有消费。
+
+<!-- pinned 2026-12-15T09:45:33Z -->
+
+## 闲置 HNSW 索引的维护读放大在持续累积
+<!-- goal: G3 -->
+
+topic_tag_embeddings 三类 embedding_type 行数：identity 17707、semantic 17707、event_keyword 6144。重启后约 5h45m 内表写入 ins 2376 / upd 114 / del 1082（含队列重算）；identity HNSW（189 MB）idx_scan=0 但 idx_blks_read=141412（17:57 时为 19976，5 小时涨 12 万），event_keyword（57 MB）scan=0、blks_read=24118；semantic scan=593。两个零扫描索引的块读与表写入同步增长，是纯维护开销证据。下一步按小时差分 blks_read 对照 n_tup_ins+del，算每次写入的索引读放大；索引 DDL 来自手工脚本 tag-embedding-halfvec-hnsw-20261104.sql，ensure/重建逻辑在 embedding.go:645-700 待 explore 核实。
+
+<!-- pinned 2026-12-15T15:09:55Z -->
+
+## 架构调研：边界与目标差距
+<!-- goal: G3 -->
+
+## 架构调研三份报告（i0-evidence/2026-12-14-b05/）
+- `arch-boundaries.md`：跨域 import 矩阵、双向依赖 2 组（reader↔tagmanagement 5/3 经 `reader/search`；dataenrichment↔datasources 1/2 经 `datasources/wiring`）、同表多写方（articles 2 写方 reader+tagmanagement；semantic_labels 5 写方含 admin 调度 `job_topic_tag_maintenance.go:29`；topic_tags 由 admin 调度写 `:70,84`）、绕过 repository 直接拿 DB 412 处（tagmanagement 147 / reader 97 / admin 88）、handler 直接 import repository topicgraph 12 文件、wire.go 1043 行（tagmanagement 387 最高）。
+- `arch-gap.md`：对照 ARCHITECTURE.md 九域划分——现状 7 白名单域 + app/models/platform，目标九域无一落地；platform/ 23 子目录中 aisettings/analysispause/aihealth/articlerefs 承载业务决策；app/runtime.go:44 resetStaleStates 直写 7 张业务表；三层结构 admin 无 service、discovery 无 repository、datasources 平铺、dataenrichment 根 8 个非 routes/wire 文件；机器约束只有 depguard（漏 datasources/wiring、reader/search、discovery/models），check-standards 不查 service/repository，`.golangci.yml` `run.tests: false`；handler 直接用 database.DB 9 文件（admin 4 / discovery 4 / tagmanagement 1）；`.golangci.yml:431-468` 共享模型注释 18+1 vs 实际 24 struct。
+- 两份报告纠正了开派前误判：`topicgraph/repository` 46 次、`tagmanagement/models` 42 次引用全是域内，外部域 0/1。
+- 数字口径：arch-gap 含测试行数（topicgraph 75,581），arch-boundaries 非测试（34,500）。
+
+**引用**：docs/srs/architecture-evolution/i0-evidence/2026-12-14-b05/arch-boundaries.md、docs/srs/architecture-evolution/i0-evidence/2026-12-14-b05/arch-gap.md、backend-go/internal/app/runtime.go:resetStaleStates、backend-go/internal/admin/scheduler/job_topic_tag_maintenance.go、backend-go/.golangci.yml:depguard
+
+<!-- pinned 2026-12-16T01:08:09Z -->
+
+## 架构调研：重复实现
+<!-- goal: G3 -->
+
+## arch-duplication.md 要点
+- 余弦相似度 **12 处**各自实现（4 种返回语义：报错 / 0 / +Inf / 1），位置：entity_repository:303、semantic_board_matching:1033、boardhealth/metrics:23,318、boardhealth/signals:136、preference_profile_service:555、airouter/embedding:32、daily_report_assignment:40、daily_report_merge:77、daily_report_dedup:30、daily_report_lane:98、watch_materialize_sentence:122。
+- 7 套队列各自手写 Claim/租约/重试（~2,367 行）：detection/firecrawl/translation_job_queue（reader/repository）、tag_job_queue（tagmanagement/repository）、embedding/merge_reembedding/tag_queue（tagmanagement/service/core）。`detection_job_queue.go:50-51` 自认「与 TagJobQueue 同构」。调度器有 `BaseScheduler` 基座，不重复。
+- AI 调用 63 处 / 49 文件（Chat 43 / Embed 20），18 文件各有 `for attempt := 1` 重试，JSON 解析壳 `dataenrichment ParseJSONResponse` vs `jsonutil.SanitizeLLMJSON` 并存。
+- `SaveEmbedding` 唯一写入函数（6 调用点），维度校验一致；**merge_reembedding 不清 event_keyword 旧行**（merge_reembedding_queue.go:283-311）——潜在 Bug 线索。
+- `archived = ?` 手写 16 处无 Scope，但 sourcestats 红线禁止加 archived 过滤，不能全量套。
+- 测试：552 文件、166 setup helper、`setupTestDB`×4；`sqlite.Open` 104 处 vs `testutil` 634 处两路并存。
+- 真死代码仅 4 个（~45 行）：NormalizeTopicKind、GetArticlesByTag、MaxPeriod、DedupeTopics。cmd/ 调用的不是死代码。
+
+**引用**：docs/srs/architecture-evolution/i0-evidence/2026-12-14-b05/arch-duplication.md、backend-go/internal/reader/repository/detection_job_queue.go:50、backend-go/internal/tagmanagement/service/core/embedding.go:SaveEmbedding、backend-go/internal/tagmanagement/service/core/merge_reembedding_queue.go:283
+
+<!-- pinned 2026-12-16T01:14:38Z -->
