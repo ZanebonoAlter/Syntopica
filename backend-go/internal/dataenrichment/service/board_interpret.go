@@ -86,7 +86,8 @@ func (o *OrchestratorService) boardInterpret(ctx context.Context, bctx boardInte
 		JSONMode:    true,
 	}
 	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[*boardInterpretOutput]{
-		MaxAttempts: 2,
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("board interpret chat: %w", err) },
 		Decode: func(res *airouter.ChatResult, _ int) (*boardInterpretOutput, string, error) {
 			parsed, err := ParseJSONResponse(res.Content)
 			if err != nil {
@@ -105,9 +106,6 @@ func (o *OrchestratorService) boardInterpret(ctx context.Context, bctx boardInte
 	}
 
 	lastErr := outcome.LastFailure.Err
-	if outcome.LastFailure.Reason == airouter.RetryChatError {
-		lastErr = fmt.Errorf("board interpret chat: %w", lastErr)
-	}
 
 	// Degraded fallback: mechanical single candidate from the top card.
 	return degradedBoardInterpret(bctx, lastErr), nil

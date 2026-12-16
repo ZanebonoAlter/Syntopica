@@ -549,19 +549,11 @@ func (o *OrchestratorService) generateBoardBrief(ctx context.Context, in boardBr
 		Temperature: floatPtr(0.3),
 		JSONMode:    true,
 	}
-	wrapErr := func(a *airouter.RetryAttempt) error {
-		if a == nil {
-			return nil
-		}
-		if a.Reason == airouter.RetryChatError {
-			return fmt.Errorf("board brief chat: %w", a.Err)
-		}
-		return a.Err
-	}
 	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[*BoardBriefPayload]{
-		MaxAttempts: 2,
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("board brief chat: %w", err) },
 		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
-			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardBriefRetryNote, wrapErr(&prev).Error())}}
+			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardBriefRetryNote, prev.Err.Error())}}
 			return base
 		},
 		Decode: func(res *airouter.ChatResult, _ int) (*BoardBriefPayload, string, error) {
@@ -578,8 +570,7 @@ func (o *OrchestratorService) generateBoardBrief(ctx context.Context, in boardBr
 	})
 	meta.Attempts = outcome.Attempts
 	if outcome.FirstFailure != nil {
-		firstErr := wrapErr(outcome.FirstFailure)
-		meta.RetryReason = firstErr.Error()
+		meta.RetryReason = outcome.FirstFailure.Err.Error()
 	}
 	if err == nil {
 		brief := outcome.Value
@@ -589,7 +580,7 @@ func (o *OrchestratorService) generateBoardBrief(ctx context.Context, in boardBr
 		brief.RetryReason = meta.RetryReason
 		return brief, meta
 	}
-	lastErr := wrapErr(outcome.LastFailure)
+	lastErr := outcome.LastFailure.Err
 	logging.Warnf("board brief: both attempts unusable (%v) — mechanical fallback", lastErr)
 	brief := mechanicalBoardBrief(in.Cards, in.AllSparse, lastErr.Error())
 	meta.Degraded = true

@@ -57,9 +57,9 @@ const boardInvestigationBriefProjectionRunes = 3000
 // 属规范要求的调用记录，不进 snapshot）。review Minor 修复：此前 RetryReason
 // 直接携带 lastErr.Error()，内部细节会随快照落库。
 const (
-	hypothesisRetryChat      = "chat_error"
-	hypothesisRetryParse     = "parse_error"
-	hypothesisRetryStructure = "invalid_structure"
+	hypothesisRetryChat      = airouter.RetryChatError
+	hypothesisRetryParse     = airouter.RetryParseError
+	hypothesisRetryStructure = airouter.RetryInvalidStructure
 	hypothesisRetryNoH0      = "no_null_hypothesis"
 )
 
@@ -344,16 +344,11 @@ func (o *OrchestratorService) generateBoardHypotheses(ctx context.Context, sessi
 		Temperature: floatPtr(0.3),
 		JSONMode:    true,
 	}
-	wrapErr := func(a airouter.RetryAttempt) error {
-		if a.Reason == hypothesisRetryChat {
-			return fmt.Errorf("board hypothesize chat: %w", a.Err)
-		}
-		return a.Err
-	}
 	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[[]boardHypothesis]{
-		MaxAttempts: 2,
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("board hypothesize chat: %w", err) },
 		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
-			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardHypothesizeRetryNote, wrapErr(prev).Error())}}
+			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardHypothesizeRetryNote, prev.Err.Error())}}
 			return base
 		},
 		Decode: func(res *airouter.ChatResult, attempt int) ([]boardHypothesis, string, error) {
@@ -392,7 +387,7 @@ func (o *OrchestratorService) generateBoardHypotheses(ctx context.Context, sessi
 		gen.RetryReason = outcome.FirstFailure.Reason
 	}
 	if err != nil {
-		return nil, wrapErr(*outcome.LastFailure)
+		return nil, outcome.LastFailure.Err
 	}
 	gen.Hypotheses = outcome.Value
 	return gen, nil

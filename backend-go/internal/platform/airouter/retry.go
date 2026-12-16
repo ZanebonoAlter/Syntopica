@@ -3,6 +3,7 @@ package airouter
 import (
 	"context"
 	"errors"
+	"maps"
 )
 
 // Stable business-level retry reason codes. Callers may return their own
@@ -31,9 +32,10 @@ type RetryAttempt struct {
 // RetryOptions configures DoChat. Decode is required; Rewrite is only called
 // for attempts after the first and receives the previous failure.
 type RetryOptions[T any] struct {
-	MaxAttempts int
-	Decode      func(res *ChatResult, attempt int) (value T, reason string, err error)
-	Rewrite     func(base ChatRequest, prev RetryAttempt) ChatRequest // nil = resend base
+	MaxAttempts   int
+	WrapChatError func(error) error // optional; wraps transport errors before recording/returning them
+	Decode        func(res *ChatResult, attempt int) (value T, reason string, err error)
+	Rewrite       func(base ChatRequest, prev RetryAttempt) ChatRequest // nil = resend base
 }
 
 // RetryOutcome reports how DoChat finished. On success Value/Chat hold the
@@ -79,12 +81,16 @@ func DoChat[T any](ctx context.Context, chat ChatCaller, base ChatRequest, opts 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		req := base
 		req.Messages = append([]Message(nil), base.Messages...)
+		req.Metadata = maps.Clone(base.Metadata)
 		if attempt > 1 && opts.Rewrite != nil {
 			req = opts.Rewrite(req, prevFailure)
 		}
 
 		res, err := chat.Chat(ctx, req)
 		if err != nil {
+			if opts.WrapChatError != nil {
+				err = opts.WrapChatError(err)
+			}
 			fail := RetryAttempt{N: attempt, Reason: RetryChatError, Err: err}
 			recordFailure(fail)
 			prevFailure = fail

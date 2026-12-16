@@ -1134,18 +1134,13 @@ func (o *OrchestratorService) analyze(ctx context.Context, sessionID, form, lens
 		Temperature: floatPtr(0.3),
 		JSONMode:    true,
 	}
-	wrapErr := func(a airouter.RetryAttempt) error {
-		if a.Reason == airouter.RetryChatError {
-			return fmt.Errorf("analyze chat: %w", a.Err)
-		}
-		return a.Err
-	}
 	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[*analyzeOutput]{
-		MaxAttempts: 2,
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("analyze chat: %w", err) },
 		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
 			// Retry once: feed the parse/depth error back so the LLM can correct a
 			// malformed or depth-less output (spec: "解析失败重试一次").
-			retryPrompt := prompt + "\n\n---\n上次输出解析失败：" + wrapErr(prev).Error() +
+			retryPrompt := prompt + "\n\n---\n上次输出解析失败：" + prev.Err.Error() +
 				"。请按上述 schema 重新输出完整 JSON（非 sparse 形态必须含完整 depth 块：system_reframe 非空、mechanism_layers≥1、boundary 非空、evidence_chain≥1），不要输出 markdown 包裹。"
 			base.Messages = []airouter.Message{{Role: "user", Content: retryPrompt}}
 			return base
@@ -1163,7 +1158,7 @@ func (o *OrchestratorService) analyze(ctx context.Context, sessionID, form, lens
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("analyze (after retry): %w", wrapErr(*outcome.LastFailure))
+		return nil, fmt.Errorf("analyze (after retry): %w", outcome.LastFailure.Err)
 	}
 	return outcome.Value, nil
 }

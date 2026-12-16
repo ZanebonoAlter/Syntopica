@@ -404,3 +404,46 @@ func TestDoChat_AttemptBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestDoChat_IsolatesMetadataAndWrapsChatError(t *testing.T) {
+	base := retryTestBaseRequest()
+	errBoom := errors.New("transport boom")
+	fake := &retryTestChatCaller{fn: func(attempt int, _ ChatRequest) (*ChatResult, error) {
+		if attempt == 1 {
+			return nil, errBoom
+		}
+		return &ChatResult{Content: "ok"}, nil
+	}}
+
+	var wrapInput error
+	outcome, err := DoChat(context.Background(), fake, base, RetryOptions[string]{
+		MaxAttempts: 2,
+		WrapChatError: func(err error) error {
+			wrapInput = err
+			return errors.New("board x chat: " + err.Error())
+		},
+		Rewrite: func(req ChatRequest, _ RetryAttempt) ChatRequest {
+			req.Metadata["mutated"] = "yes"
+			req.Messages[0].Content = "changed"
+			return req
+		},
+		Decode: func(_ *ChatResult, _ int) (string, string, error) {
+			return "ok", "", nil
+		},
+	})
+	if err != nil || outcome.Attempts != 2 {
+		t.Fatalf("retry must recover: outcome=%+v err=%v", outcome, err)
+	}
+	if wrapInput != errBoom {
+		t.Fatalf("WrapChatError must receive the raw transport error, got %v", wrapInput)
+	}
+	if outcome.FirstFailure == nil || outcome.FirstFailure.Err.Error() != "board x chat: transport boom" {
+		t.Fatalf("recorded chat error must be wrapped, got %+v", outcome.FirstFailure)
+	}
+	if _, exists := base.Metadata["mutated"]; exists {
+		t.Fatal("Rewrite must not mutate base.Metadata")
+	}
+	if base.Messages[0].Content != "sys" {
+		t.Fatalf("Rewrite must not mutate base.Messages, got %+v", base.Messages)
+	}
+}

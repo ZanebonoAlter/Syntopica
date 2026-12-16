@@ -91,9 +91,9 @@ var boardHypothesisAssessments = map[string]bool{
 
 // Synthesis retry stable reason codes（snapshot 安全；完整 err 只进日志）。
 const (
-	synthesisRetryChat      = "chat_error"
-	synthesisRetryParse     = "parse_error"
-	synthesisRetryStructure = "invalid_structure"
+	synthesisRetryChat      = airouter.RetryChatError
+	synthesisRetryParse     = airouter.RetryParseError
+	synthesisRetryStructure = airouter.RetryInvalidStructure
 
 	// synthesisRepairTerminalRootDelimiter marks the only mechanical JSON
 	// repair accepted by board synthesis: every inner delimiter/string is
@@ -1183,20 +1183,15 @@ func (o *OrchestratorService) synthesizeBoardInvestigation(
 		Temperature: floatPtr(0.3),
 		JSONMode:    true,
 	}
-	wrapErr := func(a airouter.RetryAttempt) error {
-		if a.Reason == synthesisRetryChat {
-			return fmt.Errorf("board synthesize chat: %w", a.Err)
-		}
-		return a.Err
-	}
 	type synthesisDecoded struct {
 		payload  *boardInvestigationPayload
 		repaired bool
 	}
 	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[synthesisDecoded]{
-		MaxAttempts: 2,
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("board synthesize chat: %w", err) },
 		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
-			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardSynthesizeRetryNote, wrapErr(prev).Error())}}
+			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardSynthesizeRetryNote, prev.Err.Error())}}
 			return base
 		},
 		Decode: func(res *airouter.ChatResult, _ int) (synthesisDecoded, string, error) {
@@ -1216,7 +1211,7 @@ func (o *OrchestratorService) synthesizeBoardInvestigation(
 		meta.RetryReason = outcome.FirstFailure.Reason
 	}
 	if err != nil {
-		lastErr := wrapErr(*outcome.LastFailure)
+		lastErr := outcome.LastFailure.Err
 		logging.Warnf("board synthesize: both attempts unusable (%v) — no investigation row", lastErr)
 		return nil, meta, fmt.Errorf("board synthesize: %w", lastErr)
 	}
