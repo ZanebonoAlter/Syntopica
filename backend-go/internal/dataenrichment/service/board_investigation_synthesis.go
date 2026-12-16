@@ -1175,54 +1175,59 @@ func (o *OrchestratorService) synthesizeBoardInvestigation(
 	}
 	meta := &boardSynthesisGenerationMeta{}
 	prompt := assembleBoardSynthesizePrompt(question, brief, stage, research, laneWhitelist)
-	var lastErr error
-	for attempt := 1; attempt <= 2; attempt++ {
-		meta.Attempts = attempt
-		attemptPrompt := prompt
-		if attempt > 1 && lastErr != nil {
-			attemptPrompt = prompt + fmt.Sprintf(boardSynthesizeRetryNote, lastErr.Error())
-		}
-		resp, err := o.airouter.Chat(ctx, airouter.ChatRequest{
-			Capability:  o.capability,
-			Operation:   boardSynthesizeOperation,
-			SessionID:   sessionID,
-			Messages:    []airouter.Message{{Role: "user", Content: attemptPrompt}},
-			Temperature: floatPtr(0.3),
-			JSONMode:    true,
-		})
-		if err != nil {
-			lastErr = fmt.Errorf("board synthesize chat: %w", err)
-			if attempt == 1 {
-				meta.RetryReason = synthesisRetryChat
-			}
-			continue
-		}
-		parsed, repaired, err := parseBoardSynthesisJSONResponse(resp.Content)
-		if err != nil {
-			lastErr = fmt.Errorf("board synthesize parse: %w", err)
-			if attempt == 1 {
-				meta.RetryReason = synthesisRetryParse
-			}
-			continue
-		}
-		payload, err := parseBoardInvestigationSynthesis(parsed, initialHypoIDs, laneWhitelist, boardID, dynamicGrants, toolCalls)
-		if err != nil {
-			lastErr = err
-			if attempt == 1 {
-				meta.RetryReason = synthesisRetryStructure
-			}
-			continue
-		}
-		if repaired {
-			meta.RepairReason = synthesisRepairTerminalRootDelimiter
-			logging.Warnf("board synthesize: repaired response (%s)", synthesisRepairTerminalRootDelimiter)
-		}
-		applyInvestigationQualityGuard(payload, research)
-		payload.RetryReason = meta.RetryReason
-		return payload, meta, nil
+	base := airouter.ChatRequest{
+		Capability:  o.capability,
+		Operation:   boardSynthesizeOperation,
+		SessionID:   sessionID,
+		Messages:    []airouter.Message{{Role: "user", Content: prompt}},
+		Temperature: floatPtr(0.3),
+		JSONMode:    true,
 	}
-	logging.Warnf("board synthesize: both attempts unusable (%v) — no investigation row", lastErr)
-	return nil, meta, fmt.Errorf("board synthesize: %w", lastErr)
+	wrapErr := func(a airouter.RetryAttempt) error {
+		if a.Reason == synthesisRetryChat {
+			return fmt.Errorf("board synthesize chat: %w", a.Err)
+		}
+		return a.Err
+	}
+	type synthesisDecoded struct {
+		payload  *boardInvestigationPayload
+		repaired bool
+	}
+	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[synthesisDecoded]{
+		MaxAttempts: 2,
+		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
+			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardSynthesizeRetryNote, wrapErr(prev).Error())}}
+			return base
+		},
+		Decode: func(res *airouter.ChatResult, _ int) (synthesisDecoded, string, error) {
+			parsed, repaired, err := parseBoardSynthesisJSONResponse(res.Content)
+			if err != nil {
+				return synthesisDecoded{}, synthesisRetryParse, fmt.Errorf("board synthesize parse: %w", err)
+			}
+			payload, err := parseBoardInvestigationSynthesis(parsed, initialHypoIDs, laneWhitelist, boardID, dynamicGrants, toolCalls)
+			if err != nil {
+				return synthesisDecoded{}, synthesisRetryStructure, err
+			}
+			return synthesisDecoded{payload: payload, repaired: repaired}, "", nil
+		},
+	})
+	meta.Attempts = outcome.Attempts
+	if outcome.FirstFailure != nil {
+		meta.RetryReason = outcome.FirstFailure.Reason
+	}
+	if err != nil {
+		lastErr := wrapErr(*outcome.LastFailure)
+		logging.Warnf("board synthesize: both attempts unusable (%v) — no investigation row", lastErr)
+		return nil, meta, fmt.Errorf("board synthesize: %w", lastErr)
+	}
+	payload := outcome.Value.payload
+	if outcome.Value.repaired {
+		meta.RepairReason = synthesisRepairTerminalRootDelimiter
+		logging.Warnf("board synthesize: repaired response (%s)", synthesisRepairTerminalRootDelimiter)
+	}
+	applyInvestigationQualityGuard(payload, research)
+	payload.RetryReason = meta.RetryReason
+	return payload, meta, nil
 }
 
 // ── 调查编排入口（tasks 4.6，供 5.x analysis runner 调用）────────────────────
