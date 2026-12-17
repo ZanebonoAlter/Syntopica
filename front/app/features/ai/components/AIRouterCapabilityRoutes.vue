@@ -15,6 +15,10 @@ import CapabilityDetail from './CapabilityDetail.vue'
 import CapabilityListItem from './CapabilityListItem.vue'
 import type { Binding } from './CapabilitySwimlane.vue'
 
+const emit = defineEmits<{
+  changed: []
+}>()
+
 const notify = useNotify()
 const routes = useAIRoutes()
 const models = useAIModels()
@@ -156,6 +160,7 @@ async function saveRoutes() {
   confirming.value = false
   saveStatus.value = 'saved'
   notify.success('能力路由绑定已保存')
+  emit('changed')
 }
 </script>
 

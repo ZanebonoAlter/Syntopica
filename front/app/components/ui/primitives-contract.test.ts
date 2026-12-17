@@ -124,7 +124,6 @@ const PILOT_FILES = [
   'features/ai/components/CapabilitySwimlane.vue',
   'features/ai/components/ModelPoolStrip.vue',
   'features/ai/components/ThinkingLevelSelect.vue',
-  'features/ai/components/VendorCard.vue',
   'features/ai/components/VendorDialog.vue',
   'features/articles/components/ArticleContentPreviewPanel.vue',
   'features/articles/components/ArticleTagList.vue',

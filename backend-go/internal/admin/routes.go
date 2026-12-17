@@ -27,6 +27,8 @@ func RegisterRoutes(rg *gin.RouterGroup) {
 		ai.GET("/models", ListAIModels)
 		ai.GET("/embedding-dimension", handler.GetEmbeddingDimension)
 		ai.PUT("/models/:id", UpdateAIModel)
+		ai.POST("/models/:id/test", TestAIModel)
+		ai.GET("/model-catalog/lookup", LookupModelMetadata)
 		ai.GET("/routes", ListAIRoutes)
 		ai.PUT("/routes/:capability", UpdateAIRoute)
 		ai.GET("/settings", GetSettings)

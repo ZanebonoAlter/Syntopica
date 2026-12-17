@@ -2,6 +2,8 @@ import { apiClient } from './client'
 import type {
   ApiResponse,
   AIModel,
+  AIModelCatalogLookupResponse,
+  AIModelTestData,
   AIModelUpdateRequest,
   AIRoute,
   AIVendor,
@@ -89,6 +91,17 @@ export function useAIAdminApi() {
     return apiClient.put(`/ai/models/${id}`, data)
   }
 
+  /** 模型级连通性测试（业务失败 HTTP 200 + success=false） */
+  async function testModel(id: number): Promise<ApiResponse<AIModelTestData>> {
+    return apiClient.post(`/ai/models/${id}/test`)
+  }
+
+  /** 按模型名（可选供应商名）查询 models.dev 目录元数据；未命中/上游不可达仍 200 */
+  async function lookupModelMetadata(model: string, vendor?: string): Promise<AIModelCatalogLookupResponse> {
+    const query = apiClient.buildQueryParams({ model, vendor: vendor || undefined })
+    return apiClient.get(`/ai/model-catalog/lookup${query ? `?${query}` : ''}`) as Promise<AIModelCatalogLookupResponse>
+  }
+
   // ---- Route ----
 
   async function listRoutes(): Promise<ApiResponse<AIRoute[]>> {
@@ -136,6 +149,8 @@ export function useAIAdminApi() {
     testVendorInline,
     listModels,
     updateModel,
+    testModel,
+    lookupModelMetadata,
     listRoutes,
     saveRoute,
     getDegradations,

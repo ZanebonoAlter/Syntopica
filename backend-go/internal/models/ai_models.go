@@ -116,6 +116,11 @@ type AIModel struct {
 	ID               uint       `gorm:"primaryKey" json:"id"`
 	VendorID         uint       `gorm:"index;uniqueIndex:idx_ai_models_vendor_name" json:"vendor_id"`
 	Name             string     `gorm:"size:100;uniqueIndex:idx_ai_models_vendor_name" json:"name"`
+	DisplayName      *string    `gorm:"size:200" json:"display_name"`
+	ContextWindow    *int       `gorm:"type:integer" json:"context_window"`
+	MaxOutputTokens  *int       `gorm:"type:integer" json:"max_output_tokens"`
+	SupportsVision   bool       `gorm:"default:false" json:"supports_vision"`
+	MetadataSource   string     `gorm:"size:32;default:manual" json:"metadata_source"`
 	ModelKind        string     `gorm:"size:20;default:llm;index" json:"model_kind"` // llm|embedding
 	ThinkingLevel    *string    `gorm:"size:20" json:"thinking_level,omitempty"`     // 七档 off..max；embedding 恒 null
 	SupportsXhighMax bool       `json:"supports_xhigh_max"`

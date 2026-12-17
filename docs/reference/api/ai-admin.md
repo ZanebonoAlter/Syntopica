@@ -139,7 +139,7 @@
 
 ### GET /api/ai/models
 
-全部模型（按 vendor_id, name 排序），每项含模型字段 + `vendor` 摘要（`id`, `name`, `provider_type`, `base_url`）+ `usable` 布尔（`enabled && status=="ok" && vendor.enabled`）——**stale/未启用模型不出现在绑定候选**（usable=false）。
+全部模型（按 vendor_id, name 排序），每项含模型字段 + `vendor` 摘要（`id`, `name`, `provider_type`, `base_url`）+ `usable` 布尔（`enabled && status=="ok" && vendor.enabled`）——**stale/未启用模型不出现在绑定候选**（usable=false）。模型字段含规格与来源：`display_name`、`context_window`、`max_output_tokens`、`supports_vision`、`metadata_source`（`manual` / `models_dev`，默认 `manual`）；规格字段未设置时为 null / false。
 
 ### PUT /api/ai/models/:id
 
@@ -151,8 +151,41 @@
 | `model_kind` | string | 否 | `llm`（默认）/ `embedding`，空串归一为 `llm`；非法值 `400` |
 | `thinking_level` | string\|null | 否 | 七档 `off..max`；**空串=清除（归一 NULL，继承全局默认 medium）**；embedding 模型配置思考档 `400` |
 | `supports_xhigh_max` | bool | 否 | 是否声明支持 xhigh/max（false 时运行时钳制为 high） |
+| `display_name` | string | 否 | 显示名称；空串/空白 = 清除（归一 null）；去空白后 >200 字符 `400` |
+| `context_window` | int | 否 | 上下文窗口（tokens）；`0`=清除、正数=设置、负数 `400` |
+| `max_output_tokens` | int | 否 | 最大输出 tokens；`0`=清除、正数=设置、负数 `400`；与 `context_window` 都 >0 时不得大于上下文（否则 `400`） |
+| `supports_vision` | bool | 否 | 图片输入支持（布尔开关） |
+| `metadata_source` | string | 否 | 元数据来源：`manual` / `models_dev`；缺省或空串保持当前值，其它值 `400` |
 
-校验（违反返回 `400`，文案透传）：云端 vendor（`hostIsLocal(base_url)=false`）不得配 embedding 模型；`unique(vendor_id, name)` 撞名拒绝。不存在返回 `404`。返回更新后的模型视图。
+校验（违反返回 `400`，文案透传）：云端 vendor（`hostIsLocal(base_url)=false`）不得配 embedding 模型；`unique(vendor_id, name)` 撞名拒绝；规格字段校验见上表（收敛在 `UpsertModel`）。不存在返回 `404`。返回更新后的模型视图。
+
+### POST /api/ai/models/:id/test
+
+对单个模型做最小真实连通性测试（不走路由链路、不写 `ai_call_logs`、不改模型/路由）：
+
+| 模型类型 | 请求 |
+| ------ | ------ |
+| `llm` | 一次最小 chat（`max_tokens=1`） |
+| `embedding` | 一次单输入 embed |
+
+请求超时取 `min(30s, vendor.timeout_seconds)`（vendor 超时 ≤0 用 30s）。响应：
+
+- 成功：HTTP 200 `{"success": true, "message": "", "data": {"latency_ms": 123, "model_kind": "llm"}}`
+- 上游失败：HTTP 200 `{"success": false, "message": "..."}`（与供应商连接测试同语义）
+- 模型或所属 vendor 不存在：`404`
+
+### GET /api/ai/model-catalog/lookup
+
+按模型名查询 models.dev 公共目录（后端代理拉取 `https://models.dev/api.json`，内存缓存 6 小时、并发合并、30s 超时，失败时可用旧缓存兜底）。不修改模型字段或落库。
+
+| 参数 | 必填 | 说明 |
+| ------ | ------ | ------ |
+| `model` | 是 | 模型 id/name（去空白、不区分大小写精确匹配）；缺失返回 `400` |
+| `vendor` | 否 | 供应商名/id，同名模型跨供应商时优先匹配者 |
+
+- 命中：HTTP 200 `{"success": true, "found": true, "data": {"source": "models.dev", "provider_id": "...", "provider_name": "...", "model_id": "...", "model_name": "...", "context_window": 204800, "max_output_tokens": 131072, "supports_vision": false}}`（`context_window`=`limit.context`，`max_output_tokens`=`limit.output`，`supports_vision`=输入模态含 `image` 或 `attachment=true`，目录未提供图片模态信息时为 null（填入时不覆盖））
+- 未命中：HTTP 200 `{"success": true, "found": false, "reason": "not_found", "message": "..."}`
+- 上游不可达且无缓存：HTTP 200 `{"success": true, "found": false, "reason": "upstream_unavailable", "message": "..."}`
 
 ### GET /api/ai/routes
 

@@ -33,6 +33,11 @@ function makeModel(partial: Partial<AIModel> & { id: number, name: string, vendo
     enabled: true,
     status: 'ok',
     last_seen_at: null,
+    display_name: null,
+    context_window: null,
+    max_output_tokens: null,
+    supports_vision: false,
+    metadata_source: 'manual',
     usable: true,
     ...partial,
   }
@@ -382,5 +387,17 @@ describe('向量换绑与保存边界', () => {
     await page.get('[aria-label="重试保存"]').trigger('click')
     await flushPromises()
     expect(api.saveRoute.mock.calls.map(call => call[0])).toEqual(['embedding', 'topic_tagging', 'topic_tagging'])
+  })
+
+  it('保存成功 emit changed；失败不 emit', async () => {
+    const { page, pick, click } = await open({ capability: 'topic_tagging' })
+    await pick(2)
+    await click('保存路由')
+    expect(page.emitted('changed')).toHaveLength(1)
+
+    api.saveRoute.mockResolvedValueOnce({ success: false, error: '写入失败' })
+    await page.get('[aria-label="移除"]').trigger('click')
+    await click('保存路由')
+    expect(page.emitted('changed')).toHaveLength(1)
   })
 })

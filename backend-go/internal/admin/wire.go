@@ -45,6 +45,8 @@ var (
 	TestAIVendorInline    = handler.TestAIVendorInline
 	ListAIModels          = handler.ListAIModels
 	UpdateAIModel         = handler.UpdateAIModel
+	TestAIModel           = handler.TestAIModel
+	LookupModelMetadata   = handler.LookupModelMetadata
 	ListAIRoutes          = handler.ListAIRoutes
 	UpdateAIRoute         = handler.UpdateAIRoute
 	GetSettings           = handler.GetSettings

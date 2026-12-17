@@ -212,6 +212,57 @@ func (e *ProviderError) Error() string {
 
 type openAICompatibleClient struct{}
 
+// ─── 模型级连通性测试（rework-ai-model-manager-and-nav-badges design D4）────────
+
+// modelTestTimeout 是模型级测试的请求超时上限；供应商配了更小的 timeout_seconds 时取更小者。
+// 是变量而非常量，只为了让测试能把它调短（生产代码不改）。
+var modelTestTimeout = 30 * time.Second
+
+// modelTestOperation 是模型级测试的业务操作名（请求必须携带非空 Operation）。
+const modelTestOperation = "admin.model_test"
+
+// TestModelConnection 用最小请求探测单个模型当前是否可用：llm 发一条 max_tokens=1 的
+// chat，embedding 发一条单输入 embed。直接调用 ProviderClient、不经 Router：不解析路由
+// 与绑定（模型可能尚未启用 / 未绑定）、不写 ai_call_logs、不消耗降级链。请求超时取
+// min(modelTestTimeout, vendor.timeout_seconds)（≤0 用 modelTestTimeout），以 ctx deadline
+// 覆盖 client 默认的 600s / 60s。思考档按模型默认档解析（请求级与绑定级均未指定），
+// 钳制与方言映射仍由 thinkingToWire 在 wire 之前完成。
+func TestModelConnection(ctx context.Context, vendor models.AIVendor, model models.AIModel) (time.Duration, error) {
+	timeout := modelTestTimeout
+	if vendor.TimeoutSeconds > 0 {
+		if configured := time.Duration(vendor.TimeoutSeconds) * time.Second; configured < timeout {
+			timeout = configured
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var client ProviderClient
+	switch vendor.ProviderType {
+	case ProviderTypeOpenAICompatible, ProviderTypeOllama:
+		client = NewOpenAICompatibleClient()
+	default:
+		return 0, fmt.Errorf("unsupported provider_type: %q", vendor.ProviderType)
+	}
+
+	// Capability 在 client 层不参与路由（路由在 Router），这里只满足「请求必须携带」的口径。
+	maxTokens := 1
+	start := time.Now()
+	var err error
+	if model.ModelKind == ModelKindEmbedding {
+		_, err = client.Embed(ctx, vendor, model, EmbeddingRequest{
+			Input: []string{"ping"}, Operation: modelTestOperation,
+		})
+	} else {
+		_, _, err = client.Chat(ctx, vendor, model, effectiveThinkingLevel(nil, nil, model.ThinkingLevel), ChatRequest{
+			Capability: CapabilitySummary, Operation: modelTestOperation,
+			Messages:  []Message{{Role: "user", Content: "ping"}},
+			MaxTokens: &maxTokens,
+		})
+	}
+	return time.Since(start), err
+}
+
 func NewOpenAICompatibleClient() ProviderClient {
 	return &openAICompatibleClient{}
 }

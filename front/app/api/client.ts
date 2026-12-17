@@ -64,12 +64,24 @@ class ApiClient {
         }
       }
 
-      // 透传响应顶层额外字段（如 /schedulers/status 的 analysis_paused）
+      // 透传响应顶层额外字段（如 /schedulers/status 的 analysis_paused、lookup 的 found/reason）
       const extras = Object.fromEntries(
         Object.entries(data as Record<string, unknown>).filter(
           ([key]) => !['success', 'data', 'pagination', 'message', 'error'].includes(key),
         ),
       )
+      // 业务结果约定：部分端点（AI 连接/模型测试）用 HTTP 200 + success=false 表达业务失败，
+      // 调用方按 res.success 分支处理，不能在这种响应上伪造成 success=true。
+      if ((data as Record<string, unknown>).success === false) {
+        return {
+          success: false,
+          error: data.error || data.message || '请求失败',
+          message: data.message,
+          status: response.status,
+          data: data.data,
+          ...extras,
+        }
+      }
       return {
         success: true,
         data: data.data,

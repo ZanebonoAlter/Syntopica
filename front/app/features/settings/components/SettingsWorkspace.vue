@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import AppButton from '~/components/ui/AppButton.vue'
@@ -8,6 +8,7 @@ import type { Component } from 'vue'
 import { useTheme } from '~/composables/useTheme'
 import { useOnboarding } from '~/composables/useOnboarding'
 import { LEGACY_SECTION_REDIRECT, LEGACY_TAB_REDIRECT } from '~/features/settings/legacyRedirects'
+import { useSettingsNavAlerts } from '~/features/settings/composables/useSettingsNavAlerts'
 import AppPageShell from '~/components/ui/AppPageShell.vue'
 import SettingsSectionScheduleSettings from './SettingsSectionScheduleSettings.vue'
 import SettingsSidebar from './SettingsSidebar.vue'
@@ -36,6 +37,8 @@ export interface SectionMeta {
   description: string
   icon: string
   component: Component
+  /** 导航项未配置告警（仅 ai-providers / capability-routes 由 workspace 注入） */
+  alert?: boolean
 }
 
 /** sections 单一来源（D3）：导航元数据与渲染组件收敛于此，pages/settings.vue 不再维护映射 */
@@ -58,6 +61,17 @@ const { toggleTheme, isDark } = useTheme()
 const { startSettingsTour } = useOnboarding()
 
 const sidebarOpen = ref(false)
+const navAlerts = useSettingsNavAlerts()
+
+const sectionsWithAlerts = computed<SectionMeta[]>(() => sections.map((section) => {
+  if (section.key === 'ai-providers') return { ...section, alert: navAlerts.alerts.value['ai-providers'] }
+  if (section.key === 'capability-routes') return { ...section, alert: navAlerts.alerts.value['capability-routes'] }
+  return section
+}))
+
+function onSectionChanged() {
+  void navAlerts.refresh()
+}
 
 const redirect = computed(() => {
   const { section, tab } = route.query
@@ -77,6 +91,14 @@ const activeSection = computed<SectionKey>(() => {
   const key = redirect.value?.section ?? route.query.section
   if (key === 'ai-models') return 'ai-providers'
   return sections.find(s => s.key === key)?.key ?? 'feeds'
+})
+
+watch(activeSection, () => {
+  void navAlerts.refresh()
+})
+
+onMounted(() => {
+  void navAlerts.refresh()
 })
 
 const currentMeta = computed(() => {
@@ -136,7 +158,7 @@ function goHome() {
   >
     <template #aside>
       <SettingsSidebar
-        :sections="sections"
+        :sections="sectionsWithAlerts"
         :active-section="activeSection"
         :mobile-open="sidebarOpen"
         @select="navigateSection"
@@ -144,7 +166,7 @@ function goHome() {
       />
     </template>
     <div :key="activeSection" class="settings-content">
-      <component :is="currentMeta.component" v-if="!redirect" />
+      <component :is="currentMeta.component" v-if="!redirect" @changed="onSectionChanged" />
     </div>
   </AppPageShell>
 </template>

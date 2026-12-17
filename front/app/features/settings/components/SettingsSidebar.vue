@@ -31,6 +31,11 @@ const groups = computed(() => Object.entries(zones).map(([zone, group]) => ({
   group,
   items: props.sections.filter(section => section.zone === zone),
 })))
+
+/** 仅「AI 模型」与「能力路由」两项可能亮红点（其余 section 即使带 alert 也不渲染） */
+function hasAlert(section: SectionMeta): boolean {
+  return section.alert === true && (section.key === 'ai-providers' || section.key === 'capability-routes')
+}
 </script>
 
 <template>
@@ -51,6 +56,10 @@ const groups = computed(() => Object.entries(zones).map(([zone, group]) => ({
         >
           <Icon :icon="section.icon" width="18" height="18" />
           <span>{{ section.label }}</span>
+          <template v-if="hasAlert(section)">
+            <span class="settings-sidebar__dot" title="未配置" aria-hidden="true" />
+            <span class="sr-only">未配置</span>
+          </template>
         </AppButton>
       </template>
     </nav>
@@ -73,6 +82,10 @@ const groups = computed(() => Object.entries(zones).map(([zone, group]) => ({
           >
             <Icon :icon="section.icon" width="18" height="18" />
             <span>{{ section.label }}</span>
+            <template v-if="hasAlert(section)">
+              <span class="settings-sidebar__dot" title="未配置" aria-hidden="true" />
+              <span class="sr-only">未配置</span>
+            </template>
           </AppButton>
         </template>
       </nav>
@@ -137,6 +150,15 @@ const groups = computed(() => Object.entries(zones).map(([zone, group]) => ({
 .settings-sidebar__item--active:hover {
   background: var(--color-accent-subtle);
   color: var(--color-accent);
+}
+
+.settings-sidebar__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-error);
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 </style>

@@ -20,9 +20,9 @@ const sections: SectionMeta[] = [
 
 const GROUP_TITLES = ['内容', '配置', '诊断']
 
-function mountSidebar(mobileOpen = false) {
+function mountSidebar(mobileOpen = false, customSections: SectionMeta[] = sections) {
   return mount(SettingsSidebar, {
-    props: { sections, activeSection: 'feeds', mobileOpen },
+    props: { sections: customSections, activeSection: 'feeds', mobileOpen },
     global: { stubs: { teleport: true } },
   })
 }
@@ -76,5 +76,38 @@ describe('SettingsSidebar（分组导航渲染）', () => {
     expect(drawer.findAll('.settings-sidebar__item')).toHaveLength(8)
     // 桌面侧栏与抽屉并存时桌面侧栏仍渲染（媒体查询控制显示）
     expect(wrapper.findAll('.settings-sidebar .settings-sidebar__item')).toHaveLength(8)
+  })
+
+  it('仅 AI 模型与能力路由可亮红点：6px --color-error 圆点 + title/无障碍「未配置」', () => {
+    const withAlerts = sections.map(section => ({
+      ...section,
+      alert: section.key === 'ai-providers' || section.key === 'capability-routes',
+    }))
+    const wrapper = mountSidebar(false, withAlerts)
+    const dots = wrapper.findAll('.settings-sidebar .settings-sidebar__dot')
+    expect(dots).toHaveLength(2)
+    for (const dot of dots) {
+      expect(dot.attributes('title')).toBe('未配置')
+      expect(dot.attributes('aria-hidden')).toBe('true')
+    }
+    const aiItem = wrapper.get('[data-onboarding="settings-nav-ai-providers"]')
+    const routesItem = wrapper.get('[data-onboarding="settings-nav-capability-routes"]')
+    expect(aiItem.find('.settings-sidebar__dot').exists()).toBe(true)
+    expect(routesItem.find('.settings-sidebar__dot').exists()).toBe(true)
+    expect(aiItem.text()).toContain('未配置')
+    expect(routesItem.text()).toContain('未配置')
+
+    // 移动抽屉同构
+    const drawerWrapper = mountSidebar(true, withAlerts)
+    expect(drawerWrapper.find('.settings-sidebar-drawer').findAll('.settings-sidebar__dot')).toHaveLength(2)
+  })
+
+  it('其它导航项即使带 alert 也不渲染红点', () => {
+    const withAlerts = sections.map(section => ({
+      ...section,
+      alert: section.key === 'feeds' || section.key === 'datasources-network',
+    }))
+    const wrapper = mountSidebar(false, withAlerts)
+    expect(wrapper.findAll('.settings-sidebar__dot')).toHaveLength(0)
   })
 })
