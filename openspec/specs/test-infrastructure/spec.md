@@ -5,7 +5,9 @@
 ## Purpose
 
 Provide a shared Go test utility package that gives integration tests access to a real Postgres database (with pgvector), replacing per-test SQLite setup. Define test tier conventions and file naming standards so developers can run fast unit tests or full integration tests with a single command.
+
 ## Requirements
+
 ### Requirement: testutil package with OpenTestDB — isolated testcontainer
 
 系统 SHALL 在 `backend-go/internal/platform/testutil/` 提供 `OpenTestDB(t *testing.T) *gorm.DB` 函数，通过 testcontainers-go 启动一个隔离的 pgvector Postgres 容器（镜像 `pgvector/pgvector:pg18-trixie`）并返回连接到该容器的 `*gorm.DB`。该函数**不得**读取任何环境变量、**不得**存在默认 DSN、**不得**连接到 `docker-compose.pg.yml` 运行的数据库（那是生产数据所在）。容器由 Testcontainers Ryuk sidecar 在测试进程退出时自动销毁。
@@ -275,3 +277,23 @@ Provide a shared Go test utility package that gives integration tests access to 
 - **THEN** 该类测试 SHALL 归入 `*_unit_test.go` 文件，不调用 `SetupTestDB`
 - **AND** 本 requirement 不强制其迁移，因其不产生 SQLite 与 PostgreSQL 的语义漂移
 
+### Requirement: SQLite 违规存量清零
+
+仓库 SHALL 清零 2026-12-17 盘点出的 `*/repository/` 测试与 `*_unit_test.go` 中现存的内存 SQLite 使用；不得通过删除有效数据访问覆盖或引入新的 SQLite 依赖来规避。
+
+#### Scenario: repository 测试不再含 SQLite 依赖
+
+- **WHEN** 扫描 `backend-go/internal/**/repository/*_test.go`
+- **THEN** 无 `github.com/glebarez/sqlite` import，无 `sqlite.Open` 调用
+- **AND** 需要数据库的 repository 测试均通过 `testutil.SetupTestDB(t)` 使用隔离 pgvector testcontainer
+
+#### Scenario: 单元测试无 DB 依赖
+
+- **WHEN** 扫描 `backend-go/internal/**/*_unit_test.go`
+- **THEN** 无 `sqlite.Open` 调用，不启动数据库或 testcontainer
+- **AND** 方言守卫/错误分支用 fake dialector、纯函数或迁到真实 PG 集成测试覆盖
+
+#### Scenario: 特殊测试保护共享 golden schema
+
+- **WHEN** repository 测试需要模拟缺表等破坏性 DDL
+- **THEN** 在事务内执行并回滚，或使用独立连接/隔离夹具，不破坏进程级 golden schema 供后续测试使用

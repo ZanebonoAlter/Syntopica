@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/testutil"
@@ -241,43 +240,16 @@ func TestMarkFailedAtMaxAttemptsStopsAtFailed(t *testing.T) {
 // read committed 下关不掉这个窗口（文章 178599 同秒两条 pending 实证）。以下是
 // 数据库级兜底的两面：撞索引分支的复用语义，以及重复入队后的至多一条。
 //
-// 并发口径（review R-7）：夹具 `SetMaxOpenConns(1)` 把 goroutine 的写串行化在驱动
-// 层，所以 `…Repeatedly…` 用例验证的是「重复入队幂等」，不是真并发双插；真并发
-// 窗口由 PG 迁移用例（部分唯一索引拒重复）与冲突分支用例（TestInsertTagJob…）
-// 覆盖。
-//
-// 夹具说明：sqlite 测试库由 AutoMigrate 建模，不走版本化迁移，因此这里按生产迁移
-// 20261120_0002 的同一份 DDL 建出部分唯一索引——被验证的正是「索引存在时」的行为。
-
-func setupTagJobQueueSQLite(t *testing.T) *gorm.DB {
-	t.Helper()
-
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s-%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("raw db handle: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-
-	InitRepository(db)
-	if err := db.AutoMigrate(&models.Feed{}, &models.Article{}, &models.TagJob{}); err != nil {
-		t.Fatalf("migrate test db: %v", err)
-	}
-	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_tag_jobs_article_active ON tag_jobs (article_id) WHERE status IN ('pending', 'leased')`).Error; err != nil {
-		t.Fatalf("create partial unique index: %v", err)
-	}
-	return db
-}
+// 并发口径：夹具是真 PostgreSQL（golden schema），生产迁移 20261120_0002 建出的
+// 部分唯一索引 uq_tag_jobs_article_active 就是数据库级兜底本身；`…Repeatedly…`
+// 用例里的 8 个 goroutine 在连接池上**真并发**执行，不再靠单连接 sqlite 串行化。
 
 // TestInsertTagJobRidesConflictPathWhenActiveJobExists 直接驱动插入分支的撞索引
 // 路径：目标文章已有活动作业（等价于并发事务抢先插入并提交后的状态）时，
 // INSERT ... ON CONFLICT DO NOTHING 返回零行，随即按「已存在」分支同语义原地更新
 // ——不报错、不产生第二条未完成作业。
 func TestInsertTagJobRidesConflictPathWhenActiveJobExists(t *testing.T) {
-	setupTagJobQueueSQLite(t)
+	InitRepository(testutil.SetupTestDB(t))
 
 	active := models.TagJob{
 		ArticleID: 178599, Status: string(models.JobStatusPending), MaxAttempts: 5,
@@ -321,7 +293,7 @@ func TestInsertTagJobRidesConflictPathWhenActiveJobExists(t *testing.T) {
 // 本用例验证的是「重复入队幂等」；真并发双插窗口由 PG 迁移用例
 // （TestTagJobUniqueMigration…）与冲突分支用例覆盖。
 func TestEnqueueTagJobRepeatedlyKeepsOneActiveJob(t *testing.T) {
-	setupTagJobQueueSQLite(t)
+	InitRepository(testutil.SetupTestDB(t))
 
 	queue := NewTagJobQueue(Repo.DB())
 	const articleID = 178600
@@ -426,7 +398,7 @@ func TestRideTagJobConflictReusesActiveJobOnRetry(t *testing.T) {
 // 不新建行，按新请求刷新 reason / 快照，force_retag 只升不降。Enqueue 拆成
 // find/update 两个辅助函数后由本用例守住这条既有契约。
 func TestEnqueueTagJobUpgradesActiveJobInPlace(t *testing.T) {
-	setupTagJobQueueSQLite(t)
+	InitRepository(testutil.SetupTestDB(t))
 
 	queue := NewTagJobQueue(Repo.DB())
 	const articleID = 178601
@@ -456,9 +428,9 @@ func TestEnqueueTagJobUpgradesActiveJobInPlace(t *testing.T) {
 	}
 }
 
-// seedTagJobSQLiteRow 在 sqlite 内存库中插入一条 tag job 并把 created_at 钉到
-// 指定时刻（GORM 会用当前时间自动填充，排序断言需要可控时间）。
-func seedTagJobSQLiteRow(t *testing.T, db *gorm.DB, job models.TagJob, createdAt time.Time) uint {
+// seedTagJobRow 在测试库里插入一条 tag job 并把 created_at 钉到指定时刻（GORM 仅在
+// 零值时自动填 created_at，显式传入即落库；排序断言需要可控时间）。
+func seedTagJobRow(t *testing.T, db *gorm.DB, job models.TagJob, createdAt time.Time) uint {
 	t.Helper()
 	job.CreatedAt = createdAt
 	if job.MaxAttempts == 0 {
@@ -467,39 +439,37 @@ func seedTagJobSQLiteRow(t *testing.T, db *gorm.DB, job models.TagJob, createdAt
 	if err := db.Create(&job).Error; err != nil {
 		t.Fatalf("seed tag job: %v", err)
 	}
-	if err := db.Model(&models.TagJob{}).Where("id = ?", job.ID).Update("created_at", createdAt).Error; err != nil {
-		t.Fatalf("pin created_at: %v", err)
-	}
 	return job.ID
 }
 
 // Claim 接线回归：过期租约回收后参与领取、耗尽行置 failed 不领取、排序
 // priority DESC → created_at DESC、due 过滤（未来 available_at 不领取）与租约字段写回。
 func TestClaimTagJobsReclaimsExhaustedOrdersAndLeases(t *testing.T) {
-	db := setupTagJobQueueSQLite(t)
+	db := testutil.SetupTestDB(t)
+	InitRepository(db)
 	queue := NewTagJobQueue(db)
 	base := time.Now().Truncate(time.Second)
 
-	highOld := seedTagJobSQLiteRow(t, db, models.TagJob{
+	highOld := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 701, Status: string(models.JobStatusPending), Priority: 10, AvailableAt: base.Add(-30 * time.Minute),
 	}, base.Add(-100*time.Hour))
-	newer := seedTagJobSQLiteRow(t, db, models.TagJob{
+	newer := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 702, Status: string(models.JobStatusPending), Priority: 0, AvailableAt: base.Add(-time.Hour),
 	}, base.Add(-time.Hour))
 	expiredLease := base.Add(-2 * time.Hour)
 	leasedAt := base.Add(-3 * time.Hour)
-	expired := seedTagJobSQLiteRow(t, db, models.TagJob{
+	expired := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 703, Status: string(models.JobStatusLeased), Priority: 0, AttemptCount: 1,
 		AvailableAt: expiredLease, LeasedAt: &leasedAt, LeaseExpiresAt: &expiredLease,
 	}, base.Add(-5*time.Hour))
-	older := seedTagJobSQLiteRow(t, db, models.TagJob{
+	older := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 704, Status: string(models.JobStatusPending), Priority: 0, AvailableAt: base.Add(-2 * time.Hour),
 	}, base.Add(-10*time.Hour))
-	exhausted := seedTagJobSQLiteRow(t, db, models.TagJob{
+	exhausted := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 705, Status: string(models.JobStatusPending), Priority: 100, AttemptCount: 5, MaxAttempts: 5,
 		AvailableAt: base.Add(-time.Hour),
 	}, base.Add(-time.Hour))
-	future := seedTagJobSQLiteRow(t, db, models.TagJob{
+	future := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 706, Status: string(models.JobStatusPending), Priority: 100, AvailableAt: base.Add(time.Hour),
 	}, base.Add(-time.Minute))
 
@@ -574,10 +544,11 @@ func TestClaimTagJobsReclaimsExhaustedOrdersAndLeases(t *testing.T) {
 }
 
 func TestMarkCompletedTagJobClearsLeaseAndError(t *testing.T) {
-	db := setupTagJobQueueSQLite(t)
+	db := testutil.SetupTestDB(t)
+	InitRepository(db)
 	now := time.Now()
 	leaseExpiry := now.Add(time.Minute)
-	id := seedTagJobSQLiteRow(t, db, models.TagJob{
+	id := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 801, Status: string(models.JobStatusLeased), Priority: 2, AttemptCount: 2,
 		MaxAttempts: 5, AvailableAt: now, LeasedAt: &now, LeaseExpiresAt: &leaseExpiry,
 		LastError: "previous failure", FeedNameSnapshot: "feed", Reason: "article_created",
@@ -606,15 +577,16 @@ func TestMarkCompletedTagJobClearsLeaseAndError(t *testing.T) {
 }
 
 func TestMarkFailedTagJobBranches(t *testing.T) {
-	db := setupTagJobQueueSQLite(t)
+	db := testutil.SetupTestDB(t)
+	InitRepository(db)
 	base := time.Now()
 	leaseExpiry := base.Add(time.Minute)
 	oldAvailable := base.Add(-time.Hour)
-	belowID := seedTagJobSQLiteRow(t, db, models.TagJob{
+	belowID := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 901, Status: string(models.JobStatusLeased), AttemptCount: 1, MaxAttempts: 5,
 		AvailableAt: oldAvailable, LeasedAt: &base, LeaseExpiresAt: &leaseExpiry, LastError: "old",
 	}, base)
-	maxID := seedTagJobSQLiteRow(t, db, models.TagJob{
+	maxID := seedTagJobRow(t, db, models.TagJob{
 		ArticleID: 902, Status: string(models.JobStatusLeased), AttemptCount: 5, MaxAttempts: 5,
 		AvailableAt: oldAvailable, LeasedAt: &base, LeaseExpiresAt: &leaseExpiry, LastError: "old",
 	}, base)

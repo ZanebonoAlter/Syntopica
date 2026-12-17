@@ -3,15 +3,11 @@ package repository_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	"syntopica-backend/internal/dataenrichment/repository"
-	"syntopica-backend/internal/platform/database"
+	"syntopica-backend/internal/platform/testutil"
 )
 
 // Test-only source types: the source_type enum is extensible (spec "板块数据源
@@ -25,15 +21,10 @@ func init() {
 func setupRepoTestDB(t *testing.T) {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	database.DB = db
-
-	if err := database.RunAutoMigrate(db); err != nil {
-		t.Fatalf("migrate test db: %v", err)
-	}
+	// Isolated pgvector testcontainer with the golden schema (AutoMigrate +
+	// versioned migrations: unique indexes, FKs and seeds included) — production
+	// SQL semantics, no in-memory SQLite. database.DB is wired by SetupTestDB.
+	db := testutil.SetupTestDB(t)
 
 	repo := repository.NewRepository(db)
 	repository.SetRepo(repo)

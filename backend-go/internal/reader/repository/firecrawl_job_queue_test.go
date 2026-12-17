@@ -5,25 +5,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/database"
+	"syntopica-backend/internal/platform/testutil"
 )
 
 func setupFirecrawlJobQueueTestDB(t *testing.T) {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s-%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-
-	database.DB = db
-	InitRepository(database.DB)
-	if err := database.DB.AutoMigrate(&models.Feed{}, &models.Article{}, &models.FirecrawlJob{}); err != nil {
-		t.Fatalf("migrate test db: %v", err)
-	}
+	// Isolated pgvector testcontainer with the golden schema; SetupTestDB also
+	// wires the production database.DB global the tests below query through.
+	db := testutil.SetupTestDB(t)
+	InitRepository(db)
 }
 
 func TestEnqueueFirecrawlJobDedupesActiveJob(t *testing.T) {

@@ -5,20 +5,20 @@ import (
 	"math"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/testutil"
 )
 
-// ── 泳道优先召回：纯逻辑单测（lane-first-recall）──────────────────────────────
+// ── 泳道优先召回：召回决策与参数解析单测（lane-first-recall）──────────────────────
 //
-// 这些用例不需要 Postgres：召回决策（距离上限 / Top-K）、多泳道同标签取最近、
-// 泳道向量可用性判定、参数解析与回退都是纯函数。SQL 侧的 ANN 召回 + 精确复核
-// 由 review.md 记录的真库离线核对（2026-11-26 board 15220）与归档前的集成套件
-// 覆盖——本仓库红线：含副作用的 SQL 不碰真库。
+// 召回决策（距离上限 / Top-K）、多泳道同标签取最近、泳道向量可用性判定、参数解析与
+// 回退都是纯函数。配置读取的路则跑在隔离的 testcontainer PG（golden schema）上，
+// 不再用内存 SQLite；SQL 侧的 ANN 召回 + 精确复核由 review.md 记录的真库离线核对
+// （2026-11-26 board 15220）与归档前的集成套件覆盖——本仓库红线：含副作用的 SQL
+// 不碰真库。
 
 // ── 场景「召回参数可在线覆盖」+「参数缺失/非法回退默认」 ──
 
@@ -67,13 +67,14 @@ func TestLaneRecallConfigInvalidFallsBack(t *testing.T) {
 	}
 }
 
-// TestLaneRecallConfigLoadFromSettings covers the DB read path: an empty
-// ai_settings table yields the defaults (no error, no panic), and a seeded row
-// overrides only its own field.
+// TestLaneRecallConfigLoadFromSettings covers the DB read path: no row for the two
+// keys yields the defaults (no error, no panic), and a seeded row overrides only
+// its own field. Runs on the isolated testcontainer PG (golden schema).
 func TestLaneRecallConfigLoadFromSettings(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:lane_recall_cfg?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.AISettings{}))
+	db := testutil.SetupTestDB(t)
+	// golden schema 可能随迁移 seed 带上这两行；先清掉，让「空表→默认」真的从空表跑。
+	require.NoError(t, db.Where("key IN ?", []string{laneRecallTopKKey, laneRecallMaxDistanceKey}).
+		Delete(&models.AISettings{}).Error)
 
 	assert.Equal(t, DefaultLaneRecallConfig(), LoadLaneRecallConfig(db), "missing rows must keep defaults")
 

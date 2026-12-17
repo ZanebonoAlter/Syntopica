@@ -6,41 +6,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
-	"syntopica-backend/internal/platform/database"
+	"syntopica-backend/internal/platform/testutil"
 )
 
 // ============================================================================
 // 判定作业队列包级测试（add-ai-generated-article-detection task 3.1）
 // ============================================================================
 
-// setupDetectionJobQueueTestDB 装一份单连接内存 sqlite（单连接把并发写序列化在
-// 驱动层，避免 shared-cache 抖动；乐观锁语义不受影响）。
+// setupDetectionJobQueueTestDB 装修离的 testcontainer PG（golden schema）：生产迁移
+// 已建出 uq_detection_jobs_article_active 部分唯一索引，并发用例真并发跑在
+// PostgreSQL 的连接池上（不再用单连接 sqlite 把写序列化在驱动层）。
 func setupDetectionJobQueueTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s-%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("raw db handle: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-
-	database.DB = db
+	db := testutil.SetupTestDB(t)
 	InitRepository(db)
-	if err := db.AutoMigrate(&models.Feed{}, &models.Article{}, &models.DetectionJob{}); err != nil {
-		t.Fatalf("migrate test db: %v", err)
-	}
-	// 生产迁移 20261120_0003 建出的部分唯一索引（sqlite 测试库由 AutoMigrate 建模，
-	// 不走版本化迁移）：入队幂等的数据库级兜底就是它，整组用例都在这个约束下跑。
-	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_detection_jobs_article_active ON detection_jobs (article_id) WHERE status IN ('pending', 'leased')`).Error; err != nil {
-		t.Fatalf("create partial unique index: %v", err)
-	}
 	return db
 }
 
@@ -416,9 +398,9 @@ func TestClaimDetectionJobsOrderedByPriorityThenNewest(t *testing.T) {
 
 // ── 入队数据库级幂等（add-ai-generated-article-detection task 3.5，与 tag_jobs 同型）──
 //
-// 并发口径（review R-7）：夹具是单连接 sqlite，goroutine 的写在驱动层串行执行，
-// `…Repeatedly…` 用例验证的是「重复入队幂等」，不是真并发双插；真并发窗口由 PG
-// 迁移用例（部分唯一索引拒重复）与冲突分支用例（TestInsertDetectionJob…）覆盖。
+// 并发口径：夹具是真 PostgreSQL（生产迁移已建出部分唯一索引），`…Repeatedly…` 用例的
+// 8 个 goroutine 是**真并发**——窗口由数据库级部分唯一索引关闭，不再依赖单连接串行化；
+// 冲突分支用例（TestInsertDetectionJob…）直接驱动撞索引后的复用路径。
 
 // TestInsertDetectionJobRidesConflictPathWhenActiveJobExists 直接驱动插入分支的
 // 撞索引路径：目标文章已有活动作业（等价于并发事务抢先插入并提交后的状态）时，
@@ -466,8 +448,8 @@ func TestInsertDetectionJobRidesConflictPathWhenActiveJobExists(t *testing.T) {
 // 抓取失败 / 入库即判定可能同秒落到同篇文章）：落库结果必须只有一条未完成作业，
 // 且每次入队都成功（复用而非报错）。
 //
-// 并发窗口说明（review R-7）：单连接串行执行，本用例验证「重复入队幂等」；
-// 真并发窗口由 PG 迁移用例（TestDetectionJobUniqueMigration…）与冲突分支用例覆盖。
+// 并发窗口说明：真 PostgreSQL 上的 8 个并发事务，唯一索引 + ON CONFLICT 路径保证
+// 不会双插（不再是单连接串行化的弱化版本）。
 func TestEnqueueDetectionJobRepeatedlyKeepsOneActiveJob(t *testing.T) {
 	db := setupDetectionJobQueueTestDB(t)
 	article := seedDetectionArticle(t, db, "repeat")
