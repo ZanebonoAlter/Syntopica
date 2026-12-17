@@ -405,6 +405,7 @@ flowchart TB
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
+| 2026-12-17 | extract-ai-retry-helper | 新增 `platform/airouter.DoChat[T]` 业务级重试/校验 helper（预算/原因码/错误包裹/审计仍经 Router）；迁移 board_brief、board_interpret、board_investigation 假设与综合、orchestrator analyze 五处手写重试循环，行为契约与快照不变（arch-remediation B5a 收窄版）。 | [change](../../openspec/changes/archive/2026-12-17-extract-ai-retry-helper/verify.md) |
 | 2026-11-15 | lane-manual-correction-loop | 跨版块关系「自动发现开关」组件指代订正：旧 `BoardEditDialog.vue` 已删除，现役落点为 L1 治理工作面「设置」页签 `console/BoardSettingsForm.vue`；L0 雷达行「⋯」轻编辑弹窗 `console/BoardQuickEditDialog.vue` 只含名称 / 描述 / 排序 / 受保护（本次仅指针订正，无业务行为变更） | [`openspec/changes/archive/2026-11-16-lane-manual-correction-loop`](../../../openspec/changes/archive/2026-11-16-lane-manual-correction-loop) |
 | 2026-11-06 | enable-unbound-jit-injection | 约束标签辖区补全：补后端漏网目录与前端业务区信号，修 5 条孤儿标签；未激活档编辑路径 JIT 注入见 change（本 flow 无业务行为变更） | [`openspec/changes/archive/2026-11-06-enable-unbound-jit-injection`](../../../openspec/changes/archive/2026-11-06-enable-unbound-jit-injection) |
 | 2026-10-12 | add-topic-key-event-markers | 信号材料关键事件关注注入（约束 36）：confirmed 注记并入 SignalLaneMaterial 仅作 LLM attention 提示、回溯确认诚实标记、指纹核验不匹配即 gap；注记永不入证据链/计算输入 | [`openspec/changes/add-topic-key-event-markers`](../../../openspec/changes/add-topic-key-event-markers) |

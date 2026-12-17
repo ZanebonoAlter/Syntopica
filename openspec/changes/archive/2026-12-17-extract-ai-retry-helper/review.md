@@ -63,3 +63,8 @@
 - `openspec/changes/extract-ai-retry-helper/` 整目录仍是未跟踪（`??`），spec「变更面收敛」期望 `git diff --name-only` 含本 change 文档——归档前记得随 tasks 4.1/5.1 一起提交。
 - `retry_test.go`「Rewrite nil resends base」子测试与「custom reason and Result preserved」子测试都断言 `calls[1]==base`，冗余但无害。
 - `DoChat` 轮间不查 `ctx.Err()`（取消后仍会再发一次注定失败的请求），与旧循环一致、属行为保持，不在本次范围。
+
+## 目标对账
+
+- G1：到了 —— `platform/airouter/retry.go` 提供 `DoChat[T]`（预算/解析回调/重试改写/失败原因码/错误包裹 + Metadata 隔离）；5 处 dataenrichment 调用已迁移且手写循环清零；airouter 与 dataenrichment/service 测试全绿，行为逐项等价（verify.md §1/§3）。
+- G2：到了 —— `git diff --name-only 48d45842^ HEAD` 恰 9 个允许文件；未动 signal_detect/signal_compose/highlights/tagmanagement/entity/Embed/单次 Chat/airouter 其它文件/其它会话脏文件；schema/接口/前端/配置零变化（verify.md §2）。

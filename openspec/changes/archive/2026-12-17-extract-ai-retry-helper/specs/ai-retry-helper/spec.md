@@ -2,7 +2,7 @@
 
 ## ADDED Requirements
 
-### Requirement 1: 公共重试执行器保持每次尝试可审计
+### Requirement: 公共重试执行器保持每次尝试可审计
 
 `internal/platform/airouter` SHALL 提供 `DoChat[T]`（及 `ChatCaller`、`RetryAttempt`、`RetryOptions[T]`（含可选 `WrapChatError`）、`RetryOutcome[T]`、三个稳定原因码常量），对同一请求最多执行 `MaxAttempts` 次业务级尝试。每次尝试 SHALL 恰好调用一次 `chat.Chat(ctx, req)`，生产调用传入经 `Router` 的 caller，因此每次尝试（含失败）继续由 `Router` 各自写 `ai_call_logs`；helper 自身 MUST NOT 写库、打日志、sleep 或绕过 Router。首轮 MUST 原样发送 `base` 的 `Operation/Capability/Messages/JSONMode/JSONSchema/Temperature/MaxTokens/SessionID/Metadata/ThinkingLevel`；仅重试可经 `Rewrite` 改写消息文案，其余字段与原始 `base`（含 `Messages`/`Metadata` 副本）、其余调用方状态 MUST NOT 被污染；`WrapChatError` 设置时，`Chat` 错误 SHALL 在记录/返回前经其包裹且保留 `errors.Is` 链。
 
@@ -26,7 +26,7 @@
 - **WHEN** `Chat` 成功但 `Decode(res, attempt)` 返回错误与自定义稳定码（如 `invalid_structure`、`no_null_hypothesis`）
 - **THEN** 该次失败记录 `Result=res`（可用 `Usage`/`FinishReason`）与原样 `Reason`，不吞错因；`Decode` 返回空 reason 时归一化为 `parse_error`；`Chat` 失败时 MUST NOT 调用 `Decode`
 
-### Requirement 2: 五处 dataenrichment 调用接入后行为逐项不变
+### Requirement: 五处 dataenrichment 调用接入后行为逐项不变
 
 以下 5 处 SHALL 改由 `DoChat` 执行相同预算与校验：`board_brief.go` `generateBoardBrief`、`board_interpret.go` `boardInterpret`、`board_investigation.go` `generateBoardHypotheses`、`board_investigation_synthesis.go` `synthesizeBoardInvestigation`、`orchestrator.go` `analyze`。每处 MUST 保持原有：总预算（均 2 次）、首轮/次轮请求与纠错文案、解析器/校验函数、重试触发集合、失败出口（机械降级/`degradedBoardInterpret`/`return nil, lastErr`/`return nil, meta, error`/`analyze (after retry): %w`）、稳定原因码与快照字段（`Attempts/RetryReason/Degraded/DegradedWhy/H0Injected/RepairReason`）及写入值；`board_investigation` 第 2 次缺 H0 的机械补 H0 与 `H0Injected` 语义 MUST 保留，`synthesis` 的修复原因/坏 JSON 重试与零落库语义 MUST 保留。改后各函数 MUST NOT 自行保留手写重试 `for` 循环。
 
@@ -35,7 +35,7 @@
 - **WHEN** 运行 `dataenrichment/service` 与 `platform/airouter` 受影响测试
 - **THEN** 原有关于精确调用次数（2 次/1 次/不第 3 次）、请求 operation/session/schema、纠正文案、稳定原因码、降级文案、快照 attempts/retry_reason、错误包裹与 `errors.Is` 的断言全部保持通过；不得靠删弱测试通过
 
-### Requirement 3: 未纳入的调用与底层逻辑零变化
+### Requirement: 未纳入的调用与底层逻辑零变化
 
 `signal_detect.go`、`signal_compose.go`、`daily_report_llm.go`、`daily_report_story_highlights.go` 的重试实现，`json_parser.go`/`jsonutil` 的解析行为，`airouter` 内部 provider 降级/路由/审计/`openai_compatible.go`（含其它会话未提交改动），以及 tagmanagement/entity 等其它重试点 MUST NOT 被修改。工作区其它会话的脏文件 MUST NOT 被纳入本 change。
 

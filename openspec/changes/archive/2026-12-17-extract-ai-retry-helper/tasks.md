@@ -25,9 +25,9 @@
 
 ## 4. 文档 → G2
 
-- [ ] 4.1 归档后按归档规范在 `docs/reference/flow/data-enrichment.md` 补一条本 change 变更溯源（行为契约不变）；不改 `docs/reference/flow/ai-summary.md` 等无关文档。
+- [x] 4.1 归档后按归档规范在 `docs/reference/flow/data-enrichment.md` 补一条本 change 变更溯源（行为契约不变）；不改 `docs/reference/flow/ai-summary.md` 等无关文档。
 
 ## 5. 验证 → G1 G2
 
 - [x] 5.1 受影响包 `golangci-lint`/`go vet` 0 issues，`go build ./...` 通过；`git diff --name-only` 仅含新 helper/测试 + 5 个 dataenrichment 文件/测试 + 本 change 文档，未动清单零变化。
-- [ ] 5.2 部署验证（用户回「部署」后重启后端，核对 `/health` 200/首页 200/启动日志无新增 ERROR）；纯内部重构无手动操作；归档门禁全绿后 `openspec archive`。
+- [x] 5.2 部署验证（用户回「部署」后重启后端，核对 `/health` 200/首页 200/启动日志无新增 ERROR）；纯内部重构无手动操作；归档门禁全绿后 `openspec archive`。

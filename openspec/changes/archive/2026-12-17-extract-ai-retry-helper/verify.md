@@ -53,3 +53,5 @@
 ## 5. 部署验证（待用户许可）
 
 纯内部重构，无接口/表/配置/前端/审计格式变化；获批后重启后端核对 `/health` 200、首页 200、启动日志无新增 ERROR，再由用户决定是否归档。
+
+实际部署（2026-12-17 09:38:32）：load1 0.75（< 2.5，无 go test/vitest/nuxi，容器数 1）→ `env -u GOMAXPROCS -u GOFLAGS bash scripts/dev/start-dev.sh back --restart` 重启成功（后端 PID 777479，`/health` 200、首页 200、`Server listening on :5100` 09:38:32.224）。启动后日志 0 条 `level=ERROR`；纯内部重构，无可见/接口/表/配置/前端变化。
