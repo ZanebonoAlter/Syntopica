@@ -146,7 +146,7 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 - 按压：实心 / 描边按钮 `active:scale-[.98]` + 颜色加深；ghost / 纯图标只加深；MUST NOT 改变布局尺寸。焦点环：2px `--color-input-focus`、偏移 2px、仅 `:focus-visible`；MUST NOT 出现无替代的 `outline: none`。
 - 浮层进出场 = 透明度 0→1 + 6px 位移，进场 base ease-out、出场 fast ease-in；Esc / 点外部即刻触发关闭、焦点回触发控件。库弹层（Popover / Select / DropdownMenu）经 `app.config.ts` 对应 `content` 槽位换成同一套（`data-[state=open]:animate-in fade-in slide-in-from-top-1.5 duration-(--duration-base) ease-out`，closed 反向 fast + ease-in）。
 - 减动：`@media (prefers-reduced-motion: reduce)` 一条全局兜底（`main.css`：`*`、`*::before`、`*::after` 的 animation / transition 时长压到 0.01ms、迭代 1 次、delay 0），对库弹层与工具类同样生效；MUST NOT 逐组件写 `motion-reduce:` 分支。
-- 动画只用 `transform` / `opacity`，MUST NOT 动画布局属性、MUST NOT `transition-all`、MUST NOT 新写无限循环的脉冲；共享 keyframes 不新写（Tailwind 内置 `spin` / `pulse`、tw-animate-css `animate-in fade-in`）。登记在册的唯一例外：日报 Peel 翻页转场（`composables/usePeelTransition.ts` + `components/PeelTransition.vue`，gsap 时间线，不受 CSS 兜底影响）。
+- 动画只用 `transform` / `opacity`，MUST NOT 动画布局属性、MUST NOT `transition-all`、MUST NOT 新写无限循环的脉冲；共享 keyframes 不新写（Tailwind 内置 `spin` / `pulse`、tw-animate-css `animate-in fade-in`）。登记在册的例外：① 日报 Peel 翻页转场（`composables/usePeelTransition.ts` + `components/PeelTransition.vue`，gsap 时间线，不受 CSS 兜底影响）；② 首页前景坞 `.foreground-dock` 与 `.home-map` 的同步 `height` 过渡（`rework-home-dock-handle-and-source-jump`，两侧声明一致 `--duration-base` + `--ease-spring`，仅此两处、各自 `prefers-reduced-motion` 下 `transition: none`，见 `layout.md` 坞解剖）。
 
 ### 骨架屏（同形占位）
 

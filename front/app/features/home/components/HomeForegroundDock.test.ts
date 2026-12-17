@@ -13,7 +13,7 @@ import engineSource from './HomeEngineCard.vue?raw'
 import boardSource from './HomeBoardRanking.vue?raw'
 import reportSource from './HomeStepBar.vue?raw'
 
-vi.mock('@iconify/vue', () => ({ Icon: { props: ['icon'], template: '<span />' } }))
+vi.mock('@iconify/vue', () => ({ Icon: { props: ['icon'], template: '<span :data-icon="icon" />' } }))
 
 const missing: HomeMapSnapshot = {
   now: null,
@@ -174,7 +174,11 @@ const nuxtLinkStub = defineComponent({
 })
 
 type DockProps = InstanceType<typeof HomeForegroundDock>['$props']
-function mountDock(snapshot = published, extra: Partial<Pick<DockProps, 'loading' | 'snapshotFailed' | 'retrying'>> = {}) {
+function mountDock(
+  snapshot = published,
+  extra: Partial<Pick<DockProps, 'loading' | 'snapshotFailed' | 'retrying' | 'errors'>> = {},
+  options: { realTransition?: boolean } = {},
+) {
   const derived = deriveHomeMap(snapshot)
   const collapsed = ref(false)
   const host = mount({
@@ -187,14 +191,14 @@ function mountDock(snapshot = published, extra: Partial<Pick<DockProps, 'loading
     attachTo: document.body,
     global: {
       components: { NuxtLink: nuxtLinkStub },
-      stubs: { AppTooltip: tooltipStub },
+      stubs: { AppTooltip: tooltipStub, ...(options.realTransition ? { transition: false } : {}) },
     },
   })
   const dock = host.getComponent(HomeForegroundDock)
   const stage = (id: number) => dock.get(`[data-stage="${id}"]`)
   const head = (id: number) => stage(id).get('header')
   const action = (id: number) => head(id).get('button')
-  return { dock, stage, head, action }
+  return { dock, stage, head, action, collapsed }
 }
 
 function withRanking(scores: (number | null)[]): HomeMapSnapshot {
@@ -228,13 +232,16 @@ beforeEach(() => {
 })
 
 describe('首页前景坞现代化', () => {
-  it('展开态气泡在按钮上方避开右侧 01 格，四格保持原位', async () => {
+  it('展开态把手骑在坞上沿、气泡在按钮上方避开右侧 01 格，四格保持原位', async () => {
     const { dock } = mountDock()
-    const controls = dock.get('[data-testid="dock-controls"]')
-    const button = controls.get('button[aria-label="折叠前景坞"]')
+    const handle = dock.get('[data-testid="dock-handle"]')
+    expect(handle.element.closest('.dock-track')).toBeNull()
+    const button = handle.get('button[aria-label="折叠前景坞"]')
     expect(button.attributes('aria-expanded')).toBe('true')
+    expect(button.attributes('aria-controls')).toBe(dock.get('.dock-content').attributes('id'))
     expect(tooltipHost(button.element).attributes('data-placement')).toBe('top')
     expect(await tooltipText(tooltipHost(button.element))).toBe('点击收起')
+    expect(handle.findAll('[aria-label="读取失败，重试"]')).toHaveLength(0)
     expect(dock.findAll('[data-stage]').map(cell => [cell.attributes('data-stage'), cell.get('h2').text()]))
       .toEqual(names.map((name, index) => [String(index + 1), name]))
   })
@@ -243,7 +250,7 @@ describe('首页前景坞现代化', () => {
     localStorage.setItem(prefsKey, 'collapsed')
     const { dock } = mountDock()
     await flushPromises()
-    const button = dock.get('[data-testid="dock-controls"] button[aria-label="展开前景坞"]')
+    const button = dock.get('[data-testid="dock-handle"] button[aria-label="展开前景坞"]')
     expect(button.attributes('aria-expanded')).toBe('false')
     expect(tooltipHost(button.element).attributes('data-placement')).toBe('right')
     expect(await tooltipText(tooltipHost(button.element))).toBe('点击展开')
@@ -260,8 +267,10 @@ describe('首页前景坞现代化', () => {
     for (let id = 1; id <= 4; id++) {
       expect(numericText(stage(id).get('.dock-stage-action'))).toEqual([])
       expect(numericText(stage(id), { outsideGraphics: true })).toEqual([])
-      expect(stage(id).findAll('[role="img"]').length).toBeGreaterThan(0)
     }
+    // ① 格的图标墙容器必须用 role=group：role=img 会把瓦片按钮从可访问树里压掉
+    expect(stage(1).findAll('[role="group"]').length).toBeGreaterThan(0)
+    for (const id of [2, 3, 4]) expect(stage(id).findAll('[role="img"]').length).toBeGreaterThan(0)
     expect(dock.findAll('[data-stage] p, [data-stage] .report-remaining')).toHaveLength(0)
     expect(dock.text()).not.toMatch(/在流|下一步|自动刷新器|日报调度|正文补全失败|覆盖|归板率|1,831|775/)
     // 空闲（排队 0）不出进度线（满条会成为卡里最亮的元素，ui-review L-1）：在跑的打标 1 条、空闲的向量 0 条
@@ -274,7 +283,7 @@ describe('首页前景坞现代化', () => {
   it('报错源抽离到待修托盘，正常源保持两行且溢出数长在图上', async () => {
     const sourceFeeds = makeFeeds(31, 6)
     const { dock, stage } = mountDock({ ...published, feeds: sourceFeeds })
-    const visual = stage(1).get('[role="img"]')
+    const visual = stage(1).get('[role="group"]')
     expect(visual.attributes('aria-label')).toBe('31 个源，6 个报错')
     expect(visual.findAll('.dock-source-grid .dock-source-tile')).toHaveLength(14)
     expect(visual.findAll('.dock-source-grid [data-status="error"]')).toHaveLength(0)
@@ -316,7 +325,18 @@ describe('首页前景坞现代化', () => {
       }
     }
     expect(visual.get('.dock-source-overflow').text()).toBe('+11')
-    expect(visual.findAll('button, a, [tabindex="0"]')).toHaveLength(0)
+    // 正常源瓦片可聚焦、在 tab 序列内；待修托盘图标与「+N」不可聚焦
+    const liveTiles = visual.findAll('.dock-source-grid .dock-source-tile')
+    expect(liveTiles).toHaveLength(14)
+    for (const tile of liveTiles) {
+      expect(tile.element.tagName).toBe('BUTTON')
+      expect(tile.attributes('type')).toBe('button')
+      expect(tile.attributes('data-feed')).toBeTruthy()
+      expect(tile.attributes('disabled')).toBeUndefined()
+    }
+    const inert = [...visual.findAll('.dock-pending-tray .dock-source-tile'), visual.get('.dock-source-overflow')]
+    expect(inert).toHaveLength(7)
+    expect(inert.filter(wrapper => wrapper.element.matches('button, a, [tabindex]'))).toHaveLength(0)
     expect(articlesSource).not.toMatch(/inset 0 0 0 1px|--tile-ring/)
     expect(articlesSource).toMatch(/filter:\s*saturate\(/)
     const errorLink = stage(1).findAll('button').find(button => button.text() === '6 个源报错')!
@@ -333,7 +353,7 @@ describe('首页前景坞现代化', () => {
     const sourceFeeds = makeFeeds(4)
     const items = sourceFeeds.items.map((feed, index) => index % 2 === 0 ? { ...feed, icon: '' } : feed)
     const { stage } = mountDock({ ...published, feeds: { ...sourceFeeds, items } })
-    const visual = stage(1).get('[role="img"]')
+    const visual = stage(1).get('[role="group"]')
     expect(visual.findAll('.dock-source-tile').map(tile => tile.attributes('aria-label'))).toEqual(['信源 2', '信源 4', '信源 1', '信源 3'])
     expect(visual.findAll('.tile--fallback').map(tile => tile.attributes('aria-label'))).toEqual(['信源 1', '信源 3'])
     expect(articlesSource).toMatch(/\.tile--fallback[^}]*opacity:\s*\.4/)
@@ -599,23 +619,65 @@ describe('首页前景坞现代化', () => {
     expect(normal.dock.emitted('open-report')).toEqual([[]])
   })
 
-  it('读取中显示四格同形骨架，读取失败只在控制列提供全局重试', async () => {
+  it('读取中显示四格同形骨架，读取失败时全坞唯一重试在把手上', async () => {
     const loading = mountDock(missing, { loading: true })
     for (const name of ['articles', 'tagging', 'boards', 'report']) {
       expect(loading.dock.get(`[data-testid="dock-skeleton-${name}"]`).attributes('aria-hidden')).toBe('true')
     }
     expect(loading.dock.find(primary).exists()).toBe(false)
 
+    // 首屏全失败且没有旧值：四格状态词读取失败、四枚动作 disabled、重试只在把手
     const failed = mountDock(missing, { snapshotFailed: true })
     for (const [i, name] of actions.entries()) {
       expect(failed.head(i + 1).text()).toMatch(new RegExp(`读取失败 ·\\s*${name}`))
       expect(failed.action(i + 1).attributes('disabled')).toBeDefined()
     }
-    expect(failed.dock.findAll(`[role="progressbar"], [role="img"], ${primary}`)).toHaveLength(0)
-    const controls = failed.dock.get('[data-testid="dock-controls"]')
-    expect(controls.find('[aria-label="折叠前景坞"]').exists()).toBe(true)
-    await controls.get('[aria-label="读取失败，重试"]').trigger('click')
+    expect(failed.dock.find(primary).exists()).toBe(false)
+    expect(failed.dock.findAll('.dock-problem')).toHaveLength(0)
+    const handle = failed.dock.get('[data-testid="dock-handle"]')
+    expect(handle.find('[aria-label="折叠前景坞"]').exists()).toBe(true)
+    const failedRetries = failed.dock.findAll('[aria-label="读取失败，重试"]')
+    expect(failedRetries).toHaveLength(1)
+    expect(handle.element.contains(failedRetries[0]!.element)).toBe(true)
+    await handle.get('[aria-label="读取失败，重试"]').trigger('click')
     expect(failed.dock.emitted('retry')).toEqual([[]])
+
+    // 轮询失败但旧快照还在（U-2）：四格不清空，旧内容降透明、瓦片 disabled，重试仍只在把手
+    const stale = mountDock(published, { snapshotFailed: true })
+    for (const [i, name] of actions.entries()) {
+      expect(stale.head(i + 1).text()).toMatch(new RegExp(`读取失败 ·\\s*${name}`))
+      expect(stale.action(i + 1).attributes('disabled')).toBeDefined()
+    }
+    expect(stale.dock.find(primary).exists()).toBe(false)
+    expect(stale.dock.findAll('.dock-stage-metric[data-failed]')).toHaveLength(4)
+    expect(stale.dock.findAll('.dock-problem')).toHaveLength(0)
+    const tiles = stale.dock.findAll('.dock-source-grid .dock-source-tile')
+    expect(tiles.length).toBeGreaterThan(0)
+    for (const tile of tiles) expect(tile.attributes('disabled')).toBeDefined()
+    const staleRetries = stale.dock.findAll('[aria-label="读取失败，重试"]')
+    expect(staleRetries).toHaveLength(1)
+    expect(stale.dock.get('[data-testid="dock-handle"]').element.contains(staleRetries[0]!.element)).toBe(true)
+  })
+
+  it('单端点读取失败时该格只留状态文案，重试统一在把手', async () => {
+    const { dock, stage } = mountDock(published, { errors: { articles: '加载失败' } })
+    const problem = stage(1).get('.dock-problem')
+    expect(problem.attributes('role')).toBe('status')
+    expect(problem.text()).toBe('文章统计读取失败')
+    expect(problem.findAll('button')).toHaveLength(0)
+    expect(stage(1).find('.dock-stage-metric[data-failed]').exists()).toBe(false)
+    expect(stage(1).get('.dock-stage-status').text()).toContain('读取失败')
+    expect(dock.findAll('.dock-problem')).toHaveLength(1)
+    for (const id of [2, 3, 4]) {
+      expect(stage(id).find('.dock-problem').exists()).toBe(false)
+      expect(stage(id).find('.dock-stage-metric').exists()).toBe(true)
+    }
+    const retry = dock.findAll('[aria-label="读取失败，重试"]')
+    expect(retry).toHaveLength(1)
+    const handle = dock.get('[data-testid="dock-handle"]')
+    expect(handle.element.contains(retry[0]!.element)).toBe(true)
+    await retry[0]!.trigger('click')
+    expect(dock.emitted('retry')).toEqual([[]])
   })
 
   it('窄屏保留四个动作与失败徽章，数字仍包在图形语义里', async () => {
@@ -631,7 +693,7 @@ describe('首页前景坞现代化', () => {
     expect(dock.emitted('retry-queue')).toEqual([['tag']])
   })
 
-  it('折叠只过渡透明度与位移，不动画高度；摘要条零数字并持久化', async () => {
+  it('折叠有高度过渡且与内容并行起步；摘要条零数字并持久化', async () => {
     const css = dockSource.split('<style scoped>')[1]!
     const name = dockSource.match(/<Transition name="([^"]+)"/)?.[1]
     expect(name).toBeTruthy()
@@ -642,7 +704,8 @@ describe('首页前景坞现代化', () => {
     expect(css).toMatch(/opacity:\s*0/)
     expect(css).toMatch(/transform:\s*translateY\(-?\d+px\)/)
     expect(css).toMatch(/height:\s*var\(--home-dock-height,\s*52px\)/)
-    expect(css).not.toMatch(/transition(?:-property)?\s*:[^;{}]*\b(?:height|all)\b|transition-all/)
+    expect(css).not.toMatch(/transition-all/)
+    expect(css).toMatch(/\.foreground-dock\.foreground-dock\s*\{[^}]*transition:\s*height var\(--duration-base\) var\(--ease-spring\)/)
 
     const initial = mountDock()
     await initial.dock.get('[aria-label="折叠前景坞"]').trigger('click')
@@ -660,6 +723,104 @@ describe('首页前景坞现代化', () => {
     await flushPromises()
     expect(restored.dock.find(summary).exists()).toBe(false)
     expect(restored.dock.findAll('[data-stage]')).toHaveLength(4)
+  })
+
+  it('四格铺满整条坞：栅格无控制列、最小宽 960，把手骑上沿正中不压格头', () => {
+    const css = dockSource.split('<style scoped>')[1]!.replace(/\/\*[\s\S]*?\*\//g, '')
+    const block = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const found = [...css.matchAll(new RegExp(`(?:^|[{}])\\s*${escaped}\\s*\\{([^{}]*)\\}`, 'g'))]
+      return found.map(match => match[1]!.replace(/\s+/g, ' ').trim()).join('; ')
+    }
+    expect(block('.dock-track')).toMatch(/grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/)
+    expect(block('.dock-track')).toMatch(/min-width:\s*960px/)
+    expect(dockSource).not.toMatch(/56px|dock-controls/)
+
+    const handle = block('.dock-handle')
+    expect(handle).toMatch(/position:\s*absolute/)
+    expect(handle).toMatch(/top:\s*-10px/)
+    expect(handle).toMatch(/left:\s*50%/)
+    expect(handle).toMatch(/transform:\s*translateX\(-50%\)/)
+    expect(handle).toMatch(/background:\s*var\(--glass-bg\)/)
+    expect(handle).toMatch(/border:\s*1px solid var\(--glass-edge\)/)
+    expect(handle).toMatch(/border-radius:\s*8px 8px 0 0/)
+    // 不遮挡任一格头：把手压进坞顶的深度 ≤ 格头 padding-top
+    const overlap = Number(handle.match(/height:\s*(\d+)px/)?.[1]) - Number(handle.match(/top:\s*-(\d+)px/)?.[1])
+    const stagePadding = Number(dockSource.match(/\.dock-stage\s*\{[^}]*padding:\s*(\d+)px/)?.[1])
+    expect(overlap).toBeGreaterThan(0)
+    expect(overlap).toBeLessThanOrEqual(stagePadding)
+
+    const { dock } = mountDock()
+    const handleEl = dock.get('[data-testid="dock-handle"]').element
+    expect(handleEl.closest('.dock-track')).toBeNull()
+    expect(handleEl.closest('.foreground-dock')).toBe(dock.get('.foreground-dock').element)
+    // 把手在树序最前（Tab 顺序第一），压顶不靠树序而靠 absolute 定位
+    expect(dock.get('.foreground-dock').element.firstElementChild).toBe(handleEl)
+  })
+
+  it('折叠态把手贴着坞顶，图标翻成展开并朝右出气泡', async () => {
+    localStorage.setItem(prefsKey, 'collapsed')
+    const { dock } = mountDock()
+    await flushPromises()
+    const handle = dock.get('[data-testid="dock-handle"]')
+    expect(dock.get('.foreground-dock').classes()).toContain('is-collapsed')
+    expect(handle.find('[data-icon="mdi:chevron-up"]').exists()).toBe(true)
+    const button = handle.get('button[aria-label="展开前景坞"]')
+    expect(tooltipHost(button.element).attributes('data-placement')).toBe('right')
+    const css = dockSource.split('<style scoped>')[1]!
+    expect(css).toMatch(/\.dock-handle\s*\{[^}]*top:\s*-10px/)
+    expect(css).not.toMatch(/\.is-collapsed[^{]*\.dock-handle/)
+  })
+
+  it('折叠高度与内容并行；out-in 不叠骨架（旧内容离场完才挂新内容）', async () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    try {
+      const { dock, collapsed } = mountDock(published, {}, { realTransition: true })
+      await nextTick()
+      await dock.get('[aria-label="折叠前景坞"]').trigger('click')
+      await nextTick()
+      // 高度不等内容离场，与 dock-view 同帧起步
+      expect(collapsed.value).toBe(true)
+      expect(dock.get('.foreground-dock').classes()).toContain('is-collapsed')
+      // 但旧内容（四格）仍在商场，摘要条还没挂——两者不同时在场
+      expect(dock.find('[data-stage]').exists()).toBe(true)
+      expect(dock.find(summary).exists()).toBe(false)
+      vi.advanceTimersToNextFrame()
+      await nextTick()
+      expect(dock.find(summary).exists()).toBe(false)
+      vi.advanceTimersToNextFrame()
+      await nextTick()
+      expect(dock.find('[data-stage]').exists()).toBe(false)
+      expect(dock.find(summary).exists()).toBe(true)
+
+      await dock.get('[aria-label="展开前景坞"]').trigger('click')
+      await nextTick()
+      expect(collapsed.value).toBe(false)
+      expect(dock.find(summary).exists()).toBe(true)
+      expect(dock.find('[data-stage]').exists()).toBe(false)
+      vi.advanceTimersToNextFrame()
+      vi.advanceTimersToNextFrame()
+      await nextTick()
+      expect(dock.find(summary).exists()).toBe(false)
+      expect(dock.findAll('[data-stage]')).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('点正常源瓦片发 open-reading 带 feedId；待修托盘与「读文章」仍走既有入口', async () => {
+    const { dock, stage } = mountDock({ ...published, feeds: makeFeeds(31, 6) })
+    const tiles = stage(1).findAll('.dock-source-grid .dock-source-tile')
+    expect(tiles).toHaveLength(14)
+    await tiles[0]!.trigger('click')
+    expect(dock.emitted('open-reading')).toEqual([[{ feedId: '7' }]])
+
+    await stage(1).get('.dock-pending-tray .dock-source-tile').trigger('click')
+    expect(dock.emitted('open-reading')).toHaveLength(1)
+
+    const clean = mountDock(published)
+    await clean.action(1).trigger('click')
+    expect(clean.dock.emitted('open-reading')).toEqual([[{}]])
   })
 
   it('坞内样式不写死颜色、不用 transition-all，入场基态可见', () => {

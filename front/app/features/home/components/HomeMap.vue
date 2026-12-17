@@ -484,7 +484,7 @@ function runStatusAction(action: GlobalStatusAction) {
     <HomeForegroundDock
       v-if="!narrow" v-model:collapsed="dockCollapsed" :snapshot="data.snapshot.value" :derived="derived" :errors="data.errors"
       :loading="!mounted || data.loading.value" :snapshot-failed="data.snapshotReadFailed.value" :retrying="queueRetrying"
-      @retry="retrySnapshot" @retry-queue="retryQueue" @open-reading="emit('open-reading', {})"
+      @retry="retrySnapshot" @retry-queue="retryQueue" @open-reading="emit('open-reading', $event)"
       @manage-feeds="focusAndOpenStation(1)" @open-queue="openQueue" @navigate="navigateToDestination"
       @open-boards="openBoards" @open-report="navigateLatestDailyReport"
     />
@@ -499,7 +499,12 @@ function runStatusAction(action: GlobalStatusAction) {
   background: var(--color-bg-base);
 }
 
-.home-map { position: relative; height: calc(100% - var(--home-dock-height)); }
+.home-map {
+  position: relative;
+  height: calc(100% - var(--home-dock-height));
+  /* 与坞高同一条曲线同步过渡（D2），两边声明一字不差。 */
+  transition: height var(--duration-base) var(--ease-spring);
+}
 .home-canvas-host { position: absolute; inset: 0; }
 .home-overview {
   position: absolute;
@@ -544,4 +549,8 @@ function runStatusAction(action: GlobalStatusAction) {
 @keyframes home-queue-fade-out { to { opacity: 0; } }
 .home-queue-heading,
 :global(.ad-panel:has(.home-queue-glass) :is(.ad-close, .ad-body)) { position: relative; }
+
+@media (prefers-reduced-motion: reduce) {
+  .home-map { transition: none; }
+}
 </style>

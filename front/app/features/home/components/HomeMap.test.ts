@@ -13,7 +13,9 @@ import { useTheme } from '~/composables/useTheme'
 import Index from '~/pages/index.vue'
 import HomeControlBar from './HomeControlBar.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
+import dockSource from './HomeForegroundDock.vue?raw'
 import HomeMap from './HomeMap.vue'
+import mapSource from './HomeMap.vue?raw'
 import { HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
 import { buildCity, type CityModel } from '../scene/buildCity'
 import * as movers from '../scene/movers'
@@ -314,7 +316,7 @@ describe('前景坞接线', () => {
     cleanup.push(() => wrapper.unmount())
     await settleScene()
     const dock = wrapper.getComponent(HomeForegroundDock)
-    const trigger = dock.get('button').element as HTMLButtonElement
+    const trigger = dock.get('[data-testid="dock-handle"] button').element as HTMLButtonElement
     trigger.focus()
     dock.vm.$emit('navigate', '/settings?section=runtime-status&tab=schedulers')
     expect(navigateTo).toHaveBeenCalledExactlyOnceWith('/settings?section=runtime-status&tab=schedulers')
@@ -420,7 +422,7 @@ describe('前景坞接线', () => {
     expect(notifySuccess).toHaveBeenCalledExactlyOnceWith('重试请求已完成，请查看队列结果')
   })
 
-  it('poll 对账失败时顶栏显示读取失败，重试入口留在坞的控制列', async () => {
+  it('poll 对账失败时顶栏显示读取失败，重试入口留在坞的把手', async () => {
     snapshot.value = { ...initial, ...reportStatusReady, pollReconciled: false, pollFailed: true }
     const wrapper = mountMap()
     await settleScene()
@@ -440,6 +442,37 @@ describe('前景坞接线', () => {
     await flushPromises()
     expect(reconcileNow).toHaveBeenCalledTimes(1)
     expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it('坞里点正常源瓦片，open-reading 带 feedId 沿层传到页', async () => {
+    const feed = (id: string, title: string) => ({
+      id, title, categoryId: '1', icon: `https://example.test/${id}.png`, refreshStatus: 'success' as const,
+      articleSummaryEnabled: true, completionOnRefresh: false,
+    })
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true,
+      feeds: { total: 2, errors: 0, autoSummaryEnabled: 0, items: [feed('7', '源七'), feed('8', '源八')] },
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    const dock = wrapper.getComponent(HomeForegroundDock)
+    const tiles = dock.findAll('.dock-source-grid .dock-source-tile')
+    expect(tiles).toHaveLength(2)
+    await tiles[0]!.trigger('click')
+    expect(wrapper.emitted('open-reading')).toEqual([[{ feedId: '7' }]])
+  })
+
+  it('坞与地图用同一条 height 过渡，减动效时各自退回瞬切', () => {
+    const dockCss = dockSource.split('<style scoped>')[1]!
+    const mapCss = mapSource.split('<style scoped>')[1]!
+    const heightTransition = 'height var(--duration-base) var(--ease-spring)'
+    // 坞侧与 AppGlassSurface 的 box-shadow 过渡并列（简写会整个覆盖掉它）——两边都要在
+    expect(dockCss).toContain(heightTransition)
+    expect(dockCss).toContain('box-shadow var(--duration-fast) var(--ease-standard)')
+    expect(dockCss).toMatch(/transition:\s*height var\(--duration-base\) var\(--ease-spring\),\s*box-shadow/)
+    expect(mapCss).toContain(`transition: ${heightTransition}`)
+    expect(dockCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.foreground-dock\.foreground-dock\s*\{\s*transition:\s*none/)
+    expect(mapCss).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.home-map\s*\{\s*transition:\s*none/)
   })
 })
 

@@ -20,6 +20,9 @@ export const Z_INDEX = {
   homeCanvas: 1,
   homeBadges: 2,
   homeStationPanel: 3,
+  // 前景坞：坞根因 backdrop-filter 自成 stacking context，z auto 时会被画布宿主（homeCanvas）盖住；
+  // 把手 top:-10px 伸进画布区 10px，坞根必须压过画布。与站卡几何不重叠，不互相盖。
+  homeDock: 4,
   // 阅读页「原地全屏」层的登记值：内容在页面内铺满（非弹窗宿主），必须低于基础弹窗——
   // 红线 reading 14 要求弹窗内的全屏层盖过宿主浮层，宿主（弹窗）才把本档经 prop 抬到
   // readingFullscreen，原地全屏层自己保持 100。

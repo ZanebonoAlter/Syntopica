@@ -9,8 +9,8 @@ import AppButton from '~/components/ui/AppButton.vue'
 import { FEED_ERROR_ATTENTION_RATIO, SETTINGS_PATH_FEEDS } from '../composables/deriveHomeMap'
 import { timeLabel } from './homeStationSummary'
 
-const props = defineProps<{ snapshot: HomeMapSnapshot }>()
-const emit = defineEmits<{ navigate: [path: string] }>()
+const props = withDefaults(defineProps<{ snapshot: HomeMapSnapshot; failed?: boolean }>(), { failed: false })
+const emit = defineEmits<{ navigate: [path: string]; 'open-reading': [{ feedId: string }] }>()
 const grid = ref<HTMLElement | null>(null)
 const width = ref(216)
 useResizeObserver(grid, ([entry]) => {
@@ -49,17 +49,20 @@ function detail(feed: HomeFeedItem) {
 <template>
   <div v-if="snapshot.feeds?.total" class="dock-sources">
     <div
-      class="dock-source-visual" role="img"
+      class="dock-source-visual" role="group"
       :aria-label="`${snapshot.feeds.total} 个源，${snapshot.feeds.errors} 个报错`"
     >
       <div ref="grid" class="dock-source-grid" :class="{ 'is-compact': errorFeeds.length }">
         <AppTooltip v-for="feed in visible" :key="feed.id" :content="detail(feed)" :delay="400" multiline>
-          <span
+          <AppButton
+            size="sm" variant="ghost" icon-only
             class="dock-source-tile" :class="{ 'tile--fallback': !hasIcon(feed) }"
-            :data-status="feed.refreshStatus" :aria-label="feed.title"
+            :data-feed="feed.id" :data-status="feed.refreshStatus" :aria-label="feed.title"
+            :disabled="failed"
+            @click="emit('open-reading', { feedId: feed.id })"
           >
             <FeedIcon :icon="feed.icon" :feed-id="feed.id" :size="28" />
-          </span>
+          </AppButton>
         </AppTooltip>
         <span v-if="overflow" class="dock-source-overflow">+{{ overflow }}</span>
       </div>
@@ -128,6 +131,7 @@ function detail(feed: HomeFeedItem) {
 
 .dock-source-tile {
   position: relative;
+  padding: 0;
   background: color-mix(in srgb, var(--color-text-primary) 4%, var(--glass-card));
   transition: transform var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
@@ -140,14 +144,22 @@ function detail(feed: HomeFeedItem) {
   filter: saturate(.85);
 }
 
-.dock-source-tile:hover {
+.dock-source-tile:not(:disabled):hover {
   background: color-mix(in srgb, var(--color-text-primary) 8%, var(--glass-card));
   box-shadow: var(--shadow-subtle);
   transform: translateY(-1px);
 }
 
-.dock-source-tile:hover :deep(img),
-.dock-source-tile:hover :deep(svg) { filter: saturate(1); }
+.dock-source-tile:not(:disabled):hover :deep(img),
+.dock-source-tile:not(:disabled):hover :deep(svg) { filter: saturate(1); }
+
+/* 读取失败期间旧快照保留但不可点：点下去只会再撞一次失败的首屏端点（D7）。 */
+.dock-source-tile:disabled {
+  cursor: default;
+  opacity: .5;
+  transform: none;
+  box-shadow: none;
+}
 
 .tile--fallback :deep(svg) { opacity: .4; }
 
