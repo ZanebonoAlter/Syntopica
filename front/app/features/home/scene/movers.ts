@@ -201,7 +201,7 @@ function path3(T: GeoKit['T'], pts: readonly (readonly [number, number])[], y: (
 }
 
 function searchBranchPath(T: GeoKit['T']): CurvePath<Vector3> {
-  // Centerlines of the 05 → 06 path strips and their zebra crossing in city.ts.
+  // ⑤→⑥ 支线原中心线（小径已删；本 change 停发，待 change C 换空中载体时复用路线）。
   const point = (x: number, z: number) => new T.Vector3(x, 0, z)
   const curve = new T.CurvePath<Vector3>()
   const line = (a: Vector3, b: Vector3) => curve.add(new T.LineCurve3(a, b))
@@ -446,6 +446,9 @@ function makeSearchBranch(k: GeoKit, makeEntity: ReturnType<typeof createEntityF
     k.own(new T.MeshBasicMaterial({ color: INK_HEX, transparent: true, opacity: 0.48, depthWrite: false })),
   )
   k.scene.add(cargo, shadow)
+  // ⑤→⑥ 小径本 change 已整条删除：支线停发，货与共用投影都不显示（实体保留，空中载体归 change C）。
+  cargo.visible = false
+  shadow.visible = false
   return { cargo, shadow }
 }
 
@@ -1021,6 +1024,10 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   route('reader-path', walkers)
   // 共用投影跟着整组隐藏，不单计为一个 mover。
   route('search-branch', [searchBranch.cargo])
+  // 本 change 停发 ⑤→⑥ 支线：池里可见数恒为 0，实体仍在池内保留语义色 / 色调通道。
+  const branchPool = routes.get('search-branch')!
+  branchPool.baseCount = 0
+  branchPool.visible = 0
   const crane = new T.Group()
   k.scene.add(crane)
   k.dynBox('iron', 1.3, 0.5, 1.3, crane)
@@ -1038,11 +1045,16 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   }
 
   function syncVisibility(segment: SegmentId, pool: RoutePool): void {
-    const count = pool.state === 'halted' ? 0 : pool.baseCount
+    const count = segment === 'search-branch' ? 0 : pool.state === 'halted' ? 0 : pool.baseCount
     if (count === pool.visible) return
     pool.visible = count
     if (segment === 'port-road') {
       syncArticleTrucks()
+      return
+    }
+    if (segment === 'search-branch') {
+      searchBranch.cargo.visible = false
+      searchBranch.shadow.visible = false
       return
     }
     for (const [index, object] of pool.objects.entries()) {
@@ -1050,7 +1062,6 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
       if (segment === 'reflux') backTokens[index]!.m.visible = object.visible
     }
     if (segment === 'harbor') dynamics.ships = shipPool.slice(0, count)
-    if (segment === 'search-branch') searchBranch.shadow.visible = count > 0
     if (ringsBySegment.has(segment)) {
       dynamics.rings = [...ringsBySegment].flatMap(([id, rings]) => rings.slice(0, routes.get(id)!.visible))
     }
@@ -1101,7 +1112,7 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
       // The port road keeps two trucks at low backlog (one loaded out, one empty back);
       // the short feed pipe keeps one load, because rounding a normal 0.4 to zero would look halted.
       const minimum = segment === 'port-road' ? 2 : segment === 'furnace-feed' && density > 0 ? 1 : 0
-      pool.baseCount = Math.max(minimum, Math.round(pool.objects.length * clamp01(density)))
+      pool.baseCount = segment === 'search-branch' ? 0 : Math.max(minimum, Math.round(pool.objects.length * clamp01(density)))
       syncVisibility(segment, pool)
     },
     setSegmentTone(segment, tone) {

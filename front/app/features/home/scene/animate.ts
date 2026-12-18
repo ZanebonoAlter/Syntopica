@@ -231,6 +231,7 @@ function animateTower(d: Dynamics, anim: number, night: number, tint: Color): vo
     ping.mat.color.copy(c2.set(PING_DAY_HEX)).multiply(tint).lerp(c1.set(PING_HEX), 0.15 + night * 0.85)
   }
   tower.dish.rotation.y = (anim * Math.PI) / 4
+  tower.dish2.rotation.y = (anim * Math.PI) / 4
   tower.beacon.mat.color.copy(tower.beacon.base).multiply(tint).lerp(c1.set(NEON_GLOW_HEX), night * 0.92).multiplyScalar(0.35 + 0.65 * Math.sin((anim * Math.PI) / 1.4) ** 2)
 }
 

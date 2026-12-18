@@ -40,6 +40,7 @@ export const LIFT = {
   road: 0.34,
   /** 压在路面上的标线 / 箭头 */
   mark: 0.36,
+  /** 回流道虚线标线层（原箭头层的名字沿用） */
   chevron: 0.37,
 } as const
 
@@ -197,6 +198,14 @@ export class SurfaceIndex {
       if (x >= s.x0 && x <= s.x1 && z >= s.z0 && z <= s.z1 && s.top > top) top = s.top
     }
     return top
+  }
+
+  /** 只读覆盖查询：该点是否落在任一登记面内（可按余量外扩）。不改 `liftAt` / `surfaceY` 语义。 */
+  covers(x: number, z: number, margin = 0): boolean {
+    for (const s of this.items) {
+      if (x >= s.x0 - margin && x <= s.x1 + margin && z >= s.z0 - margin && z <= s.z1 + margin) return true
+    }
+    return false
   }
 }
 
@@ -396,25 +405,22 @@ export function road(k: GeoKit, role: string, x0: number, x1: number, z0: number
   k.surfaces.add({ x0, x1, z0, z1, top: LIFT.road + stripIndex * 0.005 })
 }
 
-/** 回流道西侧等宽转角：每层共边，接缝只铺顶面，不留横穿开口的侧壁。 */
+/** 回流道西侧等宽转角（改走 R5）：只保留南北段，从 R5 南缘 z=-32 南下到港前段。 */
 export function westRefluxElbow(k: GeoKit): void {
-  // At the harbor end, butt against the existing asphalt instead of overlapping it at the same height.
-  const west = -64, inner = -60, east = 30, north = -57, join = -53, south = 5.4
+  const west = -64, inner = -60, north = -32, south = 5.4
   for (const [role, edge, top] of [['shoulder', ROAD.shoulder, LIFT.shoulder], ['curb', ROAD.curb, LIFT.curb]] as const) {
-    // Only the exposed rim: no curb under the other road where depth bias can bring it through.
-    for (const [x0, x1, z0, z1] of [
-      [west - edge, west, north - edge, south], [west, east, north - edge, north],
-      [inner, east, join, join + edge], [inner, inner + edge, join + edge, south],
-    ] as const) {
-      slab(k, role, x0, x1, z0, z1, { top, step: 8 })
-      k.surfaces.add({ x0, x1, z0, z1, top })
+    // 只铺外露路缘；两端（R5 / 港前段）让位给已有同层，避免同高重面。
+    const zStart = north + edge
+    const zEnd = south - edge
+    for (const [x0, x1] of [[west - edge, west], [inner, inner + edge]] as const) {
+      slab(k, role, x0, x1, zStart, zEnd, { top, step: 8 })
+      k.surfaces.add({ x0, x1, z0: zStart, z1: zEnd, top })
     }
   }
   const top = LIFT.road
-  slab(k, 'road', west, east, north, join, { top, z1WallFrom: inner })
-  slab(k, 'road', west, inner, join, south, { top, z0Wall: false, z1WallFrom: inner })
-  k.surfaces.add({ x0: west, x1: east, z0: north, z1: join, top })
-  k.surfaces.add({ x0: west, x1: inner, z0: join, z1: south, top })
+  // 北端接 R5 路面（不铺横穿开口的墙），南端接港前段路面（不铺南侧墙）。
+  slab(k, 'road', west, inner, north, south, { top, z0Wall: false, z1WallFrom: inner })
+  k.surfaces.add({ x0: west, x1: inner, z0: north, z1: south, top })
 }
 
 /** 步行小径：石色路面，两侧用低窄路缘收边。 */
@@ -440,38 +446,6 @@ export function dashesZ(k: GeoKit, z0: number, z1: number, x: number, w = 0.22, 
   for (let z = z0; z < z1 - len; z += gap) ground(k, 'mark', x - w / 2, x + w / 2, z, z + len, { lift })
 }
 
-/** 回流道上的箭头标线 */
-export function chevrons(k: GeoKit, pts: readonly (readonly [number, number])[], lift: number = LIFT.chevron): void {
-  const b = k.groundBucket('chevron')
-  for (let i = 0; i < pts.length - 1; i++) {
-    const [ax, az] = pts[i]!
-    const [bx, bz] = pts[i + 1]!
-    const len = Math.hypot(bx - ax, bz - az)
-    const n = Math.max(1, Math.floor(len / 7))
-    const dx = (bx - ax) / len
-    const dz = (bz - az) / len
-    const px = -dz
-    const pz = dx
-    const s = 0.85
-    for (let q = 0; q < n; q++) {
-      const cx = ax + dx * ((q + 0.5) * len) / n
-      const cz = az + dz * ((q + 0.5) * len) / n
-      const leftX = cx - dx * s - px * s
-      const leftZ = cz - dz * s - pz * s
-      const rightX = cx - dx * s + px * s
-      const rightZ = cz - dz * s + pz * s
-      const tipX = cx + dx * s * 0.6
-      const tipZ = cz + dz * s * 0.6
-      k.pushGroundTri(
-        b,
-        leftX, sampledHeight(leftX, leftZ) + lift, leftZ,
-        rightX, sampledHeight(rightX, rightZ) + lift, rightZ,
-        tipX, sampledHeight(tipX, tipZ) + lift, tipZ,
-      )
-    }
-  }
-}
-
 export const plinth = (k: GeoKit, x: number, z: number, w: number, d: number, h = 0.45, lift: number = LIFT.grass): void => {
   k.box('base', x, surfaceY(x, z, lift, k.surfaces), z, w, h, d)
 }
@@ -483,11 +457,12 @@ export function lamp(k: GeoKit, x: number, z: number, h = 3.2, lift: number = LI
   k.glow(x, y + 0.14, z, 5.4)
 }
 
-/** 树：锥形分层冠（不再是两个方块叠罗汉）；树干按细杆口径给 8 边。 */
-export function tree(k: GeoKit, x: number, z: number, s = 1, kind?: string, lift: number = LIFT.grass): void {
+/** 树：锥形分层冠（不再是两个方块叠罗汉）；树干按细杆口径给 8 边。
+ *  `rng` 供中景摆放用独立随机源（给了 `kind` + `rng` 时不碰 `k.rnd()` 共享序列）。 */
+export function tree(k: GeoKit, x: number, z: number, s = 1, kind?: string, lift: number = LIFT.grass, rng?: () => number): void {
   const y = surfaceY(x, z, lift, k.surfaces)
   const role = kind ?? k.pick(['leaf', 'leaf2', 'leaf3'])
-  const turn = k.rnd() * Math.PI
+  const turn = (rng ? rng() : k.rnd()) * Math.PI
   k.cyl('trunk', x, y, z, 0.15 * s, 0.22 * s, 1.4 * s, 8, { ink: false })
   k.cone(role, x, y + 0.95 * s, z, 1.32 * s, 2.5 * s, 8, { ry: turn })
   k.cone(role, x, y + 2.1 * s, z, 0.96 * s, 2.1 * s, 8, { ry: turn + 0.45 })

@@ -12,7 +12,6 @@ import { station03 } from './stationsHarbor'
 import { station06 } from './stationTower'
 import { station07 } from './stationHall'
 import { station08, station09, station10 } from './stationsTown'
-import { DECK_Y, LIFT } from './terrain'
 
 function makeMovers(kit = new GeoKit(T, new T.Scene())) {
   const inputs: DynamicsInputs = {
@@ -202,10 +201,10 @@ describe('路段实体', () => {
     animateDynamics(movers, 0, 0, new T.Color(0xffffff))
     const { g, m } = movers.backTokens[0]!
     const truckStart = g.getWorldPosition(new T.Vector3())
-    expect([truckStart.x, truckStart.z]).toEqual([22, -50])
+    expect([truckStart.x, truckStart.z]).toEqual([17.4, -41.7])
     const { x, y, z } = m.getWorldPosition(new T.Vector3())
-    expect(Math.hypot(x - 22, z + 50)).toBeLessThan(0.17) // 车斗中心距车体轴心 0.15。
-    expect(y).toBeCloseTo(movers.surfaceY(22, -50) + 0.88, 6)
+    expect(Math.hypot(x - 17.4, z + 41.7)).toBeLessThan(0.17) // 车斗中心距车体轴心 0.15。
+    expect(y).toBeCloseTo(movers.surfaceY(17.4, -41.7) + 0.88, 6)
     expect(m.parent).toBe(g)
   })
 
@@ -449,27 +448,23 @@ describe('路段实体', () => {
     expect(truck.quaternion.angleTo(truckRotation)).toBeCloseTo(0, 6)
   })
 
-  it('⑤→⑥ 的共用投影不透明度至少 0.45，高于路面且不随货物起伏', () => {
+  it('⑤→⑥ 支线本 change 停发：货与共用投影都不可见', () => {
     const kit = new GeoKit(T, new T.Scene())
     buildCityTexture(kit, new T.Vector3())
     const movers = makeMovers(kit)
     const { cargo, shadow } = movers.searchBranch
     const tint = new T.Color(0xffffff)
-    expect((shadow.material as T.MeshBasicMaterial).opacity).toBeGreaterThanOrEqual(0.45)
-    const sample = () => {
-      const world = cargo.getWorldPosition(new T.Vector3())
-      const surface = movers.surfaceY(world.x, world.z)
-      const shadowY = shadow.getWorldPosition(new T.Vector3()).y
-      expect(surface).toBeCloseTo(DECK_Y + LIFT.path, 6)
-      expect(shadowY - surface).toBeCloseTo(0.09, 6)
-      return { shadowY, cargoY: world.y }
-    }
+    expect(cargo.visible).toBe(false)
+    expect(shadow.visible).toBe(false)
     animateDynamics(movers, 3.75, 0, tint)
-    const first = sample()
-    animateDynamics(movers, 1.875, 0, tint)
-    const second = sample()
-    expect(first.cargoY - second.cargoY).toBeCloseTo(0.12, 6)
-    expect(second.shadowY).toBeCloseTo(first.shadowY, 6)
+    expect(cargo.visible).toBe(false)
+    expect(shadow.visible).toBe(false)
+    // 即使积压 / 密度驱动到该段，支线仍不发车
+    applyThroughput(movers, fresh, { tag: 300, embedding: 600 }, { tag: 2, embedding: 0.4 })
+    movers.setDensity('search-branch', 1)
+    animateDynamics(movers, 2.5, 0, tint)
+    expect(cargo.visible).toBe(false)
+    expect(shadow.visible).toBe(false)
   })
 })
 
@@ -489,10 +484,13 @@ describe('路段三态', () => {
       expect(roots[id].length, id).toBeGreaterThan(0)
       expect(roots[id].filter(o => o.visible), id).toHaveLength(0)
     }
-    for (const id of [...retained, 'reflux', 'reader-path', 'search-branch'] as const) {
+    for (const id of [...retained, 'reflux', 'reader-path'] as const) {
       expect(roots[id].length, id).toBeGreaterThan(0)
       expect(roots[id].filter(o => o.visible), id).toHaveLength(roots[id].length)
     }
+    // ⑤→⑥ 支线本 change 停发：阶段切开也不显示
+    expect(roots['search-branch'].length).toBeGreaterThan(0)
+    expect(roots['search-branch'].filter(o => o.visible)).toHaveLength(0)
   })
 
   it('回流道密度归零或 ⑨ 停机时车货一起隐藏，恢复时一起回来', () => {
