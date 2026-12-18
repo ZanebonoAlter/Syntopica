@@ -75,7 +75,6 @@
 | `topic_analysis_cursors` | 主题分析游标 | `models.TopicAnalysisCursor` |
 | `article_topic_tags` | 文章-主题关联 | `models.ArticleTopicTag` |
 | `topic_tag_relations` | 标签层级关系 | `models.TopicTagRelation` |
-| `tag_merge_suggestions` | 标签合并建议 | `models.TagMergeSuggestion` |
 | `tag_category_meta` | 标签分类默认展示属性（AutoMigrate 建表、四列 text 无主键；**当前无读写路径、库内 0 行**，展示属性实际由代码常量提供） | `tagmanagement/models.TagCategoryMeta` |
 
 #### 语义标签/板块 → [`tables/semantic-labels.md`](tables/semantic-labels.md)（flow: `semantic-board`）
@@ -106,7 +105,6 @@
 | ------ | ------ | ---------- |
 | `embedding_config` | 向量配置（键值对） | `models.EmbeddingConfig` |
 | `embedding_queues` | 向量生成队列 | `models.EmbeddingQueue` |
-| `merge_reembedding_queues` | 合并后重算向量队列 | `models.MergeReembeddingQueue` |
 | `related_event_embeddings` | 相关事件派生向量缓存（可丢弃索引，`related-events` 能力） | `tagmanagement/models.RelatedEventEmbedding` |
 
 #### 任务队列 → [`tables/job-queues.md`](tables/job-queues.md)（flow: `content-enrichment`）
@@ -243,8 +241,6 @@
 │  │  behaviors│  │       │  ├─────────────────┤ │
 │  ├───────────┤  │       │  │ embedding_queues │ │
 │  │ user_     │  │       │  ├─────────────────┤ │
-│  │ preferences│ │       │  │ merge_reembedding│ │
-│  ├───────────┤  │       │  │   _queues        │ │
 │  │ firecrawl_│  │       │  ├─────────────────┤ │
 │  │   jobs    │  │       │  │ topic_tag_       │ │
 │  ├───────────┤  │       │  │   analyses       │ │

@@ -1,5 +1,5 @@
 // Package service is a thin facade that re-exports symbols from its
-// domain-focused sub-packages (core, board, merge, auxlabel).
+// domain-focused sub-packages (core, board, auxlabel).
 // External consumers (handler/, wire.go) continue to import
 // "syntopica-backend/internal/tagmanagement/service" and reference
 // service.Xxx without knowing the internal split.
@@ -10,7 +10,6 @@ import (
 	"syntopica-backend/internal/tagmanagement/service/auxrepair"
 	"syntopica-backend/internal/tagmanagement/service/board"
 	"syntopica-backend/internal/tagmanagement/service/core"
-	"syntopica-backend/internal/tagmanagement/service/merge"
 )
 
 // InvalidateMatchCache invalidates the semantic-board match cache (board
@@ -25,25 +24,24 @@ func InvalidateMatchCache() {
 // ============================================================================
 
 type (
-	TopicTag                     = core.TopicTag
-	AggregatedTopicTag           = core.AggregatedTopicTag
-	ExtractedTag                 = core.ExtractedTag
-	ExtractionInput              = core.ExtractionInput
-	TopicTagSummary              = core.TopicTagSummary
-	PendingArticle               = core.PendingArticle
-	GetTopicArticlesParams       = core.GetTopicArticlesParams
-	TagResolutionRequest         = core.TagResolutionRequest
-	TagResolutionResponse        = core.TagResolutionResponse
-	SimilarTagInfo               = core.SimilarTagInfo
-	TagMatchResult               = core.TagMatchResult
-	TagCandidate                 = core.TagCandidate
-	AuxiliaryLabel               = core.AuxiliaryLabel
-	EmbeddingService             = core.EmbeddingService
-	EmbeddingQueueService        = core.EmbeddingQueueService
-	EmbeddingConfigService       = core.EmbeddingConfigService
-	MergeReembeddingQueueService = core.MergeReembeddingQueueService
-	EdgeGCRequest                = core.EdgeGCRequest
-	EdgeGCResult                 = core.EdgeGCResult
+	TopicTag               = core.TopicTag
+	AggregatedTopicTag     = core.AggregatedTopicTag
+	ExtractedTag           = core.ExtractedTag
+	ExtractionInput        = core.ExtractionInput
+	TopicTagSummary        = core.TopicTagSummary
+	PendingArticle         = core.PendingArticle
+	GetTopicArticlesParams = core.GetTopicArticlesParams
+	TagResolutionRequest   = core.TagResolutionRequest
+	TagResolutionResponse  = core.TagResolutionResponse
+	SimilarTagInfo         = core.SimilarTagInfo
+	TagMatchResult         = core.TagMatchResult
+	TagCandidate           = core.TagCandidate
+	AuxiliaryLabel         = core.AuxiliaryLabel
+	EmbeddingService       = core.EmbeddingService
+	EmbeddingQueueService  = core.EmbeddingQueueService
+	EmbeddingConfigService = core.EmbeddingConfigService
+	EdgeGCRequest          = core.EdgeGCRequest
+	EdgeGCResult           = core.EdgeGCResult
 )
 
 // ============================================================================
@@ -84,15 +82,10 @@ var (
 )
 
 var (
-	NewEmbeddingService                 = core.NewEmbeddingService
-	NewEmbeddingQueueService            = core.NewEmbeddingQueueService
-	NewEmbeddingConfigService           = core.NewEmbeddingConfigService
-	NewMergeReembeddingQueueService     = core.NewMergeReembeddingQueueService
-	MergeReembeddingQueueFactory        = core.MergeReembeddingQueueFactory
-	DefaultMergeReembeddingQueueFactory = core.DefaultMergeReembeddingQueueFactory
-	BackfillPersonMetadata              = core.BackfillPersonMetadata
-	EnqueueMergeReembedding             = core.EnqueueMergeReembedding
-	MergeTags                           = core.MergeTags
+	NewEmbeddingService       = core.NewEmbeddingService
+	NewEmbeddingQueueService  = core.NewEmbeddingQueueService
+	NewEmbeddingConfigService = core.NewEmbeddingConfigService
+	BackfillPersonMetadata    = core.BackfillPersonMetadata
 )
 
 // ============================================================================
@@ -145,14 +138,6 @@ func InvalidateMatchingConfigCache() {
 }
 
 // ============================================================================
-// Type / function re-exports from merge/
-// ============================================================================
-
-var (
-	HardMergeTags = core.HardMergeTags
-)
-
-// ============================================================================
 // Type / function re-exports from auxlabel/
 // ============================================================================
 
@@ -189,27 +174,6 @@ const (
 )
 
 var NewCompositeLabelService = auxlabel.NewCompositeLabelService
-
-// ============================================================================
-// Function re-exports from merge/
-// ============================================================================
-
-type (
-	ScanProgress     = merge.ScanProgress
-	EvaluateProgress = merge.EvaluateProgress
-)
-
-var (
-	StartFullScan              = merge.StartFullScan
-	StartEvaluation            = merge.StartEvaluation
-	WaitForScanChannel         = merge.WaitForScanChannel
-	WaitForEvaluateChannel     = merge.WaitForEvaluateChannel
-	IsScanRunning              = merge.IsScanRunning
-	IsEvaluateRunning          = merge.IsEvaluateRunning
-	CancelEvaluation           = merge.CancelEvaluation
-	GetScanProgressChannel     = merge.GetScanProgressChannel
-	GetEvaluateProgressChannel = merge.GetEvaluateProgressChannel
-)
 
 var (
 	NewAuxiliaryLabelService           = auxlabel.NewAuxiliaryLabelService

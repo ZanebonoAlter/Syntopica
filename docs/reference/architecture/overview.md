@@ -66,10 +66,9 @@ Feed 管理（`backend-go/internal/reader/`）和文章管理构成系统的基�
 
 此外，`tagmanagement` 还承担了以下高级能力：
 
-- Tag embedding 向量化与自动合并（源 DELETE，不再使用 status='merged'）
+- Tag embedding 向量化
 - Event 标签多行 embedding（semantic title + event_keyword 关键词行）
 - SemanticBoard 匹配与升级建议
-- 合并后 re-embedding 队列
 - Sector（板块概念）生成：auto / LLM / manual 三种模式
 - rebuild_jobs 重建任务（模板变更触发批量重放）
 - 7 Phase 层级清理（僵尸 Tag → 低质量 → 空 Node → 同 Level 去重 → Template 校验 → Sector 健康 → 聚类信号）
@@ -133,7 +132,7 @@ Syntopica/
 │   │   ├── pages/            # Nuxt 路由入口（index, discovery, search, settings, tags/[boardId]）
 │   │   ├── plugins/          # Nuxt 插件（chunk-error-fallback, dayjs, iconify-local, nav-loading）
 │   │   ├── stores/           # Pinia store（api, articles, discovery, feeds）
-│   │   ├── types/            # 领域类型定义（api, article, category, feed, ai, common, discovery, reading_behavior, scheduler, search, tagMerge）
+│   │   ├── types/            # 领域类型定义（api, article, category, feed, ai, common, discovery, reading_behavior, scheduler, search）
 │   │   └── utils/            # 常量和纯工具函数（api, date, text, constants 等；单测就近 *.test.ts）
 │   ├── server/api/           # Nuxt 服务端工具（fetch-feed.post.ts）
 │   ├── public/               # 静态资源

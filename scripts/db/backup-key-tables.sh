@@ -52,7 +52,6 @@ EXCLUDED=(
   firecrawl_jobs
   tag_jobs
   embedding_queues
-  merge_reembedding_queues
   notifications
   discovery_runs
   discovery_run_items

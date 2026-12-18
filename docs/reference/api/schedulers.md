@@ -97,7 +97,7 @@
 
 ### 全局分析暂停（`/api/analysis/pause`）
 
-分析暂停总闸：暂停时分析类 job（`content_completion` / `daily_report` / `board_upgrade_suggest` / lifeline 系列等）不 lease，三个队列 worker（tag / embedding / merge-reembedding）不消费；`auto_refresh`、`firecrawl` 与维护类不受影响（语义与清单见 [flow/scheduler.md](../flow/scheduler.md) §业务约束 7）。开关持久化在 `ai_settings.analysis_paused`，重启后保持。
+分析暂停总闸：暂停时分析类 job（`content_completion` / `daily_report` / `board_upgrade_suggest` / lifeline 系列等）不 lease，两个队列 worker（tag / embedding）不消费；`auto_refresh`、`firecrawl` 与维护类不受影响（语义与清单见 [flow/scheduler.md](../flow/scheduler.md) §业务约束 7）。开关持久化在 `ai_settings.analysis_paused`，重启后保持。
 
 **本 API 的 `paused` 只反映用户意图**（`UserPaused()`），不叠加模型健康度；实际生效的暂停是「用户暂停 || 模型不健康」，模型健康度另有读写口（`/api/ai/health*`）。
 

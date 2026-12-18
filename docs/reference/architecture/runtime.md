@@ -262,7 +262,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 1. **① `srv.Shutdown`（5s 上限）**：先关 listener——**端口立即释放**（不再等进程退出），同时排空在途 HTTP 请求；超时强制关闭（有界优先）
 2. **② 描述修复 worker 停止（外包 10s 上限）**：先 `appCancel()` 取消应用生命周期 ctx，再在独立 goroutine 里 `stopRepairExecutorFn()` join worker（DB 释放前不允许还有 worker 在写）；超时只告警、不谎称已 join，也不阻断后续步骤。demo 模式（`runtime == nil`）时 worker 从未启动，本步为 no-op
 3. **③ `Registry.StopAll(30s)`**（`runtime != nil` 时）：逐个停调度器，上限保持历史值；超时只记 warn
-4. **④ 工作队列停止（外包 10s 上限）**：`tagging.StopAllWorkers()`（tag queue / embedding / merge-reembedding 三队列）在独立 goroutine 里跑，外层 `select` + 10s 兜底；超时只告警不重试（卡死的 worker 随进程退出，队列持久化保证可恢复）。`workers.go` 本体零改动
+4. **④ 工作队列停止（外包 10s 上限）**：`tagging.StopAllWorkers()`（tag queue / embedding 两队列）在独立 goroutine 里跑，外层 `select` + 10s 兜底；超时只告警不重试（卡死的 worker 随进程退出，队列持久化保证可恢复）
 5. **⑤ 停包内库**：先关闭连接池，再用 `pg_ctl stop -m fast`（12s），超时再用 `-m immediate`（5s）。外部库跳过此步。
 
 关停耗时汇总一行：`shutdown steps: http=…s repair=…s registry=…s workers=…s total=…s pg=…ms`。任一步 panic / 异常 / 超时都**不阻断后续步骤**（每步独立 recover，失败记 warn）；序列结束 `close(done)` → main 正常 return → 执行 tracer flush、`logging.Close()` 等 defer。`DEMO_READ_ONLY=1` 不启动调度器，但仍会摘 HTTP 端口；端口占用等启动错误仍以非零退出码结束。

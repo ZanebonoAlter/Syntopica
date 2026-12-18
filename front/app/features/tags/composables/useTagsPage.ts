@@ -25,7 +25,6 @@ export function useTagsPage() {
   const showMatchingConfigDialog = ref(false)
   const matchingConfigSaving = ref(false)
   const matchingConfigError = ref<string | null>(null)
-  const showMergePreview = ref(false)
   const showArticlePreview = ref(false)
 
   // Article preview
@@ -187,12 +186,6 @@ export function useTagsPage() {
     matchingConfigError.value = res.error || res.message || '保存失败，请重试'
   }
 
-  // ---- Aux label actions ----
-  function handleMergeComplete() {
-    void auxLabels.loadAuxiliaryLabels()
-    void boardCRUD.loadBoards()
-  }
-
   // ---- Lifecycle ----
   onMounted(() => {
     void boardCRUD.loadBoards()
@@ -227,7 +220,7 @@ export function useTagsPage() {
     handleMergeAuxLabel: auxLabels.handleMergeAuxLabel,
 
     // Additional state
-    showUpgradeDialog, showMatchingConfigDialog, showMergePreview, showArticlePreview,
+    showUpgradeDialog, showMatchingConfigDialog, showArticlePreview,
 
     // Article preview
     selectedPreviewArticle, previewArticles, loadingPreviewArticle,
@@ -247,8 +240,5 @@ export function useTagsPage() {
     // Matching config
     matchingConfig, matchingConfigLoading, matchingConfigSaving, matchingConfigError,
     handleOpenMatchingConfig, handleSaveMatchingConfig,
-
-    // Composite methods
-    handleMergeComplete,
   }
 }

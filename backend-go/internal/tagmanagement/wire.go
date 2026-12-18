@@ -54,14 +54,12 @@ func init() {
 		&tagmodels.BoardUpgradeSuggestion{},
 		&tagmodels.CompositeComponent{},
 		&tagmodels.EmbeddingConfig{},
-		&tagmodels.MergeReembeddingQueue{},
 		&tagmodels.RelatedEventEmbedding{},
 		&tagmodels.TagCategoryMeta{},
 		&tagmodels.TopicTagAnalysis{},
 		&tagmodels.TopicTagBoardLabel{},
 		&tagmodels.TopicTagEmbedding{},
 		&tagmodels.TopicTagSemanticLabel{},
-		&tagmodels.TagMergeSuggestion{},
 	)
 	// 实体主体身份层三表（normalize-event-subject-entities T1：模型清单由
 	// models/entity_subject.go 自带；约束/FK 由迁移 20261112_0001 钉死）。
@@ -162,13 +160,11 @@ var (
 // ============================================================================
 
 var (
-	RegisterWatchedTagsRoutes           = handler.RegisterWatchedTagsRoutes
-	RegisterTagManagementRoutes         = handler.RegisterTagManagementRoutes
-	RegisterTagMergePreviewRoutes       = handler.RegisterTagMergePreviewRoutes
-	RegisterTagQueueRoutes              = handler.RegisterTagQueueRoutes
-	RegisterSemanticBoardRoutes         = handler.RegisterSemanticBoardRoutes
-	RegisterEmbeddingQueueRoutes        = handler.RegisterEmbeddingQueueRoutes
-	RegisterMergeReembeddingQueueRoutes = handler.RegisterMergeReembeddingQueueRoutes
+	RegisterWatchedTagsRoutes    = handler.RegisterWatchedTagsRoutes
+	RegisterTagManagementRoutes  = handler.RegisterTagManagementRoutes
+	RegisterTagQueueRoutes       = handler.RegisterTagQueueRoutes
+	RegisterSemanticBoardRoutes  = handler.RegisterSemanticBoardRoutes
+	RegisterEmbeddingQueueRoutes = handler.RegisterEmbeddingQueueRoutes
 	// RegisterAuxiliaryDescriptionRepairRoutes registers the four
 	// description-repair resources (board-health-triage-advice tasks
 	// 2.2/2.5/2.6). The service is injected so the routes and the background

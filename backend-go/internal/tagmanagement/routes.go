@@ -9,11 +9,9 @@ import (
 // RegisterRoutes registers all tagmanagement module routes under the given router group.
 func RegisterRoutes(rg *gin.RouterGroup) {
 	RegisterEmbeddingQueueRoutes(rg)
-	RegisterMergeReembeddingQueueRoutes(rg)
 	RegisterTagQueueRoutes(rg)
 	RegisterTagManagementRoutes(rg)
 	RegisterWatchedTagsRoutes(rg)
-	RegisterTagMergePreviewRoutes(rg)
 	RegisterSemanticBoardRoutes(rg)
 
 	// 辅助标签描述修复链（board-health-triage-advice tasks 2.2/2.5/2.6）：

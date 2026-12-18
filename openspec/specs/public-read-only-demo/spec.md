@@ -22,7 +22,6 @@ The system SHALL provide a self-contained Docker Compose configuration that laun
 
 - **WHEN** the demo is launched with `DEMO_READ_ONLY=1`
 - **THEN** all non-GET requests to `/api/*` return HTTP 405 with `{"error":"read-only demo"}`
-- **AND** the two side-effecting GET SSE endpoints (`/api/topic-tags/merge-preview/scan/stream`, `/api/topic-tags/merge-preview/evaluate/stream`) return 405
 - **AND** no background schedulers run (no RSS refresh, no LLM daily-report generation, no firecrawl crawling)
 - **AND** the `/ws` WebSocket endpoint is not registered (frontend degrades silently)
 

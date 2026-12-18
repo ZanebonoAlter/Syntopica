@@ -44,7 +44,6 @@ vi.mock('~/features/tags/composables/useTagsPage', async () => {
       upgradePersistedGenerating: ref(false),
       showUpgradeDialog: ref(false),
       showMatchingConfigDialog: ref(false),
-      showMergePreview: ref(false),
       showBackfillDialog: ref(false),
       showLabelPool: ref(false),
       showCreateBoard: ref(false),
@@ -139,7 +138,6 @@ async function mountRadar(boards: RadarBoard[], success = true, topLanes?: Radar
         AddSemanticBoardDialog: { name: 'AddSemanticBoardDialog', props: ['visible'], template: '<div data-testid="add-board-stub" />' },
         UpgradeSuggestionPanel: true,
         MatchingConfigDialog: true,
-        TagMergePreview: true,
         BackfillProgress: true,
         AuxiliaryLabelPool: true,
         CompositeLabelPool: true,
@@ -526,7 +524,7 @@ describe('BoardRadarView — 8A.1 报刊式总览（已批准原型）', () => {
     expect(wrapper.find('.rd-headline').text()).toBe('2 个板块值得关注，其中 1 个达到热点阈值')
     expect(wrapper.find('.rd-meta').text()).toContain('今日线索 12')
     expect(wrapper.find('.rd-meta').text()).not.toContain('升温')
-    for (const id of ['radar-more-upgrade', 'radar-more-backfill', 'radar-more-matching', 'radar-more-merge', 'radar-more-labels']) {
+    for (const id of ['radar-more-upgrade', 'radar-more-backfill', 'radar-more-matching', 'radar-more-labels']) {
       expect(wrapper.find(`[data-testid="${id}"]`).exists()).toBe(true)
     }
   })

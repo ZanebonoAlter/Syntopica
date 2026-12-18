@@ -134,18 +134,6 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 │  禁用标签 (status=disabled) 不参与 L1/L2 匹配                           │
 └─────────────────────────────────────────────────────────────────────────┘
                               ↓
-┌─ Tag 合并（源 DELETE）───────────────────────────────────────────────────┐
-│  手动触发，定时标签维护不执行合并                                        │
-│                                                                          │
-│  pgvector 余弦相似度 > 0.97 的标签对:                                    │
-│  → 迁移 article_topic_tags (source → target)                             │
-│  → DELETE topic_tag_embeddings WHERE source                              │
-│  → DELETE topic_tags WHERE id = source                                   │
-│                                                                          │
-│  注：不再使用 status='merged' 或 status='inactive'，源 Tag 硬删除。      │
-│  → INSERT INTO merge_reembedding_queues (重算目标 Tag embedding)         │
-└─────────────────────────────────────────────────────────────────────────┘
-                              ↓
 ┌─ SemanticBoard 匹配 ──────────────────────────────────────────────────────┐
 │  读取 tag 的辅助标签和 active SemanticBoard composition                  │
 │                                                                          │
@@ -276,23 +264,23 @@ DATA_LIFECYCLE.md  = "数据怎么变的"（哪些表被写入、状态字段怎
 - 重试：`max_attempts` 默认 3，可重试失败按 1 / 2 / 4… 分钟退避（帽 30 分钟）重置为 `pending`；文案/截断/空输出等不可重试错误直接 `failed`。
 - 启动收敛：`leased → pending`（同 `firecrawl_jobs` / `tag_jobs`）；**行级清除**：completed 保留 1 天、failed 保留 30 天，由 `log_cleanup` 每日删除（译文已固化在 `articles.translated_*`）。
 
-**embedding_queues / merge_reembedding_queues**（SELECT FOR UPDATE SKIP LOCKED，`core/embedding_queue.go`）：
+**embedding_queues**（SELECT FOR UPDATE SKIP LOCKED，`core/embedding_queue.go`）：
 
 - 状态机：`pending → processing → completed / failed`
 - worker `Start()` 时一次性把残留 `processing → pending`。失败时 `markFailed` 置 `failed`、`retry_count++`，**无自动重试**，仅靠手动 `RetryFailed()` API 重置 failed→pending。
-- 行级清除：`embedding_queues` 的 `completed` 行由 `log_cleanup` 保留 30 天后删除（`merge_reembedding_queues` 及 failed 行仍无限累积）。
+- 行级清除：`embedding_queues` 的 `completed` 行由 `log_cleanup` 保留 30 天后删除（failed 行仍无限累积）。
 
 ### 明确无自动清理的表（累积型）
 
 以下表当前**没有任何基于时间或状态的定时清除**，行会一直增长，需要人工/运维介入：
 
-- 队列表：`merge_reembedding_queues` 全部行；`embedding_queues` 的 failed 行（30 天后由 `log_cleanup` 清除；completed 行 1 天后清除）
+- 队列表：`embedding_queues` 的 failed 行（30 天后由 `log_cleanup` 清除；completed 行 1 天后清除）
 - **通知：`notifications` 表不受清理，但有 500 行写入路径内上限淘汰**（淘汰最旧已读行，全未读才淘汰最旧未读，见 `internal/platform/notification/service.go`）
 - 日报：`board_daily_reports` / `daily_report_sections` / `daily_report_threads` / `daily_report_section_relations`（日报重生成仅删当日同 report 的旧分区，非 TTL 清理）
 - 持久话题与观察：`board_persistent_topics`（仅一次性迁移裁剪 candidate、状态机自驱动 candidate→active→archived，无时间型删除）、`board_topic_watches`、`topic_watch_hits`
 - 升级建议：`board_upgrade_suggestions`（仅 watch 软回收为 dismissed，不删行；confirmed/dismissed 行累积）
 - 阅读与偏好：`reading_behaviors`（仅孤儿清理，无 TTL）、`user_preferences`（**表已废弃**，仅可能残留在未开启 `MIGRATIONS_ALLOW_DESTRUCTIVE` 的环境；删除路径按存在性探测清理）
-- 基础数据：`articles` / `topic_tags` / `topic_tag_embeddings` / `semantic_labels` / `ai_call_logs`（仅 tag 合并会硬删被合并源）
+- 基础数据：`articles` / `topic_tags` / `topic_tag_embeddings` / `semantic_labels` / `ai_call_logs`
 
 ---
 
@@ -363,6 +351,10 @@ digest_configs (推送配置)
 ---
 
 ## 更新日志
+
+### 2026-12-18
+
+- retire-tag-merge：`tag_merge_suggestions` 与 `merge_reembedding_queues` 两表由迁移 `20261218_0001` DROP；标签合并（扫描/评估/合并改名、合并再嵌入队列）整体下线，数据生命周期图与队列表清单同步移除
 
 ### 2026-07-19
 

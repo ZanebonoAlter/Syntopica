@@ -15,7 +15,6 @@ func newTestRouter() *gin.Engine {
 	r := gin.New()
 	r.Use(ReadOnly())
 	r.GET("/api/categories", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
-	r.GET("/api/topic-tags/merge-preview/scan/stream", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 	r.POST("/api/categories", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 	return r
 }
@@ -97,21 +96,6 @@ func TestReadOnly_AllowsOptionsInDemoMode(t *testing.T) {
 	w := do(t, r, http.MethodOptions, "/api/categories")
 	if w.Code == http.StatusMethodNotAllowed {
 		t.Fatalf("OPTIONS (CORS preflight) must not be blocked in demo mode, got %d", w.Code)
-	}
-}
-
-func TestReadOnly_BlocksSideEffectingGetStreams(t *testing.T) {
-	withEnv(t, "DEMO_READ_ONLY", "1")
-	r := newTestRouter()
-
-	for _, path := range []string{
-		"/api/topic-tags/merge-preview/scan/stream",
-		"/api/topic-tags/merge-preview/evaluate/stream",
-	} {
-		w := do(t, r, http.MethodGet, path)
-		if w.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("side-effecting GET %s should be blocked, got %d", path, w.Code)
-		}
 	}
 }
 

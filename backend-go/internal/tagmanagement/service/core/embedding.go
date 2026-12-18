@@ -483,38 +483,6 @@ func activeTagFilter(db *gorm.DB) *gorm.DB {
 	return db.Where("status = ? OR status = ? OR status IS NULL", "active", "")
 }
 
-type mergeReembeddingEnqueuer interface {
-	Enqueue(sourceTagID, targetTagID uint) error
-}
-
-var DefaultMergeReembeddingQueueFactory = func() mergeReembeddingEnqueuer {
-	return NewMergeReembeddingQueueService(nil)
-}
-
-var MergeReembeddingQueueFactory = DefaultMergeReembeddingQueueFactory
-
-// EnqueueMergeReembedding enqueues a merge re-embedding task for the given source and target tags.
-func EnqueueMergeReembedding(sourceTagID, targetTagID uint) error {
-	return MergeReembeddingQueueFactory().Enqueue(sourceTagID, targetTagID)
-}
-
-// MergeTags hard-deletes sourceTag after migrating all references to targetTag.
-func MergeTags(sourceTagID, targetTagID uint) error {
-	if sourceTagID == targetTagID {
-		return fmt.Errorf("cannot merge tag into itself (id=%d)", sourceTagID)
-	}
-
-	if err := HardMergeTags(repository.Repo.DB(), sourceTagID, targetTagID); err != nil {
-		return err
-	}
-
-	if err := MergeReembeddingQueueFactory().Enqueue(sourceTagID, targetTagID); err != nil {
-		return fmt.Errorf("enqueue merge re-embedding task: %w", err)
-	}
-
-	return nil
-}
-
 // SaveEmbedding saves or updates a tag's embedding in the database.
 // If the actual vector dimension differs from the column definition, it alters the column type.
 func (s *EmbeddingService) SaveEmbedding(embedding *tagmodels.TopicTagEmbedding) error {

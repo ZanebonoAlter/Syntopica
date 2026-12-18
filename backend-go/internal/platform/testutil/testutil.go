@@ -174,11 +174,10 @@ func startContainerAndConnect() error {
 	// Verbatim copy of production (database.InitDB): AutoMigrate must NOT create
 	// FK constraints, because the versioned migrations are the source of truth
 	// for which FKs exist. Production drops several FKs on purpose (e.g.
-	// fk_topic_tag_relations_*, fk_merge_reembedding_queues_*) so that
-	// MergeTags/HardMergeTags can hard-delete a tag still referenced from those
-	// tables. With the default gorm.Config{} AutoMigrate would CREATE those FKs
-	// and never drop them, leaving the test DB stricter than production and
-	// breaking those code paths for no real reason.
+	// fk_topic_tag_relations_*) so that tag cleanup paths can delete a tag still
+	// referenced from those tables. With the default gorm.Config{} AutoMigrate
+	// would CREATE those FKs and never drop them, leaving the test DB stricter
+	// than production and breaking those code paths for no real reason.
 	db, err := openGorm(connStr)
 	if err != nil {
 		return fmt.Errorf("gorm open: %w", err)
@@ -521,10 +520,9 @@ func runTestMigrations(t *testing.T, db *gorm.DB) error {
 			&tagmodels.BoardComposition{}, &tagmodels.BoardUpgradeSuggestion{},
 			&tagmodels.BoardHealthSnapshot{},
 			&tagmodels.CompositeComponent{}, &tagmodels.EmbeddingConfig{},
-			&tagmodels.MergeReembeddingQueue{}, &tagmodels.TagCategoryMeta{},
+			&tagmodels.TagCategoryMeta{},
 			&tagmodels.TopicTagAnalysis{}, &tagmodels.TopicTagBoardLabel{},
 			&tagmodels.TopicTagEmbedding{}, &tagmodels.TopicTagSemanticLabel{},
-			&tagmodels.TagMergeSuggestion{},
 			// 相关事件派生缓存（enable-story-cross-day-continuation）：
 			// tagmanagement/wire.go 的同一份注册清单（此处不能 blank import 域根，会循环）。
 			&tagmodels.RelatedEventEmbedding{},

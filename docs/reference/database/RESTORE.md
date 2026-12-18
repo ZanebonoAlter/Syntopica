@@ -116,13 +116,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:5100/health   # 期望
 - 已应用集合的来源：恢复库的 `schema_migrations` 表（档内有它时）；历史档无该表 → 回退为「源码里的全部迁移」并在报告中标注。
 - **缺口只进报告，不影响退出码**——被排除的都是可再生表（日志/缓存/队列），恢复后由 AutoMigrate 按 model 重建，是否可接受交人工判读。
 
-当前排除清单中被迁移触及的 6 张（实测）：
+当前排除清单中被迁移触及的 5 张（实测）：
 
 | 表 | 被触及处数 |
 | --- | --- |
 | `ai_call_logs` | 5 |
 | `ai_embedding_cache` | 3 |
-| `merge_reembedding_queues` | 2 |
 | `cross_board_relation_runs` | 2 |
 | `embedding_queues` | 1 |
 | `topic_watch_hits` | 1 |

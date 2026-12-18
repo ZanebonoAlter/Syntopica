@@ -20,11 +20,11 @@ Syntopica 使用分层配置系统：后端 YAML 配置文件、覆盖文件值�
 | `SYNTOPICA_PG_BIN` | 否 | `<服务端 exe 所在目录>/pgsql/bin` | 包内 PostgreSQL 的 `bin` 目录 |
 | `CORS_ORIGINS` | 否 | `"http://localhost:3000,http://localhost:3000"` | 逗号分隔的允许 CORS 来源列表（首尾空白会被裁剪）。**精确匹配**（`middleware/cors.go` 逐条比对，无通配回退）：跨 origin 部署时须逐个列出浏览器地址栏里的 origin；同源部署（前端由后端同源托管或反代提供）下不参与。见[部署指南](deployment.md)「多机 / 远程访问」节。 |
 | `MIGRATIONS_ALLOW_DESTRUCTIVE` | 否 | *(未设置)* | 仅设为 `"1"` 时启用破坏性数据库迁移（含 `TRUNCATE`/`DROP` 的历史数据清理迁移）。**生产环境绝不设置**；dev/本地开发设 `"1"` 以执行历史数据清理。见 [部署指南](deployment.md#破坏性迁移开关)。 |
-| `DEMO_READ_ONLY` | 否 | *(未设置)* | 公开只读 demo 开关，**仅裸 `1` 生效**（`middleware.IsDemoReadOnly()` 去空白后比较，但 `cmd/server/main.go` 用原值比较——写成 ` 1 ` 会出现「API 只读已生效、后台调度却照常启动」的半开状态）。置 `1` 时：① `/api` 挂 `middleware.ReadOnly()`——放行 OPTIONS 与 GET，其余方法 405 `read-only demo`，两个 merge-preview SSE GET 流也拦；② 不注册 `/ws`；③ 整个 `StartRuntime()` 跳过（无调度器、无启动自愈/序列对齐/孤儿收敛，保证演示快照零写入）。见[部署指南](deployment.md)「公开只读 Demo」与 `demo/docker-compose.demo.yml`（`DEMO_READ_ONLY: "1"`） |
+| `DEMO_READ_ONLY` | 否 | *(未设置)* | 公开只读 demo 开关，**仅裸 `1` 生效**（`middleware.IsDemoReadOnly()` 去空白后比较，但 `cmd/server/main.go` 用原值比较——写成 ` 1 ` 会出现「API 只读已生效、后台调度却照常启动」的半开状态）。置 `1` 时：① `/api` 挂 `middleware.ReadOnly()`——放行 OPTIONS 与 GET，其余方法 405 `read-only demo`；② 不注册 `/ws`；③ 整个 `StartRuntime()` 跳过（无调度器、无启动自愈/序列对齐/孤儿收敛，保证演示快照零写入）。见[部署指南](deployment.md)「公开只读 Demo」与 `demo/docker-compose.demo.yml`（`DEMO_READ_ONLY: "1"`） |
 | `SYNTOPICA_PARENT_PID` | 否 | *(未设置 = 不监视)* | 要监视的父进程号，必须是正整数。设置后每秒比较自身父进程号，一旦不一致即触发优雅关停（stdout 的 `shutdown` 事件 `reason` 为 `parent-exited`）。桌面壳 spawn sidecar 时自动注入壳的 pid，壳被强杀后 sidecar 数秒内自尽。非整数或 ≤0 记一条 Warn 后忽略。**服务器装法不要设**——nohup / setsid / systemd / 容器拉起时父进程先退是常态，设了会被误杀 |
 | `STORAGE_ICON_DIR` | 否 | `"data/icons"` | feed 图标本地化存储根目录（实际文件在 `feeds/` 子目录），由后端 `/icons` 静态路由对外服务 |
 | `IMAGE_CACHE_MAX_MB` | 否 | `256` | 图片代理（`GET /api/image-proxy`）磁盘缓存总量上限（MB，整数）。超限按最近访问时间（mtime）从旧淘汰到 90% 水位；`"0"` 禁用缓存（每次回源）；负数/非法值回落默认。缓存目录固定 `data/image-cache/`（URL SHA-256 命名），**整目录删除即可热清缓存**（图床内容变更需强一致时），下次访问自动重建。 |
-| `COMPRESS_MIN_BYTES` | 否 | `1024`（1 KiB） | 响应体 gzip 压缩的最小阈值（字节，整数）：小于该值的响应保持 identity（gzip 帧开销超过收益）。压缩在应用进程内做内容协商（`middleware.Compress()`，不交给反代）：每响应写 `Vary: Accept-Encoding`，跳过已压缩媒体类型/已带 `Content-Encoding` 的响应/WebSocket 升级/Range 请求/两个 merge-preview SSE 流。`0` = 全部压缩；负数/非法值回落默认 |
+| `COMPRESS_MIN_BYTES` | 否 | `1024`（1 KiB） | 响应体 gzip 压缩的最小阈值（字节，整数）：小于该值的响应保持 identity（gzip 帧开销超过收益）。压缩在应用进程内做内容协商（`middleware.Compress()`，不交给反代）：每响应写 `Vary: Accept-Encoding`，跳过已压缩媒体类型/已带 `Content-Encoding` 的响应/WebSocket 升级/Range 请求。`0` = 全部压缩；负数/非法值回落默认 |
 | `BOCHA_API_KEY` | 否 | *(空)* | **部署兜底**——博查 key 首选在设置界面「博查搜索」配（存 `ai_settings` 表，动态生效）。此 env 仅用于无界面/CI/容器部署，与 `configs/config.yaml` 的 `bocha.api_key` 同为兜底（优先级：界面 DB > env > config.yaml）。全空→`web_search` 降级 Noop（返回错误 JSON，agent 自降级、不阻断） |
 | `BOCHA_ENDPOINT` | 否 | `"https://api.bochaai.com/v1/web-search"` | 博查通搜 endpoint（原始网页结果模式）的**兜底**值；界面可覆盖。仅在需要切换 endpoint（如代理/镜像）时设 |
 | `COMTRADE_API_KEY` | 否 | *(空)* | UN Comtrade 订阅 key 的**兜底**（研究数据源域，change integrate-research-data-sources）。**首选在设置界面「研究数据源」配**（存 `ai_settings` 表 `comtrade_config`，动态生效免重启，同博查语义）；优先级：界面 DB > env > `configs/config.yaml` `comtrade.api_key`。全空→`un_comtrade` 源在目录中 disabled 且取数报「配置缺失」型 SOURCE_UNAVAILABLE（消息指向配置项），其余三源（EIA/JODI/WDI）匿名可用不受影响。key 获取：comtradedeveloper.un.org 订阅 Free APIs 产品（详见下方「研究数据源」节） |
@@ -225,7 +225,7 @@ log:
 | --- | --- | --- |
 | slog（业务主干） | `logs/app.log` | 文件启用时**不再**扇出 stdout |
 | Gin 访问 / 恢复日志 | `logs/app.log` | `gin.DefaultWriter` / `DefaultErrorWriter` 复用同一个 lumberjack 实例 |
-| zap 桥（embedding / merge 队列） | `logs/app.log` | `NewZapLogger` 与 slog 同通道 |
+| zap 桥（embedding 队列） | `logs/app.log` | `NewZapLogger` 与 slog 同通道 |
 | 启动横幅 / 进程级崩溃 stderr | `backend-go/nohup.out` | 仅兜底，正常运行时 KB 级 |
 
 - 查看日志：`tail -f backend-go/logs/app.log`
