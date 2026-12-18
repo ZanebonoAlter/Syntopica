@@ -503,7 +503,6 @@ SemanticBoard 管理面板
 | ---- | -------- |
 | `GET /api/semantic-boards/suggest-auxiliaries?label=&description=` | 全局建议：embed 查询文本 → 与 active aux cosine 排序，分页返回候选 |
 | `GET /api/semantic-boards/:id/suggest-auxiliaries` | 版块级建议：以版块 `label+description` 为查询，排除已在该版块 composition 里的 aux |
-| `GET /api/auxiliary-labels/clusters` | 聚类：cosine 距离 < 0.2 的连通分量（size≥2），10 分钟缓存，`?refresh=true` 强制重算 |
 | `POST /api/auxiliary-labels/gc` | GC 回收，`mode` ∈ `dry_run/disable/delete/recalculate`，可选 `grace_days` |
 | `POST /api/auxiliary-labels/merge-alias` | alias 合并（source→target） |
 | `POST /api/auxiliary-labels/:id/disable` | 禁用单个 aux |

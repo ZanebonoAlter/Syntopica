@@ -32,8 +32,6 @@ vi.mock('~/features/tags/composables/useTagsPage', async () => {
     useTagsPage: () => ({
       boards: ref([]),
       auxiliaryLabels: ref([]),
-      auxClusters: ref([]),
-      auxUnclusteredCount: ref(0),
       auxLoading: ref(false),
       auxSearchQuery: ref(''),
       auxStatusFilter: ref(''),
@@ -52,7 +50,6 @@ vi.mock('~/features/tags/composables/useTagsPage', async () => {
       setPage: vi.fn(),
       loadBoards: vi.fn(),
       loadAuxiliaryLabels: vi.fn(),
-      loadClusters: vi.fn(),
       handleUpdatePage: vi.fn(),
       handleDisableAuxLabel: vi.fn(),
       handleMergeAuxLabel: vi.fn(),

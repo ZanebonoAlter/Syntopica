@@ -40,8 +40,6 @@ const poolTab = ref<'aux' | 'composite'>('aux')
 const {
   boards: govBoards,
   auxiliaryLabels,
-  auxClusters,
-  auxUnclusteredCount,
   auxLoading,
   auxSearchQuery,
   auxStatusFilter,
@@ -66,7 +64,6 @@ const {
   handleOpenMatchingConfig,
   handleSaveMatchingConfig,
   loadAuxiliaryLabels,
-  loadClusters,
   handleUpdatePage,
   handleDisableAuxLabel,
   handleMergeAuxLabel,
@@ -82,7 +79,6 @@ function openAdvanced(kind: RadarAdvancedKind): void {
   else {
     labelsOpen.value = true
     void loadAuxiliaryLabels()
-    void loadClusters()
   }
 }
 
@@ -146,8 +142,6 @@ async function handleAddBoard(data: {
     <AuxiliaryLabelPool
       v-if="poolTab === 'aux'"
       :labels="auxiliaryLabels"
-      :clusters="auxClusters"
-      :unclustered-count="auxUnclusteredCount"
       :loading="auxLoading"
       :search-query="auxSearchQuery"
       :status-filter="auxStatusFilter"
@@ -158,7 +152,6 @@ async function handleAddBoard(data: {
       @disable="handleDisableAuxLabel"
       @merge="handleMergeAuxLabel"
       @refresh="loadAuxiliaryLabels"
-      @select-cluster="() => {}"
     />
     <CompositeLabelPool v-else @changed="loadAuxiliaryLabels" />
   </AppDialog>

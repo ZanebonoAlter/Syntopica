@@ -42,7 +42,7 @@ flowchart LR
   Map --> Actions[用户点入口：阅读层、功能弹窗或跳转]
 ```
 
-快照不随页面加载冻结：九个轻量端点（`/semantic-boards/overview`、`/semantic-boards`、`/daily-reports/today`、`/articles/stats`、`/feeds/ingest-stats`、`/feeds/board-hit-stats`、`/content-completion/overview`、`/discovery/catalog/status`、`/annotations?page_size=1`）随**既有 `/api/poll` 节拍**重拉——同周期每端点至多一次、同端点不并发、失败保留上一份并标过期；`dataAsOf` 取 `poll.server_time`。贵端点（日报缺口、待定推荐、`thread-relations`、`section-timeline`、`sections/:id/lifecycle`、`lane-dynamics`、`auxiliary-labels/clusters`）仍只在开对应卡片 / 弹窗 / drawer 时懒加载，不进轮询。所以 21:00 出报后停留的首页会自己跟上「今天已出报」。
+快照不随页面加载冻结：九个轻量端点（`/semantic-boards/overview`、`/semantic-boards`、`/daily-reports/today`、`/articles/stats`、`/feeds/ingest-stats`、`/feeds/board-hit-stats`、`/content-completion/overview`、`/discovery/catalog/status`、`/annotations?page_size=1`）随**既有 `/api/poll` 节拍**重拉——同周期每端点至多一次、同端点不并发、失败保留上一份并标过期；`dataAsOf` 取 `poll.server_time`。贵端点（日报缺口、待定推荐、`thread-relations`、`section-timeline`、`sections/:id/lifecycle`、`lane-dynamics`）仍只在开对应卡片 / 弹窗 / drawer 时懒加载，不进轮询（`GET /api/auxiliary-labels/clusters` 已随 retire-aux-label-clusters 下线，不再存在）。所以 21:00 出报后停留的首页会自己跟上「今天已出报」。
 
 阶段聚合 → 主动作（三条管线各管一摊，与 change `rework-home-flow-status` 的 `design-diagram.md` 一致）：
 

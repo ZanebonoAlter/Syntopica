@@ -62,7 +62,7 @@ function toTotal(res: ApiResponse<unknown>): ApiResponse<number> {
  * - 失败响应透传 `success=false`（`data` 置空），由 `useHomeMapData` 决定「保留旧值标过期 /
  *   缺省不列」，本层不清零、不 toast。
  * - 贵端点（`thread-relations` / `section-timeline` / `sections/:id/lifecycle` /
- *   `lane-dynamics` / `auxiliary-labels/clusters`）这里**没有封装**——首页永远调不到。
+ *   `lane-dynamics`）这里**没有封装**——首页永远调不到（`auxiliary-labels/clusters` 已整体下线）。
  */
 export function useHomeMapApi() {
   /** ② `/articles/stats`：`total` 带 `WHERE archived=false` → `unarchived`。 */

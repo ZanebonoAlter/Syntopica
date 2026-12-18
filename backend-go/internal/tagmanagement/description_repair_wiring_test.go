@@ -360,8 +360,9 @@ func TestDescriptionRepairWiringKeepsExistingAuxRoutes(t *testing.T) {
 	w, _ := wiringGet(r, "/api/auxiliary-labels")
 	require.Equal(t, http.StatusOK, w.Code, "the auxiliary-label list must still work")
 
+	// retire-aux-label-clusters: the O(N^2) clustering endpoint is gone.
 	w, _ = wiringGet(r, "/api/auxiliary-labels/clusters")
-	require.Equal(t, http.StatusOK, w.Code, "the auxiliary-label clusters must still work")
+	require.Equal(t, http.StatusNotFound, w.Code, "the auxiliary-label clusters endpoint must be retired")
 }
 
 // TestDescriptionRepairWiringOrderContract (B6 review Low 4): the chain is

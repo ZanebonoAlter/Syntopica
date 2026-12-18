@@ -190,7 +190,6 @@ export function useTagsPage() {
   onMounted(() => {
     void boardCRUD.loadBoards()
     void auxLabels.loadAuxiliaryLabels()
-    void auxLabels.loadClusters()
   })
 
   onUnmounted(() => {
@@ -207,14 +206,11 @@ export function useTagsPage() {
 
     // Auxiliary labels
     auxiliaryLabels: auxLabels.auxiliaryLabels,
-    auxClusters: auxLabels.auxClusters,
-    auxUnclusteredCount: auxLabels.auxUnclusteredCount,
     auxLoading: auxLabels.auxLoading,
     auxSearchQuery: auxLabels.auxSearchQuery,
     auxStatusFilter: auxLabels.auxStatusFilter,
     auxPagination: auxLabels.auxPagination,
     loadAuxiliaryLabels: auxLabels.loadAuxiliaryLabels,
-    loadClusters: auxLabels.loadClusters,
     handleUpdatePage: auxLabels.handleUpdatePage,
     handleDisableAuxLabel: auxLabels.handleDisableAuxLabel,
     handleMergeAuxLabel: auxLabels.handleMergeAuxLabel,
