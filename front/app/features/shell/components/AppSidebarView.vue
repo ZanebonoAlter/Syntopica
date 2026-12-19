@@ -5,7 +5,6 @@ import { SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from '~/utils/constants'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
-import FeedActionMenu from '~/components/feed/FeedActionMenu.vue'
 import type { WatchedTag } from '~/api/watchedTags'
 import type { HomeBoard } from '~/api/normalizers/homeMap'
 
@@ -50,9 +49,7 @@ const emit = defineEmits<{
   favoritesClick: []
   allArticlesClick: []
   editCategory: [categoryId: string]
-  editFeed: [feedId: string]
   deleteCategory: [categoryId: string, categoryName: string]
-  markFeedAsRead: [feedId: string]
   startResizing: [event: MouseEvent]
   stopResizing: []
   watchedTagsClick: []
@@ -141,16 +138,6 @@ const readingBackLabel = computed(() => {
 function handleReadingBack() {
   if (returnsToMap.value) emit('closeReading')
   else handleAllArticlesClick()
-}
-
-async function handleMarkFeedAsRead(feedId: string) {
-  const response = await articlesStore.markAllAsRead({ feedId })
-  if (!response.success) return
-
-  const feed = feedsStore.feeds.find(f => f.id === feedId)
-  if (feed && feed.unreadCount) {
-    feed.unreadCount = 0
-  }
 }
 
 import '~/components/layout/AppSidebar.css'
@@ -378,10 +365,6 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
                   <span class="truncate">{{ feed.title }}</span>
                 </AppTooltip>
               </AppButton>
-
-              <div class="feed-action-wrapper">
-                <FeedActionMenu :feed-id="feed.id" :feed-title="feed.title" @mark-as-read="handleMarkFeedAsRead" @edit="$emit('editFeed', $event)" />
-              </div>
             </div>
           </div>
         </div>
@@ -433,10 +416,6 @@ const navigateTo = useNuxtApp().$router ? (path: string) => useNuxtApp().$router
                         <span class="truncate">{{ feed.title }}</span>
                       </AppTooltip>
                     </AppButton>
-
-                    <div class="feed-action-wrapper">
-                      <FeedActionMenu :feed-id="feed.id" :feed-title="feed.title" @mark-as-read="handleMarkFeedAsRead" @edit="$emit('editFeed', $event)" />
-                    </div>
                   </div>
                 </div>
               </div>

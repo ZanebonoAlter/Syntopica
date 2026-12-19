@@ -309,7 +309,7 @@ UI 复审 MUST NOT 只覆盖本次 change 新增组件/原型对照；涉及共�
 | `MarginNotesRail.vue` | 9100 | 主动重构该批注侧栏时改取 `Z_INDEX.readingDialog` |
 | `ArticlePreviewModal.vue` | 9100 / 9200（本地常量） | 主动重构该预览弹窗时改取 `Z_INDEX.readingDialog` / `Z_INDEX.readingFullscreen` |
 | ~~`AppTooltip.vue`~~ | ~~9999~~ | ✅ 已收敛（`standardize-ui-primitives-and-motion`）：内胆换 `UTooltip`，层级取 `Z_INDEX.toast` |
-| ~~`FeedActionMenu.vue`~~ | ~~9999~~ | ✅ 已收敛（同上）：改 `AppDropdownMenu`，层级取 `popover` 档 |
+| ~~`FeedActionMenu.vue`~~ | ~~9999~~ | ✅ 已收敛（同上）：改 `AppDropdownMenu`，层级取 `popover` 档；组件已随 `remove-sidebar-feed-action-menu` 删除 |
 | ~~`NotifyContainer.vue`~~ | ~~9999（Tailwind `z-[9999]`）~~ | ✅ 已收敛（同上）：层级取 `Z_INDEX.toast` |
 | ~~`AppSidebarDrawer.vue`~~ | ~~1000 / 1001~~ | ✅ 已收敛（同上）：遮罩 `Z_INDEX.dialog` + 面板 `nestedOverlayZ(Z_INDEX.dialog)` |
 | `DateAssociationMarker.vue` | 1000 | 主动重构该标记时收敛到档位表（`Z_INDEX.dialog`） |

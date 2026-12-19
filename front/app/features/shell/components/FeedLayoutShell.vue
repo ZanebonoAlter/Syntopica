@@ -689,11 +689,6 @@ function handleDrawerEditCategory(categoryId: string) {
   handleEditCategory(categoryId)
 }
 
-function handleDrawerEditFeed(feedId: string) {
-  closeDrawerAndResetToListTop()
-  handleEditFeed(feedId)
-}
-
 async function handleDrawerDeleteCategory(categoryId: string, categoryName: string) {
   closeDrawerAndResetToListTop()
   await handleDeleteCategory(categoryId, categoryName)
@@ -705,11 +700,6 @@ function toggleSidebar() {
 
 function handleEditCategory(categoryId: string) {
   editCategoryId.value = categoryId
-}
-
-function handleEditFeed(feedId: string) {
-  // unify-feed-summary-toggles：编辑入口统一到 settings 深链（原弹窗编辑器已移除）
-  router.push({ path: '/settings', query: { feed: feedId, section: 'feeds' } })
 }
 
 async function handleDeleteCategory(categoryId: string, categoryName: string) {
@@ -787,7 +777,6 @@ import '~/components/FeedLayout.css'
         @favorites-click="handleFavoritesClick"
         @all-articles-click="handleAllArticlesClick"
         @edit-category="handleEditCategory"
-        @edit-feed="handleEditFeed"
         @delete-category="handleDeleteCategory"
         @watched-tags-click="handleWatchedTagsClick"
         @watched-tag-click="handleWatchedTagClick"
@@ -915,7 +904,6 @@ import '~/components/FeedLayout.css'
         @board-click="drawerOpen = false; handleBoardClick($event)"
         @all-articles-click="handleDrawerAllArticlesClick"
         @edit-category="handleDrawerEditCategory"
-        @edit-feed="handleDrawerEditFeed"
         @delete-category="handleDrawerDeleteCategory"
         @watched-tags-click="handleDrawerWatchedTagsClick"
         @watched-tag-click="handleDrawerWatchedTagClick"

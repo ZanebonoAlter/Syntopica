@@ -112,7 +112,6 @@ vi.mock('~/features/shell/components/AppSidebarView.vue', async () => {
         'favoritesClick',
         'allArticlesClick',
         'editCategory',
-        'editFeed',
         'deleteCategory',
         'watchedTagsClick',
         'watchedTagClick',

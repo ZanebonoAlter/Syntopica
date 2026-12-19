@@ -92,7 +92,6 @@ const PILOT_FILES = [
   'features/feeds/components/FeedEmptyGuide.vue',
   'components/ui/NotificationPanel.vue',
   'components/ui/AppSidebarDrawer.vue',
-  'components/feed/FeedActionMenu.vue',
   'components/dialog/AddFeedDialog.vue',
   'components/dialog/EditCategoryDialog.vue',
   'components/dialog/AddCategoryDialog.vue',
