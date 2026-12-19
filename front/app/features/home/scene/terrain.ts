@@ -387,8 +387,28 @@ export function uplands(k: GeoKit): void {
   k.addGeom('hillFar', k.rawGeom(islands), { x: 0, y: 0, z: 0, ink: false })
 }
 
-/** 道路：路肩（最宽最矮）→ 路缘 → 路面三层真实厚度；同时登记落脚高度供动件 / 杆件对地。 */
-export function road(k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, stripIndex = 0): void {
+/** 把长轴区间按让口（hole，半宽已含该层外扩）切成若干子区间；端点自然出侧壁。 */
+function cutMouths(lo: number, hi: number, holes: readonly { at: number; half: number }[]): [number, number][] {
+  let parts: [number, number][] = [[lo, hi]]
+  for (const h of holes) {
+    const a = h.at - h.half
+    const b = h.at + h.half
+    const next: [number, number][] = []
+    for (const [s, e] of parts) {
+      if (b <= s || a >= e) { next.push([s, e]); continue }
+      if (a > s) next.push([s, a])
+      if (b < e) next.push([b, e])
+    }
+    parts = next
+  }
+  return parts.filter(([s, e]) => e - s > 1e-6)
+}
+
+/** 道路：路肩（最宽最矮）→ 路缘 → 路面三层真实厚度；同时登记落脚高度供动件 / 杆件对地。`mouths` 是路口让口（长轴坐标）。 */
+export function road(
+  k: GeoKit, role: string, x0: number, x1: number, z0: number, z1: number, stripIndex = 0,
+  mouths?: readonly { at: number; half: number }[],
+): void {
   const { left, right } = LAND
   const alongX = x1 - x0 >= z1 - z0
   const grow = (d: number): [number, number, number, number] => alongX
@@ -398,7 +418,12 @@ export function road(k: GeoKit, role: string, x0: number, x1: number, z0: number
   for (const [layer, d, top] of layers) {
     const [a, b, c, e] = grow(d)
     // 路肩和路缘用粗步长：顶面大部分被上层盖住。
-    slab(k, layer, a, b, c, e, { top, bottom: ROAD.foot, stripIndex, step: 8 })
+    const [lo, hi] = alongX ? [a, b] as const : [c, e] as const
+    const holes = (mouths ?? []).map(m => ({ at: m.at, half: m.half + d }))
+    for (const [s, t] of cutMouths(lo, hi, holes)) {
+      if (alongX) slab(k, layer, s, t, c, e, { top, bottom: ROAD.foot, stripIndex, step: 8 })
+      else slab(k, layer, a, b, s, t, { top, bottom: ROAD.foot, stripIndex, step: 8 })
+    }
     k.surfaces.add({ x0: a, x1: b, z0: c, z1: e, top: top + stripIndex * 0.005 })
   }
   slab(k, role, x0, x1, z0, z1, { top: LIFT.road, bottom: ROAD.foot, stripIndex })

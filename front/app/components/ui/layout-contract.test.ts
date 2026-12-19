@@ -46,6 +46,15 @@ describe('浮层层级档位表（Z_INDEX）', () => {
   })
 })
 
+describe('首页舞台局部层级', () => {
+  it('画布 < 徽章 < 工位卡 < 站面板 < 前景坞（工位卡压过站徽章）', () => {
+    expect(Z_INDEX.homeCanvas).toBeLessThan(Z_INDEX.homeBadges)
+    expect(Z_INDEX.homeBadges).toBeLessThan(Z_INDEX.homeBayCard)
+    expect(Z_INDEX.homeBayCard).toBeLessThan(Z_INDEX.homeStationPanel)
+    expect(Z_INDEX.homeStationPanel).toBeLessThan(Z_INDEX.homeDock)
+  })
+})
+
 describe('嵌套浮层相对抬升（nestedOverlayZ）', () => {
   it('严格大于宿主层级', () => {
     expect(nestedOverlayZ(Z_INDEX.dialog)).toBeGreaterThan(Z_INDEX.dialog)

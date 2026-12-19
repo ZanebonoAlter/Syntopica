@@ -875,6 +875,23 @@ describe('FeedLayoutShell 窄屏集成（mobile-viewport-stage1）', () => {
       expect(articlesStoreStub.markAllAsRead).toHaveBeenLastCalledWith({ categoryId: 7 })
     })
 
+    it('带 boardId 打开阅读：左栏选中该板、拉取按 concept_id 过滤；不带时仍清空版块', async () => {
+      const wrapper = await mountEmbedded()
+      const { fetchFirstPage } = articlesPublic.mocks!
+      const shell = wrapper.findComponent(FeedLayoutShell)
+      await (shell.vm as unknown as { openReading: (target: { boardId?: string }) => Promise<void> })
+        .openReading({ boardId: '42' })
+      await flushPromises()
+      expect(fetchFirstPage).toHaveBeenLastCalledWith({ concept_id: 42 })
+      expectMarkAllReadBlocked(wrapper, true)
+
+      await (shell.vm as unknown as { openReading: (target: { boardId?: string }) => Promise<void> })
+        .openReading({})
+      await flushPromises()
+      expect(fetchFirstPage).toHaveBeenLastCalledWith({})
+      expectMarkAllReadBlocked(wrapper, false)
+    })
+
     it('独立阅读页顶栏触发：关注标签视图下不调用批量已读', async () => {
       stub.resizeTo(1280)
       const wrapper = await mountShell()

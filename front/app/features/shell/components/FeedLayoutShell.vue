@@ -327,13 +327,13 @@ function retryArticleDetail() {
 let openRequest = 0
 
 /** 首页定位只读：打开指定源、文章或全部，不刷新信源、不标记已读。 */
-async function openReading({ feedId, articleId }: { feedId?: string; articleId?: string }) {
+async function openReading({ feedId, articleId, boardId }: { feedId?: string; articleId?: string; boardId?: string }) {
   if (!props.embedded) return
   const request = ++openRequest
   ++detailRequest
   detailState.value = 'ready'
   const feed = feedsStore.feeds.find(feed => feed.id === feedId)
-  selectedBoard.value = null
+  selectedBoard.value = boardId ?? null
   selectedCategory.value = feed ? (feed.category || CAT_UNCATEGORIZED) : null
   selectedFeed.value = feedId ?? null
   selectedArticle.value = null
@@ -342,6 +342,12 @@ async function openReading({ feedId, articleId }: { feedId?: string; articleId?:
   startDate.value = ''
   endDate.value = ''
   viewMode.value = 'list'
+
+  // 首页工位点击：给了 boardId 就按该版块筛选（复用左栏点板同一套拉取口径）
+  if (boardId) {
+    await applyBoardFilter(boardId)
+    return
+  }
 
   await Promise.all([loadArticles(), applyArticleDeepLink({ article: articleId ?? null }, {
     getArticle: id => articlesApi.getArticle(id),
@@ -478,14 +484,19 @@ async function handleFavoritesClick() {
   await loadArticles()
 }
 
-async function handleBoardClick(boardId: string) {
-  selectedBoard.value = selectedBoard.value === boardId ? null : boardId
+/** 按版块筛选的拉取口径（左栏点板与首页工位点击共用）。 */
+async function applyBoardFilter(boardId: string | null) {
+  selectedBoard.value = boardId
   selectedCategory.value = null
   selectedFeed.value = null
   selectedWatchedTagId.value = null
   startDate.value = ''
   endDate.value = ''
   await loadArticles()
+}
+
+async function handleBoardClick(boardId: string) {
+  await applyBoardFilter(selectedBoard.value === boardId ? null : boardId)
 }
 
 async function handleAllArticlesClick() {

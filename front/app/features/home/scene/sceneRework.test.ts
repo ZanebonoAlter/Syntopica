@@ -11,7 +11,7 @@ import type { Bucket } from './geometry'
 import { createDynamics } from './movers'
 import type { DynamicsInputs } from './movers'
 import { PAL } from './palette'
-import { TRUNK_DASH_SEGMENTS, TRUNK_POLYLINE } from './routes'
+import { AIR_ROUTE, TRUNK_DASH_SEGMENTS, TRUNK_POLYLINE } from './routes'
 import { station03 } from './stationsHarbor'
 import { station06 } from './stationTower'
 import { station07 } from './stationHall'
@@ -155,7 +155,7 @@ function recordKit() {
 
 const MIDGROUND_ROLES = new Set([
   'road', 'shoulder', 'curb', 'brick', 'plaster', 'brickDark', 'cap',
-  'roofRed', 'roofGrey', 'roofGreen', 'trunk', 'win', 'winLit', 'leaf', 'leaf2', 'leaf3',
+  'roofRed', 'roofGrey', 'roofGreen', 'roofMetal', 'trunk', 'win', 'winLit', 'leaf', 'leaf2', 'leaf3',
 ])
 const inTrap = (x: number, z: number) => inMidgroundView(x, z) && x <= 126
 
@@ -241,6 +241,67 @@ describe('中景加密（D5）', () => {
   })
 })
 
+describe('⑦ 工位数据驱动（change C）', () => {
+  it('null → 0 跨；首屏数据到 → 逐跨建造 + 烟；9→12 不放烟；12 → 9 → 0 同步', () => {
+    const city = buildCity(T, new T.Scene(), 10)
+    try {
+      const { bays, plates, chutes, plinth } = city.dynamics.hall
+      const visible = () => bays.filter(b => b.g.visible).length
+      const smoke = () => city.scene.children.filter((o): o is T.Mesh => o instanceof T.Mesh && o.name === 'bay-smoke')
+      const boards = Array.from({ length: 12 }, (_, i) => ({ id: String(i), lanes: Array([3, 0, 2][i] ?? 3) }))
+      const camera = city.camera.position.clone()
+      expect(bays).toHaveLength(12)
+      for (const { fixed } of bays) {
+        expect(fixed.map(m => m.name)).toEqual(expect.arrayContaining([
+          'indWall', 'belt', 'steel', 'hazard', 'scan', 'cap', 'slab3',
+        ]))
+      }
+      // 未收到真实板块（null）：0 跨可见、基座隐藏（不画空厂房）。
+      expect(visible()).toBe(0)
+      expect(plinth.visible).toBe(false)
+
+      city.setBoardBays(boards)
+      city.animate(0)
+      expect(visible()).toBe(12)
+      expect(bays[0]!.g.scale.y).toBeLessThan(0.01)
+      expect(bays[11]!.g.scale.y).toBeLessThan(0.01)
+      const smokeCount = smoke().length
+      expect(smokeCount).toBeGreaterThanOrEqual(5)
+      expect(smokeCount).toBeLessThanOrEqual(7)
+      expect(smoke().some(m => m.visible)).toBe(true)
+      city.animate(2)
+      expect(bays.every(b => Math.abs(b.g.scale.y - 1) < 1e-3)).toBe(true)
+      expect(smoke().every(m => !m.visible)).toBe(true)
+      expect(plates.slice(0, 3).map(row => row.filter(m => m.visible).length)).toEqual([3, 0, 2])
+      // 溜槽与同档牌绑定：没有那条泳道就不画那一档溜槽（俯视能分辨 0 / 1 / 2 / 3 条泳道）
+      expect(chutes.slice(0, 3).map(row => row.filter(m => m.visible).length)).toEqual([3, 0, 2])
+
+      city.setBoardBays(boards.slice(0, 9))
+      expect(visible()).toBe(9)
+      expect(plinth.scale.x).toBe(0.75)
+      expect(bays[8]!.east.visible).toBe(true)
+      city.setBoardBays(boards)
+      expect(smoke()).toHaveLength(smokeCount)
+      expect(smoke().every(m => !m.visible)).toBe(true)
+      expect(bays[11]!.g.scale.y).toBeLessThan(0.01)
+
+      // 收到过真实板块后 null 保上次，不闪回 0。
+      city.setBoardBays(null)
+      expect(visible()).toBe(12)
+      city.setBoardBays([])
+      city.animate(1)
+      expect(visible()).toBe(0)
+      expect(plinth.visible).toBe(false)
+      const wall = bays[0]!.fixed.find(m => m.name === 'indWall')!
+      const batch = city.scene.children.find(m => m instanceof T.InstancedMesh && m.geometry === wall.geometry) as T.InstancedMesh
+      expect(batch.count).toBe(0)
+      expect(city.camera.position).toEqual(camera)
+    } finally {
+      city.dispose()
+    }
+  })
+})
+
 describe('预算护栏（D6）', () => {
   it('可见 Mesh / LineSegments / InstancedMesh 的 draw call ≤ 600、三角形 ≤ 120,000', () => {
     const scene = new T.Scene()
@@ -295,14 +356,15 @@ describe('回流道改走 R5（D9）与删 ⑤→⑥ 小径（D8）', () => {
     }
   })
 
-  it('旧东西段 / 北侧连接段 / ⑤→⑥ 小径路面消失，R8 西端有收口，阅览室小径保留', () => {
+  it('旧东西段 / 北侧连接段 / ⑤→⑥ 小径路面消失，R8 已删，阅览室小径保留', () => {
     const kit = seededKit()
     buildCityBase(kit, new T.Vector3())
     // 旧回流道走廊与北侧连接段变回草地
     expect(kit.surfaces.covers(-30, -55, 0)).toBe(false)
     expect(kit.surfaces.covers(22, -52.5, 0)).toBe(false)
-    // R8 西端收口
-    expect(kit.surfaces.liftAt(29.5, -55.5)).toBeCloseTo(LIFT.curb, 6)
+    // R8 已删：北后场道（x 30…112 / z -57…-53）连同西端收口一起不再登记
+    expect(kit.surfaces.covers(60, -55, 0)).toBe(false)
+    expect(kit.surfaces.liftAt(29.5, -55.5)).toBe(0)
     // ⑤→⑥ 小径（城段 / 台地段）全删
     for (const [x, z] of [[56.4, -20], [56.4, -50], [35, -63]] as const) {
       expect(kit.surfaces.covers(x, z, 0), `${x},${z}`).toBe(false)
@@ -310,6 +372,28 @@ describe('回流道改走 R5（D9）与删 ⑤→⑥ 小径（D8）', () => {
     // 阅览室 → 咨询处小径保留
     expect(kit.surfaces.covers(30, -46.2, 0)).toBe(true)
     expect(kit.surfaces.liftAt(30, -46.2)).toBeCloseTo(LIFT.path, 6)
+  })
+
+  it('删路与路网收口：V3 / R8 矩形消失，R3 东端 78，北延路南端接 R5，两端收口存在', () => {
+    const kit = seededKit()
+    const spots = buildCityBase(kit, new T.Vector3())
+    midground(kit, mulberry32(MIDGROUND_SEED), spots)
+    // V3 东脊纵街（x 80.5…83.5, z -53…2）矩形不再登记
+    for (const [x, z] of [[82, -20], [82, -52], [82, 0.5]] as const) {
+      expect(kit.surfaces.covers(x, z, 0), `${x},${z}`).toBe(false)
+      expect(kit.surfaces.liftAt(x, z)).toBe(0)
+    }
+    // R3 东端改到 x=78：79…84 变回草地，东端收口路缘存在
+    expect(kit.surfaces.covers(79, 0, 0)).toBe(false)
+    expect(kit.surfaces.covers(83.5, 0, 0)).toBe(false)
+    expect(kit.surfaces.covers(77.5, 0, 0)).toBe(true)
+    expect(kit.surfaces.liftAt(78, -2.5)).toBeCloseTo(LIFT.curb, 6)
+    // 北延路 surface z1 = -39（补齐原 -56…-39 的草缝）
+    expect(MIDGROUND_ROADS[0]!.z1).toBe(-39)
+    expect(kit.surfaces.covers(110.5, -45, 0)).toBe(true)
+    // 北端收口路缘存在
+    expect(kit.surfaces.covers(110.5, -108.4, 0)).toBe(true)
+    expect(kit.surfaces.liftAt(110.5, -108.4)).toBeCloseTo(LIFT.curb, 6)
   })
 
   it('新南北段从 R5 南缘起，只铺外露路缘', () => {
@@ -322,5 +406,25 @@ describe('回流道改走 R5（D9）与删 ⑤→⑥ 小径（D8）', () => {
       expect(s.x0).toBeGreaterThanOrEqual(-64.62 - 1e-6)
       expect(s.x1).toBeLessThanOrEqual(-59.38 + 1e-6)
     }
+  })
+})
+
+describe('⑤→⑥ 空中航线（change C）', () => {
+  it('AIR_ROUTE 全程高于 ⑤ 灯座；空中段离 ⑥ 塔心 ≥ 4.5（塔身 y=15.5 处半径 3.6），不穿塔', () => {
+    const tower = { x: 26, z: -74 }
+    for (const [x, y, z] of AIR_ROUTE) {
+      expect(y).toBeGreaterThan(13.35)
+      // 全程在台地顶（9.22）以上，塔身各段半径最大 4.6
+      expect(y).toBeGreaterThan(9.22)
+      expect(Math.hypot(x - tower.x, z - tower.z)).toBeGreaterThanOrEqual(4.5)
+    }
+    // 起点在 ⑤ 屋顶上方（⑤ 中心 (66,-6)，台地 y=4）
+    expect(AIR_ROUTE[0]![0]).toBeGreaterThan(60)
+    expect(AIR_ROUTE[0]![2]).toBeGreaterThan(-12)
+    // 终点在 ⑥ 塔东北侧（不落到台地外的低空）
+    const [ex, ey, ez] = AIR_ROUTE[AIR_ROUTE.length - 1]!
+    expect(ex).toBeGreaterThan(tower.x)
+    expect(ez).toBeGreaterThan(tower.z)
+    expect(ey).toBeGreaterThan(9.22)
   })
 })

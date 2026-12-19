@@ -1,6 +1,6 @@
 import type { Ref } from 'vue'
 import { isHotScheduler } from '~/utils/schedulerMeta'
-import { usePollApi, type PollBundleResponse } from '~/api/poll'
+import { usePollApi, type PollBundleResponse, type RecentIngest } from '~/api/poll'
 import type { SchedulerAIHealthRoute, SchedulerStatus } from '~/types/scheduler'
 import type { EmbeddingQueueProgressState } from './useEmbeddingQueueProgress'
 
@@ -57,6 +57,7 @@ interface PollStates {
   embeddingQueueStatus: Ref<EmbeddingQueueProgressState>
   embeddingQueueReady: Ref<boolean>
   unreadCount: Ref<number>
+  recentIngests: Ref<RecentIngest[] | null>
   browsingSessionActive: Ref<boolean>
   lastFeedbackAt: Ref<number>
 }
@@ -103,6 +104,8 @@ function bindStates(): PollStates {
       // 响应里带 embedding_queue 段才算 ready（旧后端无该段 → 不断言已清空）。
       embeddingQueueReady: useState<boolean>('embedding-queue-progress:ready', () => false),
       unreadCount: useState<number>('notifications:unread-count', () => 0),
+      // 最近入站：null = 缺段 / 未知（不冒泡）；[] = 明确无数据；失败保旧值。
+      recentIngests: useState<RecentIngest[] | null>('poll:recent-ingests', () => null),
       // 浏览会话标记（useNotifications 定义）：面板开着时对账不回写未读数，
       // 避免 markAllRead 落库失败（fail-open）时角标在浏览会话内闪烁回跳。
       browsingSessionActive: useState<boolean>('notifications:browsing', () => false),
@@ -222,6 +225,10 @@ async function reconcile(): Promise<boolean | null> {
     if (response.data.notifications && !s.browsingSessionActive.value) {
       s.unreadCount.value = response.data.notifications.unread
     }
+    // 最近入站：成功答复缺段 → null（不沿用旧条目、不冒泡）；失败沿用旧值。
+    s.recentIngests.value = Array.isArray(response.data.recent_ingests)
+      ? response.data.recent_ingests
+      : null
     s.failed.value = false
     s.sample.value = {
       receivedAt,

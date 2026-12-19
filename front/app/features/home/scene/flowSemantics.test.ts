@@ -21,10 +21,12 @@ describe('首页路段语义', () => {
     expect(FLOWS).toHaveLength(11)
   })
 
-  it('恰好 8 类实体，只读支线成组运标签和向量', () => {
+  it('恰好 8 类实体，只读支线用空中载体成组运标签和向量', () => {
     const entities = new Set(FLOWS.flatMap(({ entity }) => typeof entity === 'string' ? [entity] : entity))
     expect(entities).toEqual(new Set(['feed', 'article', 'tag', 'embedding', 'clue', 'report', 'reader', 'candidate-feed']))
-    expect(FLOWS.find(({ id }) => id === 'search-branch')?.entity).toEqual(['tag', 'embedding'])
+    const branch = FLOWS.find(({ id }) => id === 'search-branch')!
+    expect(branch.entity).toEqual(['tag', 'embedding'])
+    expect(branch.carrier).toBe('air')
   })
 
   it('④ 投料自环和打标来料共用同一速率和密度来源', () => {

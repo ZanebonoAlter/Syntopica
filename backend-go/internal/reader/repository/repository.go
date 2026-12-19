@@ -239,6 +239,35 @@ func (r *ReaderRepository) CountArticlesIngestedByFeed(ctx context.Context, sinc
 	return rows, err
 }
 
+// RecentlyIngested is one recently ingested article row (json: recent_ingests
+// of GET /api/poll). Narrow projection — no content/summary heavy columns.
+type RecentlyIngested struct {
+	ID        uint      `json:"id"`
+	FeedID    uint      `json:"feed_id"`
+	FeedTitle string    `json:"feed_title"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ListRecentlyIngested returns the newest ingested articles ordered by
+// created_at DESC, id DESC. Like CountArticlesIngestedByFeed this is 入库流量
+// (not stock statistics) and deliberately has NO archived filter: archived
+// rows are still recent ingests (article-retention explicit exception).
+// Returns an empty slice rather than nil so JSON renders [] instead of null.
+func (r *ReaderRepository) ListRecentlyIngested(ctx context.Context, limit int) ([]RecentlyIngested, error) {
+	if limit <= 0 {
+		return []RecentlyIngested{}, nil
+	}
+	rows := make([]RecentlyIngested, 0, limit)
+	err := r.db.WithContext(ctx).Model(&models.Article{}).
+		Select("articles.id, articles.feed_id, articles.title, articles.created_at, feeds.title AS feed_title").
+		Joins("JOIN feeds ON feeds.id = articles.feed_id").
+		Order("articles.created_at DESC, articles.id DESC").
+		Limit(limit).
+		Scan(&rows).Error
+	return rows, err
+}
+
 func (r *ReaderRepository) UpdateArticle(id uint, updates map[string]interface{}) error {
 	return r.db.Model(&models.Article{}).Where("id = ?", id).Updates(updates).Error
 }

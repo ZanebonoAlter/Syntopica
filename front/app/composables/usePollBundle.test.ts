@@ -113,6 +113,32 @@ describe('usePollBundle — 单一合并入口', () => {
     expect(getPollBundleMock).toHaveBeenCalledTimes(3)
   })
 
+  it('最近入站：有段进数组、缺段归 null、显式空数组照实落 []', async () => {
+    const poll = usePollBundle()
+    const recent = useState<unknown[] | null>('poll:recent-ingests')
+    poll.ensureStarted()
+    await vi.advanceTimersByTimeAsync(0)
+    // 初始答复（bundleResponse 不带 recent_ingests 段）→ null（不冒泡）
+    expect(recent.value).toBeNull()
+
+    const items = [{ id: 9, feed_id: 1, feed_title: '源', title: '文', created_at: '2026-12-16T00:00:00Z' }]
+    const withIngests = bundleResponse()
+    withIngests.data.recent_ingests = items as never
+    getPollBundleMock.mockResolvedValue(withIngests)
+    await poll.reconcileNow()
+    expect(recent.value).toEqual(items)
+
+    const empty = bundleResponse()
+    empty.data.recent_ingests = []
+    getPollBundleMock.mockResolvedValue(empty)
+    await poll.reconcileNow()
+    expect(recent.value).toEqual([])
+
+    getPollBundleMock.mockResolvedValue(bundleResponse())
+    await poll.reconcileNow()
+    expect(recent.value).toBeNull()
+  })
+
   it('字段缺失：缺失类保留旧值，其余两类正常更新', async () => {
     const poll = usePollBundle()
     poll.ensureStarted()
@@ -181,6 +207,38 @@ describe('usePollBundle — 重叠对账', () => {
     expect(useState<string>('poll:server-time').value).toBe('2026-12-07T20:00:10+08:00')
     expect(useState<number>('tag-queue-progress:last').value).toBe(sample.value?.receivedAt)
     expect(useState<number>('notifications:unread-count').value).toBe(10)
+    expect(getPollBundleMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('迟到答复的最近入站被淘汰：只认较新请求的条目', async () => {
+    const older = Promise.withResolvers<unknown>()
+    const newer = Promise.withResolvers<unknown>()
+    getPollBundleMock.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    const poll = usePollBundle()
+    const oldRequest = poll.reconcileNow()
+    const newRequest = poll.reconcileNow()
+    const recent = useState<unknown[] | null>('poll:recent-ingests')
+    const fresh = [{ id: 2, feed_id: 2, feed_title: '新', title: '新文', created_at: '2026-12-16T00:00:02Z' }]
+    const stale = [{ id: 1, feed_id: 1, feed_title: '旧', title: '旧文', created_at: '2026-12-16T00:00:00Z' }]
+
+    const replyNew = async () => {
+      const reply = bundleResponse()
+      reply.data.recent_ingests = fresh as never
+      newer.resolve(reply)
+      await newRequest
+    }
+    const replyOld = async () => {
+      const reply = bundleResponse()
+      reply.data.recent_ingests = stale as never
+      older.resolve(reply)
+      await oldRequest
+    }
+
+    await replyNew()
+    expect(recent.value).toEqual(fresh)
+    await vi.advanceTimersByTimeAsync(6_000)
+    await replyOld()
+    expect(recent.value).toEqual(fresh)
     expect(getPollBundleMock).toHaveBeenCalledTimes(2)
   })
 

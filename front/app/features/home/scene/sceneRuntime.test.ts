@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createClock } from './clock'
-import { createSceneRuntime, type SceneRuntime } from './sceneRuntime'
+import { createSceneRuntime, type FrameView, type SceneRuntime } from './sceneRuntime'
 import { emptyStationPoints } from './stations'
 import type { ThreeModule } from './types'
 
@@ -69,6 +69,32 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('帧锚点随相机移动，只投可见跨，滑翔机与工位可按投影拾取', async () => {
+  const { buildCity } = await vi.importActual<typeof import('./buildCity')>('./buildCity')
+  mocks.buildCity.mockImplementationOnce(buildCity)
+  const runtime = makeRuntime()
+  const { city } = runtime
+  const frames: FrameView[] = []
+  runtime.onFrame((_, view) => frames.push(view))
+  runtime.setBoardBays([{ id: 'one', lanes: [] }])
+  runtime.start()
+  vi.advanceTimersToNextFrame()
+  const first = frames.at(-1)!.anchors!
+  expect(first.bays).toHaveLength(1)
+  expect(first.trucks).toHaveLength(city.dynamics.trucks.length)
+  expect(first.glider).toBeDefined()
+  const ndc = ({ x, y }: { x: number, y: number }) => [x * 2 / width - 1, 1 - y * 2 / hostHeight] as const
+  expect(city.pickGlider(...ndc(first.glider!))).toBe(true)
+  expect(city.pickBay(...ndc(first.bays[0]!))).toBe(0)
+  city.orbit.yaw += 0.3
+  vi.advanceTimersToNextFrame()
+  expect(frames.at(-1)!.anchors!.bays[0]!.x).not.toBe(first.bays[0]!.x)
+  runtime.setBoardBays([])
+  expect(city.pickBay(...ndc(first.bays[0]!))).toBeNull()
+  vi.advanceTimersToNextFrame()
+  expect(frames.at(-1)!.anchors!.bays).toHaveLength(0)
 })
 
 describe('画布缓冲重分配节流（D3）', () => {

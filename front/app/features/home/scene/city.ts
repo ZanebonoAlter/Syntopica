@@ -46,8 +46,9 @@ const SLAB3_RELOC: readonly (readonly [number, number])[] = [
   [57.5, -60.4], [62.5, -61.2], [67.5, -60.0], [72.5, -61.0], [77.5, -60.1], [82.5, -61.2],
 ]
 const STREET_RELOC = new Map<number, readonly [number, number]>([
-  [60, [65.2, -27.4]], [69, [56.8, -29.5]], [87, [101.5, -28.0]], [96, [110.6, -45.8]], [105, [110.0, -40.9]],
+  [60, [65.2, -27.4]], [69, [56.8, -29.5]], [87, [101.5, -28.0]], [96, [115.5, -46.5]], [105, [116.5, -42.5]], // 96 / 105 原 (110.6,-45.8) / (110,-40.9) 让开北延路东缘
 ])
+// V3 已删，保留避让坐标以维持共享随机序列（树位与 RELOCATED_TREES 口径不变）
 const V3_RELOC = new Map<number, readonly [number, number]>([
   [3, [93.0, -27.6]], [9, [108.5, -27.5]],
 ])
@@ -285,22 +286,20 @@ export function buildCityBase(k: GeoKit, lighthouse: { x: number; z: number }): 
   for (let x = 46; x < 130; x += 8) ground(k, 'seam', x, x + 0.12, -26, -10, { lift: LIFT.seam, step: 2 })
   for (let x = 16; x < 108; x += 8) ground(k, 'seam', x, x + 0.12, -52, -39, { lift: LIFT.seam, step: 2 })
 
-  road(k, 'road', -16, 84, -2, 2) // R3 港后货运路
-  road(k, 'street', 14, 108, -14, -10) // R2 版块街
-  road(k, 'road', L, R, -39, -32) // R5 城区主干道
-  road(k, 'road', 30, 112, -57, -53) // R8 北后场道
-  // R8 西端收口：原东西段接口改回草地后，横一条路缘封住端口（不留断头开口）
-  slab(k, 'curb', 29.12, 30, -57.88, -53.12, { top: LIFT.curb })
-  k.surfaces.add({ x0: 29.12, x1: 30, z0: -57.88, z1: -53.12, top: LIFT.curb })
+  road(k, 'road', -16, 78, -2, 2, 0, [{ at: -16, half: 2 }]) // R3 港后货运路（V1 路口让口：V1 宽 4 → 半宽 2）
+  // R3 东端收口：东端改到 x=78，横一条路缘封住端口（不留断头开口）
+  slab(k, 'curb', 77.74, 78.26, -2.62, 2.62, { top: LIFT.curb })
+  k.surfaces.add({ x0: 77.74, x1: 78.26, z0: -2.62, z1: 2.62, top: LIFT.curb })
+  road(k, 'street', 14, 108, -14, -10, 0, [{ at: 37.5, half: 1.5 }]) // R2 版块街（V2 路口让口）
+  road(k, 'road', L, R, -39, -32, 0, [
+    { at: -16, half: 2 }, { at: 37.5, half: 1.5 }, { at: 110.5, half: 1.5 }, { at: -62, half: 2 }, { at: -7.5, half: 1.5 },
+  ]) // R5 城区主干道（各纵街 / 回流道 / 中带北延路让口）
   road(k, 'road', -18, -14, -32, 9.4, 1) // V1 纵街：港 → 城
   road(k, 'street', 36, 39, -32, -14) // V2
-  road(k, 'road', 80.5, 83.5, -53, 2, 1) // V3 东脊纵街
-  road(k, 'street', -24, 34, 9.4, 11.4) // R1 港前路
-  dashes(k, -16, 84, 0)
+  road(k, 'street', -24, 34, 9.4, 11.4, 0, [{ at: -16, half: 2 }]) // R1 港前路（V1 路口让口）
+  dashes(k, -16, 78, 0)
   dashes(k, L + 10, R - 10, -35.5, 0.3, 5, 2.6)
   dashesZ(k, -32, 11, -16)
-  dashesZ(k, -53, 2, 82)
-  dashes(k, 30, 112, -55)
 
   // 回流道 ⑩ → ⑨ → ①：改走 R5 主干道，南北段从 R5 南缘起不再切西田块
   const turnWest = -64 - ROAD.shoulder
@@ -358,6 +357,7 @@ export function buildCityBase(k: GeoKit, lighthouse: { x: number; z: number }): 
 
   // 行道树与路灯。x∈[12,60] 让开：原来这排正挡在 ⑨/⑩ 正面；⑦ 货场（x≥86）不放路灯，12 条线就是主角
   for (let x = -120; x <= 200; x += 9) {
+    // V3 已删，保留避让 predicate 以维持共享随机序列
     if (Math.abs(x - 82) < 5 || Math.abs(x + 16) < 5 || (x > 12 && x < 60)) continue
     const reloc = STREET_RELOC.get(x)
     if (reloc) plant(reloc[0], reloc[1], 0.8 + k.rnd() * 0.3)
@@ -367,6 +367,7 @@ export function buildCityBase(k: GeoKit, lighthouse: { x: number; z: number }): 
   plant(55.0, -27.5, 0.85) // 原 (54.6,-42.2) 在 slab3 硬面上
   plant(52.0, -59.6, 0.8) // 原 (56.8,-46.6) 在 slab3 硬面上
   for (let x = -120; x <= 200; x += 9) {
+    // V3 已删，保留避让 predicate 以维持共享随机序列
     if (Math.abs(x - 82) < 5 || Math.abs(x + 16) < 5) continue
     // 5b.5：原挡在 ⑦ 站房入口的 x=87 那棵挪到站房北侧草地（只改坐标，plant+tree 的 3 拍共享随机不变）
     if (x === 87) plant(91.5, -30.0, 0.8 + k.rnd() * 0.3)
@@ -377,7 +378,7 @@ export function buildCityBase(k: GeoKit, lighthouse: { x: number; z: number }): 
   for (let x = 18; x <= 82; x += 16) lamp(k, x, -14.4, undefined, x >= 44 ? LIFT.plaza : LIFT.grass)
   for (let x = 40; x <= 108; x += 17) lamp(k, x, -52.6)
   for (const z of [-48, -22, -6, 4]) lamp(k, -13.2, z)
-  for (const z of [-48, -12.5]) lamp(k, 85.4, z, undefined, LIFT.plaza) // ⑦ 西山墙外人行道侧：-48 在 slab3（O-2 旧账未动）；-12.5 在 slab2、索道站房以北
+  lamp(k, 85.4, -12.5, undefined, LIFT.plaza) // ⑦ 西山墙外人行道侧：-12.5 在 slab2、索道站房以北（原 -48 已删）
   lamp(k, 85.4, -4) // 同上：-4 在 slab2 北缘 -10 外，落草地；原 -30 与 R5 路灯 (88,-31.2) 成对已删
   for (let i = 0; i < 10; i++) {
     const tx = 14 + k.rnd() * 90
@@ -497,16 +498,23 @@ function inField(x: number, z: number): boolean {
 interface Rect { x0: number; x1: number; z0: number; z1: number }
 
 export const MIDGROUND_ROADS = [
-  { x0: 109, x1: 112, z0: -122, z1: -56, strip: 0 }, // 北延路：南端伸进 R8 路面 1，由 R8 盖住端墙
+  { x0: 109, x1: 112, z0: -108, z1: -39, strip: 0 }, // 北延路：南北端分别收口 / 接 R5 北缘
   { x0: -9, x1: -6, z0: -122, z1: -39, strip: 1 }, // 中带北延路：西挪让开 F 排行道树 x=-12 / -3；南端接 R5 北缘
   { x0: -153, x1: -9, z0: -101, z1: -98, strip: 2 }, // 北带横路：西端对到 -153 田埂列边，东端接中带北延路西缘
 ] as const
+
+/** 中景道路的路口让口（按 MIDGROUND_ROADS 下标）：中带北延路让开北带横路接口。 */
+const MIDGROUND_ROAD_MOUTHS: readonly (readonly { at: number; half: number }[])[] = [
+  [],
+  [{ at: -99.5, half: 1.5 }],
+  [],
+]
 
 const MIDGROUND_FENCES = [
   { x0: -160, z0: -102.8, x1: -100, z1: -102.8 }, // 西田块北侧（西段）
   { x0: -95, z0: -102.8, x1: -40, z1: -102.8 }, // 西田块北侧（东段）
   { x0: 123.2, z0: -96, x1: 123.2, z1: -64 }, // 东田块西缘
-  { x0: 113.5, z0: -120, x1: 113.5, z1: -68 }, // 北延路东侧
+  { x0: 113.5, z0: -104, x1: 113.5, z1: -68 }, // 北延路东侧
   { x0: -32.2, z0: -96, x1: -32.2, z1: -64 }, // 西田块东缘
 ] as const
 
@@ -514,6 +522,7 @@ const MIDGROUND_VILLAGES = [
   { wall: 'brick', roof: 'roofRed', houses: [[-63.5, -108.6], [-57.0, -106.8], [-56.0, -113.0], [-63.0, -116.0]] }, // 北带西村落
   { wall: 'plaster', roof: 'roofGrey', houses: [[16.5, -116.5], [23.5, -112.0], [24.5, -118.5]] }, // 北带中村落
   { wall: 'brick', roof: 'roofGreen', houses: [[-22.0, -61.0], [-14.8, -57.8], [-13.8, -64.2]] }, // 中带西村落（原东外圈位不在可见梯形内）
+  { wall: 'plaster', roof: 'roofMetal', houses: [[103.5, -107.5], [117.5, -109], [117, -114.5]] }, // 北带东村落
 ] as const
 
 const MIDGROUND_CLUSTERS = [
@@ -561,7 +570,13 @@ function midgroundRidges(k: GeoKit): void {
 }
 
 export function midground(k: GeoKit, rng: () => number, handSpots: readonly (readonly [number, number])[]): void {
-  for (const r of MIDGROUND_ROADS) road(k, 'road', r.x0, r.x1, r.z0, r.z1, r.strip)
+  for (let i = 0; i < MIDGROUND_ROADS.length; i++) {
+    const r = MIDGROUND_ROADS[i]!
+    road(k, 'road', r.x0, r.x1, r.z0, r.z1, r.strip, MIDGROUND_ROAD_MOUTHS[i])
+  }
+  // 北延路北端收口：横一条路缘封住端口（不留断头开口）
+  slab(k, 'curb', 108.38, 112.62, -108.62, -108, { top: LIFT.curb })
+  k.surfaces.add({ x0: 108.38, x1: 112.62, z0: -108.62, z1: -108, top: LIFT.curb })
 
   const fencePosts: [number, number][] = []
   for (const f of MIDGROUND_FENCES) {

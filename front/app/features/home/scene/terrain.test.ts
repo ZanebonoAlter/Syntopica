@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Bucket, GeoKit } from './geometry'
-import { LIFT, ROAD, SurfaceIndex, crateStack, ground, height, lamp, plinth, tree, westRefluxElbow } from './terrain'
+import { LIFT, ROAD, SurfaceIndex, crateStack, ground, height, lamp, plinth, road, tree, westRefluxElbow } from './terrain'
 
 type Point = [x: number, y: number, z: number]
 
@@ -95,6 +95,49 @@ describe('首页城市地面', () => {
         expect(z).toBeGreaterThanOrEqual(-32 - 1e-6)
         expect(z).toBeLessThanOrEqual(5.4 + 1e-6)
       }
+    }
+  })
+
+  it('road 带 mouths 时让口处不铺路肩 / 路缘，路面仍连续', () => {
+    const r = recordGeometry()
+    road(r.kit, 'road', 0, 40, -2, 2, 0, [{ at: 20, half: 3 }])
+    for (const role of ['shoulder', 'curb']) {
+      const edge = role === 'shoulder' ? ROAD.shoulder : ROAD.curb
+      const lo = 20 - 3 - edge
+      const hi = 20 + 3 + edge
+      for (const [x] of r.points(role)) {
+        expect(x <= lo + 1e-6 || x >= hi - 1e-6, `${role} 顶点 ${x} 落进让口`).toBe(true)
+      }
+      expect(r.points(role).some(([x]) => x < lo)).toBe(true)
+      expect(r.points(role).some(([x]) => x > hi)).toBe(true)
+    }
+    // 路面层照常铺满 0..40，让口处仍可通行
+    const xs = r.points('road').map(([x]) => x)
+    expect(Math.min(...xs)).toBeCloseTo(0, 6)
+    expect(Math.max(...xs)).toBeCloseTo(40, 6)
+    expect(r.kit.surfaces.liftAt(20, 0)).toBeCloseTo(LIFT.road, 6)
+    // 路肩 / 路缘表面仍登记完整矩形：让口处落脚高度不变
+    expect(r.kit.surfaces.liftAt(20, 2.5)).toBeCloseTo(LIFT.shoulder, 6)
+
+    // 不带 mouths 行为不变：三层铺满整条路
+    const plain = recordGeometry()
+    road(plain.kit, 'road', 0, 40, -2, 2)
+    for (const role of ['shoulder', 'curb', 'road']) {
+      const pxs = plain.points(role).map(([x]) => x)
+      expect(Math.min(...pxs)).toBeCloseTo(0, 6)
+      expect(Math.max(...pxs)).toBeCloseTo(40, 6)
+    }
+  })
+
+  it('V1 路口让口按 V1 实宽（半宽 2）切：R3 与 V1 的路肩 / 路缘不出现硬叠顶点', () => {
+    const r = recordGeometry()
+    road(r.kit, 'road', -16, 78, -2, 2, 0, [{ at: -16, half: 2 }])
+    road(r.kit, 'road', -18, -14, -32, 9.4, 1)
+    for (const [role, edge] of [['shoulder', ROAD.shoulder], ['curb', ROAD.curb]] as const) {
+      const lo = -16 - 2 - edge + 1e-6
+      const hi = -16 + 2 + edge - 1e-6
+      const inside = r.points(role).filter(([x]) => x > lo && x < hi)
+      expect(inside, `${role} 顶点落进 V1 让口`).toEqual([])
     }
   })
 

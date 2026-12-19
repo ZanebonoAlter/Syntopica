@@ -507,7 +507,7 @@ describe('首页前景坞现代化', () => {
     expect(links.map(link => link.get('.rank-row__name').text())).toEqual(['版A', '放不下的超长版块名称', '版C', '版D', '版E'])
     expect(links[0]!.get<HTMLElement>('.rank-row__fill').element.style.width).toBe('100%')
     expect(Number.parseFloat(links[1]!.get<HTMLElement>('.rank-row__fill').element.style.width)).toBeCloseTo(74.19, 1)
-    expect(group.get('.rank-row--unknown').text()).toBe('1 个版块热度未知—')
+    expect(group.get('.rank-row--unknown').text()).toBe('1 个版块热度未知')
     expect(group.findAll('a[href="/tags/7"]')).toHaveLength(0)
     expect(group.get('.rank-row--summary').text()).toBe('其他 1 板')
     await group.get('.rank-row--summary').trigger('click')

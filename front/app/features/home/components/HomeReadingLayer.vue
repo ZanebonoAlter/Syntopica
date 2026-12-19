@@ -7,7 +7,7 @@ import { Z_INDEX } from '~/components/ui/layout-contract'
 import FeedLayoutShell from '~/features/shell/components/FeedLayoutShell.vue'
 import { HOME_READING_CLOSE } from './HomeControlBar.vue'
 
-const props = defineProps<{ target: { feedId?: string; articleId?: string } }>()
+const props = defineProps<{ target: { feedId?: string; articleId?: string; boardId?: string } }>()
 const emit = defineEmits<{ close: [] }>()
 const registerClose = inject(HOME_READING_CLOSE, undefined)
 let unregisterClose: (() => void) | undefined

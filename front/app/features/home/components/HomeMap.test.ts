@@ -77,6 +77,9 @@ const reportStatusReady = {
 } satisfies Pick<HomeMapSnapshot, 'overview' | 'todayReports' | 'now' | 'dailyReportScheduler'>
 const mediaClientDefault = __mediaQueryClient.value
 let pick: ((id: number | null) => void) | undefined
+let pickStationAt: () => number | null = () => 3
+let pickGliderAt: () => boolean = () => false
+let pickBayAt: () => number | null = () => null
 let liveFlow = false
 let city: CityModel | undefined
 
@@ -104,7 +107,7 @@ vi.mock('../composables/useHomeMapData', async (importOriginal) => {
   return {
     ...real,
     useHomeMapData: () => liveFlow ? real.useHomeMapData() : {
-      snapshot, pollSample: ref(null), ingestSample: ref(null), load, loading: ref(false), errors: {}, snapshotReadFailed: ref(false),
+      snapshot, recentIngests: ref(null), pollSample: ref(null), ingestSample: ref(null), load, loading: ref(false), errors: {}, snapshotReadFailed: ref(false),
       recentArticles: ref(null), reportGaps: ref(null), recommendations: ref(null),
       loadRecentArticles, loadReportGaps, loadPendingRecommendations,
     },
@@ -139,7 +142,10 @@ vi.mock('../scene/sceneRuntime', () => ({
       start: () => {},
       setSpaceHotkey,
       onFrame: () => () => {},
-      pickStationAt: () => 3,
+      pickStationAt: () => pickStationAt(),
+      pickBayAt: () => pickBayAt(),
+      pickGliderAt: () => pickGliderAt(),
+      setBoardBays: () => {},
       onStationPick: (cb: (id: number | null) => void) => {
         pick = cb
         return () => { pick = undefined }
@@ -493,6 +499,9 @@ async function settleScene() {
 beforeEach(() => {
   vi.clearAllMocks()
   snapshot.value = initial
+  pickStationAt = () => 3
+  pickGliderAt = () => false
+  pickBayAt = () => null
   localStorage.removeItem('syntopica-home-dock')
   importThree.mockImplementation(() => ({}))
   vi.doMock('three', () => importThree())
@@ -507,6 +516,9 @@ afterEach(() => {
   for (const unmount of cleanup.splice(0)) unmount()
   city = undefined
   liveFlow = false
+  pickStationAt = () => 3
+  pickGliderAt = () => false
+  pickBayAt = () => null
   vi.doUnmock('three')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -749,6 +761,39 @@ describe('首页脉络地图骨架', () => {
     expect(panel.attributes('inert')).toBeDefined()
     expect(document.activeElement).toBe(badge.element)
     await vi.waitFor(() => expect(panel.element.isConnected).toBe(false))
+  })
+
+  it('点画布滑翔机优先于站体包围盒（R-6）：直接出说明泡，Esc 关泡', async () => {
+    pickStationAt = () => 6
+    pickGliderAt = () => true
+    const wrapper = mountMap()
+    await settleScene()
+    await wrapper.get('canvas').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-home-glider-note]').exists()).toBe(true)
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+
+    await wrapper.get('.home-map-shell').trigger('keydown', { key: 'Escape' })
+    await nextTick()
+    expect(wrapper.find('[data-home-glider-note]').exists()).toBe(false)
+  })
+
+  it('画布点跨（pickBay）优先于站体：emit open-reading 带该板 boardId，不开站面板', async () => {
+    snapshot.value = {
+      ...initial, pollReconciled: true,
+      boards: ['1', '2', '3', '4'].map((id, i) => ({
+        id, label: `板${id}`, slug: id, tagCount: 0, refCount: 0, description: '',
+        displayOrder: i, status: 'active', isProtected: false, enrichmentEnabled: false,
+      })),
+    }
+    pickBayAt = () => 3
+    pickStationAt = () => 6
+    const wrapper = mountMap()
+    await settleScene()
+    await wrapper.get('canvas').trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('open-reading')).toEqual([[{ boardId: '4' }]])
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
   })
 
   it('真实站点按钮和画布拾取走同一入口，Esc 清理选中并把焦点交还徽章', async () => {

@@ -3,7 +3,7 @@
  * 逐帧驱动在 `animate.ts`。停料只遮住该段的流动体，保留基础密度与相位。
  * 数量只是风格化示意，不按真实队列换算。
  */
-import type { BufferAttribute, BufferGeometry, CatmullRomCurve3, Color, Curve, CurvePath, Group, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, Object3D, Vector3 } from 'three'
+import type { BufferAttribute, BufferGeometry, CatmullRomCurve3, Color, Curve, Group, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, Object3D, Vector3 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { STAGE_STATIONS, type HomeMapSnapshot, type HomeStageId } from '../composables/deriveHomeMap'
 import { DEFAULT_ORBIT } from './cameraRig'
@@ -15,7 +15,7 @@ import type { CableSegment, FlowDef } from './city'
 import { FLOWS as FLOW_SEMANTICS, type FlowSegment } from './flowSemantics'
 import { clamp, smoothstep } from './mathx'
 import { BEAM_HEX, INK_HEX, PAL } from './palette'
-import { TRUNK_POLYLINE } from './routes'
+import { AIR_ROUTE, TRUNK_POLYLINE } from './routes'
 import type { TagLineParts } from './stationsHarbor'
 import type { TowerParts } from './stationTower'
 import type { HallParts } from './stationHall'
@@ -28,7 +28,7 @@ export interface Curves {
   truck: CatmullRomCurve3
   trunk: CatmullRomCurve3
   paper: CatmullRomCurve3
-  searchBranch: CurvePath<Vector3>
+  searchBranch: CatmullRomCurve3
 }
 
 interface Cycle {
@@ -54,7 +54,6 @@ interface Cabin {
 
 interface SearchBranch {
   cargo: Group
-  shadow: Mesh
 }
 
 interface Boat {
@@ -200,22 +199,9 @@ function path3(T: GeoKit['T'], pts: readonly (readonly [number, number])[], y: (
   return new T.CatmullRomCurve3(v, false, 'catmullrom', 0.12)
 }
 
-function searchBranchPath(T: GeoKit['T']): CurvePath<Vector3> {
-  // ⑤→⑥ 支线原中心线（小径已删；本 change 停发，待 change C 换空中载体时复用路线）。
-  const point = (x: number, z: number) => new T.Vector3(x, 0, z)
-  const curve = new T.CurvePath<Vector3>()
-  const line = (a: Vector3, b: Vector3) => curve.add(new T.LineCurve3(a, b))
-  const turn = (a: Vector3, corner: Vector3, b: Vector3) => curve.add(new T.QuadraticBezierCurve3(a, corner, b))
-  const firstIn = point(56.9, -10.4)
-  const firstOut = point(56.4, -10.9)
-  const lastIn = point(56.4, -62.5)
-  const lastOut = point(55.9, -63)
-  line(point(60.4, -10.4), firstIn)
-  turn(firstIn, point(56.4, -10.4), firstOut)
-  line(firstOut, lastIn)
-  turn(lastIn, point(56.4, -63), lastOut)
-  line(lastOut, point(26.1, -63))
-  return curve
+function searchBranchPath(T: GeoKit['T']): CatmullRomCurve3 {
+  const v = AIR_ROUTE.map(([x, y, z]) => new T.Vector3(x, y, z))
+  return new T.CatmullRomCurve3(v, false, 'catmullrom', 0.12)
 }
 
 export function makeCurves(T: GeoKit['T'], surfaceAt: (x: number, z: number) => number): Curves {
@@ -365,6 +351,7 @@ function createEntityFactory(k: GeoKit, toneTargets: ReadonlyMap<SegmentId, Tone
   let candidateMaterial: MeshBasicMaterial | null = null
   let candidateInk: LineBasicMaterial | null = null
   function store(segment: SegmentId, entity: Entity, mesh: Mesh): Mesh {
+    mesh.userData.entity = entity
     const template = mesh.clone(entity === 'candidate-feed')
     templates.set(`${segment}:${entity}`, template)
     if (!shapes.has(entity)) shapes.set(entity, template)
@@ -431,25 +418,53 @@ function createEntityFactory(k: GeoKit, toneTargets: ReadonlyMap<SegmentId, Tone
 export const SEARCH_SHADOW_RX = 1.3
 export const SEARCH_SHADOW_RZ = 0.53
 
+/** 折纸滑翔机：两片三角翼（sign 纸面）+ 中脊（iron）+ 一片尾翼；翼下挂标签 + 向量一组。无贴地影子（在空中）。 */
+function makeGlider(k: GeoKit, cargo: Group): void {
+  const T = k.T
+  // 翼面顶点：机尖、翼根后、翼尖；左右各抬 12° 形成折纸 V 形。
+  const lift = Math.tan((12 * Math.PI) / 180) * 1.2
+  const wing = (side: 1 | -1): BufferGeometry => {
+    const g = new T.BufferGeometry()
+    const tip: [number, number, number] = [0, 0, 1.3]
+    const root: [number, number, number] = [side * 0.15, 0, -0.9]
+    const corner: [number, number, number] = [side * 1.2, lift, -0.75]
+    // 单面材质（sign 共享 FrontSide）下每片翼写正反两份三角：正面统一绕序让法线朝上，反面反向补一份。
+    const front: [number, number, number][] = side === 1 ? [tip, corner, root] : [tip, root, corner]
+    g.setAttribute('position', new T.Float32BufferAttribute([
+      ...front[0]!, ...front[1]!, ...front[2]!,
+      ...front[2]!, ...front[1]!, ...front[0]!,
+    ], 3))
+    g.computeVertexNormals()
+    return g
+  }
+  k.dyn('sign', wing(1), cargo, false)
+  k.dyn('sign', wing(-1), cargo, false)
+  k.dynBox('iron', 0.08, 0.08, 2.2, cargo, false).position.z = 0.1
+  const tail = new T.BufferGeometry()
+  const tailFront: [number, number, number][] = [[0, 0, -0.7], [0, 0.45, -1.15], [0, 0, -1.15]]
+  tail.setAttribute('position', new T.Float32BufferAttribute([
+    ...tailFront[0]!, ...tailFront[1]!, ...tailFront[2]!,
+    ...tailFront[2]!, ...tailFront[1]!, ...tailFront[0]!,
+  ], 3))
+  tail.computeVertexNormals()
+  k.dyn('sign', tail, cargo, false)
+}
+
 function makeSearchBranch(k: GeoKit, makeEntity: ReturnType<typeof createEntityFactory>): SearchBranch {
   const T = k.T
   const entities = FLOW_SEMANTICS.find(flow => flow.id === 'search-branch')?.entity
   if (!entities || typeof entities === 'string') throw new Error('Missing search branch pair')
   const cargo = new T.Group()
+  makeGlider(k, cargo)
   for (const [i, kind] of entities.entries()) {
     const mesh = makeEntity('search-branch', kind, cargo)
     mesh.position.x = (0.5 - i) * 1.04
+    mesh.position.y = -0.55
     mesh.scale.setScalar(0.73)
   }
-  const shadow = new T.Mesh(
-    k.ownGeometry(new T.CircleGeometry(1, 16).rotateX(-Math.PI / 2).scale(SEARCH_SHADOW_RX, 1, SEARCH_SHADOW_RZ)),
-    k.own(new T.MeshBasicMaterial({ color: INK_HEX, transparent: true, opacity: 0.48, depthWrite: false })),
-  )
-  k.scene.add(cargo, shadow)
-  // ⑤→⑥ 小径本 change 已整条删除：支线停发，货与共用投影都不显示（实体保留，空中载体归 change C）。
-  cargo.visible = false
-  shadow.visible = false
-  return { cargo, shadow }
+  k.scene.add(cargo)
+  // 只读支线无 driver：不随阶段裁剪、不受密度影响，恒 1 架在航线上单向循环（红线 12）。
+  return { cargo }
 }
 
 const PIPE_END_GAP = 0.04
@@ -651,8 +666,8 @@ function bindCarrierTones(k: GeoKit, tracks: ReadonlyMap<SegmentId, Curve<Vector
   const groundRoles = new Set(['road', 'street', 'shoulder', 'curb', 'mark', 'chevron', 'slab3'])
   const spans = FLOW_SEMANTICS.filter(flow => flow.carrier !== 'sea').map((flow) => {
     const track = tracks.get(flow.id)!
-    const aerial = flow.carrier === 'pipe' || flow.carrier === 'rope'
-    const width = flow.carrier === 'road' ? 2.6 : flow.carrier === 'pipe' ? 1.5 : 1
+    const aerial = flow.carrier === 'pipe' || flow.carrier === 'rope' || flow.carrier === 'air'
+    const width = flow.carrier === 'road' ? 2.6 : flow.carrier === 'pipe' ? 1.5 : flow.carrier === 'air' ? 2.5 : 1
     const points = track.getSpacedPoints(aerial ? 1 : Math.ceil(track.getLength() / 3))
     // 立管属于炉顶投料的管壁，但不是料件或门形架的路径。
     const { at: [x, z], bottom } = FURNACE_RISER
@@ -1024,10 +1039,6 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   route('reader-path', walkers)
   // 共用投影跟着整组隐藏，不单计为一个 mover。
   route('search-branch', [searchBranch.cargo])
-  // 本 change 停发 ⑤→⑥ 支线：池里可见数恒为 0，实体仍在池内保留语义色 / 色调通道。
-  const branchPool = routes.get('search-branch')!
-  branchPool.baseCount = 0
-  branchPool.visible = 0
   const crane = new T.Group()
   k.scene.add(crane)
   k.dynBox('iron', 1.3, 0.5, 1.3, crane)
@@ -1045,16 +1056,11 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
   }
 
   function syncVisibility(segment: SegmentId, pool: RoutePool): void {
-    const count = segment === 'search-branch' ? 0 : pool.state === 'halted' ? 0 : pool.baseCount
+    const count = pool.state === 'halted' ? 0 : pool.baseCount
     if (count === pool.visible) return
     pool.visible = count
     if (segment === 'port-road') {
       syncArticleTrucks()
-      return
-    }
-    if (segment === 'search-branch') {
-      searchBranch.cargo.visible = false
-      searchBranch.shadow.visible = false
       return
     }
     for (const [index, object] of pool.objects.entries()) {
@@ -1112,7 +1118,7 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
       // The port road keeps two trucks at low backlog (one loaded out, one empty back);
       // the short feed pipe keeps one load, because rounding a normal 0.4 to zero would look halted.
       const minimum = segment === 'port-road' ? 2 : segment === 'furnace-feed' && density > 0 ? 1 : 0
-      pool.baseCount = segment === 'search-branch' ? 0 : Math.max(minimum, Math.round(pool.objects.length * clamp01(density)))
+      pool.baseCount = segment === 'search-branch' ? 1 : Math.max(minimum, Math.round(pool.objects.length * clamp01(density)))
       syncVisibility(segment, pool)
     },
     setSegmentTone(segment, tone) {
@@ -1128,6 +1134,15 @@ export function createDynamics(k: GeoKit, inputs: DynamicsInputs): Dynamics {
     },
     applyFlow(segment, state, load, pulseRate) {
       const pool = routes.get(segment)!
+      // 红线 12：⑤→⑥ 只读支线永不因阶段裁剪被清，也不受积压密度影响。
+      if (segment === 'search-branch') {
+        if (pool.state !== 'normal') {
+          pool.state = 'normal'
+          dynamics.setSegmentTone(segment, 'normal')
+          dynamics.setSegmentMark(segment, null)
+        }
+        return
+      }
       const changed = pool.state !== state
       pool.state = state
       if (changed) {

@@ -17,6 +17,7 @@ import type { StationId, StationPoints } from './stations'
 export interface FrameView {
   r: number
   phi: number
+  anchors?: CityModel['anchors']
 }
 
 export type FrameCallback = (points: StationPoints, view: FrameView) => void
@@ -53,6 +54,9 @@ export interface SceneRuntime {
   onFrame(cb: FrameCallback): () => void
   /** 画布拾取：按下到抬起位移 ≤5px 且按住 <700ms 才算点击；返回取消函数 */
   onStationPick(cb: StationPickCallback): () => void
+  setBoardBays: CityModel['setBoardBays']
+  pickBayAt(clientX: number, clientY: number): number | null
+  pickGliderAt(clientX: number, clientY: number): boolean
   pickStationAt(clientX: number, clientY: number): number | null
   /** 空格切换播放的开关（阅读层 / 弹窗打开时关掉） */
   setSpaceHotkey(enabled: boolean): void
@@ -254,7 +258,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     city.updateCamera(dt)
     applyClockHour()
     const points = city.projectStations(cssW, cssH)
-    const view: FrameView = { r: orbit.r, phi: orbit.phi }
+    const view: FrameView = { r: orbit.r, phi: orbit.phi, anchors: city.anchors }
     for (const cb of frameCallbacks) cb(points, view)
     renderer.render(scene, camera)
     opts.onTick?.()
@@ -346,12 +350,16 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     for (const cb of pickCallbacks) cb(hit)
   }
 
-  function pickStationAt(clientX: number, clientY: number): number | null {
+  function pickAt<R>(clientX: number, clientY: number, pick: (x: number, y: number) => R): R | null {
     const r = canvas.getBoundingClientRect()
     if (!r.width || !r.height || clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null
     const nx = ((clientX - r.left) / r.width) * 2 - 1
     const ny = -((clientY - r.top) / r.height) * 2 + 1
-    return city.pickStation(nx, ny)
+    return pick(nx, ny)
+  }
+
+  function pickStationAt(clientX: number, clientY: number): number | null {
+    return pickAt(clientX, clientY, city.pickStation)
   }
 
   function onWheel(e: WheelEvent): void {
@@ -474,6 +482,9 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
       return () => frameCallbacks.delete(cb)
     },
     pickStationAt,
+    setBoardBays: city.setBoardBays,
+    pickBayAt: (x, y) => pickAt(x, y, city.pickBay),
+    pickGliderAt: (x, y) => pickAt(x, y, city.pickGlider) ?? false,
     onStationPick(cb) {
       pickCallbacks.add(cb)
       return () => pickCallbacks.delete(cb)

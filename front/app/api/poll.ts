@@ -13,11 +13,22 @@ import type { TagQueueStatus } from './tagQueue'
  * 两个队列的量纲不同：tag_queue 单位是**文章**，embedding_queue 单位是**标签**
  * （embedding_queues 行按 tag_id 排）——展示时必须分别标注。
  */
+/** 最近入站文章（场景卡车气泡数据源；`created_at DESC`、不过滤 archived、N ≤ 8）。 */
+export interface RecentIngest {
+  id: number
+  feed_id: number
+  feed_title: string
+  title: string
+  created_at: string
+}
+
 export interface PollBundleData {
   schedulers: SchedulerStatus[]
   tag_queue: TagQueueStatus
   embedding_queue?: EmbeddingQueueStatus
   notifications: { unread: number }
+  /** 缺段 = 未知（不冒泡）；`[]` = 明确无入站。 */
+  recent_ingests?: RecentIngest[]
 }
 
 export type PollBundleResponse = ApiResponse<PollBundleData> & {

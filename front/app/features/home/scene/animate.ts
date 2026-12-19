@@ -3,12 +3,12 @@
  */
 import type { Color } from 'three'
 import { ROPE_RAIL_LIFT, ROPE_RAIL_OFFSET, ropeEndpoints } from './city'
-import { DECK_Y, QUAY_Y, height } from './terrain'
+import { DECK_Y, QUAY_Y } from './terrain'
 import { NEON_GLOW_HEX, PING_DAY_HEX, PING_HEX } from './palette'
 import { hash1, lerp, smooth, smoothstep } from './mathx'
 import { TOWER_H, TOWER_SEGS } from './stationTower'
 import { HALL, LANE_TIER } from './stationHall'
-import { movePipeCargo, SEARCH_SHADOW_RX, SEARCH_SHADOW_RZ, type Dynamics } from './movers'
+import { movePipeCargo, type Dynamics } from './movers'
 import { FLAP_ROLES } from './stationsTown'
 
 export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Color): void {
@@ -125,26 +125,23 @@ export function animateDynamics(d: Dynamics, dt: number, night: number, tint: Co
   }
 }
 
+// ⑤→⑥ 只读支线：滑翔机沿 3D 航线单向循环 28s；首尾各 4% 缩放淡入淡出（不瞬移闪现），机头沿切线俯仰、转弯压坡。无贴地影子。
 function animateSearchBranch(d: Dynamics): void {
-  const { cargo, shadow } = d.searchBranch
+  const { cargo } = d.searchBranch
   const curve = d.curves.searchBranch
-  const u = (d.anim / 30) % 1 // 只读支线无 driver，始终按基础速率 1.0 运行。
+  const u = (d.anim / 28) % 1
+  const s = smoothstep(0, 0.04, u) * (1 - smoothstep(0.96, 1, u))
+  cargo.scale.setScalar(Math.max(0.001, s))
+  cargo.visible = s > 0.02
   const p = curve.getPoint(u)!
   const tangent = curve.getTangent(u)
   const yaw = Math.atan2(tangent.x, tangent.z)
-  const y = d.surfaceY(p.x, p.z)
-
-  cargo.position.set(p.x, y + 0.3 + 0.12 * Math.sin(u * 8 * Math.PI), p.z)
-  cargo.rotation.y = yaw
-
-  // Follow the ground, not the cargo's bob. At a crossing the footprint can straddle a higher road.
-  const reach = Math.hypot(SEARCH_SHADOW_RX * Math.sin(yaw), SEARCH_SHADOW_RZ * Math.cos(yaw))
-  const north = p.z - reach, south = p.z + reach
-  const rise = height(p.x, south) - height(p.x, north)
-  const top = Math.max(y, d.surfaceY(p.x, north) + rise / 2, d.surfaceY(p.x, south) - rise / 2)
-  shadow.position.set(p.x, top + 0.09, p.z)
-  shadow.rotation.set(Math.atan2(-rise, 2 * reach), 0, 0)
-  shadow.rotateY(yaw)
+  const pitch = -Math.asin(Math.min(1, Math.max(-1, tangent.y)))
+  const t2 = curve.getTangent((u + 0.01) % 1)
+  const dyaw = Math.atan2(Math.sin(Math.atan2(t2.x, t2.z) - yaw), Math.cos(Math.atan2(t2.x, t2.z) - yaw))
+  const roll = Math.min(0.35, Math.max(-0.35, -dyaw * 0.6))
+  cargo.position.copy(p)
+  cargo.rotation.set(pitch, yaw, roll, 'YXZ')
 }
 
 function animateReports(d: Dynamics, dt: number): void {
