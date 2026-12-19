@@ -54,6 +54,8 @@ Syntopica 全部文档入口。
 | ------ | ------ |
 | [reference/database/_index.md](reference/database/_index.md) | 数据库域文档导航 + 58 张表清单（按域分组归属速查） |
 | [reference/database/tables/_conventions.md](reference/database/tables/_conventions.md) | 全局约定：FK 真相、6 条真实 DB FK、索引与约束总览、FK 引用矩阵 |
+| [reference/database/_conventions.md](reference/database/_conventions.md) | 表结构变更规范（版本迁移 / Description 四段 / 删表核对 / 破坑性门控 / 台账 / 跨版本兼容） |
+| [reference/database/SCHEMA_CHANGELOG.md](reference/database/SCHEMA_CHANGELOG.md) | 表结构变更台账（日期 / change / 迁移版本 / 动作 / 对象 / 可逆性 / 跨版本注意 / 回退） |
 | [reference/database/DATA_LIFECYCLE.md](reference/database/DATA_LIFECYCLE.md) | 6 条数据链路的状态字段流转 |
 
 ### 开发规范

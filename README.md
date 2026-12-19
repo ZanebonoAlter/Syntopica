@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="http://zanebono.top/">在线 Demo</a> ·
+  <a href="https://www.bilibili.com/video/BV1T8U5zfE6i/">视频演示（2:57）</a> ·
   <a href="https://github.com/ZanebonoAlter/Syntopica/releases/latest">下载 Windows 版</a> ·
   <a href="https://sspai.com/post/119655">设计理念</a> ·
   <a href="docs/reference/architecture/map.md">文档</a>
