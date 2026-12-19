@@ -651,16 +651,18 @@ PostgreSQL 数据通过 `./data/` 目录挂载持久化（`deploy/compose/docker
 **定时备份（每日自动，add-pg-key-tables-backup）**：
 
 - 脚本：`scripts/db/backup-key-tables.sh`（也可手动跑）；输出 `backups/pg-key-<timestamp>.dump`（`pg_dump -Fc` 自定义格式，单份约 1GB）+ 同时间戳的行数基线 `backups/pg-key-<timestamp>.dump.counts.tsv`（每行「表名\t行数」，覆盖档内全部表，供恢复侧逐表比对）
-- 范围：**排除法**——排除日志/追踪/缓存/队列等可再生表（`ai_call_logs`、`otel_spans`、`ai_embedding_cache`、`firecrawl_jobs`、`tag_jobs`、`embedding_queues`、`merge_reembedding_queues`、`notifications`、`discovery_runs`、`discovery_run_items`、`cross_board_relation_runs`、`topic_watch_hits`、`scheduler_tasks`、`reading_behaviors`），其余表全部自动纳入；**新加日志/缓存类表须手动补进脚本内 `EXCLUDED` 清单**。已知边界：排除表的 serial 序列（如 `ai_call_logs_id_seq`）会作为空壳进档（pg_dump 18 无序列级排除），恢复无害——PG 对同名序列直接复用，AutoMigrate 建表不受影响（已实测）
+- 范围：**排除法**——排除日志/追踪/缓存/队列等可再生表（`ai_call_logs`、`ai_embedding_cache`、`firecrawl_jobs`、`tag_jobs`、`embedding_queues`、`notifications`、`discovery_runs`、`discovery_run_items`、`cross_board_relation_runs`、`topic_watch_hits`、`scheduler_tasks`），其余表全部自动纳入（含不可再生的 `reading_behaviors`，旧档无法恢复这部分）；**新加日志/缓存类表须手动补进脚本内 `EXCLUDED` 清单**。已知边界：排除表的 serial 序列（如 `ai_call_logs_id_seq`）会作为空壳进档（pg_dump 18 无序列级排除），恢复无害——PG 对同名序列直接复用，AutoMigrate 建表不受影响（已实测）
 - ⚠️ **`schema_migrations`（迁移历史）必须随档走**（不在排除清单里）：它不是可再生数据，而是**恢复保真的必要输入**——档内缺它，恢复后的库会在**有数据的库上**从零重放整条版本迁移链（DDL 落在存量数据上 ⇒ 维度/约束冲突风险）。历史表述「恢复时 AutoMigrate 自动重跑」不成立：AutoMigrate 只建表/加列，重放版本迁移的是 Phase 2 `runDatabaseMigrations`
-- 定时：crontab 每日 04:00（Asia/Shanghai），日志追加 `logs/db-backup.log`；同一时刻至多一个备份进程（flock）
+- 定时：crontab 每日 04:00（Asia/Shanghai），日志追加 `logs/db-backup.log`；同一时刻至多一个备份进程（flock）。入口先建日志目录；失败或每小时检查无 30 小时内的非空备份与行数文件对时，查 `journalctl -t syntopica-backup`。本机告警不外发，cron 停服或仓库不可达需独立监测。
 - 保留：仅成功备份后轮转，按档名时间戳保留最近 7 份（行数基线随对应档一并删除，不留孤儿）；失败不删旧档、不留残档
 
 重装/检查 crontab 条目（幂等）：
 
 ```bash
 crontab -l | grep backup-key-tables || \
-  (crontab -l 2>/dev/null; echo '0 4 * * * cd '$PWD' && bash scripts/db/backup-key-tables.sh >> logs/db-backup.log 2>&1') | crontab -
+  # crontab -e 替换旧行，路径按实际仓库调整，勿重复追加
+  0 4 * * * cd /home/zanebono/software/Syntopica && bash scripts/db/backup-watch.sh run
+  15 * * * * cd /home/zanebono/software/Syntopica && bash scripts/db/backup-watch.sh check
 ```
 
 **手工备份（即时全量 SQL 文本，供快速肉眼检视）**：

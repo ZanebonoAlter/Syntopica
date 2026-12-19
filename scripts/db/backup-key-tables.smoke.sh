@@ -2,7 +2,7 @@
 # backup-key-tables.smoke.sh — 备份脚本冒烟（change: fix-disaster-recovery-channel）
 #
 # 覆盖场景：
-#   - 排除清单恰为 14 张可再生表（schema_migrations 已移出）
+#   - 排除清单恰为 11 张可再生表（schema_migrations 已移出）
 #   - 排除清单内的表不进备份档
 #   - 迁移历史（schema_migrations）进入备份档
 #   - 新建业务表自动被备份
@@ -46,12 +46,11 @@ psql_smoke() {
 	PGPASSWORD="$PG_PASSWORD" psql -X -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$SMOKE_DB" -v ON_ERROR_STOP=1 "$@"
 }
 
-echo "== A. 排除清单静态断言（恰 14 张，schema_migrations 不在内） =="
+echo "== A. 排除清单静态断言（恰 11 张，schema_migrations 不在内） =="
 EXCLUDED_BLOCK="$(awk '/^EXCLUDED=\(/,/^\)/' "$SCRIPT")"
 EXCLUDED_LIST="$(printf '%s\n' "$EXCLUDED_BLOCK" | grep -E '^[[:space:]]+[a-z_][a-z0-9_]*$' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
 # 排除清单的语义与顺序均不得变（tasks 1.2 给出的原始顺序）
 EXPECTED="ai_call_logs
-otel_spans
 ai_embedding_cache
 firecrawl_jobs
 tag_jobs
@@ -61,10 +60,9 @@ discovery_runs
 discovery_run_items
 cross_board_relation_runs
 topic_watch_hits
-scheduler_tasks
-reading_behaviors"
+scheduler_tasks"
 if [ "$EXCLUDED_LIST" = "$EXPECTED" ]; then
-	ok "排除清单恰为 14 张（$(printf '%s\n' "$EXCLUDED_LIST" | grep -c .) 张）"
+	ok "排除清单恰为 11 张（$(printf '%s\n' "$EXCLUDED_LIST" | grep -c .) 张）"
 else
 	fail "排除清单与预期不符："
 	printf '%s\n' "$EXCLUDED_LIST" | sed 's/^/         实际: /'
