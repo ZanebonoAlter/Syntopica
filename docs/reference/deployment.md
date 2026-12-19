@@ -761,20 +761,8 @@ curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
 
 ## 监控
 
-后端内置了 OpenTelemetry 分布式追踪，使用自定义的 GORM Span Exporter。追踪数据写入 PostgreSQL 的 `otel_spans` 表。
+> **已退役（2026-12-16，change `retire-otel-tracing`）**：后端内置的 OpenTelemetry 追踪已整体下线——`otel_spans` 表由迁移 `20261216_0001` 一次性 DROP（无 UI 消费、3 天 TTL、备份本就排除），导出器 / `otelgin` 中间件 / GORM 插桩 / 出站 HTTP 包装 / `/api/traces` 六接口全部删除。部署本版本后重启一次即完成，无需手工操作；`config.yaml` 残留的 `tracing:` 段与 `TRACE_*` 环境变量会被忽略。
+>
+> 替代观测入口：`ai_call_logs`（`/api/ai/call-logs`、`/api/ai/sessions/:session_id`，只有 `call_logs` 不再有 `timeline`）、AI 降级观测 `/api/ai/observability/degradations`、调度器状态 `/api/schedulers/status`、`logs/app.log`。细节见 [`architecture/tracing.md`](architecture/tracing.md)，表结构变更见 [`database/SCHEMA_CHANGELOG.md`](database/SCHEMA_CHANGELOG.md)。
 
-> **命名说明**：代码中该导出器名为 `SQLiteSpanExporter`，这是从早期 SQLite 版本遗留下来的历史命名，实际功能是将 span 数据写入 PostgreSQL，与 SQLite 无关。保留此命名仅避免不必要的破坏性重命名。
-
-主要追踪配置：
-- **库**：`go.opentelemetry.io/otel`，全局应用 `otelgin` HTTP 中间件到所有路由
-- **导出器**：自定义 `SQLiteSpanExporter`，通过 GORM 将 span 写入 `otel_spans` 表
-- **HTTP 中间件**：`otelgin.Middleware(tracing.ServiceName)` 为所有 HTTP handler 捕获请求级 span
-- **追踪的调度器操作**：auto_refresh、firecrawl、content_completion、auto_summary、preference_update、digest
-- **追踪的领域操作**：AI summary 队列批处理、AI router chat
-- **数据保留**：7 天（通过 `tracing.DefaultConfig()` 配置）
-- **缓冲区**：100 个 span，每 5 秒刷新
-- **查询 API**：后端通过 `internal/platform/tracing/handler.go` 暴露追踪查询端点 — 最近追踪、按 trace ID 查询、时间线视图、统计、按操作/状态/时长搜索、OTLP JSON 导出
-
-没有配置外部监控服务（Sentry、Datadog、New Relic）。内置追踪为 feed 刷新周期、AI 操作和 HTTP 请求延迟提供基础可观测性。
-
-可通过应用内置的追踪 UI 或直接查询 `otel_spans` 表查看追踪数据。
+没有配置外部监控服务（Sentry、Datadog、New Relic）。
