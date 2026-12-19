@@ -11,8 +11,8 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: zai-coding-cn/glm-5.4
-thinking: high
+model: minimax-cn/DeepSeek-Flash
+thinking: max
 name: impl-medium
 ---
 

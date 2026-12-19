@@ -12,7 +12,7 @@ prompt_mode: append
 skills: true
 extensions: true
 model: openai-codex/gpt-6.3-astra
-thinking: high
+thinking: medium
 name: impl-heavy
 ---
 

@@ -11,8 +11,8 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: openai-codex/gpt-6.3-astra
-thinking: high
+model: opencode-go/deepseek-v4.1-flash
+thinking: max
 name: ui-review
 ---
 
