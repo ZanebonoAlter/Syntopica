@@ -1,4 +1,4 @@
-<!-- stage: implement -->
+<!-- stage: archive -->
 <!-- constraint-domains: daily-report, topic-graph -->
 
 # stage — fix-section-embedding-unmatched-lanes

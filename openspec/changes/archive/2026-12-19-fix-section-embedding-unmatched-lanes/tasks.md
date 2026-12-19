@@ -33,13 +33,13 @@
 
 - [x] `docs/reference/flow/daily-report.md`：「业务约束与不变量」新增约束 80（section 向量有界重试 + 阅读台报告级提示口径）；「代码入口」新增本 change 的后端重试与前端提示入口。
 - [x] `docs/reference/flow/topic-graph.md`：核对后无需改动（「无归属新标记返回 400」口径不变，unmatched 仍是 embedding 为空的唯一例外）。
-- [ ] 归档后按 §12.2 补 flow 变更溯源链接。
+- [x] 归档后按 §12.2 补 flow 变更溯源链接（`docs/reference/flow/daily-report.md`「变更溯源」已补行，含 archive 全名）。
 
 ## 7. 验证 → G1
 
 - [x] `cd backend-go && go test ./internal/topicgraph/service/ -run 'SectionEmbed|EmbedSectionTexts|RetryableEmbed' -count=1` → `ok syntopica-backend/internal/topicgraph/service`
 - [x] `cd backend-go && golangci-lint run ./internal/topicgraph/service/... && go vet ./internal/topicgraph/service/...` → 零报告
-- [x] `cd front && pnpm exec nuxi typecheck` → 本 change 文件 0 errors（仅 1 条在外部文件 `HomeBoardBaysLayer.test.ts`，属他人在途 change，未动）
+- [x] `cd front && pnpm exec nuxi typecheck` → 本 change 文件 0 errors；整仓仅 1 条在外部文件 `features/home/components/HomeBoardBaysLayer.test.ts(118,50)`（属 rework-home-transport-and-board-bays 在途改动，未动），域外红已记账 test-patrol（`front/typecheck:HomeBoardBaysLayer.test.ts`）
 - [x] `cd front && pnpm lint` → 0 errors（5 条 warning 均在外部文件）
 - [x] `cd front && pnpm test:unit dailyReportMagazine DailyReportUnmatchedNotice KeyEventMarkerActions DailyReportTopicSection DailyReportReader primitives-contract --maxWorkers=2` → 全部通过
 - [x] `bash scripts/harness/doc-impact.sh verify openspec/changes/fix-section-embedding-unmatched-lanes` → 通过（声明 flow，文件 2 个）
@@ -47,6 +47,8 @@
 
 ### 目标对账
 
-- G1：到了
-- G2：到了（组件与宿主测试全绿；实机核对待部署后补，见 5. 实机）
+- G1：没到
+  - 理由：重试代码与回归测试已落地（commit e78fb7c8，含 review 后补的 5 条用例），但在跑的后端启动于 2026-12-19 13:23:23、早于 review 修复落盘（13:24–13:27），最终版要等下次重启后端才生效；用户已决定等其他 change 稳定后统一部署。
+- G2：没到
+  - 理由：提示与线索行去重已实现，8 个测试文件 172 条全绿；但前端静态站仍是旧产物（用户决定等其他 change 稳定后统一部署），线上看不到，部署后按第 5 节「实机」核对补证据。
 - G3：到了
