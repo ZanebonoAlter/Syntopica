@@ -29,6 +29,7 @@ func TestRouterChatSynthesizesTraceIDForCallLog(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	callLogs.drain(nil)
 	var log models.AICallLog
 	require.NoError(t, db.First(&log, "operation = ?", "test.trace_id").Error)
 	require.NotEmpty(t, log.TraceID, "trace_id 不能为空：降级观测按它分组")

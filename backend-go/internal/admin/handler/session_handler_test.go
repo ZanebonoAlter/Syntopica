@@ -51,6 +51,7 @@ func TestGetSession_EmptyState(t *testing.T) {
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 	require.Equal(t, true, body["success"])
+	require.Equal(t, "off", body["success_mode"])
 
 	data := body["data"].(map[string]interface{})
 	require.Equal(t, "no-such-session", data["session_id"])
@@ -171,9 +172,9 @@ func TestGetSession_FailureRowUsageCountedAndReasoningKeyIgnored(t *testing.T) {
 	require.NoError(t, db.Create(&models.AICallLog{
 		Operation: "op-fail", SessionID: sessionID,
 		Success: false, ErrorCode: "empty_response",
-		TokenUsage: `{"prompt":100,"completion":1536,"total":1636,"reasoning":1536}`,
+		TokenUsage:      `{"prompt":100,"completion":1536,"total":1636,"reasoning":1536}`,
 		ResponseSnippet: "finish_reason=length; provider returned empty response content",
-		CreatedAt: now,
+		CreatedAt:       now,
 	}).Error)
 	require.NoError(t, db.Create(&models.AICallLog{
 		Operation: "op-ok", SessionID: sessionID,

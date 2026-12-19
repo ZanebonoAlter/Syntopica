@@ -5,7 +5,7 @@
 | 方法 | 路径 | 说明 |
 | ------ | ------ | ------ |
 | GET | `/api/ai/settings` | 获取 AI 设置（summary 主 vendor/模型 + 通用键值） |
-| POST | `/api/ai/settings` | 保存 AI 设置（当前仅 `daily_report_time`） |
+| POST | `/api/ai/settings` | 保存 AI 设置（`daily_report_time`、`ai_call_log_success_mode` 等） |
 | GET | `/api/ai/vendors` | 列出供应商（含模型数/能力扇出数） |
 | POST | `/api/ai/vendors` | 新增供应商（保存后自动触发一次模型清单刷新） |
 | GET | `/api/ai/vendors/:id` | 供应商详情（含模型清单） |
@@ -22,7 +22,7 @@
 | GET | `/api/ai/health` | 获取 AI 模型健康快照（primary_model + vendor） |
 | PUT | `/api/ai/health/auto-start-models` | 更新本地模型自动拉起总开关 |
 | POST | `/api/ai/health/reprobe` | 手动触发一次异步健康重探（幂等） |
-| GET | `/api/ai/observability/degradations` | 降级观测统计 + 事件流（纯读 ai_call_logs） |
+| GET | `/api/ai/observability/degradations` | 降级观测统计 + 事件流（纯读 `ai_call_logs` 与 `ai_call_stats_hourly`） |
 
 调用日志与会话查询（`GET /api/ai/call-logs`、`GET /api/ai/sessions/:session_id`）见 [ai-call-logs.md](ai-call-logs.md)。
 
@@ -41,20 +41,22 @@
     "base_url": "https://api.deepseek.com/v1",
     "model": "deepseek-chat",
     "api_key_configured": true,
-    "time_range": 180
+    "time_range": 180,
+    "ai_call_log_success_mode": "off"
   }
 }
 ```
 
-解析失败时缺省 vendor/model 字段；其余键值（`ai_settings` 表，排除 `summary_config`/`firecrawl_config`/`bocha_config`）原样平铺。
+解析失败时缺省 vendor/model 字段；其余键值（`ai_settings` 表，排除 `summary_config`/`firecrawl_config`/`bocha_config`）原样平铺。`data.ai_call_log_success_mode` 是当前**成功记录模式**（`off` / `sampled` / `all`，缺省 `off`），决定除「失败行」与「非首次尝试即成功的成功行」之外的成功调用是否落 `ai_call_logs`（见 [`standard/backend/ai-logging.md`](../standard/backend/ai-logging.md)）。
 
 ### POST /api/ai/settings
 
 | 字段 | 类型 | 必填 | 说明 |
 | ------ | ------ | ------ | ------ |
-| `daily_report_time` | string | 否 | 日报生成时间 |
+| `daily_report_time` | string | 否 | 日报生成时间（非字符串返回 `400`） |
+| `ai_call_log_success_mode` | string | 否 | 成功记录模式：`off`（默认，只记失败与降级）/ `sampled`（每 10 条取 1）/ `all`；非法取值返回 `400` 且不改现值；保存即刷新进程内缓存（30 秒内生效，无需重启） |
 
-仅接受 `daily_report_time`（非字符串返回 `400`）；其余字段忽略。
+仅接受 `daily_report_time` 与 `ai_call_log_success_mode`（非法取值返回 `400`、不改现值）；其余字段忽略。
 
 ### GET /api/ai/vendors
 
@@ -284,7 +286,7 @@
 
 ### GET /api/ai/observability/degradations
 
-降级观测（`ai-route-observability`）：对既有 `ai_call_logs` 的**纯读聚合**（不写库、不改 schema；7d 窗口受 7 天日志清理约束）。
+降级观测（`ai-route-observability`）：对 `ai_call_logs` 与 `ai_call_stats_hourly` 的**纯读聚合**（不写库、不改 schema；7d 窗口受 7 天日志清理约束）。
 
 | 参数 | 类型 | 必填 | 说明 |
 | ------ | ------ | ------ | ------ |
@@ -295,6 +297,7 @@
 {
   "success": true,
   "data": {
+    "success_mode": "off",
     "window": "24h",
     "stats": { "calls": 120, "degradations": 4, "failures": 1 },
     "events": [
@@ -312,12 +315,12 @@
 }
 ```
 
-口径：同一 `Router.Chat` 的全部尝试共享 `trace_id`——`calls`=窗口内调用组数（空 trace_id 每行自成组，历史行不丢）；`degradations`=structured+fallback 迁移事件数（**全链失败不计入**）；`failures`=全链失败组数单独统计。事件类型二分：
+口径：`stats` 优先取窗口内 `ai_call_stats_hourly` 小时桶求和（**逻辑调用口径**：一次 `Router.Chat` / `Router.Embed` 恰好计数一次，含 embedding 缓存命中；与成功记录模式无关，所以 `off` 下调用总数不会只剩失败行数）——`calls`=逻辑调用数、`degradations`=非首次尝试即成功数、`failures`=全链失败数；窗口早于最早计数桶的时段（部署本变更前的历史小时）回退按 `ai_call_logs` 存量行按 `trace_id` 分组计（同一 `Router.Chat` 的全部尝试共享 `trace_id`，空 trace_id 每行自成组）。`events` 仍来自 `ai_call_logs`（失败行与非首次尝试即成功的成功行在所有模式下必记，两类事件都不丢）。`success_mode` 标明当前成功记录模式（`off` / `sampled` / `all`），提示统计口径。事件类型二分：
 
 - `fallback`：供应商失败顺位迁移（from/to=组内 0-based 尝试序号，`code`=失败行错误码）；**from/to 均为 null 表达全链失败**（`model`=最后尝试的模型，`code`=最后错误码）。
 - `structured`：结构化输出 400 降档（同 vendor+model 相邻两行 `structured_stage` 不同还原，`code`=降级方向如 `json_schema→json_object`；三档连降产生两条事件）。
 
-`events` 按 `occurred_at` 降序。
+`events` 按 `occurred_at` 降序。观测块（设置页 `DegradationPanel`）仍无任何写操作——「调用日志记录」开关在 AI 健康 tab 观测块之外（见上方 `/api/ai/settings`）。
 
 ---
 

@@ -700,12 +700,9 @@ func GetSettings(c *gin.Context) {
 		}
 		data[s.Key] = s.Value
 	}
+	data["ai_call_log_success_mode"] = aisettings.CallLogSuccessMode()
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
-}
-
-type SaveSettingsRequest struct {
-	DailyReportTime string `json:"daily_report_time"`
 }
 
 func SaveSettings(c *gin.Context) {
@@ -715,6 +712,15 @@ func SaveSettings(c *gin.Context) {
 		return
 	}
 
+	var mode aisettings.SuccessMode
+	if val, ok := req["ai_call_log_success_mode"]; ok {
+		raw, _ := val.(string)
+		mode = aisettings.SuccessMode(raw)
+		if !mode.Valid() {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "ai_call_log_success_mode must be off, sampled or all"})
+			return
+		}
+	}
 	if val, ok := req["daily_report_time"]; ok {
 		strVal, ok := val.(string)
 		if !ok {
@@ -734,6 +740,12 @@ func SaveSettings(c *gin.Context) {
 		return
 	}
 
+	if mode != "" {
+		if err := aisettings.SaveCallLogSuccessMode(c.Request.Context(), repository.Repo.DB(), mode); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+			return
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 

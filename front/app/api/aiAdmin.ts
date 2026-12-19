@@ -29,8 +29,16 @@ interface VendorTestResult {
   models: string[]
 }
 
+/** 成功调用记录模式（ai-logging「成功调用记录模式开关」）：off 仅记失败与降级 / sampled 每 10 条取 1 / all 全记 */
+export type AICallLogSuccessMode = 'off' | 'sampled' | 'all'
+
+/** GET/POST /ai/settings 的载荷：其余字段仍按未知透传（normalizeSettings 自行取名） */
+export type AISettingsData = Record<string, unknown> & {
+  ai_call_log_success_mode?: AICallLogSuccessMode
+}
+
 export function useAIAdminApi() {
-  async function getSettings(): Promise<ApiResponse<Record<string, unknown>>> {
+  async function getSettings(): Promise<ApiResponse<AISettingsData>> {
     return apiClient.get('/ai/settings')
   }
 
@@ -40,6 +48,8 @@ export function useAIAdminApi() {
     model?: string
     /** 日报生成时刻（HH:MM，restructure-settings-navigation D6：定时任务面板复用本端点） */
     daily_report_time?: string
+    /** 成功调用记录模式：非法值后端 400；保存成功后 30 秒内全局生效 */
+    ai_call_log_success_mode?: AICallLogSuccessMode
   }): Promise<ApiResponse<void>> {
     return apiClient.post('/ai/settings', data)
   }

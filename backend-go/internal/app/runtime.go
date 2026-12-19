@@ -82,6 +82,7 @@ func resetStaleStates() {
 }
 
 func StartRuntime() *Runtime {
+	airouter.StartCallLogs(database.DB)
 	resetStaleStates()
 
 	// Sequence drift self-heal（fix-feed-delete-and-sequence-drift D4/D5）：启动期
@@ -632,6 +633,11 @@ func runShutdownSequence(rt *Runtime, srv *http.Server) shutdownTimings {
 		}
 	})
 
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := airouter.FlushCallLogs(flushCtx); err != nil {
+		logging.Warnf("ai_call_logs: shutdown flush: %v", err)
+	}
+	cancelFlush()
 	shutdown.mu.Lock()
 	stopLocalDB := shutdown.stopLocalDB
 	shutdown.mu.Unlock()

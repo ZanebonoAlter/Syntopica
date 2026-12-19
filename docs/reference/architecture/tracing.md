@@ -26,7 +26,7 @@
 | 配置键 `tracing.sample_ratio` / `retention_days` / `instrument_gorm` / `instrument_http` 与 `TRACE_*` 环境变量 | `internal/platform/config/config.go` | 已删除；旧部署残留这些键只是被忽略，不影响启动 |
 
 ## 现在要看运行状况去哪
-- **AI 调用业务日志**：`ai_call_logs` 表 + `GET /api/ai/call-logs`、`GET /api/ai/sessions/:session_id`（只剩 `call_logs`，不再有 span 时间线）。这条链路**没动**——它是复盘 AI 调用成功的唯一账本。
+- **AI 调用业务日志**：`ai_call_logs` 表 + `GET /api/ai/call-logs`、`GET /api/ai/sessions/:session_id`（只剩 `call_logs`，不再有 span 时间线）。这条链路**没动**——它是复盘 AI 调用的账本（2026-12 起默认只记失败与降级行、成功行按开关 `ai_call_log_success_mode`，响应带 `success_mode`，见 [`standard/backend/ai-logging.md`](../standard/backend/ai-logging.md)）。
 - **AI 降级观测 / 健康门**：`GET /api/ai/observability/degradations` 与设置页 AI 健康卡片（`internal/platform/aihealth/`），**没动**。
 - **调度器运行状态**：设置页「诊断 → 运行状态 → 调度器状态」与 `GET /api/schedulers/status`，`log_cleanup` 的结果里不再有 otel 字段。
 - **结构化日志**：`logs/app.log`（`internal/platform/logging`）。

@@ -174,6 +174,7 @@ const (
 // StructuredAttempt 记录 client 内 400 降级链中每档真实 HTTP 尝试（W4）。
 // 无降级链时成功返回 nil 列表、失败也 nil——错误本身即一次普通尝试。
 type StructuredAttempt struct {
+	Usage     *TokenUsage
 	Stage     string // "json_schema" | "json_object" | "plain"
 	LatencyMs int
 	ErrorCode string // 成功档为 ""
@@ -306,10 +307,15 @@ func (c *openAICompatibleClient) chatWithDegradeChain(ctx context.Context, vendo
 			return resp, attempts, nil
 		}
 		code := "http_error"
-		if provErr := (*ProviderError)(nil); errors.As(err, &provErr) && provErr.Code != "" {
+		var provErr *ProviderError
+		if errors.As(err, &provErr) && provErr.Code != "" {
 			code = provErr.Code
 		}
-		attempts = append(attempts, StructuredAttempt{Stage: stage, LatencyMs: latencyMs, ErrorCode: code, ErrorMsg: err.Error()})
+		var usage *TokenUsage
+		if provErr != nil {
+			usage = provErr.Usage
+		}
+		attempts = append(attempts, StructuredAttempt{Stage: stage, LatencyMs: latencyMs, ErrorCode: code, ErrorMsg: err.Error(), Usage: usage})
 		if isDegradeableStatus(status) {
 			lastErr = err
 			continue
@@ -398,17 +404,17 @@ func (c *openAICompatibleClient) postChatWithStatus(ctx context.Context, vendor 
 				code = codeStr
 			}
 		}
-		return nil, resp.StatusCode, &ProviderError{Message: message, Code: code, Retryable: retryable}
+		return nil, resp.StatusCode, &ProviderError{Usage: parsed.Usage, Message: message, Code: code, Retryable: retryable}
 	}
 	if parseErr != nil {
 		return nil, resp.StatusCode, &ProviderError{Message: fmt.Sprintf("failed to parse response: %v", parseErr), Code: "parse_error", Retryable: resp.StatusCode >= 500}
 	}
 
 	if parsed.Error != nil {
-		return nil, resp.StatusCode, &ProviderError{Message: parsed.Error.Message, Code: fmt.Sprintf("%v", parsed.Error.Code), Retryable: false}
+		return nil, resp.StatusCode, &ProviderError{Usage: parsed.Usage, Message: parsed.Error.Message, Code: fmt.Sprintf("%v", parsed.Error.Code), Retryable: false}
 	}
 	if len(parsed.Choices) == 0 {
-		return nil, resp.StatusCode, &ProviderError{Message: "no response from AI", Code: "no_response", Retryable: true}
+		return nil, resp.StatusCode, &ProviderError{Usage: parsed.Usage, Message: "no response from AI", Code: "no_response", Retryable: true}
 	}
 
 	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
@@ -671,7 +677,7 @@ func (c *openAICompatibleClient) Embed(ctx context.Context, vendor models.AIVend
 	}
 
 	if len(parsed.Data) == 0 {
-		return nil, &ProviderError{Message: "no embeddings in response", Code: "no_response", Retryable: false}
+		return nil, &ProviderError{Usage: parsed.Usage, Message: "no embeddings in response", Code: "no_response", Retryable: false}
 	}
 
 	embeddings := make([][]float64, len(parsed.Data))

@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/airouter"
+	"syntopica-backend/internal/platform/aisettings"
 	"syntopica-backend/internal/platform/database"
 	"syntopica-backend/internal/platform/scheduler"
 	"syntopica-backend/internal/reader/repository"
@@ -33,9 +34,22 @@ func setupServicesTestDB(t *testing.T) {
 	if err := database.DB.AutoMigrate(&models.TopicTag{}, &models.ArticleTopicTag{}, &models.TagJob{}, &models.FirecrawlJob{}); err != nil {
 		t.Fatalf("migrate topic tag tables: %v", err)
 	}
-	if err := database.DB.AutoMigrate(&models.Feed{}, &models.Article{}, &scheduler.SchedulerTask{}, &models.AIVendor{}, &models.AIModel{}, &models.AIRoute{}, &models.AIRouteModel{}, &models.AICallLog{}); err != nil {
+	if err := database.DB.AutoMigrate(&models.Feed{}, &models.Article{}, &scheduler.SchedulerTask{}, &models.AISettings{}, &models.AIVendor{}, &models.AIModel{}, &models.AIRoute{}, &models.AIRouteModel{}, &models.AICallLog{}, &models.AICallStatsHourly{}); err != nil {
 		t.Fatalf("migrate test db: %v", err)
 	}
+	airouter.StartCallLogs(database.DB)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := airouter.StopCallLogs(ctx); err != nil {
+			t.Logf("stop call log writer: %v", err)
+		}
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer restoreCancel()
+		if err := aisettings.SaveCallLogSuccessMode(restoreCtx, database.DB, aisettings.SuccessOff); err != nil {
+			t.Errorf("restore call log success mode: %v", err)
+		}
+	})
 }
 
 // seedSummaryRouteFixture 建 summary 能力路由的 vendor+model+route_models 绑定链
@@ -198,6 +212,9 @@ func TestGetOverviewCountsQueueState(t *testing.T) {
 
 func TestCompleteArticleWithForceRetriesUntilMaxAndLogsMetadata(t *testing.T) {
 	setupServicesTestDB(t)
+	if err := aisettings.SaveCallLogSuccessMode(context.Background(), database.DB, aisettings.SuccessAll); err != nil {
+		t.Fatalf("enable all call log mode: %v", err)
+	}
 
 	aiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -234,6 +251,7 @@ func TestCompleteArticleWithForceRetriesUntilMaxAndLogsMetadata(t *testing.T) {
 		t.Fatalf("completion attempts after first attempt = %d, want 1", refreshed.CompletionAttempts)
 	}
 
+	airouter.FlushCallLogsNow()
 	var callLogs []models.AICallLog
 	if err := database.DB.Order("id ASC").Find(&callLogs).Error; err != nil {
 		t.Fatalf("load call logs: %v", err)
@@ -264,6 +282,9 @@ func TestCompleteArticleWithForceRetriesUntilMaxAndLogsMetadata(t *testing.T) {
 
 func TestCompleteArticleWithForceSkipsFreshPendingAndReclaimsStalePending(t *testing.T) {
 	setupServicesTestDB(t)
+	if err := aisettings.SaveCallLogSuccessMode(context.Background(), database.DB, aisettings.SuccessAll); err != nil {
+		t.Fatalf("enable all call log mode: %v", err)
+	}
 
 	aiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -324,6 +345,7 @@ func TestCompleteArticleWithForceSkipsFreshPendingAndReclaimsStalePending(t *tes
 		t.Fatalf("stale summary_processing_started_at = %v, want nil after completion", staleReloaded.SummaryProcessingStartedAt)
 	}
 
+	airouter.FlushCallLogsNow()
 	var callLogs []models.AICallLog
 	if err := database.DB.Order("id ASC").Find(&callLogs).Error; err != nil {
 		t.Fatalf("load call logs: %v", err)
@@ -335,6 +357,9 @@ func TestCompleteArticleWithForceSkipsFreshPendingAndReclaimsStalePending(t *tes
 
 func TestCompleteArticleWithMetadataAddsSchedulerRunIDToCallLogs(t *testing.T) {
 	setupServicesTestDB(t)
+	if err := aisettings.SaveCallLogSuccessMode(context.Background(), database.DB, aisettings.SuccessAll); err != nil {
+		t.Fatalf("enable all call log mode: %v", err)
+	}
 
 	aiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -362,6 +387,7 @@ func TestCompleteArticleWithMetadataAddsSchedulerRunIDToCallLogs(t *testing.T) {
 		t.Fatalf("complete article with metadata: %v", err)
 	}
 
+	airouter.FlushCallLogsNow()
 	var callLog models.AICallLog
 	if err := database.DB.First(&callLog).Error; err != nil {
 		t.Fatalf("load call log: %v", err)

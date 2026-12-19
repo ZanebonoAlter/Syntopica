@@ -212,6 +212,8 @@ func correctStructuredJSON(content string) (string, bool) {
 }
 
 func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult, err error) {
+	ctx, out := beginCall(ctx, req.Capability)
+	defer callLogs.RecordCall(out)
 	if req.Operation == "" {
 		return nil, errors.New("airouter: Operation is required")
 	}
@@ -240,8 +242,10 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 		return nil, err
 	}
 
+	out.key.route = route.Name
 	sem := r.getSemaphore(req.Capability, route)
 	if err := r.acquireSem(ctx, sem); err != nil {
+		out.skip = true
 		return nil, err
 	}
 	defer r.releaseSem(sem)
@@ -264,10 +268,14 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 
 		// 降级链失败档逐行审计（红线5：每档真实 HTTP 尝试各留一行；W4 RequestMeta
 		// 带 structured_stage 供观测还原降级方向）。
+		// attempts 含成功档；只有出现失败档才是结构化降级。
+		structuredFallback := false
 		for _, at := range attempts {
 			if at.ErrorCode == "" {
 				continue // 成功档由下方常规成功行覆盖
 			}
+			structuredFallback = true
+			out.addUsage(at.Usage)
 			r.store.LogCall(ctx, &models.AICallLog{
 				Operation:       req.Operation,
 				Capability:      string(req.Capability),
@@ -277,6 +285,7 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 				Success:         false,
 				IsFallback:      idx > 0,
 				LatencyMs:       at.LatencyMs,
+				TokenUsage:      encodeTokenUsage(at.Usage),
 				ErrorCode:       at.ErrorCode,
 				ErrorMessage:    at.ErrorMsg,
 				Prompt:          formatMessages(req.Messages),
@@ -335,6 +344,7 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 			}
 			if callErr == nil {
 				chatResp.Content = content
+				out.addUsage(chatResp.Usage)
 				meta := req.Metadata
 				if structured {
 					// 降级链成功时取成功档；单档时取 vendor 声明档位（观测识别结构化调用）。
@@ -351,6 +361,7 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 					ProviderName:    b.Vendor.Name,
 					Model:           b.Model.Name,
 					Success:         true,
+					MustLog:         idx > 0 || structuredFallback,
 					IsFallback:      idx > 0,
 					LatencyMs:       latencyMs,
 					Prompt:          formatMessages(req.Messages),
@@ -392,6 +403,7 @@ func (r *Router) Chat(ctx context.Context, req ChatRequest) (result *ChatResult,
 			errSnippet = "finish_reason=" + providerErr.FinishReason + "; " + errSnippet
 		}
 		if !chainExhausted {
+			out.addUsage(providerErr.Usage)
 			r.store.LogCall(ctx, &models.AICallLog{
 				Operation:       req.Operation,
 				Capability:      string(req.Capability),
@@ -543,6 +555,8 @@ func truncateRunes(s string, max int) string {
 }
 
 func (r *Router) Embed(ctx context.Context, req EmbeddingRequest, capability Capability) (result *EmbeddingResult, err error) {
+	ctx, out := beginCall(ctx, capability)
+	defer callLogs.RecordCall(out)
 	if req.Operation == "" {
 		return nil, errors.New("airouter: Operation is required")
 	}
@@ -563,6 +577,7 @@ func (r *Router) Embed(ctx context.Context, req EmbeddingRequest, capability Cap
 
 	// 批量请求（input>1，speed-up-tag-embedding D3）：按单条 key 批查/批调/批写，
 	// 单条路径（else 分支及下方）key 口径完全不变（历史缓存兼容）。
+	out.key.route = route.Name
 	if embeddingCacheable(req.Operation) && len(req.Input) > 1 {
 		return r.embedBatch(ctx, req, capability, route, bindings)
 	}
@@ -793,8 +808,10 @@ func (r *Router) embedBatch(ctx context.Context, req EmbeddingRequest, capabilit
 // ProviderError.Retryable=true gets one 200ms backoff retry per binding
 // (speed-up-tag-embedding D4) before falling through to the next binding.
 func (r *Router) embedViaBindings(ctx context.Context, req EmbeddingRequest, capability Capability, route *models.AIRoute, bindings []RouteModelBinding, onSuccess func(model string, res *EmbeddingResult)) (*EmbeddingResult, error) {
+	out := ctx.Value(outcomeKey{}).(*callOutcome)
 	sem := r.getSemaphore(capability, route)
 	if err := r.acquireSem(ctx, sem); err != nil {
+		out.skip = true
 		return nil, err
 	}
 	defer r.releaseSem(sem)
@@ -812,6 +829,10 @@ func (r *Router) embedViaBindings(ctx context.Context, req EmbeddingRequest, cap
 		if callErr != nil {
 			// D4：可重试 provider 错误（限流/瞬时故障）退避一次再试，仍失败才降级。
 			if retryableEmbedError(callErr) {
+				var pe *ProviderError
+				if errors.As(callErr, &pe) {
+					out.addUsage(pe.Usage)
+				}
 				select {
 				case <-ctx.Done():
 				case <-time.After(embedProviderRetryBackoff):
@@ -821,7 +842,9 @@ func (r *Router) embedViaBindings(ctx context.Context, req EmbeddingRequest, cap
 		}
 		latencyMs := int(time.Since(start).Milliseconds())
 		if callErr == nil {
+			out.addUsage(res.Usage)
 			r.store.LogCall(ctx, &models.AICallLog{
+				MustLog:      idx > 0,
 				Operation:    req.Operation,
 				Capability:   string(capability),
 				RouteName:    route.Name,
@@ -845,6 +868,7 @@ func (r *Router) embedViaBindings(ctx context.Context, req EmbeddingRequest, cap
 				code = providerErr.Code
 			}
 		}
+		out.addUsage(providerErr.Usage)
 		r.store.LogCall(ctx, &models.AICallLog{
 			Operation:    req.Operation,
 			Capability:   string(capability),
@@ -855,6 +879,7 @@ func (r *Router) embedViaBindings(ctx context.Context, req EmbeddingRequest, cap
 			IsFallback:   idx > 0,
 			LatencyMs:    latencyMs,
 			ErrorCode:    code,
+			TokenUsage:   encodeTokenUsage(providerErr.Usage),
 			ErrorMessage: callErr.Error(),
 			RequestMeta:  encodeMeta(req.Metadata),
 			SessionID:    req.SessionID,

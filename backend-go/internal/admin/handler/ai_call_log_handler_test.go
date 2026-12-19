@@ -41,6 +41,7 @@ func TestListCallLogs_EmptyResult(t *testing.T) {
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 	require.Equal(t, true, body["success"])
+	require.Equal(t, "off", body["success_mode"])
 	data, ok := body["data"].([]interface{})
 	require.True(t, ok)
 	require.Empty(t, data)

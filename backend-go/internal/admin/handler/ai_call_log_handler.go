@@ -10,6 +10,7 @@ import (
 
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/aisettings"
 )
 
 // truncatePrompt truncates s to at most max runes. Appends "..." if truncated.
@@ -121,5 +122,5 @@ func ListCallLogs(c *gin.Context) {
 		})
 	}
 
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
+	c.JSON(http.StatusOK, gin.H{"success": true, "success_mode": aisettings.CallLogSuccessMode(), "data": data})
 }

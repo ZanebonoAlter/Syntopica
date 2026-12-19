@@ -314,6 +314,12 @@ func run(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = sqlDB.Close() }()
 	database.DB = db
+	airouter.StartCallLogs(db)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = airouter.FlushCallLogs(flushCtx)
+	}()
 	started := time.Now()
 	stats, err := backfill(ctx, db, opts, newGenerator(fmt.Sprintf("backfill_fingerprints_%d", started.UnixNano())), os.Stdout)
 	fmt.Printf("dry-run=%t planned=%d ok=%d skipped=%d failed=%d trusted=%d elapsed=%s\n", opts.DryRun, stats.Planned, stats.OK, stats.Skipped, stats.Failed, stats.Trusted, time.Since(started).Round(time.Millisecond))

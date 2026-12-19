@@ -37,6 +37,7 @@ var sharedModelWhitelist = []whitelistEntry{
 	{Name: "AIRoute", Consumers: "admin/platform", Reason: "AI 路由配置"},
 	{Name: "AIRouteProvider", Consumers: "admin/platform", Reason: "AI 路由配置"},
 	{Name: "AICallLog", Consumers: "admin/platform", Reason: "AI 调用日志"},
+	{Name: "AICallStatsHourly", Consumers: "admin/platform", Reason: "AI 调用小时统计（显式迁移建表）"},
 	{Name: "AIVendor", Consumers: "admin/platform/reader", Reason: "AI 供应商注册表（搜索凭据复用）"},
 	{Name: "AIEmbeddingCache", Consumers: "tagmanagement/platform", Reason: "嵌入缓存"},
 	{Name: "Notification", Consumers: "admin/tagmanagement/platform", Reason: "通知"},

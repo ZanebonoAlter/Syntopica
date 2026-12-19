@@ -79,6 +79,25 @@ func findEvent(events []DegradationEvent, capability, typ, model string) *Degrad
 }
 
 // W10-1/2/3/4/7：stats 口径 + 三类事件字段 + occurred_at 降序。
+func TestHourlyStatsAndLegacyEvents(t *testing.T) {
+	db := setupAIRouterTestDB(t)
+	base := seedW10Traces(t, db).UTC().Truncate(time.Hour)
+	store := NewStore(db)
+	check := func(want DegradationStats) {
+		t.Helper()
+		report, err := store.QueryDegradations(24*time.Hour, "")
+		require.NoError(t, err)
+		require.Equal(t, want, report.Stats)
+		require.Len(t, report.Events, 3)
+		require.Equal(t, DegradationTypeStructured, report.Events[2].Type)
+	}
+	check(DegradationStats{Calls: 3, Failures: 1, Degradations: 2})
+	require.NoError(t, db.Create(&models.AICallStatsHourly{BucketStart: base.Add(time.Hour), Calls: 900, Failures: 10, Degraded: 9}).Error)
+	check(DegradationStats{Calls: 901, Failures: 10, Degradations: 10})
+	require.NoError(t, db.Create(&models.AICallStatsHourly{BucketStart: base, Calls: 100, Degraded: 1}).Error)
+	check(DegradationStats{Calls: 1000, Failures: 10, Degradations: 10})
+}
+
 func TestQueryDegradationsRestoresEvents(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test: requires testcontainer Postgres")

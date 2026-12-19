@@ -60,7 +60,8 @@
 | `ai_models` | AI 模型（唯一挂 vendor，七档思考默认档） | `models.AIModel` |
 | `ai_route_models` | AI 路由-模型绑定（场景思考覆盖档） | `models.AIRouteModel` |
 | `ai_routes` | AI 能力路由 | `models.AIRoute` |
-| `ai_call_logs` | AI 调用日志 | `models.AICallLog` |
+| `ai_call_logs` | AI 调用日志（UNLOGGED，崩溃恢复后清空；默认只记失败与降级行） | `models.AICallLog` |
+| `ai_call_stats_hourly` | AI 调用小时计数（logged，喂降级观测 stats，逻辑调用口径） | `models.AICallStatsHourly` |
 | `ai_embedding_cache` | embedding 结果缓存 | `models.AIEmbeddingCache` |
 | `ai_providers` | AI 供应商（⛔ 停写废弃，迁移 `20261005_0001` 拆解为 vendor+model） | `models.AIProvider`（Deprecated） |
 | `ai_route_providers` | AI 路由-供应商绑定（⛔ 停写废弃，改挂 ai_route_models） | `models.AIRouteProvider`（Deprecated） |

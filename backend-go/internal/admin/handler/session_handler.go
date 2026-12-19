@@ -9,6 +9,7 @@ import (
 
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/aisettings"
 )
 
 // tokenUsageAgg accumulates prompt/completion/total tokens across the call
@@ -95,7 +96,8 @@ func GetSession(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
+		"success":      true,
+		"success_mode": aisettings.CallLogSuccessMode(),
 		"data": gin.H{
 			"session_id": sessionID,
 			"summary": gin.H{

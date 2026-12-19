@@ -642,6 +642,26 @@ func routeIDByName(t *testing.T, db *gorm.DB, capability string) uint {
 
 // ─── GET /ai/observability/degradations：window 校验 + 响应结构（薄层）──────────
 
+func TestCallLogSettingsAPI(t *testing.T) {
+	setupAIAdminTestDB(t)
+	const path = "/api/ai/settings"
+	const key = "ai_call_log_success_mode"
+	for _, tc := range []struct {
+		value any
+		code  int
+		want  string
+	}{
+		{"all", 200, "all"}, {"invalid", 400, "all"}, {42, 400, "all"}, {"sampled", 200, "sampled"}, {"off", 200, "off"},
+	} {
+		rec := invokeHandler(t, SaveSettings, http.MethodPost, path, nil, gin.H{key: tc.value})
+		require.Equal(t, tc.code, rec.Code)
+		rec = invokeHandler(t, GetSettings, http.MethodGet, path, nil, nil)
+		require.Equal(t, tc.want, decodeAIAdminBody(t, rec)["data"].(map[string]any)[key])
+		logs := invokeHandler(t, ListCallLogs, http.MethodGet, "/api/ai/call-logs", nil, nil)
+		require.Equal(t, tc.want, decodeAIAdminBody(t, logs)["success_mode"])
+	}
+}
+
 func TestQueryDegradationsHandler(t *testing.T) {
 	setupAIAdminTestDB(t)
 
@@ -658,6 +678,7 @@ func TestQueryDegradationsHandler(t *testing.T) {
 	require.Equal(t, true, body["success"])
 	data := body["data"].(map[string]any)
 	require.Equal(t, "24h", data["window"])
+	require.Equal(t, "off", data["success_mode"])
 	stats := data["stats"].(map[string]any)
 	require.EqualValues(t, 0, stats["calls"])
 	require.EqualValues(t, 0, stats["degradations"])

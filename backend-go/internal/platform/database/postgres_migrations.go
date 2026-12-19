@@ -2498,6 +2498,7 @@ ON CONFLICT (route_id, param_name, value) DO NOTHING`,
 	migrations = append(migrations, aiModelSpecFieldsMigration())      // 20261214_0001
 	migrations = append(migrations, retireOtelTracingMigration())      // 20261216_0001
 	migrations = append(migrations, retireTagMergeMigration())         // 20261218_0001
+	migrations = append(migrations, aiCallStatsMigration())            // 20261219_0001
 	return append(migrations, storySignalContentKeyMigration(), unifyVectorColumnDimensionMigration(), ensureTopicTagHalfvecIndexMigration(), aiDetectionSchemaMigration(), tagJobUniqueMigration(), detectionJobUniqueMigration(), topicLaneConstraintMigration(), ensureSemanticLabelMergeHalfvecIndexMigration(), laneRecallConfigMigration(), confirmBoardAuxHitsMigration(), laneSubjectEvidenceMigration(), laneConstraintAnchorSourceMigration())
 }
 
