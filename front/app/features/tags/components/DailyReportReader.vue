@@ -5,6 +5,7 @@ import DailyReportMasthead from './daily-report/DailyReportMasthead.vue'
 import DailyReportSidebar from './daily-report/DailyReportSidebar.vue'
 import DailyReportTopicSection from './daily-report/DailyReportTopicSection.vue'
 import DailyReportWatchIndex from './daily-report/DailyReportWatchIndex.vue'
+import DailyReportUnmatchedNotice from './daily-report/DailyReportUnmatchedNotice.vue'
 import MarginNotesRail from './daily-report/MarginNotesRail.vue'
 import SelectionAskBubble from './daily-report/SelectionAskBubble.vue'
 import AppSidebarDrawer from '~/components/ui/AppSidebarDrawer.vue'
@@ -18,6 +19,7 @@ import { useMarginNotes } from '~/features/tags/composables/useMarginNotes'
 import { useMediaQuery } from '~/composables/useMediaQuery'
 import {
   buildQualityZones,
+  countUnmatchedSections,
   formatMagazineDate,
   groupSectionsByTopic,
   selectLeadStory,
@@ -137,6 +139,7 @@ const showReader = ref(true)
 let previousBodyOverflow = ''
 
 const qualityZones = computed(() => buildQualityZones(reader.selectedDetail.value?.sections ?? []))
+const unmatchedSectionCount = computed(() => countUnmatchedSections(reader.selectedDetail.value?.sections))
 const activeTopics = computed(() => {
   const zone = qualityZones.value.find(item => item.key === 'active')
   return zone ? groupSectionsByTopic(zone) : []
@@ -885,6 +888,12 @@ onUnmounted(() => {
                   @select-today="emit('openTodayBoard', $event)"
                 />
                 <main class="drm-content">
+                  <DailyReportUnmatchedNotice
+                    :count="unmatchedSectionCount"
+                    :regenerating="regenerating"
+                    :blocked-reason="regenerateBlockedReason"
+                    @regenerate="handleRegenerate"
+                  />
                   <DailyReportWatchIndex
                     :hits="watchHitsByReport.get(reader.selectedDetail.value.id) ?? []"
                     :sections="reader.selectedDetail.value.sections"
