@@ -8,7 +8,7 @@ import HomeMap from '~/features/home/components/HomeMap.vue'
 import HomeReadingLayer from '~/features/home/components/HomeReadingLayer.vue'
 import HomeDailyReportLayer from '~/features/home/components/HomeDailyReportLayer.vue'
 
-type ReadingTarget = { feedId?: string; articleId?: string }
+type ReadingTarget = { feedId?: string; articleId?: string; boardId?: string }
 const readingTarget = ref<ReadingTarget | null>(null)
 const dailyReportTarget = ref<{ boardId?: number; date?: string } | null>(null)
 const overlayActive = computed(() => readingTarget.value !== null || dailyReportTarget.value !== null)

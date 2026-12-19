@@ -12,14 +12,13 @@ import (
 	"syntopica-backend/internal/models"
 )
 
-// Task 4.4 — stale-feed coverage marking and recovery recompute, on
-// in-memory SQLite (same style as story_heat_test.go).
+// Task 4.4 — stale-feed coverage marking and recovery recompute, on the
+// isolated testcontainer PG (golden schema; feeds/stories/signals all come from
+// the production migration path — no local AutoMigrate, no in-memory SQLite).
 
 func setupCoverageTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := setupStoryTestDB(t)
-	require.NoError(t, db.AutoMigrate(&models.Feed{}))
-	return db
+	return setupStoryTestDB(t)
 }
 
 func seedCoverageFeed(t *testing.T, db *gorm.DB, slug string, interval int, status string, lastRefresh *time.Time) uint {
@@ -146,16 +145,19 @@ func TestLaneHeatInheritsLaneFromMergedFromStory(t *testing.T) {
 	at := time.Date(2026, 11, 5, 12, 0, 0, 0, storyHeatZone)
 	from := seedStoryLine(t, db, 1, "a", "", "", at)
 	survivor := seedStoryLine(t, db, 1, "b", "", "", at)
-	require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", from).Update("lane_id", 5).Error)
+	// board_stories.lane_id references board_persistent_topics(id)
+	// (fk_board_stories_lane), so the lane must be a real topic row.
+	laneID := seedTestActiveTopic(t, db, 1, "story-lane-merge", at)
+	require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", from).Update("lane_id", laneID).Error)
 	seedHeatSignal(t, db, from, 1, at.Add(-24*time.Hour))
 	require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", from).
 		Updates(map[string]any{"merged_into": survivor, "status": StoryStatusMerged}).Error)
 	heat, lanes, err := repo.ComputeBoardHeat(1, at)
 	require.NoError(t, err)
-	// A 的证据归 survivor 计热度，lane 5 继承自 A，lane_heat 不丢。
+	// A 的证据归 survivor 计热度，lane 继承自 A，lane_heat 不丢。
 	assert.InDelta(t, 0.5, heat[survivor], 1e-6)
 	assert.NotContains(t, heat, from)
-	assert.InDelta(t, math.Pow(0.5, 24.0/72), lanes[5], 1e-6)
+	assert.InDelta(t, math.Pow(0.5, 24.0/72), lanes[laneID], 1e-6)
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }

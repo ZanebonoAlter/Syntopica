@@ -14,6 +14,7 @@ import AppDialog from '~/components/ui/AppDialog.vue'
 import AppInput from '~/components/ui/AppInput.vue'
 import AppSelect from '~/components/ui/AppSelect.vue'
 import AppSaveStatus from '~/components/ui/AppSaveStatus.vue'
+import AppToggle from '~/components/ui/AppToggle.vue'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import { Z_INDEX } from '~/components/ui/layout-contract'
 import VendorLogo from './VendorLogo.vue'
@@ -76,7 +77,12 @@ const form = reactive({
 
 watch(form, () => emit('edit'))
 
-const errors = reactive({ name: '', baseUrl: '' })
+const errors = reactive({ name: '', baseUrl: '', timeout: '' })
+const advancedOpen = ref(false)
+
+function onAdvancedToggle(event: Event) {
+  advancedOpen.value = (event.target as HTMLDetailsElement).open
+}
 
 // ---- 测试连接三态（未保存表单内联测，testVendorInline 不走库） ----
 // 声明需在 watch(immediate) 之前：resetForm → resetTestState
@@ -101,6 +107,7 @@ function selectPreset(p: AIVendorPreset) {
   form.structuredOutput = p.id === 'custom' ? p.structuredOutput : ''
   errors.name = ''
   errors.baseUrl = ''
+  errors.timeout = ''
   resetTestState()
 }
 
@@ -119,6 +126,8 @@ function resetForm() {
   form.structuredOutput = ''
   errors.name = ''
   errors.baseUrl = ''
+  errors.timeout = ''
+  advancedOpen.value = false
   resetTestState()
 
   const v = props.vendor
@@ -134,9 +143,16 @@ function resetForm() {
   form.structuredOutput = v.structured_output === p?.structuredOutput ? '' : v.structured_output
 }
 
+/* 预设目录搜索（FB-1：44 项分组 + 搜索，ui-design Interaction Contract） */
+// 声明需在 watch(immediate) 之前：打开弹窗时清空上次搜索词（U-1）
+const presetQuery = ref('')
+
 // immediate：以 modelValue=true 直接挂载（含测试）也完成一次表单重建
 watch(() => props.modelValue, (open) => {
-  if (open) resetForm()
+  if (open) {
+    resetForm()
+    presetQuery.value = ''
+  }
 }, { immediate: true })
 
 function close() {
@@ -146,11 +162,16 @@ function close() {
 function validate(): boolean {
   errors.name = form.name.trim() ? '' : '请填写名称'
   errors.baseUrl = /^https?:\/\/.+/i.test(form.baseUrl.trim()) ? '' : '请填写合法 URL'
-  return !errors.name && !errors.baseUrl
+  const timeout = form.timeoutSeconds
+  errors.timeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout >= 1
+    ? ''
+    : '超时需 ≥ 1 秒'
+  if (errors.timeout) advancedOpen.value = true
+  return !errors.name && !errors.baseUrl && !errors.timeout
 }
 
 async function onTest() {
-  if (testState.value === 'testing' || !validate()) return
+  if (testState.value === 'testing' || saving.value || !selectedPreset.value || !validate()) return
   testState.value = 'testing'
   testMessage.value = ''
   const message = await vendorsCtx.testInline({
@@ -171,13 +192,13 @@ async function onTest() {
 // ---- 保存（载荷组装；CRUD 与后续展开 由父层执行） ----
 function onSave() {
   const p = selectedPreset.value
-  if (!p || saving.value || !validate()) return
+  if (!p || saving.value || testState.value === 'testing' || !validate()) return
 
   const payload: AIVendorUpsertRequest = {
     name: form.name.trim(),
     provider_type: form.providerType,
     base_url: form.baseUrl.trim(),
-    timeout_seconds: typeof form.timeoutSeconds === 'number' && form.timeoutSeconds > 0 ? form.timeoutSeconds : 600,
+    timeout_seconds: typeof form.timeoutSeconds === 'number' ? form.timeoutSeconds : 600,
     thinking_dialect: form.dialect || p.thinkingDialect,
     structured_output: form.structuredOutput || p.structuredOutput,
   }
@@ -199,8 +220,6 @@ const step2Label = computed(() => {
   return `接入 ${p.label}${p.needsApiKey ? '（只需 API Key）' : ''}`
 })
 
-/* 预设目录搜索（FB-1：44 项分组 + 搜索，ui-design Interaction Contract） */
-const presetQuery = ref('')
 const groupedPresets = computed(() => {
   const q = presetQuery.value.trim().toLowerCase()
   return PRESET_GROUPS
@@ -217,7 +236,8 @@ const groupedPresets = computed(() => {
 <template>
   <AppDialog :model-value="modelValue" size="lg"
     :title="isEdit ? `编辑供应商：${vendor?.name ?? form.name}` : '新增供应商'"
-    :close-on-overlay="!saving" :show-close="!saving" @update:model-value="(v: boolean) => { if (!v) close() }">
+    :close-on-overlay="!saving" :close-on-escape="!saving" :show-close="!saving"
+    @update:model-value="(v: boolean) => { if (!v) close() }">
     <fieldset class="vendor-dialog" :disabled="saving">
       <!-- 第一段：预设目录（FB-1：44 项五组 + 搜索） -->
       <p class="step-label"><span class="step-n">1</span>选择供应商</p>
@@ -273,10 +293,11 @@ const groupedPresets = computed(() => {
             <label>API Key{{ isEdit && vendor?.api_key_configured ? '（已配置）' : '' }}</label>
             <AppInput v-model="form.apiKey" type="password"
               :placeholder="isEdit && vendor?.api_key_configured ? '已配置（输入新值覆盖，留空保持不变）' : 'sk-…'" />
-            <label v-if="isEdit && vendor?.api_key_configured" class="clear-line">
-              <input v-model="form.clearApiKey" type="checkbox" class="clear-check" />
-              清除已保存密钥
-            </label>
+            <AppToggle
+              v-if="isEdit && vendor?.api_key_configured"
+              :model-value="form.clearApiKey" label="清除已保存密钥" :disabled="saving"
+              @update:model-value="form.clearApiKey = $event"
+            />
           </div>
           <div v-else-if="!isCustom" class="field--full no-key-hint">
             <Icon icon="mdi:information-outline" width="14" height="14" /> 本地服务无需密钥
@@ -286,10 +307,11 @@ const groupedPresets = computed(() => {
             <label>API Key（可选）</label>
             <AppInput v-model="form.apiKey" type="password"
               :placeholder="isEdit && vendor?.api_key_configured ? '已配置（输入新值覆盖，留空保持不变）' : '无认证服务可留空'" />
-            <label v-if="isEdit && vendor?.api_key_configured" class="clear-line">
-              <input v-model="form.clearApiKey" type="checkbox" class="clear-check" />
-              清除已保存密钥
-            </label>
+            <AppToggle
+              v-if="isEdit && vendor?.api_key_configured"
+              :model-value="form.clearApiKey" label="清除已保存密钥" :disabled="saving"
+              @update:model-value="form.clearApiKey = $event"
+            />
           </div>
 
           <!-- llama.cpp 预设与自定义表单露出启动命令 -->
@@ -298,20 +320,25 @@ const groupedPresets = computed(() => {
             <AppInput v-model="form.startCommand" type="text"
               :placeholder="isEdit && vendor?.start_command_configured ? '已配置（输入新命令覆盖，留空保持不变）' : 'llama-server -m model.gguf --port 8080'" />
             <span class="help">由后端执行的本地启动命令；跨主机部署请留空</span>
-            <label v-if="isEdit && vendor?.start_command_configured" class="clear-line">
-              <input v-model="form.clearStartCommand" type="checkbox" class="clear-check" />
-              清除已配置的启动命令
-            </label>
+            <AppToggle
+              v-if="isEdit && vendor?.start_command_configured"
+              :model-value="form.clearStartCommand" label="清除已配置的启动命令" :disabled="saving"
+              @update:model-value="form.clearStartCommand = $event"
+            />
           </div>
         </div>
 
         <!-- 高级折叠（默认收起） -->
-        <details class="advanced">
+        <details class="advanced" :open="advancedOpen" @toggle="onAdvancedToggle">
           <summary>高级（超时 / 思考方言 / 结构化输出）</summary>
           <div class="form-grid advanced-grid">
             <div class="field">
               <label>超时（秒）</label>
-              <AppInput v-model="form.timeoutSeconds" type="number" min="1" step="1" />
+              <AppInput
+                v-model="form.timeoutSeconds" type="number" min="1" step="1"
+                :error="errors.timeout" @update:model-value="errors.timeout = ''"
+              />
+              <span class="help">单次模型调用超时（秒），默认 600；模型测试接口上限 30 秒</span>
             </div>
             <div class="field">
               <label>思考方言{{ isCustom ? '' : '覆盖' }}</label>
@@ -333,7 +360,7 @@ const groupedPresets = computed(() => {
 
     <template #footer>
       <div class="vendor-dialog__footer">
-        <AppButton variant="secondary" class="test-btn" type="button" :disabled="testState === 'testing' || saving" @click="onTest">
+        <AppButton variant="secondary" class="test-btn" type="button" :disabled="!selectedPreset || testState === 'testing' || saving" @click="onTest">
           <Icon v-if="testState === 'testing'" icon="mdi:loading" width="12" height="12" class="animate-spin" />
           {{ testState === 'testing' ? '测试中…' : '测试连接' }}
         </AppButton>
@@ -342,8 +369,12 @@ const groupedPresets = computed(() => {
         <div class="footer-spacer" />
         <AppSaveStatus :status="saveStatus" :error="saveError" @retry="onSave" />
         <span v-if="saveNote" class="help">{{ saveNote }}</span>
-        <AppButton variant="secondary" :disabled="saving" @click="close">{{ saveStatus === 'saved' ? '关闭' : '取消' }}</AppButton>
-        <AppButton :loading="saving" :disabled="saving || saveStatus === 'saved'" @click="onSave">{{ isEdit ? '保存' : '保存并拉取模型' }}</AppButton>
+        <AppButton v-if="saveStatus !== 'saved'" variant="secondary" :disabled="saving" @click="close">取消</AppButton>
+        <AppButton
+          :loading="saving"
+          :disabled="saving || testState === 'testing' || !selectedPreset"
+          @click="saveStatus === 'saved' ? close() : onSave()"
+        >{{ saveStatus === 'saved' ? '关闭' : (isEdit ? '保存' : '保存并拉取模型') }}</AppButton>
       </div>
     </template>
   </AppDialog>

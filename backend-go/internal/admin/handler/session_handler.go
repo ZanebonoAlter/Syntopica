@@ -9,7 +9,7 @@ import (
 
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
-	"syntopica-backend/internal/platform/tracing"
+	"syntopica-backend/internal/platform/aisettings"
 )
 
 // tokenUsageAgg accumulates prompt/completion/total tokens across the call
@@ -25,9 +25,11 @@ type tokenUsageAgg struct {
 // GetSession handles GET /api/ai/sessions/:session_id.
 //
 // It aggregates, for one orchestration session, the business call logs
-// (ai_call_logs, keyed by session_id) and the tracing timeline (otel_spans,
-// reached via the trace_ids written into those call logs). The join key is
-// trace_id, NOT the otel_spans.attributes jsonb — see design §1.2.
+// (ai_call_logs, keyed by session_id). The OpenTelemetry span timeline used to
+// be joined in through the trace_ids on those call logs; retire-otel-tracing D4
+// retired otel_spans, so the response no longer carries `timeline` (nor the
+// span-derived `span_count` / span time window). The ai_call_logs query is
+// unchanged.
 //
 // Empty state (unknown session_id) returns success=true with empty arrays and
 // zeroed summary, never 404 (design §1.4), so the frontend can render a uniform
@@ -50,32 +52,7 @@ func GetSession(c *gin.Context) {
 		return
 	}
 
-	// 2. Distinct trace_ids → full tracing timeline (trace_id reverse lookup).
-	traceIDSet := make(map[string]struct{}, len(callLogs))
-	for _, cl := range callLogs {
-		if cl.TraceID != "" {
-			traceIDSet[cl.TraceID] = struct{}{}
-		}
-	}
-	traceIDs := make([]string, 0, len(traceIDSet))
-	for id := range traceIDSet {
-		traceIDs = append(traceIDs, id)
-	}
-
-	spans, err := tracing.QuerySpansByTraceIDs(db, traceIDs)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
-		return
-	}
-
-	timeline := tracing.BuildSpanTree(spans)
-	// BuildSpanTree returns a nil slice when there are no spans; emit `[]`
-	// (not null) so the empty-state contract holds (design §1.4).
-	if timeline == nil {
-		timeline = []tracing.TraceDetail{}
-	}
-
-	// 3. Summary aggregation.
+	// 2. Summary aggregation.
 	var (
 		tokens     tokenUsageAgg
 		errorCount int
@@ -93,13 +70,8 @@ func GetSession(c *gin.Context) {
 		}
 		startedAt, endedAt = stretchWindow(startedAt, endedAt, cl.CreatedAt, cl.CreatedAt)
 	}
-	for _, sp := range spans {
-		st := time.Unix(0, sp.StartTimeUnixNano)
-		en := time.Unix(0, sp.EndTimeUnixNano)
-		startedAt, endedAt = stretchWindow(startedAt, endedAt, st, en)
-	}
 
-	// 4. Serialize call logs (same item shape as ListCallLogs + trace_id).
+	// 3. Serialize call logs (same item shape as ListCallLogs + trace_id).
 	logItems := make([]gin.H, 0, len(callLogs))
 	for _, cl := range callLogs {
 		logItems = append(logItems, gin.H{
@@ -124,19 +96,18 @@ func GetSession(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
+		"success":      true,
+		"success_mode": aisettings.CallLogSuccessMode(),
 		"data": gin.H{
 			"session_id": sessionID,
 			"summary": gin.H{
 				"call_count":   len(callLogs),
-				"span_count":   len(spans),
 				"started_at":   startedAt,
 				"ended_at":     endedAt,
 				"total_tokens": tokens,
 				"error_count":  errorCount,
 			},
 			"call_logs": logItems,
-			"timeline":  timeline,
 		},
 	})
 }

@@ -21,6 +21,8 @@ const props = defineProps<{
   threadId: number
   topicId?: number | null
   view: ThreadKeyEventView
+  /** 行内无归属说明由宿主报告级提示集中承担时置 true（按钮禁用与原因 title 不变）。 */
+  suppressUnownedNote?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -47,7 +49,7 @@ const basisEvidenceCount = computed(() => props.view.marker?.recommendation_basi
 const hasDetail = computed(() =>
   (showSuggestion.value && (props.view.marker?.recommendation_reason != null || basisEvidenceCount.value > 0))
   || props.view.error != null
-  || (!actionable.value && state.value == null && props.mode !== 'overview'),
+  || (!actionable.value && state.value == null && props.mode !== 'overview' && !props.suppressUnownedNote),
 )
 
 function isPending(action: KeyEventPendingAction) {
@@ -82,7 +84,7 @@ function isPending(action: KeyEventPendingAction) {
     </p>
 
     <!-- 无归属说明：无有效话题归属的线索禁标并说明原因（不自动建题） -->
-    <p v-if="!actionable && state == null && mode !== 'overview'" class="ke-detail__note">
+    <p v-if="!actionable && state == null && mode !== 'overview' && !suppressUnownedNote" class="ke-detail__note">
       无有效话题归属，不能标记
     </p>
   </div>

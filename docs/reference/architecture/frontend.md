@@ -94,7 +94,7 @@ features/
 │  ├─ components/      # DiscoveryPanel、DiscoveryCard（param_options 字典驱动 select/input 分流 + 官方文档链接）
 │  └─ composables/     # useDiscovery
 ├─ tags/               # 标签/板块/日报/数据富化的前端主体
-│  ├─ components/      # TagsPage、BoardCRUD、Timeline、Merge、BoardEnrichmentPanel 等
+│  ├─ components/      # TagsPage、BoardCRUD、Timeline、BoardEnrichmentPanel 等
 │  ├─ components/daily-report/   # 日报全屏阅读层（见 §日报全屏阅读层）
 │  ├─ components/detective-wall/ # 3D 侦探照片墙（Three.js 子模块，见 §3D 侦探墙）
 │  └─ composables/     # useTagsPage、useBoardCRUD、useBoardTimeline、useAuxiliaryLabels
@@ -124,10 +124,10 @@ features/
 | `feeds` | 订阅源 | `SettingsSectionFeeds` | 本 feature 的 `FeedMasterList` + `FeedDetailEditor` |
 | `ai-providers` | AI 模型 | `SettingsSectionAiProviders` | 复用 `features/ai/components/AIProviderManagement.vue` |
 | `capability-routes` | 能力路由 | `SettingsSectionCapabilityRoutes` | 复用 `features/ai/` 的 `useAIRouterSettings` + `AIRouterCapabilityRoutes.vue` |
-| `queues` | 队列 | `SettingsSectionQueues` | 复用 `features/ai/components/EmbeddingQueuePanel.vue` + 本 feature 的 `TagQueuePanel.vue`（tag-queue / embedding-queue / merge-reembedding-queue 监控与 retry） |
+| `queues` | 队列 | `SettingsSectionQueues` | 复用 `features/ai/components/EmbeddingQueuePanel.vue` + 本 feature 的 `TagQueuePanel.vue`（tag-queue / embedding-queue 监控与 retry） |
 | `preferences` | 阅读偏好 | `SettingsSectionPreferences` | 阅读统计、来源评分、推荐偏好 |
 | `firecrawl` | Firecrawl | `SettingsSectionFirecrawl` | Firecrawl 服务配置与抓取参数 |
-| `schedulers` | 定时任务 | `SettingsSectionSchedulers` | 复用 `components/dialog/SchedulerStatusPanel.vue`，13 个 scheduler 状态查看与手动触发 |
+| `schedulers` | 定时任务 | `SettingsSectionSchedulers` | `SettingsSectionSchedulers` 自渲染只读状态列表 + 手动触发（`SchedulerStatusPanel` 已删除）；日报时刻迁到 `schedule-settings` |
 
 > `features/settings/` 只提供工作台编排与 section 外壳；AI 路由/队列/调度等具体面板复用 `features/ai/` 与 `components/dialog/` 的现成实现。
 
@@ -157,7 +157,7 @@ features/
 
 **已落地的 API 模块：**
 
-`categories` · `feeds` · `articles` · `opml` · `reading_behavior` · `firecrawl` · `scheduler` · `aiAdmin` · `abstractTags` · `semanticBoards` · `auxiliaryLabels` · `embeddingQueue` · `tagMergePreview` · `tagQueue` · `watchedTags` · `dailyReports` · `boardEnrichment` · `persistentTopics` · `topicWatches`
+`categories` · `feeds` · `articles` · `opml` · `reading_behavior` · `firecrawl` · `scheduler` · `aiAdmin` · `abstractTags` · `semanticBoards` · `auxiliaryLabels` · `embeddingQueue` · `tagQueue` · `watchedTags` · `dailyReports` · `boardEnrichment` · `persistentTopics` · `topicWatches`
 
 ### Store 层
 
@@ -194,7 +194,6 @@ features/
 
 > 使用模式与禁止行为（禁止自建 WebSocket/EventSource、`onUnmounted` 必须退订）的权威定义见 [`standard/frontend/code-style.md`](../standard/frontend/code-style.md) §5。
 
-**特例：** 专用长任务 stream（如 tag merge preview 的 scan/evaluate SSE）在对应 API module 中作为命名 Adapter 暴露。
 
 ## 错误通知（useNotify）
 
@@ -377,7 +376,6 @@ surgical 边界：不改相机坐标系/布局算法/交互/BFS/红线/全局迷
 - 前端开发端口：`http://localhost:3000`
 - 后端 API：`http://localhost:5100/api`（前端绝对直连，后端 CORS 白名单放行前端 origin）
 - 全局实时事件：`ws://localhost:5100/ws`（通过 `useEventStream()` 统一管理）
-- 专用 SSE 端点：tag merge preview scan/evaluate 等
 
 ## 相关文档
 

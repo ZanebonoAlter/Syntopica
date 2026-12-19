@@ -8,6 +8,7 @@ const props = defineProps<{ board: RadarBoard }>()
 const tier = computed(() => tierLabel(props.board.attention))
 const tierKey = computed(() => tier.value === '热点' ? 'hot' : tier.value === '关注' ? 'attention' : tier.value === '常温' ? 'normal' : 'unknown')
 const trend = computed(() => trendOf(props.board))
+const hasTrend = computed(() => trend.value.text !== '\u2014')
 const matrix = computed(() => props.board.clueDays
   ? Array.from({ length: 14 }, (_, index) => props.board.clueDays?.[index] ?? null)
   : null)
@@ -26,11 +27,11 @@ function matrixInk(value: number | null) {
     <div class="board-card__head">
       <span class="board-card__name">{{ board.label }}</span>
       <span class="board-card__badge">{{ tier ?? '热度未知' }}</span>
-      <span class="board-card__attention">{{ attentionText(board.attention) }}</span>
+      <span v-if="board.attention !== null" class="board-card__attention">{{ attentionText(board.attention) }}</span>
     </div>
     <div class="board-card__sub">
-      <span class="board-card__trend" :class="`is-${trend.dir}`">{{ trend.text }}</span>
-      <span>挂 {{ board.tagCount ?? '—' }} 个标签</span>
+      <span v-if="hasTrend" class="board-card__trend" :class="`is-${trend.dir}`">{{ trend.text }}</span>
+      <span v-if="board.tagCount != null">挂 {{ board.tagCount }} 个标签</span>
     </div>
     <div class="board-card__block">
       <div class="board-card__title">近 14 日线索</div>

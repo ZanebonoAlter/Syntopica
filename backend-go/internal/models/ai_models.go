@@ -116,6 +116,11 @@ type AIModel struct {
 	ID               uint       `gorm:"primaryKey" json:"id"`
 	VendorID         uint       `gorm:"index;uniqueIndex:idx_ai_models_vendor_name" json:"vendor_id"`
 	Name             string     `gorm:"size:100;uniqueIndex:idx_ai_models_vendor_name" json:"name"`
+	DisplayName      *string    `gorm:"size:200" json:"display_name"`
+	ContextWindow    *int       `gorm:"type:integer" json:"context_window"`
+	MaxOutputTokens  *int       `gorm:"type:integer" json:"max_output_tokens"`
+	SupportsVision   bool       `gorm:"default:false" json:"supports_vision"`
+	MetadataSource   string     `gorm:"size:32;default:manual" json:"metadata_source"`
 	ModelKind        string     `gorm:"size:20;default:llm;index" json:"model_kind"` // llm|embedding
 	ThinkingLevel    *string    `gorm:"size:20" json:"thinking_level,omitempty"`     // 七档 off..max；embedding 恒 null
 	SupportsXhighMax bool       `json:"supports_xhigh_max"`
@@ -152,6 +157,18 @@ func (AIRouteModel) TableName() string {
 	return "ai_route_models"
 }
 
+type AICallStatsHourly struct {
+	BucketStart                                       time.Time `gorm:"primaryKey"`
+	Capability                                        string    `gorm:"primaryKey"`
+	RouteName                                         string    `gorm:"primaryKey"`
+	ProviderName                                      string    `gorm:"primaryKey"`
+	Model                                             string    `gorm:"primaryKey"`
+	Calls, Failures, Degraded, LatencySumMs           int64
+	PromptTokens, CompletionTokens, Unlogged, Dropped int64
+}
+
+func (AICallStatsHourly) TableName() string { return "ai_call_stats_hourly" }
+
 type AICallLog struct {
 	ID              uint      `gorm:"primaryKey" json:"id"`
 	Operation       string    `gorm:"type:varchar(80);index:idx_call_logs_op_time,priority:1" json:"operation"`
@@ -159,7 +176,8 @@ type AICallLog struct {
 	RouteName       string    `gorm:"size:100" json:"route_name"`
 	ProviderName    string    `gorm:"size:100" json:"provider_name"`
 	Model           string    `gorm:"size:100" json:"model,omitempty"`
-	Success         bool      `gorm:"index" json:"success"`
+	Success         bool      `json:"success"`
+	MustLog         bool      `gorm:"-" json:"-"`
 	IsFallback      bool      `json:"is_fallback"`
 	LatencyMs       int       `json:"latency_ms"`
 	ErrorCode       string    `gorm:"size:100" json:"error_code"`

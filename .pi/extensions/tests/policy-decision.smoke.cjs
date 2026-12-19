@@ -1,8 +1,7 @@
 // policy-decision smoke（harden-harness-policy-and-spill）：helper 有界收敛（normalizeDecision
-// 白盒）+ logPolicyDecision 集成（change 归属三分支/写入失败旁路）+ quota-gate 行为（block/
-// fail-open/fuzzy-warn/健康放行零记录/target 安全）+ test-scope-guard 行为（soft warn/hard
+// 白盒）+ logPolicyDecision 集成（change 归属三分支/写入失败旁路）+ test-scope-guard 行为（soft warn/hard
 // block/off 与未命中/归档语境零记录）+ quality-gate 与 policy.decision 隔离复核。
-// 由 run-harness-smoke.sh 调用（先 esbuild 产出 .pdec.cjs / .qgate.cjs / .tsg.cjs）。断言失败 exit 1。
+// 由 run-harness-smoke.sh 调用（先 esbuild 产出 .pdec.cjs / .tsg.cjs）。断言失败 exit 1。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -34,21 +33,11 @@ const policyRows = (cwd) => {
  *  下一次调用才补记 missing-file / missing-quality-gate（migrate-gate-to-config D13）。
  *  这些行与「本扩展记了几条」无关，混计会把断言读成假失败。 */
 const policyRowsOf = (cwd, policy) => policyRows(cwd).filter((r) => r.payload.policy === policy);
-/** 重载 bundle（quota-gate 有模块级 cache/inflight，每场景需干净实例） */
-const loadFresh = (p) => {
-	delete require.cache[require.resolve(p)];
-	return require(p);
-};
-function makePi() {
-	const handlers = {};
-	return { pi: { on: (name, fn) => (handlers[name] = fn) }, handlers };
-}
-
 (async () => {
 	const tmps = [];
 	try {
 		/* ---------- 1. normalizeDecision 白盒：action 白名单 / reasonCode 有界 / target / durationMs ---------- */
-		const { normalizeDecision, logPolicyDecision, UNKNOWN_REASON_CODE } = loadFresh('./.pdec.cjs');
+		const { normalizeDecision, logPolicyDecision, UNKNOWN_REASON_CODE } = require('./.pdec.cjs');
 		for (const a of ['block', 'warn', 'bypass', 'fail-open', 'pass']) {
 			const r = normalizeDecision({ policy: 'spec-gate', action: a, reasonCode: 'full-go-test' });
 			check(`五种合法 action 入白名单（${a}）`, r.ok === true && r.payload.action === a);
@@ -57,8 +46,8 @@ function makePi() {
 		check('action 空串拒绝', normalizeDecision({ policy: 'x', action: '', reasonCode: 'r' }).ok === false);
 		check('policy 非字符串拒绝', normalizeDecision({ policy: 42, action: 'warn', reasonCode: 'r' }).ok === false);
 		// reasonCode：合法 kebab-case 保留；空串/大写/空格/特殊字符/超长一律归一 unknown（不写自由文本）
-		const kebab = normalizeDecision({ policy: 'quota-gate', action: 'block', reasonCode: 'quota-exhausted' });
-		check('合法 kebab-case reasonCode 原样保留', kebab.ok && kebab.payload.reasonCode === 'quota-exhausted');
+		const kebab = normalizeDecision({ policy: 'spec-gate', action: 'block', reasonCode: 'archive-check-failed' });
+		check('合法 kebab-case reasonCode 原样保留', kebab.ok && kebab.payload.reasonCode === 'archive-check-failed');
 		for (const bad of ['', 'BadCode', 'has space', 'a_b', '中文代码', 'x'.repeat(65)]) {
 			const r = normalizeDecision({ policy: 'x', action: 'warn', reasonCode: bad });
 			const label = bad === '' ? '空串' : bad === 'x'.repeat(65) ? '超长65' : bad;
@@ -79,7 +68,7 @@ function makePi() {
 		const t2 = mktmp(); tmps.push(t2);
 		fs.mkdirSync(path.join(t2, 'openspec/changes/fake-active-change'), { recursive: true }); // 自动检测锚点
 		logPolicyDecision(t2, { sessionId: 's1', policy: 'spec-gate', action: 'block', reasonCode: 'archive-check-failed', change: 'explicit-change' });
-		logPolicyDecision(t2, { sessionId: 's1', policy: 'quota-gate', action: 'warn', reasonCode: 'fuzzy-model-resolve' }); // undefined → 自动检测
+		logPolicyDecision(t2, { sessionId: 's1', policy: 'test-scope-guard', action: 'warn', reasonCode: 'full-go-test' }); // undefined → 自动检测
 		logPolicyDecision(t2, { sessionId: 's1', policy: 'test-scope-guard', action: 'block', reasonCode: 'full-go-test', change: null }); // null → 明确不绑定
 		const rows2 = policyRows(t2);
 		check('显式 change 优先绑定', rows2.length >= 1 && rows2[0].change === 'explicit-change');
@@ -97,71 +86,7 @@ function makePi() {
 		}
 		check('记账故障只返回 false（不抛异常、不改调用方控制流）', sideEffectOnly);
 
-		/* ---------- 3. quota-gate 行为：block / fail-open / fuzzy-warn / 健康放行零记录 ---------- */
-		// mock fetch：GLM 适配器响应形态；scenario 控制剩余百分比或抛错
-		const quotaScenario = async (cwd, fetchImpl, input) => {
-			const realFetch = globalThis.fetch;
-			globalThis.fetch = fetchImpl;
-			try {
-				const mod = loadFresh('./.qgate.cjs');
-				const { pi, handlers } = makePi();
-				mod.default(pi);
-				return await handlers['tool_call'](
-					{ toolName: 'Agent', input, toolCallId: 'qc1' },
-					{
-						model: { provider: 'zai-coding-cn' },
-						modelRegistry: {
-							getAvailable: () => [
-								{ id: 'glm-x', provider: 'opencode-go' },
-								{ id: 'glm-x', provider: 'zai-coding-cn' },
-							],
-							getProviderAuth: async () => ({ auth: { apiKey: 'sk-test-secret' } }),
-						},
-						ui: { notify() {} },
-						sessionManager: { getSessionId: () => 'pq1' },
-						cwd,
-					},
-				);
-			} finally {
-				globalThis.fetch = realFetch;
-			}
-		};
-		const glmResp = (pct) => async () => ({
-			ok: true,
-			text: async () => JSON.stringify({ data: { limits: [{ type: 'TOKENS_LIMIT', percentage: pct, nextResetTime: Date.now() + 3600e3 }] } }),
-		});
-
-		// 3a. 健康放行（剩 50%）：undefined + 零 policy.decision（低噪声）
-		const t3a = mktmp(); tmps.push(t3a);
-		const r3a = await quotaScenario(t3a, glmResp(50), { subagent_type: 'Explore' });
-		check('quota 健康 → 放行 undefined', r3a === undefined);
-		check('quota 健康放行零 policy.decision（低噪声）', policyRows(t3a).length === 0);
-
-		// 3b. low 阻断（剩 5%）：block + block 事件（target 仅 provider，无 key/响应正文）
-		const t3b = mktmp(); tmps.push(t3b);
-		const r3b = await quotaScenario(t3b, glmResp(95), { subagent_type: 'Explore' });
-		const rows3b = policyRows(t3b);
-		check('quota low → block true + reason 含额度', r3b && r3b.block === true && /额度不足/.test(r3b.reason));
-		check('quota low → policy.decision(block, quota-low) 恰一条', rows3b.length === 1 && rows3b[0].payload.action === 'block' && rows3b[0].payload.reasonCode === 'quota-low');
-		check('quota target 仅含 provider 摘要', rows3b[0].payload.target === 'zai-coding-cn');
-		const raw3b = JSON.stringify(rows3b[0].payload);
-		check('quota payload 不含 API key 与响应正文', !raw3b.includes('sk-test-secret') && !raw3b.includes('TOKENS_LIMIT'));
-
-		// 3c. 查询异常 fail-open：放行 + fail-open 事件
-		const t3c = mktmp(); tmps.push(t3c);
-		const r3c = await quotaScenario(t3c, async () => { throw new Error('network down'); }, { subagent_type: 'Explore' });
-		const rows3c = policyRows(t3c);
-		check('quota 查询失败 → fail-open 放行 undefined', r3c === undefined);
-		check('quota 查询失败 → policy.decision(fail-open, quota-query-failed)', rows3c.length === 1 && rows3c[0].payload.action === 'fail-open' && rows3c[0].payload.reasonCode === 'quota-query-failed');
-
-		// 3d. fuzzy 裸模型名 warn：解析到非默认 provider → warn 事件（此时无适配器/额度健康）
-		const t3d = mktmp(); tmps.push(t3d);
-		const r3d = await quotaScenario(t3d, glmResp(50), { model: 'glm-x', subagent_type: 'Explore' });
-		const rows3d = policyRows(t3d);
-		check('fuzzy 解析 + 无适配器 → 仍放行', r3d === undefined);
-		check('fuzzy 裸模型名 → policy.decision(warn, fuzzy-model-resolve)', rows3d.length === 1 && rows3d[0].payload.action === 'warn' && rows3d[0].payload.reasonCode === 'fuzzy-model-resolve' && rows3d[0].payload.target === 'opencode-go');
-
-		/* ---------- 4. test-scope-guard 判定矩阵与行为（change: harden-test-scope-guard，
+		/* ---------- 3. test-scope-guard 判定矩阵与行为（change: harden-test-scope-guard，
 		     用例源：openspec/changes/harden-test-scope-guard/test-cases.md B1–B8） ----------
 		     注：表格期望 none/scoped 均为行为放行（§1 前置契约：scoped 与 none 行为等价），
 		     非全量用例统一断 !== 'full'；full 用例精确断 === 'full'。 */
@@ -191,7 +116,7 @@ function makePi() {
 				},
 			};
 		};
-		const tsgMod = loadFresh('./.tsg.cjs');
+		const tsgMod = require('./.tsg.cjs');
 		const { classifyTestRun } = tsgMod;
 		const ROOT4 = makeFixture();
 		const BW4 = path.join(ROOT4, 'backend-go');
@@ -453,7 +378,7 @@ function makePi() {
 			check('TC-B8-07 自噬防御：含守卫前缀的 reason 条目不构成放行语境，仍 block', r.reasonHasPrefix === true && r.secondBlocked === true);
 		}
 
-		/* ---------- 5. 隔离复核（2.4，harden-gate-interop-health 修订；harden-gate-
+		/* ---------- 4. 隔离复核（2.4，harden-gate-interop-health 修订；harden-gate-
 		     native-toolchain / harden-subagent-constraint-channel 扩展；attribute-
 		     concurrent-gate-noise 扩展；add-foreign-gate-steer-attribution 扩展；
 		     migrate-gate-to-config 删预探后 interop-down 退场）：

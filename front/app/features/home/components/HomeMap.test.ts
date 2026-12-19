@@ -13,7 +13,9 @@ import { useTheme } from '~/composables/useTheme'
 import Index from '~/pages/index.vue'
 import HomeControlBar from './HomeControlBar.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
+import dockSource from './HomeForegroundDock.vue?raw'
 import HomeMap from './HomeMap.vue'
+import mapSource from './HomeMap.vue?raw'
 import { HOME_AI_CAPABILITY } from '../composables/deriveHomeMap'
 import { buildCity, type CityModel } from '../scene/buildCity'
 import * as movers from '../scene/movers'
@@ -75,6 +77,9 @@ const reportStatusReady = {
 } satisfies Pick<HomeMapSnapshot, 'overview' | 'todayReports' | 'now' | 'dailyReportScheduler'>
 const mediaClientDefault = __mediaQueryClient.value
 let pick: ((id: number | null) => void) | undefined
+let pickStationAt: () => number | null = () => 3
+let pickGliderAt: () => boolean = () => false
+let pickBayAt: () => number | null = () => null
 let liveFlow = false
 let city: CityModel | undefined
 
@@ -102,7 +107,7 @@ vi.mock('../composables/useHomeMapData', async (importOriginal) => {
   return {
     ...real,
     useHomeMapData: () => liveFlow ? real.useHomeMapData() : {
-      snapshot, pollSample: ref(null), ingestSample: ref(null), load, loading: ref(false), errors: {}, snapshotReadFailed: ref(false),
+      snapshot, recentIngests: ref(null), pollSample: ref(null), ingestSample: ref(null), load, loading: ref(false), errors: {}, snapshotReadFailed: ref(false),
       recentArticles: ref(null), reportGaps: ref(null), recommendations: ref(null),
       loadRecentArticles, loadReportGaps, loadPendingRecommendations,
     },
@@ -137,7 +142,10 @@ vi.mock('../scene/sceneRuntime', () => ({
       start: () => {},
       setSpaceHotkey,
       onFrame: () => () => {},
-      pickStationAt: () => 3,
+      pickStationAt: () => pickStationAt(),
+      pickBayAt: () => pickBayAt(),
+      pickGliderAt: () => pickGliderAt(),
+      setBoardBays: () => {},
       onStationPick: (cb: (id: number | null) => void) => {
         pick = cb
         return () => { pick = undefined }
@@ -314,7 +322,7 @@ describe('前景坞接线', () => {
     cleanup.push(() => wrapper.unmount())
     await settleScene()
     const dock = wrapper.getComponent(HomeForegroundDock)
-    const trigger = dock.get('button').element as HTMLButtonElement
+    const trigger = dock.get('[data-testid="dock-handle"] button').element as HTMLButtonElement
     trigger.focus()
     dock.vm.$emit('navigate', '/settings?section=runtime-status&tab=schedulers')
     expect(navigateTo).toHaveBeenCalledExactlyOnceWith('/settings?section=runtime-status&tab=schedulers')
@@ -420,7 +428,7 @@ describe('前景坞接线', () => {
     expect(notifySuccess).toHaveBeenCalledExactlyOnceWith('重试请求已完成，请查看队列结果')
   })
 
-  it('poll 对账失败时顶栏显示读取失败，重试入口留在坞的控制列', async () => {
+  it('poll 对账失败时顶栏显示读取失败，重试入口留在坞的把手', async () => {
     snapshot.value = { ...initial, ...reportStatusReady, pollReconciled: false, pollFailed: true }
     const wrapper = mountMap()
     await settleScene()
@@ -441,6 +449,37 @@ describe('前景坞接线', () => {
     expect(reconcileNow).toHaveBeenCalledTimes(1)
     expect(load).toHaveBeenCalledTimes(2)
   })
+
+  it('坞里点正常源瓦片，open-reading 带 feedId 沿层传到页', async () => {
+    const feed = (id: string, title: string) => ({
+      id, title, categoryId: '1', icon: `https://example.test/${id}.png`, refreshStatus: 'success' as const,
+      articleSummaryEnabled: true, completionOnRefresh: false,
+    })
+    snapshot.value = {
+      ...initial, ...reportStatusReady, pollReconciled: true,
+      feeds: { total: 2, errors: 0, autoSummaryEnabled: 0, items: [feed('7', '源七'), feed('8', '源八')] },
+    }
+    const wrapper = mountMap()
+    await settleScene()
+    const dock = wrapper.getComponent(HomeForegroundDock)
+    const tiles = dock.findAll('.dock-source-grid .dock-source-tile')
+    expect(tiles).toHaveLength(2)
+    await tiles[0]!.trigger('click')
+    expect(wrapper.emitted('open-reading')).toEqual([[{ feedId: '7' }]])
+  })
+
+  it('坞与地图用同一条 height 过渡，减动效时各自退回瞬切', () => {
+    const dockCss = dockSource.split('<style scoped>')[1]!
+    const mapCss = mapSource.split('<style scoped>')[1]!
+    const heightTransition = 'height var(--duration-base) var(--ease-spring)'
+    // 坞侧与 AppGlassSurface 的 box-shadow 过渡并列（简写会整个覆盖掉它）——两边都要在
+    expect(dockCss).toContain(heightTransition)
+    expect(dockCss).toContain('box-shadow var(--duration-fast) var(--ease-standard)')
+    expect(dockCss).toMatch(/transition:\s*height var\(--duration-base\) var\(--ease-spring\),\s*box-shadow/)
+    expect(mapCss).toContain(`transition: ${heightTransition}`)
+    expect(dockCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.foreground-dock\.foreground-dock\s*\{\s*transition:\s*none/)
+    expect(mapCss).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.home-map\s*\{\s*transition:\s*none/)
+  })
 })
 
 function mockViewport(width: number, reduced = false) {
@@ -460,6 +499,9 @@ async function settleScene() {
 beforeEach(() => {
   vi.clearAllMocks()
   snapshot.value = initial
+  pickStationAt = () => 3
+  pickGliderAt = () => false
+  pickBayAt = () => null
   localStorage.removeItem('syntopica-home-dock')
   importThree.mockImplementation(() => ({}))
   vi.doMock('three', () => importThree())
@@ -474,6 +516,9 @@ afterEach(() => {
   for (const unmount of cleanup.splice(0)) unmount()
   city = undefined
   liveFlow = false
+  pickStationAt = () => 3
+  pickGliderAt = () => false
+  pickBayAt = () => null
   vi.doUnmock('three')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -716,6 +761,39 @@ describe('首页脉络地图骨架', () => {
     expect(panel.attributes('inert')).toBeDefined()
     expect(document.activeElement).toBe(badge.element)
     await vi.waitFor(() => expect(panel.element.isConnected).toBe(false))
+  })
+
+  it('点画布滑翔机优先于站体包围盒（R-6）：直接出说明泡，Esc 关泡', async () => {
+    pickStationAt = () => 6
+    pickGliderAt = () => true
+    const wrapper = mountMap()
+    await settleScene()
+    await wrapper.get('canvas').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-home-glider-note]').exists()).toBe(true)
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
+
+    await wrapper.get('.home-map-shell').trigger('keydown', { key: 'Escape' })
+    await nextTick()
+    expect(wrapper.find('[data-home-glider-note]').exists()).toBe(false)
+  })
+
+  it('画布点跨（pickBay）优先于站体：emit open-reading 带该板 boardId，不开站面板', async () => {
+    snapshot.value = {
+      ...initial, pollReconciled: true,
+      boards: ['1', '2', '3', '4'].map((id, i) => ({
+        id, label: `板${id}`, slug: id, tagCount: 0, refCount: 0, description: '',
+        displayOrder: i, status: 'active', isProtected: false, enrichmentEnabled: false,
+      })),
+    }
+    pickBayAt = () => 3
+    pickStationAt = () => 6
+    const wrapper = mountMap()
+    await settleScene()
+    await wrapper.get('canvas').trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('open-reading')).toEqual([[{ boardId: '4' }]])
+    expect(wrapper.find('[data-home-panel]').exists()).toBe(false)
   })
 
   it('真实站点按钮和画布拾取走同一入口，Esc 清理选中并把焦点交还徽章', async () => {

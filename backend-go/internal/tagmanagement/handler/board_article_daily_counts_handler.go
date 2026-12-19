@@ -47,8 +47,7 @@ type boardArticleDailyCountsDTO struct {
 // `pub_date IS NOT NULL`：articles.pub_date 是可空列（存量行的回填是 2026-06-11 才加的，
 // 不可证明全表非空）。NULL 分组会扫进 Day string 触发
 // "converting NULL to string is unsupported" → 整个端点 500；而按日曲线本也无法给
-// 无日期文章定位到某一天，直接排除（同仓先例 service/board/tag_clustering.go 的
-// `AND a.pub_date IS NOT NULL`）。
+// 无日期文章定位到某一天，直接排除。
 const boardArticleDailyCountsSQL = `
 SELECT CAST(DATE(a.pub_date) AS VARCHAR(10)) AS day, COUNT(DISTINCT a.id) AS cnt
 FROM articles a

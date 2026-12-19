@@ -35,6 +35,25 @@ function fillWidth(board: RadarBoard) {
   if (board.attention === null || maxAttention.value <= 0) return '0%'
   return `${board.attention / maxAttention.value * 100}%`
 }
+
+function ariaLabelOf(board: RadarBoard) {
+  const fields = [board.label]
+  const attention = attentionText(board.attention)
+  const trend = trendOf(board)
+  if (attention !== '\u2014') fields.push(`关注度 ${attention}`)
+  if (trend.text !== '\u2014') fields.push(`环比 ${trend.text}`)
+  return fields.join('，')
+}
+
+function graphicLabelOf(board: RadarBoard) {
+  return [board.label, attentionText(board.attention), trendOf(board).text]
+    .filter(part => part !== '\u2014')
+    .join(' ')
+}
+
+function hasTrend(board: RadarBoard) {
+  return trendOf(board).text !== '\u2014'
+}
 </script>
 
 <template>
@@ -45,14 +64,14 @@ function fillWidth(board: RadarBoard) {
           <NuxtLink
             class="rank-row" :to="`/tags/${board.boardId}`" :data-board="board.boardId"
             :data-tier="tierKey(board)" :style="{ '--rank-index': index }"
-            :aria-label="`${board.label}，关注度 ${attentionText(board.attention)}，环比 ${trendOf(board).text}`"
+            :aria-label="ariaLabelOf(board)"
           >
             <span class="rank-row__name">{{ board.label }}</span>
-            <span class="rank-row__graphic" role="img" :aria-label="`${board.label} ${attentionText(board.attention)} ${trendOf(board).text}`">
+            <span class="rank-row__graphic" role="img" :aria-label="graphicLabelOf(board)">
               <span class="rank-row__track"><span class="rank-row__fill" :style="{ width: fillWidth(board) }" /></span>
               <span class="rank-row__meta">
                 <span class="rank-row__value">{{ attentionText(board.attention) }}</span>
-                <Icon :icon="trendIcon(trendOf(board).dir)" class="rank-trend" :class="`is-${trendOf(board).dir}`" aria-hidden="true" />
+                <Icon v-if="hasTrend(board)" :icon="trendIcon(trendOf(board).dir)" class="rank-trend" :class="`is-${trendOf(board).dir}`" aria-hidden="true" />
               </span>
             </span>
           </NuxtLink>
@@ -77,7 +96,6 @@ function fillWidth(board: RadarBoard) {
       <div v-if="unknown.length" class="rank-row rank-row--unknown" data-tier="unknown">
         <span class="rank-row__name" role="img" :aria-label="`${unknown.length} 个版块热度未知`">{{ unknown.length }} 个版块热度未知</span>
         <span class="rank-row__track" aria-hidden="true" />
-        <span class="rank-row__meta"><span class="rank-row__value">—</span></span>
       </div>
     </div>
   </div>

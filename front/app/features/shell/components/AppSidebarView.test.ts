@@ -38,7 +38,6 @@ function mountSidebar(props: InstanceType<typeof AppSidebarView>['$props'] = {})
     global: {
       components: {
         AppTooltip: { name: 'AppTooltip', template: '<span><slot /></span>' },
-        FeedActionMenu: { name: 'FeedActionMenu', template: '<span />' },
       },
       stubs: { FeedIcon: true },
     },
@@ -115,6 +114,36 @@ describe('AppSidebarView — 首页阅读层 embedded 保留三项跳转（rewor
     const w = mountSidebar({ embedded: true, selectedCategory: 'uncategorized' })
     expect(jumpLabels(w)).toEqual([])
     expect(w.find('[aria-label="返回文件夹"]').exists()).toBe(true)
+  })
+})
+
+describe('AppSidebarView — 订阅源行无行尾操作菜单（remove-sidebar-feed-action-menu）', () => {
+  it('未分类订阅源行不渲染操作菜单容器与「更多操作」按钮，标题仍可见', () => {
+    const w = mountSidebar({ embedded: true, selectedCategory: 'uncategorized' })
+    expect(w.find('.feed-action-wrapper').exists()).toBe(false)
+    expect(w.find('button[aria-label="更多操作"]').exists()).toBe(false)
+    expect(w.get('.feed-item').text()).toContain(uncategorizedFeed.title)
+    w.unmount()
+  })
+
+  it('分类下的订阅源行同样不渲染操作菜单容器与「更多操作」按钮，标题仍可见', () => {
+    const categorizedFeed = { id: 'feed-2', title: '分类订阅源', category: 'cat-1' }
+    const prevUseFeedsStore = globals.useFeedsStore
+    globals.useFeedsStore = () => ({
+      feeds: [categorizedFeed],
+      categories: [{ id: 'cat-1', name: 'AI', icon: 'mdi:folder', feedCount: 1 }],
+      getFeedsByCategory: (id: string) => id === 'cat-1' ? [categorizedFeed] : [],
+      unreadCountsByFeed: {},
+    })
+    try {
+      const w = mountSidebar({ embedded: true, selectedCategory: 'cat-1' })
+      expect(w.find('.feed-action-wrapper').exists()).toBe(false)
+      expect(w.find('button[aria-label="更多操作"]').exists()).toBe(false)
+      expect(w.get('.feed-item').text()).toContain(categorizedFeed.title)
+      w.unmount()
+    } finally {
+      globals.useFeedsStore = prevUseFeedsStore
+    }
   })
 })
 

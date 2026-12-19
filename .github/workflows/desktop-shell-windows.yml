@@ -410,12 +410,47 @@ jobs:
             if (-not $activeOutTask.Wait(5000)) { Report 'stdin 幕 stdout 读取未在 5s 内结束'; exit 1 }
             if (-not $activeErrTask.Wait(5000)) { Report 'stdin 幕 stderr 读取未在 5s 内结束'; exit 1 }
             Write-Host 'stdin 管道关停冒烟通过：退出码 0，postmaster 已退出，端口已释放'
+
+            # 第三幕：壳被强杀时管道写端可能没关干净（任务管理器结束进程），边车必须靠
+            # 父进程句柄自己发现。这里故意留着一个不关的 stdin 管道，只把父进程做掉。
+            $doomed = Start-Process -FilePath cmd.exe -ArgumentList '/c', 'exit' -PassThru -Wait -WindowStyle Hidden
+            if ($doomed.ExitCode -ne 0) { throw '造死进程失败' }
+            $psi3 = New-Object System.Diagnostics.ProcessStartInfo
+            $psi3.FileName = (Resolve-Path -LiteralPath './dist/app/syntopica-server.exe').Path
+            $psi3.WorkingDirectory = (Resolve-Path -LiteralPath './dist/app').Path
+            $psi3.UseShellExecute = $false
+            $psi3.CreateNoWindow = $true
+            $psi3.RedirectStandardInput = $true
+            $psi3.RedirectStandardOutput = $true
+            $psi3.RedirectStandardError = $true
+            $psi3.EnvironmentVariables['SYNTOPICA_DATA_DIR'] = $env:SYNTOPICA_DATA_DIR
+            $psi3.EnvironmentVariables['SERVER_LISTEN_ADDR'] = '127.0.0.1:5198'
+            $psi3.EnvironmentVariables['DEMO_READ_ONLY'] = '1'
+            $psi3.EnvironmentVariables['SYNTOPICA_PARENT_PID'] = $doomed.Id.ToString()
+            $psi3.EnvironmentVariables.Remove('DATABASE_DSN') | Out-Null
+            $p3 = [System.Diagnostics.Process]::Start($psi3)
+            $out3 = $p3.StandardOutput.ReadToEndAsync()
+            $err3 = $p3.StandardError.ReadToEndAsync()
+            if (-not $p3.WaitForExit(60000)) {
+              $p3.Kill()
+              throw '父进程已死时边车 60s 内未自行退出（管道既未 EOF 也没兜住）'
+            }
+            if ($p3.ExitCode -ne 0) { throw "父进程已死时边车退出码 $($p3.ExitCode)" }
+            $out3.Wait(5000) | Out-Null
+            $err3.Wait(5000) | Out-Null
+            Start-Sleep -Seconds 2
+            $left3 = @(Get-Process -Name 'postgres' -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $pgExe })
+            if ($left3.Count -gt 0) { throw '父进程已死时边车退出后 postgres 仍在' }
+            $ports3 = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+            if ($ports3 | Where-Object { $_.Port -eq 5198 }) { throw '父进程已死时边车退出后 5198 仍在监听' }
+            Write-Host '强杀兜底冒烟通过：父进程已死且 stdin 未关时边车自行退出，数据库与端口已释放'
           } catch {
             Report "异常：$($_.Exception.Message)"
             exit 1
           } finally {
             if ($p -and -not $p.HasExited) { $p.Kill() }
             if ($p2 -and -not $p2.HasExited) { $p2.Kill() }
+            if ($p3 -and -not $p3.HasExited) { $p3.Kill() }
           }
 
       # 一个包解压即用：顶层 Syntopica.exe 双击就进应用；app\ 里是服务端 + 默认配置 + 页面 + 包内数据库。

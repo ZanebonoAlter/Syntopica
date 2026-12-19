@@ -85,6 +85,23 @@ describe('ApiClient.request — 错误信封保留 status 与后端 data', () =>
     expect((res as unknown as Record<string, unknown>).analysis_paused).toBe(true)
   })
 
+  it('HTTP 200 + success=false：按业务失败返回（保留 data / message / error）', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      success: false,
+      message: '连接超时',
+      error: '连接超时',
+      data: { latency_ms: 30000, model_kind: 'llm' },
+    }))
+
+    const res = await apiClient.post<{ latency_ms: number; model_kind: string }>('/ai/models/1/test')
+
+    expect(res.success).toBe(false)
+    expect(res.error).toBe('连接超时')
+    expect(res.message).toBe('连接超时')
+    expect(res.data).toEqual({ latency_ms: 30000, model_kind: 'llm' })
+    expect(res.status).toBe(200)
+  })
+
   it('网络异常（fetch reject）：success=false，无 status 不崩', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
 

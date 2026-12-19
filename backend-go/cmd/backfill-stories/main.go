@@ -41,6 +41,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	"syntopica-backend/internal/platform/airouter"
 	"syntopica-backend/internal/platform/config"
 	"syntopica-backend/internal/platform/database"
 	"syntopica-backend/internal/platform/logging"
@@ -222,6 +223,12 @@ func run(ctx context.Context, args []string) error {
 	defer func() { _ = sqlDB.Close() }()
 	database.DB = db
 	repository.InitRepository(db)
+	airouter.StartCallLogs(db)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = airouter.FlushCallLogs(flushCtx)
+	}()
 	if strings.TrimSpace(opts.RestorePath) != "" {
 		// 独立模式：只还原「事件 → 事件线」归属，忽略 --from/--to。
 		start := time.Now()

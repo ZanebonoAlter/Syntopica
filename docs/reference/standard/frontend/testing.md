@@ -54,6 +54,13 @@ pnpm test:unit app/utils/articleContentSource.test.ts -t "prefers firecrawl"  # 
 
 > **树莓派（本机）不做全量测试**：`pnpm test:unit` 不带参数会跑全部 ~100 个测试文件（2026-09-17 摸底：4 worker 202~295s，`--maxWorkers=2` 全量约 20 分钟）——4 核打满，并叠加 zram swap 抖动与 SD 卡（`mmcblk0`）IO backlog（2026-09-17 晚实测 IO backlog 20s、load 106，系统假死重启）。日常 MUST 按改动范围只跑受影响文件；确需全量（归档门禁 / pre-push）时：先停掉其它 pi 会话、加 `--maxWorkers=2`，且不与 `pnpm build`／浏览器自动化并行。滚动巡检通道见下方「巡检分片」。
 
+### 测试文件粒度与重模块
+
+- I0 树莓派全量墙钟 759.5 s，用例执行合计 136 s。静态追踪显示，标签控制台每文件平均涉及约 53 个应用模块，BoardConsoleShell 原 8 个文件各涉及 268–269 个。静态依赖不等于实际加载；判断收益看同批文件的墙钟和进程树 CPU。
+- 在测试装配层、导入宿主之前 mock 与断言无关的重叶组件（如公式渲染、正文预览），保留宿主依赖的 props 和事件。验证叶组件自身行为的测试用真实实现。
+- 同组件、同装配的小文件可合并，保留原 describe 层级；每组重置 mock、卸载实例并清理 body。合并前后用 Vitest JSON 报告对比 `testResults[].assertionResults[].fullName`，集合和每个名字出现的次数都要相同，原断言不得削弱。
+- 树莓派小批对照只在 1 分钟负载 < 2.5 且无 D 状态 postgres 时串行启动。用 `pnpm test:unit <文件...> --maxWorkers=2`，文件参数后直接接选项，不加 `--`。
+
 ### 巡检分片（滚动全量兜底）
 
 日常不做全量，但全量红需要兜底——`scripts/harness/test-patrol.sh` 把 100 个测试文件拆成 **6 个静态分片**按「最久未巡优先」滚动跑（前端分片内部硬约束 `--maxWorkers=2`）：

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Bucket, GeoKit } from './geometry'
-import { LIFT, SurfaceIndex, chevrons, crateStack, ground, height, lamp, plinth, tree, westRefluxElbow } from './terrain'
+import { LIFT, ROAD, SurfaceIndex, crateStack, ground, height, lamp, plinth, road, tree, westRefluxElbow } from './terrain'
 
 type Point = [x: number, y: number, z: number]
 
@@ -35,17 +35,6 @@ function recordGeometry() {
 }
 
 describe('首页城市地面', () => {
-  it('箭头尖点在前进方向一侧，正面朝上', () => {
-    const r = recordGeometry()
-    chevrons(r.kit, [[2, -12], [-2, -9]])
-    const [a, b, tip] = r.points('chevron') as [Point, Point, Point]
-    const alongRoute = ([x, , z]: Point) => -4 * x + 3 * (z + 10.5)
-    expect(alongRoute(tip)).toBeGreaterThan(0)
-    expect(alongRoute(a)).toBeLessThan(0)
-    expect(alongRoute(b)).toBeLessThan(0)
-    expect((b[2] - a[2]) * (tip[0] - a[0]) - (b[0] - a[0]) * (tip[2] - a[2])).toBeGreaterThan(0)
-  })
-
   it('同一多边形 step 1 与 step 2 在平地的采样高度一致', () => {
     const r = recordGeometry()
     ground(r.kit, 'fine', -3, 3, -14, -8, { step: 1 })
@@ -76,36 +65,80 @@ describe('首页城市地面', () => {
     }
   })
 
-  it('西回流转角铺齐四米路面，路缘不伸进横路也不横断开口', () => {
+  it('回流道只保留从 R5 南缘到港前段的南北段，旧东西段不再铺路', () => {
     const r = recordGeometry()
     westRefluxElbow(r.kit)
-    function triangles(role: string): Point[][] {
+    // 旧东西段 / 北侧连接走廊已变回草地
+    expect(r.kit.surfaces.liftAt(-62, -55)).toBe(0)
+    expect(r.kit.surfaces.covers(-30, -55, 0)).toBe(false)
+    // 新南北段 x -64…-60 / z -32…5.4 铺齐路面
+    for (const [x, z] of [[-63.9, -32], [-62, -20], [-60.1, 5.4], [-62, -31], [-62, 4]] as const) {
+      expect(r.kit.surfaces.liftAt(x, z), `${x},${z}`).toBeCloseTo(LIFT.road, 6)
+    }
+    const triangles = (role: string): Point[][] => {
       const points = r.points(role)
       return Array.from({ length: points.length / 3 }, (_, i) => points.slice(i * 3, i * 3 + 3))
     }
+    // 路缘只铺外露侧边，且不伸进 R5 / 港前段已有同层（无同高层叠）
     for (const role of ['shoulder', 'curb']) {
+      const edge = role === 'shoulder' ? ROAD.shoulder : ROAD.curb
       for (const tri of triangles(role)) {
-        const overlap = (i: 0 | 2, lo: number, hi: number) =>
-          Math.max(...tri.map(p => p[i])) > lo && Math.min(...tri.map(p => p[i])) < hi
-        expect(overlap(0, -64, -60) && overlap(2, -57, -53)).toBe(false)
-        expect(tri.every(([, , z]) => z === -53) && overlap(0, -64, -60)).toBe(false)
+        expect(tri.every(([, , z]) => z >= -32 + edge - 1e-6 && z <= 5.4 - edge + 1e-6)).toBe(true)
+        for (const [x] of tri) expect(x).toBeGreaterThanOrEqual(-64 - edge - 1e-6)
+        for (const [x] of tri) expect(x).toBeLessThanOrEqual(-60 + edge + 1e-6)
       }
     }
-    const road = triangles('road')
-    const joins = road.filter(tri => tri.every(([, y]) => y === height(0, -53) + LIFT.road))
-    for (const x of [-63.9, -62, -60.1]) {
-      for (const z of [-53.1, -53, -52.9]) {
-        const inside = joins.some(tri => {
-          const cross = tri.map(([ax, , az], i) => {
-            const [bx, , bz] = tri[(i + 1) % 3]!
-            return (bx - ax) * (z - az) - (bz - az) * (x - ax)
-          })
-          return cross.every(c => c >= 0) || cross.every(c => c <= 0)
-        })
-        expect(inside, `${x}, ${z}`).toBe(true)
+    for (const tri of triangles('road')) {
+      for (const [x, , z] of tri) {
+        expect(x).toBeGreaterThanOrEqual(-64 - 1e-6)
+        expect(x).toBeLessThanOrEqual(-60 + 1e-6)
+        expect(z).toBeGreaterThanOrEqual(-32 - 1e-6)
+        expect(z).toBeLessThanOrEqual(5.4 + 1e-6)
       }
     }
-    expect(road.some(tri => tri.every(([, , z]) => z === -53) && tri.some(([x]) => x < -60))).toBe(false)
+  })
+
+  it('road 带 mouths 时让口处不铺路肩 / 路缘，路面仍连续', () => {
+    const r = recordGeometry()
+    road(r.kit, 'road', 0, 40, -2, 2, 0, [{ at: 20, half: 3 }])
+    for (const role of ['shoulder', 'curb']) {
+      const edge = role === 'shoulder' ? ROAD.shoulder : ROAD.curb
+      const lo = 20 - 3 - edge
+      const hi = 20 + 3 + edge
+      for (const [x] of r.points(role)) {
+        expect(x <= lo + 1e-6 || x >= hi - 1e-6, `${role} 顶点 ${x} 落进让口`).toBe(true)
+      }
+      expect(r.points(role).some(([x]) => x < lo)).toBe(true)
+      expect(r.points(role).some(([x]) => x > hi)).toBe(true)
+    }
+    // 路面层照常铺满 0..40，让口处仍可通行
+    const xs = r.points('road').map(([x]) => x)
+    expect(Math.min(...xs)).toBeCloseTo(0, 6)
+    expect(Math.max(...xs)).toBeCloseTo(40, 6)
+    expect(r.kit.surfaces.liftAt(20, 0)).toBeCloseTo(LIFT.road, 6)
+    // 路肩 / 路缘表面仍登记完整矩形：让口处落脚高度不变
+    expect(r.kit.surfaces.liftAt(20, 2.5)).toBeCloseTo(LIFT.shoulder, 6)
+
+    // 不带 mouths 行为不变：三层铺满整条路
+    const plain = recordGeometry()
+    road(plain.kit, 'road', 0, 40, -2, 2)
+    for (const role of ['shoulder', 'curb', 'road']) {
+      const pxs = plain.points(role).map(([x]) => x)
+      expect(Math.min(...pxs)).toBeCloseTo(0, 6)
+      expect(Math.max(...pxs)).toBeCloseTo(40, 6)
+    }
+  })
+
+  it('V1 路口让口按 V1 实宽（半宽 2）切：R3 与 V1 的路肩 / 路缘不出现硬叠顶点', () => {
+    const r = recordGeometry()
+    road(r.kit, 'road', -16, 78, -2, 2, 0, [{ at: -16, half: 2 }])
+    road(r.kit, 'road', -18, -14, -32, 9.4, 1)
+    for (const [role, edge] of [['shoulder', ROAD.shoulder], ['curb', ROAD.curb]] as const) {
+      const lo = -16 - 2 - edge + 1e-6
+      const hi = -16 + 2 + edge - 1e-6
+      const inside = r.points(role).filter(([x]) => x > lo && x < hi)
+      expect(inside, `${role} 顶点落进 V1 让口`).toEqual([])
+    }
   })
 
   it('同层重叠条带按序号每级抬高 5 毫米', () => {

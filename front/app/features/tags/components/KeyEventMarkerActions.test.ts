@@ -115,6 +115,31 @@ describe('KeyEventMarkerActions — 日报挑选模式（review/history）', () 
     const w = mountActions('review', view(null), null)
     const mark = w.findAll('button').find(b => b.text().includes('标为关键'))
     expect(mark?.attributes('disabled')).toBeDefined()
+    expect(w.find('.ke-detail__note').exists()).toBe(true)
+  })
+
+  it('suppressUnownedNote 为 true 且无 marker 时不渲染行内说明，禁用与 title 不变', () => {
+    const w = mount(KeyEventMarkerActions, {
+      props: { mode: 'review', threadId: 1001, topicId: null, view: view(null), suppressUnownedNote: true },
+    })
+    expect(w.find('.ke-detail__note').exists()).toBe(false)
+    expect(w.find('.ke-detail').exists()).toBe(false)
+    const mark = w.findAll('button').find(b => b.text().includes('标为关键'))
+    expect(mark?.attributes('disabled')).toBeDefined()
+    expect(mark?.attributes('title')).toBe('该线索无有效话题归属，不能标记')
+  })
+
+  it('suppressUnownedNote 为 false 时维持现状（仍渲染无归属说明），其他说明不受影响', () => {
+    const w = mount(KeyEventMarkerActions, {
+      props: { mode: 'review', threadId: 1001, topicId: null, view: view(null), suppressUnownedNote: false },
+    })
+    expect(w.find('.ke-detail__note').exists()).toBe(true)
+
+    const withError = mount(KeyEventMarkerActions, {
+      props: { mode: 'review', threadId: 1001, topicId: null, view: view(null, null, '保存失败，请重试'), suppressUnownedNote: true },
+    })
+    expect(withError.find('.ke-detail__note').exists()).toBe(false)
+    expect(withError.find('.ke-detail__error').text()).toContain('保存失败')
   })
 
   it('pending actions show busy labels and disable the sibling action (互斥)', () => {

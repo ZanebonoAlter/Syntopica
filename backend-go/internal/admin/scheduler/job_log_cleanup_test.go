@@ -11,7 +11,6 @@ import (
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/testutil"
-	"syntopica-backend/internal/platform/tracing"
 )
 
 // TestLogCleanupJobRetention verifies the queue-job retention policy from
@@ -22,9 +21,6 @@ import (
 func TestLogCleanupJobRetention(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	repository.InitRepository(db)
-	// otel_spans 不在 AutoMigrate 模型清单里，由 tracing 初始化建表；测试中手动补齐
-	// LogCleanupJob 触及的表，对齐生产 schema。
-	require.NoError(t, tracing.EnsureTracingTable(db))
 
 	now := time.Now()
 	over24h := now.Add(-25 * time.Hour)  // completed: expired (>24h) → deleted
@@ -139,6 +135,11 @@ func TestLogCleanupJobRetention(t *testing.T) {
 	require.Equal(t, int64(2), data["last_firecrawl_jobs_deleted"])
 	require.Equal(t, int64(4), data["last_queue_completed_deleted"])
 	require.Equal(t, int64(4), data["last_queue_failed_deleted"])
+	// retire-otel-tracing D3：otel_spans 清理段已删，Data 里不得再有 otel 键。
+	require.NotContains(t, data, "last_otel_spans_deleted")
+	for key := range data {
+		require.NotContains(t, key, "otel", "log_cleanup Data must not carry otel_spans keys anymore")
+	}
 
 	// ── 幂等：第二次运行删除 0 行且不报错（白盒 C 空跑） ──
 	result2, err := LogCleanupJob(context.Background())
@@ -151,4 +152,116 @@ func TestLogCleanupJobRetention(t *testing.T) {
 	var tagCountAfter int64
 	require.NoError(t, db.Model(&models.TagJob{}).Count(&tagCountAfter).Error)
 	require.Equal(t, int64(3), tagCountAfter, "second run must not touch kept rows")
+}
+
+// TestBatchedDeleteExpiredContract covers the batching semantics from the
+// `log-cleanup` spec delta (guard-sd-card-io-pressure 2.3 / task 7.4): a single
+// short batch must not pay the inter-batch pause, long runs must split, and the
+// total-duration ceiling must stop the job leaving a measurable remainder
+// instead of running until the table is empty.
+//
+// The keyword here is *observable*: the pause is injected, so the assertions see
+// exactly which durations the loop asked for rather than wall-clock guessing.
+func TestBatchedDeleteExpiredContract(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	repository.InitRepository(db)
+
+	// 分批删除现在只剩 ai_call_logs 这条路（otel_spans 已退役），拿它做契约测试。
+	seedExpiredCallLogs := func(t *testing.T, n int) {
+		t.Helper()
+		expired := time.Now().AddDate(0, 0, -10)
+		rows := make([]models.AICallLog, 0, n)
+		for i := 0; i < n; i++ {
+			rows = append(rows, models.AICallLog{
+				Operation:    "batch-contract-test",
+				Capability:   "test",
+				RouteName:    "test-route",
+				ProviderName: "test-provider",
+				Success:      true,
+				CreatedAt:    expired.Add(time.Duration(i) * time.Second),
+			})
+		}
+		require.NoError(t, db.Create(&rows).Error)
+	}
+
+	type clocked struct {
+		now   time.Time
+		slept []time.Duration
+	}
+	newOpts := func(c *clocked, batchSize int, interval, maxDuration time.Duration) batchDeleteOptions {
+		return batchDeleteOptions{
+			BatchSize:   batchSize,
+			Interval:    interval,
+			MaxDuration: maxDuration,
+			now:         func() time.Time { return c.now },
+			sleep: func(d time.Duration) {
+				c.slept = append(c.slept, d)
+				c.now = c.now.Add(d)
+			},
+		}
+	}
+
+	t.Run("single batch does not sleep", func(t *testing.T) {
+		seedExpiredCallLogs(t, 3)
+		cutoff := time.Now().AddDate(0, 0, -7)
+		c := &clocked{now: time.Now()}
+
+		res, err := batchedDeleteExpired(context.Background(), db, "ai_call_logs", "created_at", cutoff,
+			newOpts(c, 5000, 2*time.Second, time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, int64(3), res.Deleted)
+		require.Equal(t, 1, res.Batches)
+		require.Equal(t, int64(0), res.Remaining)
+		require.False(t, res.TimedOut)
+		require.Empty(t, c.slept, "a single short batch must not pay the inter-batch pause")
+	})
+
+	t.Run("multiple batches sleep between batches only", func(t *testing.T) {
+		seedExpiredCallLogs(t, 5)
+		cutoff := time.Now().AddDate(0, 0, -7)
+		c := &clocked{now: time.Now()}
+
+		res, err := batchedDeleteExpired(context.Background(), db, "ai_call_logs", "created_at", cutoff,
+			newOpts(c, 2, 2*time.Second, time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, int64(5), res.Deleted)
+		require.Equal(t, 3, res.Batches, "5 rows / batch 2 = 3 batches")
+		require.Equal(t, int64(0), res.Remaining)
+		require.False(t, res.TimedOut)
+		// 3 batches produced 2 pauses; the last batch returns before sleeping.
+		require.Len(t, c.slept, 2)
+		for _, d := range c.slept {
+			require.Equal(t, 2*time.Second, d)
+		}
+	})
+
+	t.Run("duration ceiling stops early and reports remainder", func(t *testing.T) {
+		seedExpiredCallLogs(t, 10)
+		cutoff := time.Now().AddDate(0, 0, -7)
+		c := &clocked{now: time.Now()}
+
+		// Budget of 5s with a 2s pause: batches start at t=0,2,4, then the
+		// deadline (t=5) is reached and the fourth batch never starts.
+		res, err := batchedDeleteExpired(context.Background(), db, "ai_call_logs", "created_at", cutoff,
+			newOpts(c, 2, 2*time.Second, 5*time.Second))
+		require.NoError(t, err)
+		require.True(t, res.TimedOut)
+		require.Equal(t, 3, res.Batches)
+		require.Equal(t, int64(6), res.Deleted)
+		require.Equal(t, int64(4), res.Remaining, "leftovers must be reported, not silently ignored")
+	})
+}
+
+// TestLogCleanupJobEmptyRunSaysNoRows pins the "no rows to clean" wording the
+// log-cleanup spec asks for: an idle run must be distinguishable in the log
+// from a run that deleted nothing because it silently did nothing.
+func TestLogCleanupJobEmptyRunSaysNoRows(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	repository.InitRepository(db)
+
+	result, err := LogCleanupJob(context.Background())
+	require.NoError(t, err)
+	require.Contains(t, result.Summary, "no rows to clean")
+	require.Equal(t, int64(0), result.Data["last_ai_call_logs_deleted"])
+	require.NotContains(t, result.Data, "last_otel_spans_deleted")
 }

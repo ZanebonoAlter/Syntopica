@@ -30,7 +30,7 @@
 | [tables/margin-notes.md](tables/margin-notes.md) | 页边注域（批注锚点 / 问答轮 / 术语库） | daily-report |
 | [tables/data-enrichment.md](tables/data-enrichment.md) | 数据增强域 | data-enrichment |
 | [tables/preference-discovery.md](tables/preference-discovery.md) | 用户行为与偏好发现域 | discovery |
-| [tables/tracing.md](tables/tracing.md) | 链路追踪域 | — |
+| [tables/tracing.md](tables/tracing.md) | 链路追踪域（`otel_spans` 已删，2026-12-16） | — |
 | [tables/deprecated-framework.md](tables/deprecated-framework.md) | 已废弃 / 预留 / 框架表 | — |
 
 另：[DATA_LIFECYCLE.md](DATA_LIFECYCLE.md)（数据状态字段流转，独立于域文档）、[RESTORE.md](RESTORE.md)（灾备恢复流程：备份档恢复契约 + 可照做步骤 + 已知失败模式 + 实测耗时）、[RESTORE_DRILL.md](RESTORE_DRILL.md)（恢复演练留痕：演练时间/档来源/count 校验/迁移对账/耗时）。
@@ -60,7 +60,8 @@
 | `ai_models` | AI 模型（唯一挂 vendor，七档思考默认档） | `models.AIModel` |
 | `ai_route_models` | AI 路由-模型绑定（场景思考覆盖档） | `models.AIRouteModel` |
 | `ai_routes` | AI 能力路由 | `models.AIRoute` |
-| `ai_call_logs` | AI 调用日志 | `models.AICallLog` |
+| `ai_call_logs` | AI 调用日志（UNLOGGED，崩溃恢复后清空；默认只记失败与降级行） | `models.AICallLog` |
+| `ai_call_stats_hourly` | AI 调用小时计数（logged，喂降级观测 stats，逻辑调用口径） | `models.AICallStatsHourly` |
 | `ai_embedding_cache` | embedding 结果缓存 | `models.AIEmbeddingCache` |
 | `ai_providers` | AI 供应商（⛔ 停写废弃，迁移 `20261005_0001` 拆解为 vendor+model） | `models.AIProvider`（Deprecated） |
 | `ai_route_providers` | AI 路由-供应商绑定（⛔ 停写废弃，改挂 ai_route_models） | `models.AIRouteProvider`（Deprecated） |
@@ -75,7 +76,6 @@
 | `topic_analysis_cursors` | 主题分析游标 | `models.TopicAnalysisCursor` |
 | `article_topic_tags` | 文章-主题关联 | `models.ArticleTopicTag` |
 | `topic_tag_relations` | 标签层级关系 | `models.TopicTagRelation` |
-| `tag_merge_suggestions` | 标签合并建议 | `models.TagMergeSuggestion` |
 | `tag_category_meta` | 标签分类默认展示属性（AutoMigrate 建表、四列 text 无主键；**当前无读写路径、库内 0 行**，展示属性实际由代码常量提供） | `tagmanagement/models.TagCategoryMeta` |
 
 #### 语义标签/板块 → [`tables/semantic-labels.md`](tables/semantic-labels.md)（flow: `semantic-board`）
@@ -106,7 +106,6 @@
 | ------ | ------ | ---------- |
 | `embedding_config` | 向量配置（键值对） | `models.EmbeddingConfig` |
 | `embedding_queues` | 向量生成队列 | `models.EmbeddingQueue` |
-| `merge_reembedding_queues` | 合并后重算向量队列 | `models.MergeReembeddingQueue` |
 | `related_event_embeddings` | 相关事件派生向量缓存（可丢弃索引，`related-events` 能力） | `tagmanagement/models.RelatedEventEmbedding` |
 
 #### 任务队列 → [`tables/job-queues.md`](tables/job-queues.md)（flow: `content-enrichment`）
@@ -197,11 +196,9 @@
 | ------ | ------ | ---------- |
 | `reading_behaviors` | 阅读行为 | `models.ReadingBehavior` |
 
-#### 追踪 → [`tables/tracing.md`](tables/tracing.md)
+#### 追踪 → [`tables/tracing.md`](tables/tracing.md)（表已删）
 
-| 表名 | 说明 | 对应模型 |
-| ------ | ------ | ---------- |
-| `otel_spans` | OpenTelemetry 链路追踪 | `tracing.OtelSpan` |
+`otel_spans` 已随 retire-otel-tracing 退役，迁移 `20261216_0001` 执行 `DROP TABLE IF EXISTS otel_spans`（台账见 [`SCHEMA_CHANGELOG.md`](SCHEMA_CHANGELOG.md)）。本域现在无表。
 
 ### 废弃 / 已删表（8 张，均无对应 model）
 
@@ -245,8 +242,6 @@
 │  │  behaviors│  │       │  ├─────────────────┤ │
 │  ├───────────┤  │       │  │ embedding_queues │ │
 │  │ user_     │  │       │  ├─────────────────┤ │
-│  │ preferences│ │       │  │ merge_reembedding│ │
-│  ├───────────┤  │       │  │   _queues        │ │
 │  │ firecrawl_│  │       │  ├─────────────────┤ │
 │  │   jobs    │  │       │  │ topic_tag_       │ │
 │  ├───────────┤  │       │  │   analyses       │ │
@@ -279,8 +274,8 @@
 │ section_relations                                  │  ai_call_logs/  │
 │  board_persistent│                                 │  ai_settings/   │
 │   topics        │                                 │  scheduler_tasks│
-│  board_topic_   │                                 │  otel_spans     │
-│   watches       │                                 └─────────────────┘
+│  board_topic_   │                                 └─────────────────┘
+│   watches       │
 │  topic_watch_   │
 │   hits          │
 └─────────────────┘

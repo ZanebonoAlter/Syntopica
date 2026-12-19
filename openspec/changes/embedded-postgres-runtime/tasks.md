@@ -69,6 +69,10 @@
       - 验证（2026-12-03）：`cargo test` 新增 4 条（缺 server exe 仍为 Local、完整包无缺失、缺一个只列一个、缺包在 spawn 前被拒）；后端新增进程级用例（缺 pgsql → 退出码 1，监听前先发带 `log_path` 的 `stage`，日志里有 `Failed to locate embedded PostgreSQL`）。
 - [x] 4.9（R-35 后补）`startManaged` 归属认领：`pg_ctl start` 无论成败都按 PID 文件校验归属；换端口前先确认旧库已停；就绪失败后停库失败保留归属让清理重试。
       - 验证（2026-12-03）：`go test ./internal/platform/localpg` 新增 3 条假工具用例（等待期取消、停库失败后清理重试、换端口前先停）。同一次 CI（[run 47137528124](https://github.com/ZanebonoAlter/Syntopica/actions/runs/47137528124)）的包内库端到端冒烟通过：包内库能起、能关、postmaster 与端口都收干净。
+- [x] 4.10（R-42 后补）实机发现单杀壳后 PostgreSQL 不退出：Windows 改用父进程内核句柄判定（`OpenProcess`+`WaitForSingleObject`），管道 EOF 降为补充信号。
+      - 验证（2026-12-11）：`go test ./internal/app ./cmd/server` 全绿、`GOOS=windows go vet` 过；CI 端到端冒烟加第三幕——故意不关 stdin、`SYNTOPICA_PARENT_PID` 指向已退出进程，要求边车 60s 内自退、退出码 0、postgres 与端口都释放。用户实机复验待回填。
+- [x] 4.11（R-43 后补）边车在 Windows 上不再弹控制台窗口（`CREATE_NO_WINDOW`）：那个窗口被关掉会连带硬杀数据库。
+      - 验证（2026-12-11）：`cargo test -j 2` 93 通过（该分支只在 `cfg(windows)` 编译，Windows 编译由 CI `编壳` 步覆盖）；用户实机确认窗口不再出现待回填。
 
 ## 5. 前端启动屏（minor UI）
 

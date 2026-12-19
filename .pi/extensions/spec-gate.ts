@@ -83,7 +83,7 @@ const INTENT_REASONS = new Set<string>([
 	"intent-unmet", "intent-legacy",
 ] satisfies IntentReasonCode[]);
 
-/** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查，见 quota-gate GateCtx） */
+/** 本扩展只用到的 ExtensionContext 子集（结构兼容，便于独立类型检查） */
 type GateCtx = {
 	cwd?: string;
 	sessionManager?: { getSessionId?(): string | undefined } | undefined;
@@ -863,7 +863,7 @@ function clip(s: string, n = 60): string {
 	return s.length <= n ? s : `${s.slice(0, n)}…`;
 }
 
-// ---------- 阻断 reason（中文，风格对齐 quota-gate buildBlockReason） ----------
+// ---------- 阻断 reason（中文） ----------
 
 function buildBlockReason(hook: HookContext, failures: string[], unreadDomains: string[], checkIntent: boolean): string {
 	const { change: name, profile, repoRoot } = hook;
@@ -928,7 +928,7 @@ function tail(s: string, n: number): string {
 	return lines.slice(Math.max(0, lines.length - n)).join("\n");
 }
 
-/** 环境变量数值解析：非法值回退默认（同 quota-gate） */
+/** 环境变量数值解析：非法值回退默认 */
 function envNum(name: string, def: number): number {
 	const v = Number(process.env[name]);
 	return Number.isFinite(v) && v > 0 ? v : def;

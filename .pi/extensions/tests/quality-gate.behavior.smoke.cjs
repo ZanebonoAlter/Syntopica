@@ -354,6 +354,40 @@ const setup = (router) => {
 		check('E6 native lint 命令同样带 --allow-parallel-runners', backendCmds.some((b) => b.cl.includes('--allow-parallel-runners')));
 	}
 
+	// ============ 场景 E2：纯 _test.go 增量后端 lint 加 --fast-only（backend-architecture-gates A3 耗时缓解） ============
+	{
+		setPlatform('native');
+		const repo = mkrepo();
+		writeGateConfig(repo);
+		let files = '';
+		const backendCmds = [];
+		const router = async (cmd, args) => {
+			if (cmd === 'git') return gitRouter(repo, files)(cmd, args);
+			if (cmd === 'bash') return { ...SELECTOR_NONE }; // selector 脚本
+			if (cmd === 'env') {
+				backendCmds.push(gateCl(args));
+				return { code: 0, stdout: '0 issues.', stderr: '' };
+			}
+			throw new Error(`unexpected: ${cmd}`);
+		};
+		const { handlers } = setup(router);
+		await handlers['session_start']({ reason: 'new' }, mkctx('smoke-e2'));
+		fs.writeFileSync(path.join(repo, 'backend-go', 'a_test.go'), 'package x\n');
+		files = 'backend-go/a_test.go';
+		await handlers['turn_end'](EDIT_TURN, mkctx('smoke-e2'));
+		check('E2a 纯 _test.go 增量：后端 lint 追加 --fast-only',
+			backendCmds.some((cl) => cl.includes('golangci-lint') && cl.includes('--fast-only')));
+		backendCmds.length = 0;
+		fs.appendFileSync(path.join(repo, 'backend-go', 'a_test.go'), '// touched\n');
+		fs.appendFileSync(path.join(repo, 'backend-go', 'b.go'), '// touched\n');
+		files = 'backend-go/a_test.go\nbackend-go/b.go';
+		await handlers['turn_end'](EDIT_TURN, mkctx('smoke-e2'));
+		check('E2b 混入非测试 Go 改动：后端 lint 不追加 --fast-only',
+			backendCmds.some((cl) => cl.includes('golangci-lint'))
+			&& backendCmds.filter((cl) => cl.includes('golangci-lint')).every((cl) => !cl.includes('--fast-only')));
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+
 	// ============ 场景 F：native 失败归因（不误判 interop + 本机链路标注） ============
 	// 输出故意含 interop 特征串：native 无跨系统链路，MUST 仍按真实代码失败归因。
 	{

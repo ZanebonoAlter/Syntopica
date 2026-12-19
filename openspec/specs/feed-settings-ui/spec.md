@@ -211,23 +211,6 @@ Feed 设置中最大文章数控件的辅助说明 SHALL 表达"超出后归档�
 - **WHEN** 来源质量聚合请求失败
 - **THEN** 块内 SHALL 显示失败提示与「重试」，且分类 / 自动刷新 / 最大文章数 / 管线 toggle 等设置项 SHALL 仍可正常查看与修改
 
-### Requirement: 主界面编辑入口统一跳转设置工作区
-
-主界面（阅读页）的"编辑订阅源"操作 SHALL 跳转到设置工作区订阅源 section 并自动定位到目标 feed 详情（深链 `/settings?feed=<id>&section=feeds`），MUST NOT 再弹出独立编辑对话框。`EditFeedDialog` 组件 SHALL 移除；其删除订阅源能力由设置工作区 feed 详情的既有删除入口承接，功能不回退。
-
-#### Scenario: 主界面编辑跳转定位
-- **GIVEN** 用户在主界面某 feed 的菜单中点击"编辑订阅源"
-- **WHEN** 跳转发生
-- **THEN** 打开设置页订阅源 section，且目标 feed 在列表中被选中、详情编辑器展开
-
-#### Scenario: 深链目标不存在时优雅降级
-- **WHEN** 深链携带的 feed id 在列表中不存在（如已删除）
-- **THEN** 落到订阅源管理默认视图（无 feed 选中），不报错
-
-#### Scenario: 删除订阅源能力保留
-- **WHEN** 用户在设置工作区 feed 详情点击删除订阅源并确认
-- **THEN** feed 及其文章按既有级联规则删除（与原主界面弹窗行为一致）
-
 ### Requirement: 订阅源列表展示总结开启状态
 
 设置工作区订阅源列表项 SHALL 对 `article_summary_enabled = true` 的 feed 展示可辨识的"AI 总结"标识，使用户无需逐个打开详情即可看出哪些 feed 开了总结；未开启的 feed MUST NOT 展示该标识。
@@ -334,3 +317,27 @@ Feed 设置中最大文章数控件的辅助说明 SHALL 表达"超出后归档�
 
 - **WHEN** 开关切换后保存请求失败
 - **THEN** 开关保持切换前的状态并显示错误提示，不出现界面显示已开启但服务端未保存的不一致
+
+### Requirement: 订阅源编辑入口统一在设置工作区
+
+编辑订阅源配置的统一入口 SHALL 是设置工作区的订阅源 section（`/settings?section=feeds`，并支持 `?feed=<id>` 深链定位到目标 feed 详情）。主界面（首页阅读层与独立阅读页）左栏的订阅源行 MUST NOT 渲染行尾操作菜单 / 三点按钮，也 MUST NOT 提供「编辑订阅源」或「标记为全部已读」菜单项；行尾空间留给订阅源标题。`EditFeedDialog` 组件 SHALL 保持移除；`/settings?feed=<id>&section=feeds` 深链定位能力 SHALL 保留。
+
+#### Scenario: 左栏订阅源行无行尾操作菜单
+
+- **WHEN** 用户打开首页阅读层或阅读页左栏查看任一订阅源行
+- **THEN** 行尾不渲染三点按钮或「编辑订阅源 / 标记为全部已读」菜单，订阅源标题可用宽度增加
+
+#### Scenario: 设置工作区编辑订阅源
+
+- **WHEN** 用户进入设置页订阅源 section 并选中某一订阅源
+- **THEN** 该 feed 在列表中被选中、详情编辑器展开，可修改分类 / 刷新间隔 / 最大文章数 / 管线开关等既有配置
+
+#### Scenario: 深链目标不存在时优雅降级
+
+- **WHEN** 深链 `/settings?feed=<id>&section=feeds` 携带的 feed id 在列表中不存在（如已删除）
+- **THEN** 落到订阅源管理默认视图（无 feed 选中），不报错
+
+#### Scenario: 删除订阅源能力保留
+
+- **WHEN** 用户在设置工作区 feed 详情点击删除订阅源并确认
+- **THEN** feed 及其文章按既有级联规则删除

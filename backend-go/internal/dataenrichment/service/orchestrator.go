@@ -1126,40 +1126,41 @@ func (o *OrchestratorService) analyze(ctx context.Context, sessionID, form, lens
 	}
 	prompt += "\n\n话题演进脉络:\n" + lifelineText + "\n\n各主题实时数据:\n" + topicsBlock
 
-	out, perr := o.callAndParseAnalyze(ctx, sessionID, prompt)
-	if perr != nil {
-		// Retry once: feed the parse/depth error back so the LLM can correct a
-		// malformed or depth-less output (spec: "解析失败重试一次").
-		retryPrompt := prompt + "\n\n---\n上次输出解析失败：" + perr.Error() +
-			"。请按上述 schema 重新输出完整 JSON（非 sparse 形态必须含完整 depth 块：system_reframe 非空、mechanism_layers≥1、boundary 非空、evidence_chain≥1），不要输出 markdown 包裹。"
-		out2, perr2 := o.callAndParseAnalyze(ctx, sessionID, retryPrompt)
-		if perr2 != nil {
-			return nil, fmt.Errorf("analyze (after retry): %w", perr2)
-		}
-		return out2, nil
-	}
-	return out, nil
-}
-
-// callAndParseAnalyze runs a single analyze LLM call and parses the result,
-// enforcing the per-form schema + depth contract via parseAnalyzeOutput.
-func (o *OrchestratorService) callAndParseAnalyze(ctx context.Context, sessionID, prompt string) (*analyzeOutput, error) {
-	resp, err := o.airouter.Chat(ctx, airouter.ChatRequest{
+	base := airouter.ChatRequest{
 		Capability:  o.capability,
 		Operation:   "data_enrichment.analyze",
 		SessionID:   sessionID,
 		Messages:    []airouter.Message{{Role: "user", Content: prompt}},
 		Temperature: floatPtr(0.3),
 		JSONMode:    true,
+	}
+	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[*analyzeOutput]{
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("analyze chat: %w", err) },
+		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
+			// Retry once: feed the parse/depth error back so the LLM can correct a
+			// malformed or depth-less output (spec: "解析失败重试一次").
+			retryPrompt := prompt + "\n\n---\n上次输出解析失败：" + prev.Err.Error() +
+				"。请按上述 schema 重新输出完整 JSON（非 sparse 形态必须含完整 depth 块：system_reframe 非空、mechanism_layers≥1、boundary 非空、evidence_chain≥1），不要输出 markdown 包裹。"
+			base.Messages = []airouter.Message{{Role: "user", Content: retryPrompt}}
+			return base
+		},
+		Decode: func(res *airouter.ChatResult, _ int) (*analyzeOutput, string, error) {
+			parsed, err := ParseJSONResponse(res.Content)
+			if err != nil {
+				return nil, "", fmt.Errorf("analyze parse: %w", err)
+			}
+			out, err := parseAnalyzeOutput(parsed)
+			if err != nil {
+				return nil, "", err
+			}
+			return out, "", nil
+		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("analyze chat: %w", err)
+		return nil, fmt.Errorf("analyze (after retry): %w", outcome.LastFailure.Err)
 	}
-	parsed, err := ParseJSONResponse(resp.Content)
-	if err != nil {
-		return nil, fmt.Errorf("analyze parse: %w", err)
-	}
-	return parseAnalyzeOutput(parsed)
+	return outcome.Value, nil
 }
 
 // parseAnalyzeOutput builds an analyzeOutput from the parsed LLM map, enforcing

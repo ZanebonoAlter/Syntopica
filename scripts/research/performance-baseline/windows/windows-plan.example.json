@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "title": "I0 网页阅读基线 · Windows 本机回放冻结方案（建议）",
+  "notes": [
+    "格 → 动作 × 负载：A1 切源/空闲，A2 开文/空闲，B1 切源/固定负载，B2 开文/固定负载。",
+    "每格 3 个独立批次 × 100 次操作；批内顺序执行、计时不重叠。",
+    "B1 与 A1、B2 与 A2 使用同一输入序列（同 seed、同源序列、同开文源），满足 B-02「同一输入序列」要求。",
+    "P-02 开文批次在每批开始时选中该批 source（由 setup 完成，不计时），批内只在当前源已渲染的虚拟列表行里按 seed 挑行。",
+    "正式冻结前若在 Windows 预演中调整 viewport / timeout / focusPolicy / 噪声或校准边界，应把最终值写回同一个 windows-plan.json 并保留日期与依据。"
+  ],
+  "environment": "win11-i0-lan",
+  "category": "I0-BENCH",
+  "viewport": {
+    "width": 1280,
+    "height": 800,
+    "deviceScaleFactor": 1
+  },
+  "timeoutMs": 15000,
+  "focusPolicy": "pause",
+  "wrongSettleMs": 400,
+  "rowIdentitySettleMs": 2000,
+  "observerBudget": {
+    "inPageCheckMsMax": 8,
+    "traceControlMsMax": 1500
+  },
+  "cells": {
+    "A1": {
+      "action": "switch",
+      "load": "idle",
+      "sources": [
+        "I0-SRC-1",
+        "I0-SRC-2",
+        "I0-SRC-3",
+        "I0-SRC-4",
+        "I0-SRC-5",
+        "I0-SRC-6"
+      ],
+      "batches": [
+        {
+          "id": "A1-b1",
+          "opsPerBatch": 100,
+          "seed": 2026121401
+        },
+        {
+          "id": "A1-b2",
+          "opsPerBatch": 100,
+          "seed": 2026121402
+        },
+        {
+          "id": "A1-b3",
+          "opsPerBatch": 100,
+          "seed": 2026121403
+        }
+      ]
+    },
+    "A2": {
+      "action": "open",
+      "load": "idle",
+      "sources": [
+        "I0-SRC-2",
+        "I0-SRC-4",
+        "I0-SRC-6"
+      ],
+      "batches": [
+        {
+          "id": "A2-b1",
+          "opsPerBatch": 100,
+          "seed": 2026121411,
+          "source": "I0-SRC-2"
+        },
+        {
+          "id": "A2-b2",
+          "opsPerBatch": 100,
+          "seed": 2026121412,
+          "source": "I0-SRC-4"
+        },
+        {
+          "id": "A2-b3",
+          "opsPerBatch": 100,
+          "seed": 2026121413,
+          "source": "I0-SRC-6"
+        }
+      ]
+    },
+    "B1": {
+      "action": "switch",
+      "load": "load",
+      "sources": [
+        "I0-SRC-1",
+        "I0-SRC-2",
+        "I0-SRC-3",
+        "I0-SRC-4",
+        "I0-SRC-5",
+        "I0-SRC-6"
+      ],
+      "batches": [
+        {
+          "id": "B1-b1",
+          "opsPerBatch": 100,
+          "seed": 2026121401
+        },
+        {
+          "id": "B1-b2",
+          "opsPerBatch": 100,
+          "seed": 2026121402
+        },
+        {
+          "id": "B1-b3",
+          "opsPerBatch": 100,
+          "seed": 2026121403
+        }
+      ]
+    },
+    "B2": {
+      "action": "open",
+      "load": "load",
+      "sources": [
+        "I0-SRC-2",
+        "I0-SRC-4",
+        "I0-SRC-6"
+      ],
+      "batches": [
+        {
+          "id": "B2-b1",
+          "opsPerBatch": 100,
+          "seed": 2026121411,
+          "source": "I0-SRC-2"
+        },
+        {
+          "id": "B2-b2",
+          "opsPerBatch": 100,
+          "seed": 2026121412,
+          "source": "I0-SRC-4"
+        },
+        {
+          "id": "B2-b3",
+          "opsPerBatch": 100,
+          "seed": 2026121413,
+          "source": "I0-SRC-6"
+        }
+      ]
+    }
+  }
+}

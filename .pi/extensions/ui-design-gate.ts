@@ -68,7 +68,7 @@ const legacyWarned = new Set<string>();
 /** stage 记账去重（`${sessionId}|${change}|${reasonCode}`）；键含 session 故无需清空 */
 const stageWarned = new Set<string>();
 
-/** 本扩展只用到的 ExtensionContext 子集（结构兼容，见 quota-gate GateCtx） */
+/** 本扩展只用到的 ExtensionContext 子集（结构兼容） */
 type GateCtx = {
 	signal?: AbortSignal | undefined;
 	cwd?: string;

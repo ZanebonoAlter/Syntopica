@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -433,6 +434,124 @@ func TestUpdateAIModelConfigAndValidation(t *testing.T) {
 	require.Contains(t, body["error"], "云端 vendor 不能配置 embedding 模型")
 }
 
+// ─── 模型规格字段（rework-ai-model-manager-and-nav-badges 1.2 / 1.3）────────────
+
+// GET /ai/models 携带五个规格字段：旧数据（可空列为空）输出 null / false / manual。
+func TestListAIModelsCarriesSpecFields(t *testing.T) {
+	db := setupAIAdminTestDB(t)
+	_, seeded := seedVendorWithModels(t, db, "local", "legacy", "filled")
+
+	// 迁移前的存量行：可空列为 NULL、来源被服务端默认值兜底。
+	require.NoError(t, db.Exec("UPDATE ai_models SET metadata_source = '' WHERE id = ?", seeded[0].ID).Error)
+	displayName, contextWindow, maxOutput := "Chat", 128000, 8192
+	require.NoError(t, db.Model(&models.AIModel{}).Where("id = ?", seeded[1].ID).Updates(map[string]any{
+		"display_name": displayName, "context_window": contextWindow, "max_output_tokens": maxOutput,
+		"supports_vision": true, "metadata_source": "models_dev",
+	}).Error)
+
+	rec := invokeHandler(t, ListAIModels, http.MethodGet, "/api/ai/models", nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	byName := map[string]map[string]any{}
+	for _, item := range decodeAIAdminBody(t, rec)["data"].([]any) {
+		m := item.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	for _, item := range byName {
+		for _, key := range []string{"display_name", "context_window", "max_output_tokens", "supports_vision", "metadata_source"} {
+			require.Contains(t, item, key)
+		}
+	}
+	legacy := byName["legacy"]
+	require.Nil(t, legacy["display_name"])
+	require.Nil(t, legacy["context_window"])
+	require.Nil(t, legacy["max_output_tokens"])
+	require.Equal(t, false, legacy["supports_vision"])
+	require.Equal(t, "manual", legacy["metadata_source"], "来源为空时按 manual 返回")
+
+	filled := byName["filled"]
+	require.Equal(t, displayName, filled["display_name"])
+	require.Equal(t, float64(contextWindow), filled["context_window"])
+	require.Equal(t, float64(maxOutput), filled["max_output_tokens"])
+	require.Equal(t, true, filled["supports_vision"])
+	require.Equal(t, "models_dev", filled["metadata_source"])
+}
+
+// PUT /ai/models/:id：规格字段写入 / 空串与 0 清除 / 来源缺省保持 / 非法值 400 且原值不变。
+func TestUpdateAIModelSpecFields(t *testing.T) {
+	db := setupAIAdminTestDB(t)
+	_, seeded := seedVendorWithModels(t, db, "local", "qwythos")
+	id := paramID("id", seeded[0].ID)
+	path := "/api/ai/models/:id"
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		return invokeHandler(t, UpdateAIModel, http.MethodPut, path, id, body)
+	}
+	load := func(t *testing.T) models.AIModel {
+		t.Helper()
+		var m models.AIModel
+		require.NoError(t, db.First(&m, seeded[0].ID).Error)
+		return m
+	}
+
+	rec := put(map[string]any{"display_name": "  对话模型  ", "context_window": 4096, "max_output_tokens": 512,
+		"supports_vision": true, "metadata_source": "models_dev"})
+	require.Equal(t, http.StatusOK, rec.Code)
+	data := decodeAIAdminBody(t, rec)["data"].(map[string]any)
+	require.Equal(t, "对话模型", data["display_name"])
+	require.Equal(t, "models_dev", data["metadata_source"])
+	m := load(t)
+	require.Equal(t, "对话模型", *m.DisplayName)
+	require.Equal(t, 4096, *m.ContextWindow)
+	require.Equal(t, 512, *m.MaxOutputTokens)
+	require.True(t, m.SupportsVision)
+	require.Equal(t, "models_dev", m.MetadataSource)
+
+	rejections := []struct {
+		name, want string
+		body       map[string]any
+	}{
+		{"negative context", "不能为负数", map[string]any{"context_window": -1}},
+		{"negative output", "不能为负数", map[string]any{"max_output_tokens": -8}},
+		{"output > context", "最大输出不能大于上下文窗口", map[string]any{"context_window": 1024, "max_output_tokens": 4096}},
+		{"name too long", "display_name", map[string]any{"display_name": strings.Repeat("长", 201)}},
+		{"unknown source", "metadata_source 非法", map[string]any{"metadata_source": "other"}},
+	}
+	for _, tc := range rejections {
+		name := tc.name
+		rec := put(tc.body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, name)
+		require.Contains(t, decodeAIAdminBody(t, rec)["error"], tc.want)
+		m := load(t)
+		require.Equal(t, "对话模型", *m.DisplayName, name)
+		require.Equal(t, 4096, *m.ContextWindow, name)
+		require.Equal(t, 512, *m.MaxOutputTokens, name)
+		require.True(t, m.SupportsVision, name)
+		require.Equal(t, "models_dev", m.MetadataSource, name)
+	}
+
+	// 来源带空白：去空白后合法。
+	rec = put(map[string]any{"metadata_source": " models_dev "})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "models_dev", load(t).MetadataSource)
+
+	// 清除：空串 / 0 → NULL；来源不传与传空串都保持当前值。
+	rec = put(map[string]any{"display_name": "   ", "context_window": 0, "max_output_tokens": 0, "supports_vision": false})
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = put(map[string]any{"metadata_source": ""})
+	require.Equal(t, http.StatusOK, rec.Code)
+	m = load(t)
+	require.Nil(t, m.DisplayName)
+	require.Nil(t, m.ContextWindow)
+	require.Nil(t, m.MaxOutputTokens)
+	require.False(t, m.SupportsVision)
+	require.Equal(t, "models_dev", m.MetadataSource)
+
+	// 清除后在响应里也体现为 null / false / 当前来源。
+	data = decodeAIAdminBody(t, rec)["data"].(map[string]any)
+	require.Nil(t, data["display_name"])
+	require.Equal(t, false, data["supports_vision"])
+	require.Equal(t, "models_dev", data["metadata_source"])
+}
+
 // ─── GET/PUT /ai/routes：绑定链视图 + 类型校验文案（W9）───────────────────────
 
 func TestListAIRoutesReturnsModelChain(t *testing.T) {
@@ -523,6 +642,26 @@ func routeIDByName(t *testing.T, db *gorm.DB, capability string) uint {
 
 // ─── GET /ai/observability/degradations：window 校验 + 响应结构（薄层）──────────
 
+func TestCallLogSettingsAPI(t *testing.T) {
+	setupAIAdminTestDB(t)
+	const path = "/api/ai/settings"
+	const key = "ai_call_log_success_mode"
+	for _, tc := range []struct {
+		value any
+		code  int
+		want  string
+	}{
+		{"all", 200, "all"}, {"invalid", 400, "all"}, {42, 400, "all"}, {"sampled", 200, "sampled"}, {"off", 200, "off"},
+	} {
+		rec := invokeHandler(t, SaveSettings, http.MethodPost, path, nil, gin.H{key: tc.value})
+		require.Equal(t, tc.code, rec.Code)
+		rec = invokeHandler(t, GetSettings, http.MethodGet, path, nil, nil)
+		require.Equal(t, tc.want, decodeAIAdminBody(t, rec)["data"].(map[string]any)[key])
+		logs := invokeHandler(t, ListCallLogs, http.MethodGet, "/api/ai/call-logs", nil, nil)
+		require.Equal(t, tc.want, decodeAIAdminBody(t, logs)["success_mode"])
+	}
+}
+
 func TestQueryDegradationsHandler(t *testing.T) {
 	setupAIAdminTestDB(t)
 
@@ -539,6 +678,7 @@ func TestQueryDegradationsHandler(t *testing.T) {
 	require.Equal(t, true, body["success"])
 	data := body["data"].(map[string]any)
 	require.Equal(t, "24h", data["window"])
+	require.Equal(t, "off", data["success_mode"])
 	stats := data["stats"].(map[string]any)
 	require.EqualValues(t, 0, stats["calls"])
 	require.EqualValues(t, 0, stats["degradations"])

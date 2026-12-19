@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref } from 'vue'
 import { Icon } from '@iconify/vue'
-import type { AuxiliaryLabel, AuxiliaryLabelCluster } from '~/api/auxiliaryLabels'
+import type { AuxiliaryLabel } from '~/api/auxiliaryLabels'
 
 const props = defineProps<{
   labels: AuxiliaryLabel[]
-  clusters: AuxiliaryLabelCluster[]
-  unclusteredCount: number
   loading: boolean
   searchQuery: string
   statusFilter: string
@@ -20,45 +18,9 @@ const emit = defineEmits<{
   disable: [id: number, label: string]
   merge: [sourceId: number, targetId: number]
   refresh: []
-  selectCluster: [index: number]
 }>()
 
 const mergeSourceId = ref<number | null>(null)
-const activeClusterIndex = ref(-1)
-const clusterPage = ref(1)
-const clusterPerPage = 15
-
-const displayedLabels = computed(() => {
-  if (activeClusterIndex.value < 0 || activeClusterIndex.value >= props.clusters.length) {
-    return props.labels
-  }
-  const cluster = props.clusters[activeClusterIndex.value]
-  if (!cluster) return []
-  return cluster.labels
-})
-
-const totalClusterPages = computed(() => {
-  return Math.max(1, Math.ceil(displayedLabels.value.length / clusterPerPage))
-})
-
-const paginatedClusterLabels = computed(() => {
-  if (activeClusterIndex.value < 0) return props.labels
-  const start = (clusterPage.value - 1) * clusterPerPage
-  return displayedLabels.value.slice(start, start + clusterPerPage)
-})
-
-function selectCluster(index: number) {
-  activeClusterIndex.value = index
-  clusterPage.value = 1
-  mergeSourceId.value = null
-  emit('selectCluster', index)
-}
-
-function goToClusterPage(p: number) {
-  if (p >= 1 && p <= totalClusterPages.value) {
-    clusterPage.value = p
-  }
-}
 
 function goToPage(p: number) {
   if (p >= 1 && props.pagination && p <= props.pagination.pages) {
@@ -85,10 +47,6 @@ function confirmMerge(targetId: number, targetLabel: string) {
   emit('merge', mergeSourceId.value, targetId)
   mergeSourceId.value = null
 }
-
-watch(() => props.searchQuery, () => {
-  activeClusterIndex.value = -1
-})
 
 function paginationRange(current: number, total: number): (number | 'ellipsis')[] {
   if (total <= 7) {
@@ -124,30 +82,6 @@ function paginationRange(current: number, total: number): (number | 'ellipsis')[
       <span class="alp-count">{{ pagination?.total ?? labels.length }}</span>
     </div>
 
-    <!-- Cluster tabs -->
-    <div v-if="clusters.length > 0" class="alp-clusters">
-      <button
-        type="button"
-        class="alp-cluster-chip"
-        :class="{ 'alp-cluster-chip--active': activeClusterIndex === -1 }"
-        @click="selectCluster(-1)"
-      >
-        全部
-        <span class="alp-cluster-count">{{ pagination?.total ?? '' }}</span>
-      </button>
-      <button
-        v-for="(cluster, ci) in clusters"
-        :key="ci"
-        type="button"
-        class="alp-cluster-chip"
-        :class="{ 'alp-cluster-chip--active': activeClusterIndex === ci }"
-        @click="selectCluster(ci)"
-      >
-        {{ cluster.label }}
-        <span class="alp-cluster-count">{{ cluster.size }}</span>
-      </button>
-    </div>
-
     <!-- Filters -->
     <div class="alp-filters">
       <input
@@ -174,76 +108,12 @@ function paginationRange(current: number, total: number): (number | 'ellipsis')[
     </div>
 
     <!-- Empty -->
-    <div v-else-if="displayedLabels.length === 0" class="alp-empty">
+    <div v-else-if="labels.length === 0" class="alp-empty">
       <Icon icon="mdi:tag-off-outline" width="24" style="color: var(--color-text-muted)" />
       <span>暂无辅助标签</span>
     </div>
 
-    <!-- Label list (cluster view) -->
-    <div v-else-if="activeClusterIndex >= 0" class="alp-list">
-      <div
-        v-for="label in paginatedClusterLabels"
-        :key="label.id"
-        class="alp-row"
-        :class="{ 'alp-row--disabled': 'status' in label && (label as any).status === 'disabled', 'alp-row--merge-target': mergeSourceId !== null && mergeSourceId !== label.id }"
-      >
-        <div class="alp-row-main">
-          <span class="alp-row-label">{{ label.label }}</span>
-          <span class="alp-row-ref">{{ label.ref_count }} 引用</span>
-        </div>
-        <div class="alp-row-actions">
-          <template v-if="mergeSourceId === null">
-            <button
-              type="button"
-              class="alp-row-btn"
-              title="合并为其他标签的 alias"
-              @click="startMerge(label.id)"
-            >
-              <Icon icon="mdi:merge" width="12" />
-            </button>
-          </template>
-          <template v-else-if="mergeSourceId !== label.id">
-            <button
-              type="button"
-              class="alp-row-btn alp-row-btn--primary"
-              @click="confirmMerge(label.id, label.label)"
-            >
-              合并到此
-            </button>
-          </template>
-          <span v-else class="alp-row-self">源标签</span>
-        </div>
-      </div>
-
-      <!-- Cluster pagination -->
-      <div v-if="totalClusterPages > 1" class="alp-page-nav alp-page-nav--bottom">
-        <button type="button" class="alp-page-btn" :disabled="clusterPage <= 1" @click="goToClusterPage(clusterPage - 1)">
-          <Icon icon="mdi:chevron-left" width="14" />
-        </button>
-        <template v-for="p in paginationRange(clusterPage, totalClusterPages)" :key="p">
-          <span v-if="p === 'ellipsis'" class="alp-page-ellipsis">…</span>
-          <button
-            v-else
-            type="button"
-            class="alp-page-btn"
-            :class="{ 'alp-page-btn--active': p === clusterPage }"
-            @click="goToClusterPage(p as number)"
-          >
-            {{ p }}
-          </button>
-        </template>
-        <button type="button" class="alp-page-btn" :disabled="clusterPage >= totalClusterPages" @click="goToClusterPage(clusterPage + 1)">
-          <Icon icon="mdi:chevron-right" width="14" />
-        </button>
-      </div>
-
-      <div v-if="mergeSourceId !== null" class="alp-merge-hint">
-        <span>选择目标标签进行合并</span>
-        <button type="button" class="alp-row-btn" @click="cancelMerge">取消</button>
-      </div>
-    </div>
-
-    <!-- Label list (All view) -->
+    <!-- Label list -->
     <div v-else class="alp-list">
       <div
         v-for="label in labels"
@@ -344,46 +214,6 @@ function paginationRange(current: number, total: number): (number | 'ellipsis')[
   padding: 0.05rem 0.4rem;
   border-radius: 999px;
   background: var(--color-bg-hover);
-}
-
-.alp-clusters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.alp-cluster-chip {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.55rem;
-  border-radius: 8px;
-  border: 1px solid var(--color-border-medium);
-  background: none;
-  color: var(--color-text-muted);
-  font-size: 0.7rem;
-  cursor: pointer;
-  transition: all 0.12s ease;
-  white-space: nowrap;
-}
-
-.alp-cluster-chip:hover {
-  border-color: var(--color-border-strong);
-  color: var(--color-text-secondary);
-  background: var(--color-bg-hover);
-}
-
-.alp-cluster-chip--active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-  background: var(--color-accent-subtle);
-}
-
-.alp-cluster-count {
-  font-size: 0.6rem;
-  opacity: 0.6;
 }
 
 .alp-filters {

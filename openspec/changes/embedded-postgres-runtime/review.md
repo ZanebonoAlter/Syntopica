@@ -225,3 +225,21 @@
   - `docs/reference/deployment.md:219`「收到 `ready` 才显示窗口」「30s 无事件即强杀」、`:244`「≤20s」、`:246`「60s 未就绪」；`docs/reference/architecture/runtime.md:123`「启动期除本端点与 POST /admin/shutdown 外，所有路径都 503」——与 R-27/D12/D13 和「未就绪期放行页面」不符，而 tasks 7.3/7.4 已勾。
   - `openspec/changes/add-desktop-sidecar-bootstrap/tasks.md:60-61`（S0 仍活跃）仍把 `start.cmd` / `start-local.ps1` 当作产物与验收手段。
 - **建议**：逐项对齐；`deployment.md` / `runtime.md` 随 tasks 7.3/7.4 一起补；`make-icon.py` 要么把 `PAPER` 改成 stone-50，要么改文档串。
+
+### R-42 2026-12-11【High】实机：单杀壳后 PostgreSQL 不退出（管道 EOF 不是可靠信号）
+
+- **状态**：已修复（待 Windows CI 第三幕 + 用户实机复验）
+- **修复（2026-12-11）**：边车新增父进程存活监视 `WatchParentProcess`——Windows 上 `OpenProcess(SYNCHRONIZE)` 拿句柄后 `WaitForSingleObject`，父进程一终止即 `RequestShutdown("parent-exited")`；父进程已不存在时直接请求关停；Unix 仍是比较父进程号。管道 EOF 保留为辅助信号，但不再是唯一依凭。
+- **复核**：`cmd/server` 与 `internal/app` 两包测试全绿；`GOOS=windows go vet` 过（新文件按 `//go:build windows` 编译）；CI 端到端冒烟加第三幕「父进程已死 + stdin 故意不关 → 边车 60s 内自退、退出码 0、postgres 与端口都释放」。
+- **位置**：`backend-go/internal/app/parentwatch_windows.go`、`parentwatch_other.go`、`cmd/server/main.go:132-135,325-329`
+- **证据**：用户用 run 48740315973 的包实测——任务管理器单独结束 `Syntopica.exe`，PostgreSQL 仍在；关掉那个控制台窗口才一起停。说明写端没有随壳关闭（强杀路径不保证），边车读不到 EOF。CI 第二幕是 PowerShell 亲自关闭 stdin，走的正是「写端干净关闭」这条理想路径，所以绿了。
+- **建议**：父进程死亡属不可控的强杀路径，判定依据要用内核对象（进程句柄），不要用需要对方配合的管道状态。
+
+### R-43 2026-12-11【Medium】Windows 上边车弹出控制台窗口
+
+- **状态**：已修复（待 Windows CI + 用户实机复验）
+- **修复（2026-12-11）**：壳 `local_command` 在 Windows 上加 `CREATE_NO_WINDOW`（0x08000000），边车不再分配控制台。
+- **复核**：`cargo test` 93 通过；Windows 编译由 CI `编壳` 步骤覆盖（该分支仅在 `cfg(windows)` 编译）。
+- **位置**：`desktop/shell/src/sidecar.rs:201-212`
+- **证据**：用户实机描述「得关掉 cmd 才行」——那个窗口就是边车（控制台子系统程序）被壳拉起时系统分配的控制台；关窗口等于给控制台进程组发 `CTRL_CLOSE_EVENT`，数据库被硬杀，所以「关掉就都停了」。
+- **建议**：GUI 壳拉起控制台子进程必须显式指定不建窗口；否则既难看，又制造了一条「用户误关窗口就硬杀数据库」的路径。

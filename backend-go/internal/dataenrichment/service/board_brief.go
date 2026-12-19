@@ -541,50 +541,46 @@ func mechanicalBoardBrief(cards []LaneSituationCard, allSparse bool, why string)
 func (o *OrchestratorService) generateBoardBrief(ctx context.Context, in boardBriefInput) (*BoardBriefPayload, *boardBriefGenerationMeta) {
 	meta := &boardBriefGenerationMeta{}
 	prompt := assembleBoardBriefPrompt(in)
-	var lastErr error
-	for attempt := 1; attempt <= 2; attempt++ {
-		meta.Attempts = attempt
-		attemptPrompt := prompt
-		if attempt > 1 && lastErr != nil {
-			attemptPrompt = prompt + fmt.Sprintf(boardBriefRetryNote, lastErr.Error())
-		}
-		resp, err := o.airouter.Chat(ctx, airouter.ChatRequest{
-			Capability:  o.capability,
-			Operation:   boardBriefOperation,
-			SessionID:   in.SessionID,
-			Messages:    []airouter.Message{{Role: "user", Content: attemptPrompt}},
-			Temperature: floatPtr(0.3),
-			JSONMode:    true,
-		})
-		if err != nil {
-			lastErr = fmt.Errorf("board brief chat: %w", err)
-			if attempt == 1 {
-				meta.RetryReason = lastErr.Error()
+	base := airouter.ChatRequest{
+		Capability:  o.capability,
+		Operation:   boardBriefOperation,
+		SessionID:   in.SessionID,
+		Messages:    []airouter.Message{{Role: "user", Content: prompt}},
+		Temperature: floatPtr(0.3),
+		JSONMode:    true,
+	}
+	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[*BoardBriefPayload]{
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("board brief chat: %w", err) },
+		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
+			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardBriefRetryNote, prev.Err.Error())}}
+			return base
+		},
+		Decode: func(res *airouter.ChatResult, _ int) (*BoardBriefPayload, string, error) {
+			parsed, err := ParseJSONResponse(res.Content)
+			if err != nil {
+				return nil, "", fmt.Errorf("board brief parse: %w", err)
 			}
-			continue
-		}
-		parsed, err := ParseJSONResponse(resp.Content)
-		if err != nil {
-			lastErr = fmt.Errorf("board brief parse: %w", err)
-			if attempt == 1 {
-				meta.RetryReason = lastErr.Error()
+			brief, ok := parseBoardBrief(parsed, in.Cards, in.AllSparse)
+			if !ok {
+				return nil, "", errors.New("board brief: invalid payload (summary missing or no valid observation)")
 			}
-			continue
-		}
-		brief, ok := parseBoardBrief(parsed, in.Cards, in.AllSparse)
-		if !ok {
-			lastErr = errors.New("board brief: invalid payload (summary missing or no valid observation)")
-			if attempt == 1 {
-				meta.RetryReason = lastErr.Error()
-			}
-			continue
-		}
+			return brief, "", nil
+		},
+	})
+	meta.Attempts = outcome.Attempts
+	if outcome.FirstFailure != nil {
+		meta.RetryReason = outcome.FirstFailure.Err.Error()
+	}
+	if err == nil {
+		brief := outcome.Value
 		brief.ReviewDigestUsed = strings.TrimSpace(in.ReviewDigest)
 		// sectors.retry_reason 与 input_snapshot.generation.retry_reason 保持
 		// 一致：第二次成功同样留痕（首次成功两者同空）。
 		brief.RetryReason = meta.RetryReason
 		return brief, meta
 	}
+	lastErr := outcome.LastFailure.Err
 	logging.Warnf("board brief: both attempts unusable (%v) — mechanical fallback", lastErr)
 	brief := mechanicalBoardBrief(in.Cards, in.AllSparse, lastErr.Error())
 	meta.Degraded = true

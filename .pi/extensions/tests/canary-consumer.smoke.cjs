@@ -77,6 +77,11 @@ try {
 		if (domain !== 'gamma') put(`srv-java/internal/${domain}/handler/route.go`, '');
 	}
 	put('srv-java/internal/alpha/service/logic.go', '');
+	// 三层齐全（backend-architecture-gates A5 守门）：alpha 已有 handler/service，补 repository；
+	// beta 补 service/repository（fixture 域必须满足新标准，否则 check-standards 按规 fail）。
+	put('srv-java/internal/alpha/repository/repo.go', '');
+	put('srv-java/internal/beta/service/svc.go', '');
+	put('srv-java/internal/beta/repository/repo.go', '');
 	put('srv-java/acme-lint.json', '{}');
 	put('web-ui/acme-lint.json', '{}');
 	put('acme-handbook/code-style.md', '# Acme style\n');

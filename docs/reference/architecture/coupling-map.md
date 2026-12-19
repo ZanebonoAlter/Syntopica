@@ -62,18 +62,35 @@
 | 项 | 内容 |
 |----|------|
 | **源功能** | 全部业务域（admin/reader/tagmanagement/topicgraph/dataenrichment/datasources/discovery） |
-| **目标功能** | 彼此的 handler/service/repository/models 子包 |
+| **目标功能** | 彼此的 handler/service/repository/models 四层子包 + 自定义子包（`reader/search`、`discovery/models`、`datasources/wiring`、`admin/scheduler`） |
 | **耦合性质** | 跨域深路径 import（编译耦合 + 心智负担）；已由 depguard 编译期拦截 |
-| **守卫测试** | `.golangci.yml` 7 条 boundary 规则（`golangci-lint run ./...` 退出码 0 = 合规） |
+| **守卫测试** | `.golangci.yml` 7 条 boundary 规则（四层 + 自定义子包前缀匹配；`golangci-lint run ./...` 退出码 0 = 合规） |
 
-**传导链**：收敛前基线（2026-09-26 复测）：生产深路径域间边 9 条/14 文件（admin→tagmanagement 3、admin→reader 2、admin→topicgraph 1、admin→datasources 1、reader→tagmanagement 2、dataenrichment→{admin,reader,datasources} 各 1、datasources→dataenrichment 2）。收敛后：**业务域间生产深路径 = 0**（跨域一律走 root 门面：tagmanagement/reader/topicgraph/discovery 各 wire.go re-export）。
+**传导链**：收敛前基线（2026-09-26 复测）：生产深路径域间边 9 条/14 文件（admin→tagmanagement 3、admin→reader 2、admin→topicgraph 1、admin→datasources 1、reader→tagmanagement 2、dataenrichment→{admin,reader,datasources} 各 1、datasources→dataenrichment 2）。收敛后：depguard 覆盖四层 + 自定义子包，6 处存量漏网 import 带 `//nolint:depguard` 注释豁免（admin/handler→datasources/wiring 2、dataenrichment/wire.go→datasources/wiring 1、tagmanagement/service/core→reader/search 3，change `backend-architecture-gates` 登记，见 `standard/backend/package-layout.md`「机器守门」）。
 
-**剩余耦合边（豁免层，depguard 不管）**：app→任意域（装配层）；platform/testutil→tagmodels（golden schema hook）；datasources↔dataenrichment 互嵌（唯一带注释豁免的边界违规，改门面会成 root 环，待后续 change 拆解）。
+**剩余耦合边（豁免层）**：app→任意域（装配层，不匹配任何 boundary 规则）；platform/testutil→tagmodels（golden schema hook）；datasources↔dataenrichment 互嵌（exclude-rules 豁免，改门面会成 root 环）；上文 6 处行级（import 行尾）`//nolint:depguard` 豁免。
 
 **触发条件**：新增跨域调用时——只 import 对方 root 门面包，需要新符号就在对方 wire.go 加 re-export；模型引用同样经 root（对方 models/ 是深路径）。
 
 **注意事项**：
-- 白名单共享模型（internal/models 18 项+FeedStats 例外）唯一权威登记处 = `.golangci.yml` 白名单注释；单域独占新模型必须定义在所属域 models/ 子包并 init() 调 `database.RegisterModels` 自注册（静态清单 import 域包会成环，见 platform/scheduler/task.go 注释）。
+- 共享模型白名单（internal/models 24 项）唯一权威登记处 = `internal/models/whitelist_test.go` 的 `sharedModelWhitelist` 表（`go test ./internal/models/` 双向校验，见 package-layout.md「机器守门」）；单域独占新模型必须定义在所属域 models/ 子包并 init() 调 `database.RegisterModels` 自注册（静态清单 import 域包会成环，见 platform/scheduler/task.go 注释）。
+
+---
+
+## §4 admin/scheduler → tagmanagement.RunTopicTagMaintenance（维护写入权归 tagmanagement，B1）
+
+| 项 | 内容 |
+|----|------|
+| **源功能** | admin/scheduler `topic_tag_maintenance` job（`job_topic_tag_maintenance.go` 编排 + 调 `tagmanagement.RunTopicTagMaintenance`） |
+| **目标功能** | tagmanagement 标签维护写入（`tagmanagement/maintenance.go` → `tagmanagement/repository/tag_maintenance.go` 三段 SQL：`semantic_labels.ref_count` / `topic_tags.feed_count` 重算、孤儿辅助标签清理） |
+| **耦合性质** | 跨域调用（admin → tagmanagement root 门面，A1 depguard 合法）：标签表全量维护写入权归 tagmanagement，admin 只编排 |
+| **守卫测试** | `internal/archtest/admin_tag_write_test.go` `TestAdminHasNoTagWriteSQL`（admin 非测试代码零命中 `UPDATE semantic_labels` / `UPDATE topic_tags` / `.Delete(&models.SemanticLabel`，新增即 fail）+ depguard `admin-boundary` 规则 |
+
+**传导链**：`admin/scheduler/job_topic_tag_maintenance.go → tagmanagement.RunTopicTagMaintenance → tagmanagement/repository/tag_maintenance.go`。改 tagmanagement 维护 SQL、`TagMaintenanceStats` 字段或执行顺序，会直接改变 `scheduler_tasks.last_execution_result` 的键与计数（设置页调度器列表消费），且影响 `semantic_labels.ref_count` / `topic_tags.feed_count` 的入库值。
+
+**触发条件**：改 `topic_tags` / `semantic_labels` 表结构、维护 SQL、或 `TagMaintenanceStats` 字段时。
+
+**注意事项**：SQL 字面与顺序属运行时零变化契约（move-topic-tag-maintenance-to-tagmanagement N1）；单步失败记 `Stats` 对应 Err 继续下一步，不得升级为 job 失败（松耦合 job）。
 
 ---
 

@@ -10,8 +10,8 @@
 | [articles.md](articles.md) | 文章列表、详情、状态 | `/api/articles` |
 | [search.md](search.md) | 站内搜索（三路召回 + RRF 融合） | `/api/search` |
 | [ai-admin.md](ai-admin.md) | AI 设置、Provider、Route | `/api/ai` |
-| [ai-call-logs.md](ai-call-logs.md) | AI 调用日志 | `/api/ai/call-logs` |
-| [ai-sessions.md](ai-sessions.md) | 编排 session 聚合（业务日志 + 链路时间线） | `/api/ai/sessions` |
+| [ai-call-logs.md](ai-call-logs.md) | AI 调用日志（默认只记失败与降级行，响应带 `success_mode`） | `/api/ai/call-logs` |
+| [ai-sessions.md](ai-sessions.md) | 编排 session 聚合（业务调用日志，响应带 `success_mode`） | `/api/ai/sessions` |
 | [opml.md](opml.md) | OPML 导入导出 | `/api/import-opml`, `/api/export-opml` |
 | [schedulers.md](schedulers.md) | 定时任务管理、全局分析暂停开关 | `/api/schedulers`, `/api/analysis/pause` |
 | [content-completion.md](content-completion.md) | 文章内容补全 | `/api/content-completion` |
@@ -23,6 +23,6 @@
 | [daily-reports.md](daily-reports.md) | 板块日报生成、缺口查询与异步补填、列表、详情、WebSocket 进度 | `/api/daily-reports`, `/api/semantic-boards/:id/daily-reports` |
 | [dataenrichment.md](dataenrichment.md) | 话题数据增强（生命周期上下文/增强结果/评审/辩论/数据源绑定 + 板块简报/调查/QA + 跨版块关系发现/裁决 + 博查搜索配置；分析方法卡/参考角色已删除） | `/api/persistent-topics/:topicId/enrichment`, `/api/semantic-boards/:id/{data-sources,enrichment/analysis}, /api/semantic-boards/:id/enrichment/analysis/relations`, `/api/enrichment/analysis-status`, `/api/settings/bocha` |
 | [board-signals.md](board-signals.md) | 板块信号解读报告（发现/候选/深入研究/报告，两阶段人工流程，无评审） | `/api/semantic-boards/:id/enrichment/analysis/{signal-discoveries,signals,signal-reports}` |
-| [tag-ops.md](tag-ops.md) | 标签队列与标签运维（打标队列、嵌入队列、合并再嵌入、标签搜索/合并/关注） | `/api/embedding/queue`, `/api/embedding/merge-reembedding`, `/api/tag-queue`, `/api/topic-tags` |
+| [tag-ops.md](tag-ops.md) | 标签队列与标签运维（打标队列、嵌入队列、标签搜索/关注） | `/api/embedding/queue`, `/api/tag-queue`, `/api/topic-tags` |
 | [datasources.md](datasources.md) | 研究数据源目录与 probe | `/api/datasources` |
-| [traces.md](traces.md) | 链路追踪 | `/api/traces` |
+| [traces.md](traces.md) | 链路追踪（**已下线**，六接口 404） | ~~`/api/traces`~~ |

@@ -12,7 +12,6 @@ import { station03 } from './stationsHarbor'
 import { station06 } from './stationTower'
 import { station07 } from './stationHall'
 import { station08, station09, station10 } from './stationsTown'
-import { DECK_Y, LIFT } from './terrain'
 
 function makeMovers(kit = new GeoKit(T, new T.Scene())) {
   const inputs: DynamicsInputs = {
@@ -174,27 +173,29 @@ describe('路段实体', () => {
     expect(positionOf(feed.geometry).count / 3).toBeLessThanOrEqual(150)
   })
 
-  it('⑤→⑥ 只读支线运送标签和向量，积压调速时仍以 1.0 倍前进', () => {
+  it('⑤→⑥ 只读支线用折纸滑翔机运标签和向量：沿 3D 航线前进，积压调速不改速率，翼下两件不贴地', () => {
     const flow = FLOW_SEMANTICS.find(({ id }) => id === 'search-branch')!
     expect(flow.entity).toEqual(['tag', 'embedding'])
     expect(flow.driver).toBeNull()
+    expect(flow.carrier).toBe('air')
     const movers = makeMovers()
     const tint = new T.Color(0xffffff)
-    const { cargo, shadow } = movers.searchBranch
+    const { cargo } = movers.searchBranch
     const expectProgress = (u: number) => {
       const expected = movers.curves.searchBranch.getPoint(u)!
-      expect([cargo.position.x, cargo.position.z]).toEqual([expected.x, expected.z])
-      expect([shadow.position.x, shadow.position.z]).toEqual([expected.x, expected.z])
-      expect(cargo.children.map(child => child.position.y)).toEqual([0, 0])
+      expect(cargo.position.x).toBeCloseTo(expected.x, 5)
+      expect(cargo.position.y).toBeCloseTo(expected.y, 5)
+      expect(cargo.position.z).toBeCloseTo(expected.z, 5)
+      const entities = cargo.children.filter(c => c.userData.entity) as T.Mesh[]
+      expect(entities.map(child => child.position.y)).toEqual([-0.55, -0.55])
     }
-    animateDynamics(movers, 1.875, 0, tint)
-    expectProgress(0.0625)
-    expect(cargo.position.y).toBeCloseTo(movers.surfaceY(cargo.position.x, cargo.position.z) + 0.42)
-    animateDynamics(movers, 5.625, 0, tint)
-    expectProgress(0.25)
+    animateDynamics(movers, 1.12, 0, tint)
+    expectProgress(0.04)
+    animateDynamics(movers, 4.48, 0, tint)
+    expectProgress(0.2)
     applyThroughput(movers, fresh, { tag: 300, embedding: 600 }, { tag: 2, embedding: 0.4 })
-    animateDynamics(movers, 7.5, 0, tint)
-    expectProgress(0.5)
+    animateDynamics(movers, 7, 0, tint)
+    expectProgress(0.45)
   })
 
   it('候选源从 ⑨ 的回流道口发出，不再从两站之间起步', () => {
@@ -202,10 +203,10 @@ describe('路段实体', () => {
     animateDynamics(movers, 0, 0, new T.Color(0xffffff))
     const { g, m } = movers.backTokens[0]!
     const truckStart = g.getWorldPosition(new T.Vector3())
-    expect([truckStart.x, truckStart.z]).toEqual([22, -50])
+    expect([truckStart.x, truckStart.z]).toEqual([17.4, -41.7])
     const { x, y, z } = m.getWorldPosition(new T.Vector3())
-    expect(Math.hypot(x - 22, z + 50)).toBeLessThan(0.17) // 车斗中心距车体轴心 0.15。
-    expect(y).toBeCloseTo(movers.surfaceY(22, -50) + 0.88, 6)
+    expect(Math.hypot(x - 17.4, z + 41.7)).toBeLessThan(0.17) // 车斗中心距车体轴心 0.15。
+    expect(y).toBeCloseTo(movers.surfaceY(17.4, -41.7) + 0.88, 6)
     expect(m.parent).toBe(g)
   })
 
@@ -297,14 +298,12 @@ describe('路段实体', () => {
   it('支线远景放大两件货，近景恢复尺寸且不改共用投影', () => {
     const kit = new GeoKit(T, new T.Scene())
     const movers = makeMovers(kit)
-    animateDynamics(movers, 3.75, 0, new T.Color(0xffffff))
-    const { cargo, shadow } = movers.searchBranch
-    const [tag, embedding] = cargo.children as [T.Mesh, T.Mesh]
+    animateDynamics(movers, 3.5, 0, new T.Color(0xffffff)) // u = 3.5 / 28 = 0.125
+    const { cargo } = movers.searchBranch
+    const [tag, embedding] = cargo.children.filter(c => c.userData.entity) as [T.Mesh, T.Mesh]
     const measure = (mesh: T.Mesh) => mesh.getWorldScale(new T.Vector3()).x
     const near = [measure(tag), measure(embedding)]
     const tagAngle = tag.rotation.y
-    shadow.updateMatrixWorld(true)
-    const shadowPose = shadow.matrixWorld.clone()
     prepareRender(kit, 200, 716)
     expect(cargo.scale.x).toBe(1)
     prepareRender(kit, 220, 716)
@@ -312,9 +311,9 @@ describe('路段实体', () => {
     prepareRender(kit, 330, 716)
     expect(partial).toBeGreaterThan(near[0]!)
     expect(partial).toBeLessThan(measure(tag))
-    expect(measure(tag) / near[0]!).toBeGreaterThanOrEqual(3.808 - 1e-9)
-    expect(measure(embedding) / near[1]!).toBeGreaterThanOrEqual(4.256 - 1e-9)
-    expect(shadow.matrixWorld.equals(shadowPose)).toBe(true)
+    // 滑翔机在 y≈16 的高空离相机比贴地近，放大倍率随之变小；仍要显著放大且两件同放大
+    expect(measure(tag) / near[0]!).toBeGreaterThanOrEqual(3)
+    expect(measure(embedding) / near[1]!).toBeGreaterThanOrEqual(3)
     prepareRender(kit, 50, 716)
     expect([measure(tag), measure(embedding)]).toEqual(near)
     expect(tag.rotation.y).toBe(tagAngle)
@@ -449,27 +448,41 @@ describe('路段实体', () => {
     expect(truck.quaternion.angleTo(truckRotation)).toBeCloseTo(0, 6)
   })
 
-  it('⑤→⑥ 的共用投影不透明度至少 0.45，高于路面且不随货物起伏', () => {
+  it('滑翔机两翼与尾翼均为双面三角（正面法线朝上），默认视角不被背面剔除', () => {
+    const movers = makeMovers()
+    const signs = movers.searchBranch.cargo.children
+      .filter((c): c is T.Mesh => c instanceof T.Mesh && !c.userData.entity)
+      .filter(mesh => mesh.geometry.getAttribute('position').count === 6)
+    expect(signs).toHaveLength(3)
+    const wings = signs.filter(mesh => Math.abs(mesh.geometry.getAttribute('normal').getY(0)) > 0.1)
+    expect(wings).toHaveLength(2)
+    for (const wing of wings) {
+      const normal = wing.geometry.getAttribute('normal')
+      expect(normal.getY(0)).toBeGreaterThan(0)
+      expect(normal.getY(3)).toBeLessThan(0)
+    }
+    const tail = signs.find(mesh => Math.abs(mesh.geometry.getAttribute('normal').getY(0)) <= 0.1)!
+    const tailNormal = tail.geometry.getAttribute('normal')
+    expect(tailNormal.getX(0) * tailNormal.getX(3)).toBeLessThan(0)
+  })
+
+  it('⑤→⑥ 支线恒可见：滑翔机无贴地影子，密度 / 阶段都清不掉（红线 12）', () => {
     const kit = new GeoKit(T, new T.Scene())
     buildCityTexture(kit, new T.Vector3())
     const movers = makeMovers(kit)
-    const { cargo, shadow } = movers.searchBranch
+    const { cargo } = movers.searchBranch
+    expect('shadow' in movers.searchBranch).toBe(false)
     const tint = new T.Color(0xffffff)
-    expect((shadow.material as T.MeshBasicMaterial).opacity).toBeGreaterThanOrEqual(0.45)
-    const sample = () => {
-      const world = cargo.getWorldPosition(new T.Vector3())
-      const surface = movers.surfaceY(world.x, world.z)
-      const shadowY = shadow.getWorldPosition(new T.Vector3()).y
-      expect(surface).toBeCloseTo(DECK_Y + LIFT.path, 6)
-      expect(shadowY - surface).toBeCloseTo(0.09, 6)
-      return { shadowY, cargoY: world.y }
-    }
     animateDynamics(movers, 3.75, 0, tint)
-    const first = sample()
-    animateDynamics(movers, 1.875, 0, tint)
-    const second = sample()
-    expect(first.cargoY - second.cargoY).toBeCloseTo(0.12, 6)
-    expect(second.shadowY).toBeCloseTo(first.shadowY, 6)
+    expect(cargo.visible).toBe(true)
+    // 积压 / 密度驱动到该段：仍 1 架
+    applyThroughput(movers, fresh, { tag: 300, embedding: 600 }, { tag: 2, embedding: 0.4 })
+    movers.setDensity('search-branch', 0)
+    animateDynamics(movers, 2.5, 0, tint)
+    expect(cargo.visible).toBe(true)
+    movers.applyFlow('search-branch', 'halted', 0, null)
+    animateDynamics(movers, 2.5, 0, tint)
+    expect(cargo.visible).toBe(true)
   })
 })
 
@@ -489,10 +502,13 @@ describe('路段三态', () => {
       expect(roots[id].length, id).toBeGreaterThan(0)
       expect(roots[id].filter(o => o.visible), id).toHaveLength(0)
     }
-    for (const id of [...retained, 'reflux', 'reader-path', 'search-branch'] as const) {
+    for (const id of [...retained, 'reflux', 'reader-path'] as const) {
       expect(roots[id].length, id).toBeGreaterThan(0)
       expect(roots[id].filter(o => o.visible), id).toHaveLength(roots[id].length)
     }
+    // ⑤→⑥ 只读支线：阶段切开也照飞（红线 12）
+    expect(roots['search-branch'].length).toBeGreaterThan(0)
+    expect(roots['search-branch'].filter(o => o.visible)).toHaveLength(1)
   })
 
   it('回流道密度归零或 ⑨ 停机时车货一起隐藏，恢复时一起回来', () => {
@@ -542,7 +558,7 @@ describe('路段三态', () => {
     const movers = makeMovers()
     const pipes = ['trunk-tag', 'furnace-feed'] as const
     const segments = [...pipes, 'search-branch'] as const
-    const cargo = [...pipes.map(id => movers.rings.find(({ f }) => f.segment === id)!.cargo), movers.searchBranch.cargo.children[0] as T.Mesh]
+    const cargo = [...pipes.map(id => movers.rings.find(({ f }) => f.segment === id)!.cargo), movers.searchBranch.cargo.children.find(c => c.userData.entity) as T.Mesh]
     const attrs = cargo.map(m => m.geometry.getAttribute('color') as T.BufferAttribute)
     const original = attrs.map(attr => attr.array.slice())
     for (const [i, segment] of segments.entries()) {

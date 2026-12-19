@@ -39,9 +39,9 @@ const stubs = {
   // 统一按真实子组件断言（findComponent + 真实 testid），对环境修复前后行为一致。
   KeyEventMarkerActions: {
     name: 'KeyEventMarkerActions',
-    props: ['mode', 'threadId', 'topicId', 'view'],
+    props: ['mode', 'threadId', 'topicId', 'view', 'suppressUnownedNote'],
     emits: ['mark', 'dismiss', 'unmark'],
-    template: `<div class="ke-stub" :data-thread-id="threadId" :data-ke-mode="mode" :data-ke-state="view?.marker?.state ?? 'none'" @click.stop="$emit('mark')" />`,
+    template: `<div class="ke-stub" :data-thread-id="threadId" :data-ke-mode="mode" :data-ke-state="view?.marker?.state ?? 'none'" :data-suppress-unowned-note="String(suppressUnownedNote)" @click.stop="$emit('mark')" />`,
   },
 }
 
@@ -139,6 +139,24 @@ beforeEach(() => {
         skipped_no_embedding: 0,
       },
     }
+  })
+})
+
+describe('DailyReportTopicSection — unmatched 分区线索行去重', () => {
+  it('unmatched 分区的线索行收到 suppress-unowned-note=true', () => {
+    const wrapper = mountSection({
+      zone: activeZone([
+        makeSection(100, [makeThread(1)], { topic_match_confidence: 'unmatched', persistent_topic_id: undefined, persistent_topic: undefined }),
+      ]),
+    })
+    expect(wrapper.find('.ke-stub').attributes('data-suppress-unowned-note')).toBe('true')
+  })
+
+  it('普通分区的线索行收到 suppress-unowned-note=false', () => {
+    const wrapper = mountSection({
+      zone: activeZone([makeSection(100, [makeThread(1)], { topic_match_confidence: 'anchor_hit' })]),
+    })
+    expect(wrapper.find('.ke-stub').attributes('data-suppress-unowned-note')).toBe('false')
   })
 })
 

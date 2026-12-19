@@ -2,15 +2,14 @@ package repository
 
 import (
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/testutil"
 )
 
 // 用例来源：openspec/changes/add-ai-generated-article-detection tasks 4.6 +
@@ -18,16 +17,9 @@ import (
 
 func setupThreadProjectionTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:report-thread-projection-%s-%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(
-		&models.Feed{},
-		&models.Article{},
-		&BoardDailyReport{},
-		&DailyReportSection{},
-		&DailyReportThread{},
-	))
-	return db
+	// 隔离的 testcontainer PG（golden schema）：daily report 三表与 articles/feeds
+	// 均由生产迁移建出（含 jsonb/vector 严格类型与索引）。
+	return testutil.SetupTestDB(t)
 }
 
 // TestGetReportByID_AttachesThreadArticleDetectionFields 覆盖 task 4.6：日报读路径
@@ -59,11 +51,12 @@ func TestGetReportByID_AttachesThreadArticleDetectionFields(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&report).Error)
 	section := DailyReportSection{ReportID: report.ID, ClusterIndex: 0, ClusterLabel: "线索分区", ClusterTagIDs: JSON("[]")}
-	require.NoError(t, db.Create(&section).Error)
+	// Embedding 是非指针 vector 列，零值 "" 会被 pgvector 拒掉（Omit → NULL）。
+	require.NoError(t, db.Omit("embedding").Create(&section).Error)
 
 	relatedIDs, err := json.Marshal([]uint{unknown.ID, suspect.ID})
 	require.NoError(t, err)
-	require.NoError(t, db.Create(&DailyReportThread{
+	require.NoError(t, db.Omit("embedding").Create(&DailyReportThread{
 		ReportID:          report.ID,
 		SectionID:         section.ID,
 		Title:             "线索",
@@ -110,12 +103,12 @@ func TestGetReportByID_ThreadProjectionKeepsDanglingID(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&report).Error)
 	section := DailyReportSection{ReportID: report.ID, ClusterIndex: 0, ClusterLabel: "越界分区", ClusterTagIDs: JSON("[]")}
-	require.NoError(t, db.Create(&section).Error)
+	require.NoError(t, db.Omit("embedding").Create(&section).Error)
 
 	dangling := uint(987654)
 	relatedIDs, err := json.Marshal([]uint{dangling, known.ID})
 	require.NoError(t, err)
-	require.NoError(t, db.Create(&DailyReportThread{
+	require.NoError(t, db.Omit("embedding").Create(&DailyReportThread{
 		ReportID:          report.ID,
 		SectionID:         section.ID,
 		Title:             "越界线索",

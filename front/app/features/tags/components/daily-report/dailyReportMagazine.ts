@@ -58,6 +58,12 @@ export function isWatchSection(section: DailyReportSection): boolean {
   return section.lane_tier === 'watch_keyword' || section.lane_tier === 'watch_sentence'
 }
 
+/** 未归属话题泳道的分区数（生成时向量服务不可用 → topic_match_confidence=unmatched）。
+ *  只认这一标记：关注物化分区无 persistent_topic_id 但非 unmatched，不计。 */
+export function countUnmatchedSections(sections: DailyReportSection[] | undefined | null): number {
+  return (sections ?? []).filter(section => section.topic_match_confidence === 'unmatched').length
+}
+
 export function buildQualityZones(sections: DailyReportSection[]): QualityZone[] {
   const sorted = sortDailyReportSections(sections)
   const active = sorted.filter(section => section.topic_status_at_report === 'active')

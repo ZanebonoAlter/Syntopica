@@ -4,7 +4,7 @@
  * change: harden-harness-policy-and-spill（design D1/D2/D3）。
  *
  * 职责（只管记账，不管裁决）：
- *   - 为 spec-gate / quota-gate / test-scope-guard 提供统一的 policy.decision 事件收敛写入
+ *   - 为 spec-gate / test-scope-guard 提供统一的 policy.decision 事件收敛写入
  *   - action 固定五值：block | warn | bypass | fail-open | pass（pass 为 add-change-lifecycle-retro
  *     引入的放行侧高价值锚点——仅 ui-design-gate 审批通过/补齐放行两场景，与 change.archive
  *     「低频高价值成功锚点」同族例外；普通成功放行继续零记录）

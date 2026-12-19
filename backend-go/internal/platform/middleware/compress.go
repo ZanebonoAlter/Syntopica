@@ -17,18 +17,6 @@ import (
 // compressing — below it the gzip framing overhead exceeds the savings.
 const compressMinBytesDefault = 1024
 
-// streamingPaths are endpoints whose response bodies must arrive chunk by
-// chunk (SSE progress streams). Buffering them behind a compressor would
-// destroy the "each event arrives as it happens" semantics, so compression is
-// skipped entirely (spec: http-response-compression / 压缩边界与幂等).
-// Derived 2026-09-24 by grepping c.Stream / text/event-stream across the repo
-// — the only streaming HTTP endpoints are these two SSE handlers; /ws is the
-// lone WebSocket upgrade and is handled separately below.
-var streamingPaths = map[string]bool{
-	"/api/topic-tags/merge-preview/scan/stream":     true,
-	"/api/topic-tags/merge-preview/evaluate/stream": true,
-}
-
 // compressibleTypes are the media types worth gzipping, as a whitelist —
 // anything not listed is passed through untouched (safe default for unknown
 // binary formats). Mirrors the spec wording: text/*, application/json,
@@ -87,15 +75,15 @@ var gzipWriterPool = sync.Pool{
 //   - skips already-compressed media types (woff2/png/jpg/webp/gif/zip/gz…),
 //     responses that already carry Content-Encoding, bodies below the
 //     minimum-size threshold (default 1 KiB, COMPRESS_MIN_BYTES overrides);
-//   - passes WebSocket upgrades, Range requests and whitelisted streaming
-//     endpoints through untouched so chunked delivery semantics survive;
+//   - passes WebSocket upgrades and Range requests through untouched so
+//     protocol and byte-exact semantics survive;
 //   - never keeps the original Content-Length on a compressed response.
 func Compress() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		req := c.Request
-		// WebSocket upgrades and SSE streams: hands off, not even Vary — the
-		// 101/SSE response is protocol traffic, not a cacheable variant.
-		if isWebSocketUpgrade(req) || streamingPaths[req.URL.Path] {
+		// WebSocket upgrades: hands off, not even Vary — the 101 response is
+		// protocol traffic, not a cacheable variant.
+		if isWebSocketUpgrade(req) {
 			c.Next()
 			return
 		}

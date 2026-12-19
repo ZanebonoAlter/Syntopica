@@ -42,7 +42,7 @@ vi.mock('./SettingsSectionProxy.vue', () => ({
   default: { name: 'ProxyStub', template: '<div data-testid="panel-proxy" />' },
 }))
 
-const SUB_TABS = ['firecrawl', 'bocha', 'web-search', 'rsshub', 'datasources', 'proxy']
+const SUB_TABS = ['firecrawl', 'bocha', 'web-search', 'rsshub', 'proxy', 'research-data-sources']
 
 function mountSection() {
   return mount(SettingsSectionDatasourcesNetwork)
@@ -58,7 +58,7 @@ describe('SettingsSectionDatasourcesNetwork（复合 section 子 tab）', () => 
   it('渲染 6 个子 tab，默认落 Firecrawl', () => {
     const wrapper = mountSection()
     const tabs = wrapper.findAll('[role="tab"]')
-    expect(tabs.map(t => t.text())).toEqual(['Firecrawl', '博查', '网页搜索', 'RSSHub', '研究数据源', '出站代理'])
+    expect(tabs.map(t => t.text())).toEqual(['Firecrawl', '博查', '网页搜索', 'RSSHub', '出站代理', '研究数据源'])
     expect(tabs.map(t => t.text())).not.toContain('SearXNG')
     expect(tabs[0]!.attributes('aria-selected')).toBe('true')
     expect(wrapper.find('[data-testid="panel-firecrawl"]').exists()).toBe(true)
@@ -115,17 +115,11 @@ describe('SettingsSectionDatasourcesNetwork（复合 section 子 tab）', () => 
     expect(wrapper.find('[data-testid="panel-firecrawl"]').exists()).toBe(true)
   })
 
-  it('子 tab 键沿用旧 section 键（旧键重定向目标合法）', () => {
-    // settings-workspace spec：旧键深链重定向 → tab=<旧键>；容器必须接受全部 6 个现有 tab 键
-    for (const legacyKey of SUB_TABS) {
-      for (const k of Object.keys(routeQuery)) delete routeQuery[k]
-      routeQuery.section = 'datasources-network'
-      routeQuery.tab = legacyKey
-      const wrapper = mountSection()
-      const selected = wrapper.findAll('[role="tab"]').find(t => t.attributes('aria-selected') === 'true')
-      expect(selected, `旧键 ${legacyKey} 应命中子 tab`).toBeDefined()
-      wrapper.unmount()
-    }
+  it.each(SUB_TABS)('刷新后还原子 tab %s', (key) => {
+    routeQuery.tab = key
+    const wrapper = mountSection()
+    expect(wrapper.findAll('[role="tab"]')[SUB_TABS.indexOf(key)]!.attributes('aria-selected')).toBe('true')
+    expect(replaceMock).not.toHaveBeenCalled()
   })
 
   it('tab 条 sticky 贴顶且横向滚动（形态断言：role=tablist 容器类存在）', () => {

@@ -1,12 +1,10 @@
 import { ref, watch } from 'vue'
-import { useAuxiliaryLabelsApi, type AuxiliaryLabel, type AuxiliaryLabelCluster } from '~/api/auxiliaryLabels'
+import { useAuxiliaryLabelsApi, type AuxiliaryLabel } from '~/api/auxiliaryLabels'
 
 export function useAuxiliaryLabels() {
   const auxApi = useAuxiliaryLabelsApi()
 
   const auxiliaryLabels = ref<AuxiliaryLabel[]>([])
-  const auxClusters = ref<AuxiliaryLabelCluster[]>([])
-  const auxUnclusteredCount = ref(0)
   const auxLoading = ref(false)
   const auxSearchQuery = ref('')
   const auxStatusFilter = ref('')
@@ -36,14 +34,6 @@ export function useAuxiliaryLabels() {
     auxLoading.value = false
   }
 
-  async function loadClusters() {
-    const res = await auxApi.getClusters()
-    if (res.success && res.data) {
-      auxClusters.value = res.data.clusters
-      auxUnclusteredCount.value = res.data.unclustered_count
-    }
-  }
-
   function handleUpdatePage(page: number) {
     auxPage.value = page
     void loadAuxiliaryLabels()
@@ -61,9 +51,9 @@ export function useAuxiliaryLabels() {
   watch(auxStatusFilter, () => { auxPage.value = 1; void loadAuxiliaryLabels() })
 
   return {
-    auxiliaryLabels, auxClusters, auxUnclusteredCount,
+    auxiliaryLabels,
     auxLoading, auxSearchQuery, auxStatusFilter, auxPage, auxPagination, auxPerPage,
-    loadAuxiliaryLabels, loadClusters, handleUpdatePage,
+    loadAuxiliaryLabels, handleUpdatePage,
     handleDisableAuxLabel, handleMergeAuxLabel,
   }
 }

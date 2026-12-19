@@ -211,6 +211,30 @@ func exportSpecs() []ExportSpec {
 			VectorColumns: map[string]bool{"embedding": true, "centroid": true},
 		},
 		{
+			// 关键事件标记（add-topic-key-event-markers）：板块控制台时间线直接读
+			// 这张表，漏导会让「已确认关键事件」整片消失（2026-12-11）。
+			// 只导 confirmed（suggested 是 AI 建议、dismissed 是用户忽略，demo 不展示）；
+			// 引用列用 NullIfMissing 置 NULL——报告/段落/线程按 30 天窗口导出，历史
+			// 标记的引用可能不在 seed 里，直接导会炸 FK（快照文本独立可展示）。
+			Table: "topic_key_event_markers",
+			Columns: []string{
+				"id", "semantic_board_id", "source_key", "persistent_topic_id",
+				"source_report_id", "source_section_id", "source_thread_id",
+				"source_period_date", "topic_label_snapshot", "title_snapshot",
+				"summary_snapshot", "tag_ids_snapshot", "article_ids_snapshot",
+				"state", "recommendation_reason", "recommendation_basis",
+				"last_action", "confirmed_at", "decided_at", "revision",
+				"created_at", "updated_at",
+			},
+			Where: "state = 'confirmed'",
+			NullIfMissing: map[string]string{
+				"persistent_topic_id": "SELECT 1 FROM board_persistent_topics p WHERE p.id = topic_key_event_markers.persistent_topic_id",
+				"source_report_id":    "SELECT 1 FROM board_daily_reports r WHERE r.id = topic_key_event_markers.source_report_id AND r.period_date >= NOW() - INTERVAL ':days days'",
+				"source_section_id":   "SELECT 1 FROM daily_report_sections s JOIN board_daily_reports r ON r.id = s.report_id WHERE s.id = topic_key_event_markers.source_section_id AND r.period_date >= NOW() - INTERVAL ':days days'",
+				"source_thread_id":    "SELECT 1 FROM daily_report_threads th JOIN daily_report_sections s ON s.id = th.section_id JOIN board_daily_reports r ON r.id = s.report_id WHERE th.id = topic_key_event_markers.source_thread_id AND r.period_date >= NOW() - INTERVAL ':days days'",
+			},
+		},
+		{
 			Table:      "composite_components",
 			Columns:    []string{"composite_id", "component_label_id", "position"},
 			NoSequence: true,

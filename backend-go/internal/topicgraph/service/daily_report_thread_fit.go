@@ -45,7 +45,7 @@ func computeThreadFitDistances(
 			continue
 		}
 		for k := range threadBatches[i] {
-			title := threadBatches[i][k].Title
+			title := threadBatches[i][k].Title //nolint:gosec // 误报：上文已有 i >= len(threadBatches) 边界检查，k 来自 range threadBatches[i]
 			if strings.TrimSpace(title) == "" {
 				continue
 			}

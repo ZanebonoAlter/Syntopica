@@ -119,7 +119,7 @@ function mountReading(view: Component = HomePage) {
       },
       stubs: {
         AppPageShell: { template: '<main><slot /></main>' },
-        FeedIcon: true, FeedActionMenu: true, AppDatePicker: true,
+        FeedIcon: true, AppDatePicker: true,
       },
     },
     ...(view === ArticleCardView ? { props: { article } } : {}),

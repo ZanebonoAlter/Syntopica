@@ -314,6 +314,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	defer func() { _ = sqlDB.Close() }()
 	database.DB = db
 	repository.InitRepository(db)
+	airouter.StartCallLogs(db)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = airouter.FlushCallLogs(flushCtx)
+	}()
 
 	mode, modeErr := entity.CurrentMode()
 	if modeErr != nil {

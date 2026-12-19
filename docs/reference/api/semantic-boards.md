@@ -25,7 +25,6 @@
 | GET | `/semantic-boards/suggest-auxiliaries` | 全局辅助标签建议 |
 | GET | `/semantic-boards/:id/match-detail/:tagId` | tag 与版块匹配明细 |
 | GET | `/auxiliary-labels` | 查询辅助标签池 |
-| GET | `/auxiliary-labels/clusters` | 辅助标签聚类 |
 | POST | `/auxiliary-labels/merge-alias` | 合并辅助标签为 alias |
 | POST | `/auxiliary-labels/backfill-embeddings` | 辅助标签死向量回填（202 异步） |
 | POST | `/auxiliary-labels/gc` | 辅助标签垃圾回收 |
@@ -277,34 +276,6 @@ Response `data`：
 ```json
 { "source_id": 11, "target_id": 10 }
 ```
-
-### GET `/auxiliary-labels/clusters`
-
-对 active 且有 embedding 的辅助标签做余弦相似度聚类（相似度 > 0.8，即 cosine 距离 < 0.2 视为邻居），返回连通分量大小 ≥ 2 的簇，最多 50 簇。结果有 10 分钟内存缓存。
-
-Query：
-
-- `refresh=true` 或 `1` 可选，强制重算并刷新缓存。
-
-Response `data`：
-
-```json
-{
-  "clusters": [
-    {
-      "labels": [
-        { "id": 10, "label": "OpenAI", "slug": "openai", "ref_count": 8 },
-        { "id": 11, "label": "OpenAI Inc.", "slug": "openai-inc", "ref_count": 2 }
-      ],
-      "size": 2,
-      "label": "OpenAI"
-    }
-  ],
-  "unclustered_count": 3
-}
-```
-
-`label` 为簇代表（`ref_count` 最高者）；`unclustered_count` 为未能进入任何 ≥2 簇的标签数。
 
 ### POST `/auxiliary-labels/backfill-embeddings`
 

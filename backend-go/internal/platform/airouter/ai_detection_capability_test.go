@@ -84,6 +84,7 @@ func TestLogLocalFailureWritesAuditRow(t *testing.T) {
 		Message: "ai route not found",
 	})
 
+	callLogs.drain(nil)
 	var log models.AICallLog
 	require.NoError(t, db.Where("operation = ?", req.Operation).First(&log).Error)
 	require.False(t, log.Success)
@@ -112,6 +113,7 @@ func TestLogLocalFailureTruncatesPayload(t *testing.T) {
 		ResponseSnippet: string(longContent),
 	})
 
+	callLogs.drain(nil)
 	var log models.AICallLog
 	require.NoError(t, db.Where("operation = ?", req.Operation).First(&log).Error)
 	require.Equal(t, maxResponseSnippet+3, len([]rune(log.ResponseSnippet)))

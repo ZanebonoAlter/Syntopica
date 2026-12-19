@@ -45,6 +45,8 @@ var (
 	TestAIVendorInline    = handler.TestAIVendorInline
 	ListAIModels          = handler.ListAIModels
 	UpdateAIModel         = handler.UpdateAIModel
+	TestAIModel           = handler.TestAIModel
+	LookupModelMetadata   = handler.LookupModelMetadata
 	ListAIRoutes          = handler.ListAIRoutes
 	UpdateAIRoute         = handler.UpdateAIRoute
 	GetSettings           = handler.GetSettings
@@ -142,7 +144,7 @@ var (
 	BlockedArticleRecoveryJob  = scheduler.BlockedArticleRecoveryJob
 	PreferenceProfileUpdateJob = scheduler.PreferenceProfileUpdateJob
 	RSSHubCatalogSyncJob       = scheduler.RSSHubCatalogSyncJob
-	TagQualityScoreJob         = scheduler.TagQualityScoreJob
+	TopicTagMaintenanceJob     = scheduler.TopicTagMaintenanceJob
 	AutoRefreshJob             = scheduler.AutoRefreshJob
 	ContentCompletionJob       = scheduler.ContentCompletionJob
 	DailyReportJob             = scheduler.DailyReportJob

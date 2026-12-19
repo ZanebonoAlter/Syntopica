@@ -132,6 +132,11 @@ else
 	else
 		echo '[跳过] 未配置 harness.checks.backendLintFile，跳过后端 lint 配置文件存在性检查。' >&2
 	fi
+	# THREE_TIER_EXEMPT：存量三层缺失登记（只降不升：在列表内缺子包只 WARN，不在列表内 fail）
+	# admin — change backend-architecture-gates；缺 service/；解除条件=后续 B 档收口把 admin 业务逻辑下沉到 service/
+	# discovery — change backend-architecture-gates；缺 repository/；解除条件=后续 change 把 discovery 数据访问抽到 repository/
+	# datasources — change backend-architecture-gates；三层均无（平铺 sources+wiring）；解除条件=后续 change 按三层重构 datasources
+	THREE_TIER_EXEMPT="admin discovery datasources"
 	EXCLUDES_JSON="$(cfg_value .pi/project.json harness.checks.flowPackageExcludes '')"
 	if [ -n "$FLOW_SKIP" ]; then
 		echo "[跳过] $FLOW_SKIP；跳过 domain 白名单检查。" >&2
@@ -167,6 +172,35 @@ else
 				echo "[跳过] $name 无三层结构签名且未配置 harness.checks.flowPackageExcludes；无法判定是否要求 handler/。" >&2
 			else
 				fail "$name 缺 handler/ 子包"
+			fi
+		done
+
+		# 3) 白名单域 + THREE_TIER_EXEMPT 登记域检查三层齐备（handler/service/repository）
+		THREE_TIER_CHECK="$WHITELIST"
+		for name in $THREE_TIER_EXEMPT; do
+			case " $THREE_TIER_CHECK " in
+			*" $name "*) ;;
+			*) THREE_TIER_CHECK="$THREE_TIER_CHECK $name" ;;
+			esac
+		done
+		for name in $THREE_TIER_CHECK; do
+			d="$BACKEND_ROOT/internal/$name"
+			[ -d "$d" ] || continue
+			missing=""
+			for sub in handler service repository; do
+				[ -d "$d/$sub" ] || missing="${missing:+$missing, }$sub/"
+			done
+			if [ -z "$missing" ]; then
+				ok "$name 三层齐全（handler/service/repository）"
+			else
+				case " $THREE_TIER_EXEMPT " in
+				*" $name "*)
+					warn "$name 缺 $missing（change backend-architecture-gates 登记于 THREE_TIER_EXEMPT，只降不升）"
+					;;
+				*)
+					fail "$name 缺 $missing（不在 THREE_TIER_EXEMPT 豁免列表内）"
+					;;
+				esac
 			fi
 		done
 	fi

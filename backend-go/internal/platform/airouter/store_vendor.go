@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel"
 	"gorm.io/gorm"
@@ -358,8 +359,12 @@ func (s *Store) UpsertModel(m *models.AIModel) error {
 	default:
 		return fmt.Errorf("invalid model_kind: %q (want llm or embedding)", kind)
 	}
+
 	if m.Name == "" || m.VendorID == 0 {
 		return fmt.Errorf("model fields are incomplete")
+	}
+	if err := validateModelSpec(m); err != nil {
+		return err
 	}
 	if m.ThinkingLevel != nil && *m.ThinkingLevel != "" {
 		if !IsValidThinkingLevel(*m.ThinkingLevel) {
@@ -398,6 +403,55 @@ func (s *Store) UpsertModel(m *models.AIModel) error {
 		return s.db.Save(m).Error
 	}
 	return s.db.Create(m).Error
+}
+
+// validateModelSpec 归一并校验模型规格字段（design D1/D3）：display_name 去空白后
+// 空串=清除，context_window / max_output_tokens 0=清除、负数拒绝，来源仅 manual | models_dev。
+func validateModelSpec(m *models.AIModel) error {
+	if m.DisplayName != nil {
+		name := strings.TrimSpace(*m.DisplayName)
+		switch {
+		case name == "":
+			m.DisplayName = nil
+		case utf8.RuneCountInString(name) > 200:
+			return fmt.Errorf("display_name 不能超过 200 字符")
+		default:
+			m.DisplayName = &name
+		}
+	}
+	for _, f := range []struct {
+		label string
+		val   *int
+	}{
+		{"context_window", m.ContextWindow},
+		{"max_output_tokens", m.MaxOutputTokens},
+	} {
+		if f.val == nil {
+			continue
+		}
+		switch {
+		case *f.val == 0:
+			if f.label == "context_window" {
+				m.ContextWindow = nil
+			} else {
+				m.MaxOutputTokens = nil
+			}
+		case *f.val < 0:
+			return fmt.Errorf("%s 不能为负数", f.label)
+		}
+	}
+	if m.ContextWindow != nil && m.MaxOutputTokens != nil && *m.MaxOutputTokens > *m.ContextWindow {
+		return fmt.Errorf("最大输出不能大于上下文窗口")
+	}
+	m.MetadataSource = strings.TrimSpace(m.MetadataSource)
+	switch m.MetadataSource {
+	case "":
+		m.MetadataSource = "manual"
+	case "manual", "models_dev":
+	default:
+		return fmt.Errorf("metadata_source 非法: %q（合法值: manual/models_dev）", m.MetadataSource)
+	}
+	return nil
 }
 
 // RefreshVendorModels 按 vendor 触发模型清单刷新（W7）：fetch 返回上游 /models

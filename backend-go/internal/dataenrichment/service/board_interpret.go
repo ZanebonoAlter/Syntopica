@@ -77,31 +77,35 @@ func (o *OrchestratorService) boardInterpret(ctx context.Context, bctx boardInte
 	}
 	prompt += "\n\n---\n态势卡集合:\n" + bctx.CardsMD
 
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		resp, err := o.airouter.Chat(ctx, airouter.ChatRequest{
-			Capability:  o.capability,
-			Operation:   "data_enrichment.board_interpret",
-			SessionID:   bctx.SessionID,
-			Messages:    []airouter.Message{{Role: "user", Content: prompt}},
-			Temperature: floatPtr(0.3),
-			JSONMode:    true,
-		})
-		if err != nil {
-			lastErr = fmt.Errorf("board interpret chat: %w", err)
-			continue
-		}
-		parsed, err := ParseJSONResponse(resp.Content)
-		if err != nil {
-			lastErr = fmt.Errorf("board interpret parse: %w", err)
-			continue
-		}
-		if out, ok := validateBoardInterpret(parsed); ok {
-			out.AllSparse = bctx.AllSparse
-			return out, nil
-		}
-		lastErr = fmt.Errorf("board interpret: invalid payload (form/candidates/chosen mismatch)")
+	base := airouter.ChatRequest{
+		Capability:  o.capability,
+		Operation:   "data_enrichment.board_interpret",
+		SessionID:   bctx.SessionID,
+		Messages:    []airouter.Message{{Role: "user", Content: prompt}},
+		Temperature: floatPtr(0.3),
+		JSONMode:    true,
 	}
+	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[*boardInterpretOutput]{
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("board interpret chat: %w", err) },
+		Decode: func(res *airouter.ChatResult, _ int) (*boardInterpretOutput, string, error) {
+			parsed, err := ParseJSONResponse(res.Content)
+			if err != nil {
+				return nil, "", fmt.Errorf("board interpret parse: %w", err)
+			}
+			if out, ok := validateBoardInterpret(parsed); ok {
+				return out, "", nil
+			}
+			return nil, "", fmt.Errorf("board interpret: invalid payload (form/candidates/chosen mismatch)")
+		},
+	})
+	if err == nil {
+		out := outcome.Value
+		out.AllSparse = bctx.AllSparse
+		return out, nil
+	}
+
+	lastErr := outcome.LastFailure.Err
 
 	// Degraded fallback: mechanical single candidate from the top card.
 	return degradedBoardInterpret(bctx, lastErr), nil

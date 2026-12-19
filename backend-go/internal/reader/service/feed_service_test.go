@@ -374,13 +374,16 @@ func TestCleanupOldArticlesUnlimited(t *testing.T) {
 }
 
 // rssItemBody renders a one-item RSS payload (dedupe-rss-articles tests).
-func rssItemBody(channelTitle, itemTitle, itemLink, itemDesc string) string {
+// siteLink is the channel <link>: the refresh icon pipeline probes it (and its
+// /favicon.ico guess), so tests must point it at their local httptest server
+// instead of a real external site (fixed by fix-refresh-feed-tests-offline).
+func rssItemBody(siteLink, channelTitle, itemTitle, itemLink, itemDesc string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
   <channel>
     <title>%s</title>
     <description>Feed for tests</description>
-    <link>https://example.com</link>
+    <link>%s</link>
     <item>
       <title>%s</title>
       <link>%s</link>
@@ -388,7 +391,7 @@ func rssItemBody(channelTitle, itemTitle, itemLink, itemDesc string) string {
       <pubDate>Sun, 22 Mar 2026 09:00:00 GMT</pubDate>
     </item>
   </channel>
-</rss>`, channelTitle, itemTitle, itemLink, itemDesc)
+</rss>`, channelTitle, siteLink, itemTitle, itemLink, itemDesc)
 }
 
 // startSwitchableRSSServer serves the RSS payload currently referenced by
@@ -411,6 +414,24 @@ func newDedupeTestService(t *testing.T) *FeedService {
 	return service
 }
 
+// lookupExistingForTest fetches the same projection row the refresh batch
+// lookup hands to refreshExistingArticle, for tests that drive the update path
+// directly.
+func lookupExistingForTest(t *testing.T, feedID uint, link string) repository.FeedArticleProjection {
+	t.Helper()
+	rows, err := repository.Repo.LookupFeedArticlesByLinks(feedID, []string{link})
+	if err != nil {
+		t.Fatalf("lookup projection %q: %v", link, err)
+	}
+	for _, row := range rows {
+		if row.Link == link {
+			return row
+		}
+	}
+	t.Fatalf("no stored article for link %q in feed %d", link, feedID)
+	return repository.FeedArticleProjection{}
+}
+
 // TestRefreshFeedDedupesByBaseLinkWhenFragmentDrifts covers the v2ex case:
 // the entry link carries a drifting #replyN anchor (reply count at
 // feed-generation time), so consecutive refreshes of one topic arrive with a
@@ -420,8 +441,9 @@ func newDedupeTestService(t *testing.T) *FeedService {
 func TestRefreshFeedDedupesByBaseLinkWhenFragmentDrifts(t *testing.T) {
 	setupFeedsTestDB(t)
 
-	body := rssItemBody("V2EX", "同主题", "https://example.com/t/1#reply2", "desc")
+	var body string
 	server := startSwitchableRSSServer(t, &body)
+	body = rssItemBody(server.URL, "V2EX", "同主题", "https://example.com/t/1#reply2", "desc")
 
 	feed := models.Feed{Title: "V2EX", URL: server.URL, MaxArticles: 10, FirecrawlEnabled: true}
 	if err := database.DB.Create(&feed).Error; err != nil {
@@ -435,7 +457,7 @@ func TestRefreshFeedDedupesByBaseLinkWhenFragmentDrifts(t *testing.T) {
 
 	// Replies arrived: the feed now advertises the same topic under a new
 	// anchor. Title + description unchanged → the stored row is a no-op hit.
-	body = rssItemBody("V2EX", "同主题", "https://example.com/t/1#reply9", "desc")
+	body = rssItemBody(server.URL, "V2EX", "同主题", "https://example.com/t/1#reply9", "desc")
 	if err := service.RefreshFeed(context.Background(), feed.ID); err != nil {
 		t.Fatalf("second refresh: %v", err)
 	}
@@ -465,8 +487,9 @@ func TestRefreshFeedDedupesByBaseLinkWhenFragmentDrifts(t *testing.T) {
 func TestRefreshFeedDedupesByLinkWithinFeed(t *testing.T) {
 	setupFeedsTestDB(t)
 
-	body := rssItemBody("Live Feed", "headline v1", "https://example.com/live/1", "desc v1")
+	var body string
 	server := startSwitchableRSSServer(t, &body)
+	body = rssItemBody(server.URL, "Live Feed", "headline v1", "https://example.com/live/1", "desc v1")
 
 	feed := models.Feed{Title: "Live Feed", URL: server.URL, MaxArticles: 10, TaggingEnabled: true}
 	if err := database.DB.Create(&feed).Error; err != nil {
@@ -479,7 +502,7 @@ func TestRefreshFeedDedupesByLinkWithinFeed(t *testing.T) {
 	}
 
 	// Live-news roll: same link, new headline + description.
-	body = rssItemBody("Live Feed", "headline v2 (rolling update)", "https://example.com/live/1", "desc v2")
+	body = rssItemBody(server.URL, "Live Feed", "headline v2 (rolling update)", "https://example.com/live/1", "desc v2")
 	if err := service.RefreshFeed(context.Background(), feed.ID); err != nil {
 		t.Fatalf("second refresh: %v", err)
 	}
@@ -504,9 +527,10 @@ func TestRefreshFeedDedupesByLinkWithinFeed(t *testing.T) {
 func TestRefreshFeedKeepsCrossFeedCopies(t *testing.T) {
 	setupFeedsTestDB(t)
 
-	body := rssItemBody("Shared", "same story", "https://example.com/shared/1", "shared desc")
+	var body string
 	serverA := startSwitchableRSSServer(t, &body)
 	serverB := startSwitchableRSSServer(t, &body)
+	body = rssItemBody(serverA.URL, "Shared", "same story", "https://example.com/shared/1", "shared desc")
 
 	feedA := models.Feed{Title: "Feed A", URL: serverA.URL, MaxArticles: 10, TaggingEnabled: true}
 	feedB := models.Feed{Title: "Feed B", URL: serverB.URL, MaxArticles: 10, TaggingEnabled: true}
@@ -539,8 +563,9 @@ func TestRefreshFeedKeepsCrossFeedCopies(t *testing.T) {
 func TestRefreshFeedSkipsUnchangedEntry(t *testing.T) {
 	setupFeedsTestDB(t)
 
-	body := rssItemBody("Stable", "stable headline", "https://example.com/stable/1", "stable desc")
+	var body string
 	server := startSwitchableRSSServer(t, &body)
+	body = rssItemBody(server.URL, "Stable", "stable headline", "https://example.com/stable/1", "stable desc")
 
 	feed := models.Feed{Title: "Stable", URL: server.URL, MaxArticles: 10, FirecrawlEnabled: true}
 	if err := database.DB.Create(&feed).Error; err != nil {
@@ -593,8 +618,9 @@ func TestRefreshFeedSkipsUnchangedEntry(t *testing.T) {
 func TestRefreshFeedUpdatesChangedEntryAndClearsDerivedState(t *testing.T) {
 	setupFeedsTestDB(t)
 
-	body := rssItemBody("Rolling", "original headline", "https://example.com/rolling/1", "original desc")
+	var body string
 	server := startSwitchableRSSServer(t, &body)
+	body = rssItemBody(server.URL, "Rolling", "original headline", "https://example.com/rolling/1", "original desc")
 
 	feed := models.Feed{Title: "Rolling", URL: server.URL, MaxArticles: 10, FirecrawlEnabled: true, ArticleSummaryEnabled: true, CompletionOnRefresh: true}
 	if err := database.DB.Create(&feed).Error; err != nil {
@@ -636,7 +662,7 @@ func TestRefreshFeedUpdatesChangedEntryAndClearsDerivedState(t *testing.T) {
 		t.Fatalf("seed tag_count: %v", err)
 	}
 
-	body = rssItemBody("Rolling", "rolled headline", "https://example.com/rolling/1", "rolled desc")
+	body = rssItemBody(server.URL, "Rolling", "rolled headline", "https://example.com/rolling/1", "rolled desc")
 	// First-round crawl job is done (worker consumed it): the refresh must
 	// enqueue a fresh one (the queue itself dedupes while a job is still
 	// pending, which is also fine — here we assert the completed case).
@@ -734,7 +760,7 @@ func TestRefreshExistingArticleSkipsUnchangedHTMLDescription(t *testing.T) {
 
 	// Same title, same source markup, same body → the row is a no-op hit.
 	unchanged := ParsedEntry{Title: "headline", Description: sourceHTML, Content: sourceHTML, Link: article.Link}
-	if err := service.refreshExistingArticle(feed, unchanged); err != nil {
+	if err := service.refreshExistingArticle(feed, unchanged, lookupExistingForTest(t, feed.ID, unchanged.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (unchanged): %v", err)
 	}
 
@@ -765,7 +791,7 @@ func TestRefreshExistingArticleSkipsUnchangedHTMLDescription(t *testing.T) {
 	// The body source changed while the summary did not (the change sits past
 	// the 300-rune summary cap) → the row must refresh.
 	changedBody := ParsedEntry{Title: "headline", Description: sourceHTML, Content: sourceHTML + "<p>新增段落</p>", Link: article.Link}
-	if err := service.refreshExistingArticle(feed, changedBody); err != nil {
+	if err := service.refreshExistingArticle(feed, changedBody, lookupExistingForTest(t, feed.ID, changedBody.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (changed body): %v", err)
 	}
 
@@ -823,7 +849,7 @@ func TestRefreshExistingArticleStatusMatrix(t *testing.T) {
 
 			service := newDedupeTestService(t)
 			entry := ParsedEntry{Title: "v2", Description: "v2", Link: article.Link}
-			if err := service.refreshExistingArticle(feed, entry); err != nil {
+			if err := service.refreshExistingArticle(feed, entry, lookupExistingForTest(t, feed.ID, entry.Link)); err != nil {
 				t.Fatalf("refreshExistingArticle: %v", err)
 			}
 
@@ -857,13 +883,13 @@ func TestRefreshFeedDedupesRepeatedLinkWithinDocument(t *testing.T) {
 	newer := variant{"更新副本标题", "更新副本摘要", "Mon, 23 Mar 2026 09:00:00 GMT"}
 	undated := variant{"无日期副本标题", "无日期副本摘要", ""}
 
-	rssBody := func(entries ...variant) string {
-		body := `<?xml version="1.0" encoding="UTF-8"?>
+	rssBody := func(siteLink string, entries ...variant) string {
+		body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
   <channel>
     <title>Repeated</title>
     <description>Feed for tests</description>
-    <link>https://example.com</link>`
+    <link>%s</link>`, siteLink)
 		for _, e := range entries {
 			body += fmt.Sprintf(`
     <item>
@@ -893,8 +919,9 @@ func TestRefreshFeedDedupesRepeatedLinkWithinDocument(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setupFeedsTestDB(t)
 
-			body := rssBody(tc.entries...)
+			var body string
 			server := startSwitchableRSSServer(t, &body)
+			body = rssBody(server.URL, tc.entries...)
 
 			feed := models.Feed{Title: "Repeated", URL: server.URL, MaxArticles: 10, TaggingEnabled: true}
 			if err := database.DB.Create(&feed).Error; err != nil {
@@ -949,7 +976,7 @@ func TestRefreshExistingArticleFreezesArchivedRow(t *testing.T) {
 
 	service := newDedupeTestService(t)
 	revised := ParsedEntry{Title: "源站修订后的标题", Description: "源站修订后的摘要", Content: "<p>源站修订后的正文</p>", Link: article.Link}
-	if err := service.refreshExistingArticle(feed, revised); err != nil {
+	if err := service.refreshExistingArticle(feed, revised, lookupExistingForTest(t, feed.ID, revised.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle: %v", err)
 	}
 
@@ -986,8 +1013,9 @@ func TestRefreshFeedFreezesArchivedRowButUpdatesFeedMetadata(t *testing.T) {
 	setupFeedsTestDB(t)
 
 	const link = "https://example.com/archived-refresh/1"
-	body := rssItemBody("新频道标题", "源站修订后的标题", link, "源站修订后的摘要")
+	var body string
 	server := startSwitchableRSSServer(t, &body)
+	body = rssItemBody(server.URL, "新频道标题", "源站修订后的标题", link, "源站修订后的摘要")
 
 	feed := models.Feed{Title: "旧频道标题", URL: server.URL, MaxArticles: 10, FirecrawlEnabled: true, TaggingEnabled: true}
 	if err := database.DB.Create(&feed).Error; err != nil {
@@ -1090,7 +1118,7 @@ func TestRefreshExistingArticleNormalizesStoredHTMLDescription(t *testing.T) {
 
 	// Source unchanged: same markup, same body → the stored projection matches.
 	unchanged := ParsedEntry{Title: "headline", Description: sourceHTML, Content: sourceHTML, Link: article.Link}
-	if err := service.refreshExistingArticle(feed, unchanged); err != nil {
+	if err := service.refreshExistingArticle(feed, unchanged, lookupExistingForTest(t, feed.ID, unchanged.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (unchanged): %v", err)
 	}
 
@@ -1119,7 +1147,7 @@ func TestRefreshExistingArticleNormalizesStoredHTMLDescription(t *testing.T) {
 	// Source genuinely changed → the row refreshes and the summary is stored in
 	// the cleaning projection (same key the next refresh compares against).
 	changed := ParsedEntry{Title: "headline", Description: `<p>摘要<b>新文本</b></p>`, Content: sourceHTML + "<p>新增段落</p>", Link: article.Link}
-	if err := service.refreshExistingArticle(feed, changed); err != nil {
+	if err := service.refreshExistingArticle(feed, changed, lookupExistingForTest(t, feed.ID, changed.Link)); err != nil {
 		t.Fatalf("refreshExistingArticle (changed): %v", err)
 	}
 

@@ -16,6 +16,7 @@ import (
 	"syntopica-backend/internal/platform/airouter"
 	"syntopica-backend/internal/platform/aisettings"
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/modelcatalog"
 )
 
 // ─── AI vendor / model / route / observability 管理端点（ai-provider-model-overhaul
@@ -45,6 +46,14 @@ type UpdateModelRequest struct {
 	ModelKind        string  `json:"model_kind"`
 	ThinkingLevel    *string `json:"thinking_level"` // 可空串=清除（继承全局默认）
 	SupportsXhighMax *bool   `json:"supports_xhigh_max"`
+	// 以下规格字段（rework-ai-model-manager-and-nav-badges D1）：nil=不动；
+	// display_name 空串=清除；context_window / max_output_tokens 0=清除、正数=设置、负数交 UpsertModel 拒绝。
+	DisplayName     *string `json:"display_name"`
+	ContextWindow   *int    `json:"context_window"`
+	MaxOutputTokens *int    `json:"max_output_tokens"`
+	SupportsVision  *bool   `json:"supports_vision"`
+	// metadata_source nil 或空串=保持当前值（spec：不传或空串保持），仅 manual | models_dev。
+	MetadataSource *string `json:"metadata_source"`
 }
 
 type UpdateRouteBindingsRequest struct {
@@ -371,12 +380,18 @@ func TestAIVendorInline(c *gin.Context) {
 // （W9-7：stale/disabled 模型不出现在绑定候选——usable=false）。
 func modelPayload(m models.AIModel, vendor *models.AIVendor) gin.H {
 	item := gin.H{
-		"id":                 m.ID,
-		"vendor_id":          m.VendorID,
-		"name":               m.Name,
-		"model_kind":         m.ModelKind,
-		"thinking_level":     m.ThinkingLevel,
+		"id":             m.ID,
+		"vendor_id":      m.VendorID,
+		"name":           m.Name,
+		"model_kind":     m.ModelKind,
+		"thinking_level": m.ThinkingLevel,
+
 		"supports_xhigh_max": m.SupportsXhighMax,
+		"display_name":       m.DisplayName,
+		"context_window":     m.ContextWindow,
+		"max_output_tokens":  m.MaxOutputTokens,
+		"supports_vision":    m.SupportsVision,
+		"metadata_source":    modelMetadataSource(m),
 		"enabled":            m.Enabled,
 		"status":             m.Status,
 		"last_seen_at":       m.LastSeenAt,
@@ -445,15 +460,94 @@ func UpdateAIModel(c *gin.Context) {
 	if req.ThinkingLevel != nil { // 空串=清除（UpsertModel 归一为 NULL=继承全局默认档）
 		m.ThinkingLevel = req.ThinkingLevel
 	}
+
 	if req.SupportsXhighMax != nil {
 		m.SupportsXhighMax = *req.SupportsXhighMax
 	}
+	if req.DisplayName != nil {
+		m.DisplayName = req.DisplayName
+	}
+	if req.ContextWindow != nil {
+		m.ContextWindow = req.ContextWindow
+	}
+	if req.MaxOutputTokens != nil {
+		m.MaxOutputTokens = req.MaxOutputTokens
+	}
+	if req.SupportsVision != nil {
+		m.SupportsVision = *req.SupportsVision
+	}
+	if req.MetadataSource != nil && *req.MetadataSource != "" {
+		m.MetadataSource = *req.MetadataSource
+	}
+
+	// 空串 / 0=清除：拷贝进实体后由 UpsertModel 统一归一与校验（D3）。
 
 	if err := airouter.NewStore(repository.Repo.DB()).UpsertModel(&m); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": modelPayload(m, nil)})
+}
+
+// lookupModelMetadata 是模型目录查询依赖（models.dev 代理 + 内存缓存，design D12）；测试可替换。
+var lookupModelMetadata = modelcatalog.New().Lookup
+
+// TestAIModel 模型级连通性测试（design D4）：直接探测模型本身，不经 Router、不写调用日志。
+// 成功与业务失败都返回 200，失败原因放 message / error，前端在按钮旁内联展示。
+func TestAIModel(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid model id"})
+		return
+	}
+
+	var m models.AIModel
+	if err := repository.Repo.DB().First(&m, uint(id)).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "model not found"})
+		return
+	}
+	var vendor models.AIVendor
+	if err := repository.Repo.DB().First(&vendor, m.VendorID).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "vendor not found"})
+		return
+	}
+
+	latency, err := airouter.TestModelConnection(c.Request.Context(), vendor, m)
+	data := gin.H{"latency_ms": latency.Milliseconds(), "model_kind": m.ModelKind}
+	if err != nil {
+		// 测试失败是业务结果而非服务端错误：200 + success=false（与 TestAIVendor 同语义）。
+		logging.Warnf("ai-test: model test failed for %q of vendor %q: %v", m.Name, vendor.Name, err)
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error(), "error": err.Error(), "data": data})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "连接成功", "data": data})
+}
+
+// LookupModelMetadata 按模型名（可选供应商名）查 models.dev 目录（design D12）：命中返回
+// 上下文窗口 / 最大输出 / 图片输入，供前端填入表单草稿。未命中与上游不可达都是 200，
+// 用 reason 区分，不阻断模型页其它功能；查询不写库。
+func LookupModelMetadata(c *gin.Context) {
+	modelName := strings.TrimSpace(c.Query("model"))
+	if modelName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "model 参数必填"})
+		return
+	}
+	result := lookupModelMetadata(c.Request.Context(), modelName, strings.TrimSpace(c.Query("vendor")))
+	body := gin.H{"success": true, "found": result.Found, "message": result.Message}
+	if result.Data != nil {
+		body["data"] = result.Data
+	}
+	if !result.Found {
+		body["reason"] = result.Reason
+	}
+	c.JSON(http.StatusOK, body)
+}
+
+func modelMetadataSource(m models.AIModel) string {
+	if m.MetadataSource == "" {
+		return "manual"
+	}
+	return m.MetadataSource
 }
 
 func ListAIRoutes(c *gin.Context) {
@@ -606,12 +700,9 @@ func GetSettings(c *gin.Context) {
 		}
 		data[s.Key] = s.Value
 	}
+	data["ai_call_log_success_mode"] = aisettings.CallLogSuccessMode()
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
-}
-
-type SaveSettingsRequest struct {
-	DailyReportTime string `json:"daily_report_time"`
 }
 
 func SaveSettings(c *gin.Context) {
@@ -621,6 +712,15 @@ func SaveSettings(c *gin.Context) {
 		return
 	}
 
+	var mode aisettings.SuccessMode
+	if val, ok := req["ai_call_log_success_mode"]; ok {
+		raw, _ := val.(string)
+		mode = aisettings.SuccessMode(raw)
+		if !mode.Valid() {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "ai_call_log_success_mode must be off, sampled or all"})
+			return
+		}
+	}
 	if val, ok := req["daily_report_time"]; ok {
 		strVal, ok := val.(string)
 		if !ok {
@@ -640,6 +740,12 @@ func SaveSettings(c *gin.Context) {
 		return
 	}
 
+	if mode != "" {
+		if err := aisettings.SaveCallLogSuccessMode(c.Request.Context(), repository.Repo.DB(), mode); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+			return
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 

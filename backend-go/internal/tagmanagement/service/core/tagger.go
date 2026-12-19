@@ -12,7 +12,7 @@ import (
 	"syntopica-backend/internal/platform/airouter"
 
 	"syntopica-backend/internal/platform/logging"
-	"syntopica-backend/internal/reader/search"
+	"syntopica-backend/internal/reader/search" //nolint:depguard // backend-architecture-gates: 临时豁免 tagmanagement→reader/search，解除条件=B 档收口时 reader root 门面 re-export 或 search 下沉 platform
 	"syntopica-backend/internal/tagmanagement/repository"
 )
 
@@ -62,8 +62,6 @@ func findOrCreateTag(ctx context.Context, tag TopicTag, source string, articleCo
 	}
 	aliasesJSON, _ := json.Marshal(aliases)
 
-	var savedCandidates []TagCandidate
-
 	// Try embedding-based three-level matching
 	es := GetEmbeddingService()
 	if es != nil {
@@ -107,7 +105,6 @@ func findOrCreateTag(ctx context.Context, tag TopicTag, source string, articleCo
 
 			case "candidates":
 				logging.Infof("findOrCreateTag: label=%q category=%s matchType=candidates candidateCount=%d — skipping LLM judgment, falling through to create", tag.Label, category, len(matchResult.Candidates))
-				savedCandidates = matchResult.Candidates
 
 			case "no_match":
 				logging.Infof("findOrCreateTag: label=%q category=%s matchType=no_match", tag.Label, category)
@@ -170,10 +167,6 @@ func findOrCreateTag(ctx context.Context, tag TopicTag, source string, articleCo
 	}
 	// 新标签入库 → 搜索词典缓存失效重载（同上接线）
 	search.DefaultDict().InvalidateDict()
-
-	if len(savedCandidates) > 0 {
-		RecordMergeSuggestions(newTag.ID, tag.Label, category, savedCandidates)
-	}
 
 	if es != nil && category != "event" {
 		go ensureTagEmbedding(es, newTag.ID)

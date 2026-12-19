@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/aisettings"
 )
 
 // fakeChatReply configures fakeProviderClient.Chat for one vendor name.
@@ -302,6 +303,7 @@ func TestTokenUsageRecordedInCallLog(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	callLogs.drain(nil)
 	var log models.AICallLog
 	require.NoError(t, db.First(&log, "operation = ? AND success = true", "test.log_usage").Error)
 	// Stored shape stays prompt/completion/total (consumer contract), values real.
@@ -327,6 +329,7 @@ func TestChatWithoutUsageLogsNullTokenUsage(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	callLogs.drain(nil)
 	var log models.AICallLog
 	require.NoError(t, db.First(&log, "operation = ? AND success = true", "test.no_usage").Error)
 	require.Empty(t, log.TokenUsage)
@@ -350,6 +353,7 @@ func TestChatFailureLogsNullTokenUsage(t *testing.T) {
 	})
 	require.Error(t, err)
 
+	callLogs.drain(nil)
 	var log models.AICallLog
 	require.NoError(t, db.First(&log, "operation = ? AND success = false", "test.fail_usage").Error)
 	require.Empty(t, log.TokenUsage)
@@ -372,6 +376,7 @@ func TestEmbedUsageRecordedInCallLog(t *testing.T) {
 	}, CapabilityEmbedding)
 	require.NoError(t, err)
 
+	callLogs.drain(nil)
 	var log models.AICallLog
 	require.NoError(t, db.First(&log, "operation = ? AND success = true", "test.embed_usage").Error)
 	require.Contains(t, log.TokenUsage, "\"prompt\":7")
@@ -394,8 +399,9 @@ func seedChatFailover(t *testing.T) (*Router, *gorm.DB) {
 // chatCallLogs loads all ai_call_logs rows in insert order.
 func chatCallLogs(t *testing.T, db *gorm.DB) []models.AICallLog {
 	t.Helper()
+	callLogs.drain(nil)
 	var logs []models.AICallLog
-	require.NoError(t, db.Order("id ASC").Find(&logs).Error)
+	require.NoError(t, db.Order("created_at ASC, id ASC").Find(&logs).Error)
 	return logs
 }
 
@@ -835,6 +841,7 @@ func TestRouterChatCorrectionFailureFallsToNextBinding(t *testing.T) {
 // + 成功档（structured_stage=json_object），vendor 档位不被降级链修改。
 func TestRouterChatDegradeChainLogsStructuredStages(t *testing.T) {
 	db := setupAIRouterTestDB(t)
+	require.NoError(t, aisettings.SaveCallLogSuccessMode(t.Context(), db, aisettings.SuccessOff))
 	store := NewStore(db)
 
 	var calls atomic.Int32

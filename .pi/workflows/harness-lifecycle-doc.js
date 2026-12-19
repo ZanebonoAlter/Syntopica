@@ -13,7 +13,7 @@ const TASK = `无人值守文档任务：Syntopica 仓库（cwd /home/zanebono/s
 
 ## 信息源（按可信度排序，源码为准）
 1. docs/reference/harness/pi-extensions.md —— 机制全貌（扩展全景表/注入通道/门禁分层/记账口径）
-2. .pi/extensions/ 源码逐个核对行为：constraint-injection.ts、quality-gate.ts、spec-gate.ts、ui-design-gate.ts、quota-gate.ts、dev-process-guard.ts、harness-telemetry.ts、entry-gate.ts、test-scope-guard.ts、tool-output-spill.ts
+2. .pi/extensions/ 源码逐个核对行为：constraint-injection.ts、quality-gate.ts、spec-gate.ts、ui-design-gate.ts、dev-process-guard.ts、harness-telemetry.ts、entry-gate.ts、test-scope-guard.ts、tool-output-spill.ts
 3. AGENTS.md「pi harness 扩展」节与「UI 分档速查」节；openspec 的 constraints-index.md 注入索引
 4. docs/reference/开发执行规范.md §0.6（编排六步）/§4（门禁分层）/§11（归档门禁）
 

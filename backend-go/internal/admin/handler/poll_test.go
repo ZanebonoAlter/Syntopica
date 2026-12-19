@@ -4,12 +4,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"syntopica-backend/internal/admin/repository"
+	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/database"
 	"syntopica-backend/internal/platform/testutil"
+	"syntopica-backend/internal/reader"
 	tagqueue "syntopica-backend/internal/tagmanagement/handler"
 	tagmanrepo "syntopica-backend/internal/tagmanagement/repository"
 )
@@ -22,6 +25,7 @@ func setupPollTestDB(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	database.DB = db
 	repository.InitRepository(db)
+	reader.InitRepository(db)
 	tagmanrepo.InitRepository(db)
 }
 
@@ -51,6 +55,29 @@ func TestPollBundle(t *testing.T) {
 		order: []string{"daily_report"},
 	}
 
+	// recent_ingests seed: same feed, archived row is the newer ingest so the
+	// assertions cover both ordering (created_at DESC) and the archived-up
+	// exception (入库流量不过滤 archived).
+	db := database.DB
+	feed := models.Feed{Title: "入站源", URL: "https://example.com/recent-ingests-poll-test"}
+	require.NoError(t, db.Create(&feed).Error)
+	now := time.Now().UTC()
+	archived := models.Article{
+		FeedID:    feed.ID,
+		Title:     "归档的新入站文章",
+		Link:      "https://example.com/recent-ingests-archived",
+		Archived:  true,
+		CreatedAt: now,
+	}
+	normal := models.Article{
+		FeedID:    feed.ID,
+		Title:     "正常旧入站文章",
+		Link:      "https://example.com/recent-ingests-normal",
+		CreatedAt: now.Add(-time.Hour),
+	}
+	require.NoError(t, db.Create(&archived).Error)
+	require.NoError(t, db.Create(&normal).Error)
+
 	code, body := doJSON(t, newPollRouter(), "/api/poll")
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, true, body["success"])
@@ -73,6 +100,29 @@ func TestPollBundle(t *testing.T) {
 	notifications, ok := data["notifications"].(map[string]any)
 	require.True(t, ok, "notifications missing from bundle: %v", body)
 	require.Contains(t, notifications, "unread")
+
+	// recent_ingests — 最近入站信号：数组、created_at 倒序、含 archived 行、
+	// 窄投影字段齐（id/feed_id/feed_title/title/created_at）。
+	recentRaw, exists := data["recent_ingests"]
+	require.True(t, exists, "recent_ingests missing from bundle: %v", body)
+	recent, ok := recentRaw.([]any)
+	require.True(t, ok, "data.recent_ingests should be an array, got %T", recentRaw)
+	require.Len(t, recent, 2)
+	for _, item := range recent {
+		row, ok := item.(map[string]any)
+		require.True(t, ok, "recent_ingests item should be an object, got %T", item)
+		for _, key := range []string{"id", "feed_id", "feed_title", "title", "created_at"} {
+			require.Contains(t, row, key)
+		}
+		require.Equal(t, feed.Title, row["feed_title"])
+		require.Equal(t, float64(feed.ID), row["feed_id"])
+	}
+	newest := recent[0].(map[string]any)
+	older := recent[1].(map[string]any)
+	require.Equal(t, float64(archived.ID), newest["id"], "newer archived ingest must come first")
+	require.Equal(t, archived.Title, newest["title"])
+	require.Equal(t, float64(normal.ID), older["id"])
+	require.Equal(t, normal.Title, older["title"])
 
 	// embedding_queue counters — the second queue of the daily-report
 	// double-drain predicate (unit: tags, not articles). Key set mirrors the

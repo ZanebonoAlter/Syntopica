@@ -240,15 +240,6 @@
   white-space: nowrap;
 }
 
-.feed-status-wrapper,
-.feed-action-wrapper {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-}
-
 /* Uncategorized - 未分类 */
 .uncategorized {
   margin-top: 0.5rem;

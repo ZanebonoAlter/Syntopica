@@ -178,8 +178,7 @@ func TestRunToolLoopDynamicGrantFlow(t *testing.T) {
 		{Kind: "lane", BoardID: 5, LaneID: uintPtrForGrant(77), Label: "日债收益率", Status: "active", HitCount: 28},
 	}}
 	lane := &researchLaneRenderer{}
-	registry := researchRegistry(lane, &researchWebSearcher{})
-	registry = NewRegistry(&nilFetcherHTTP{},
+	registry := NewRegistry(&nilFetcherHTTP{},
 		WithLaneDetailRenderer(lane),
 		WithWebSearcher(&researchWebSearcher{}),
 		WithInternalContextSearcher(ms),

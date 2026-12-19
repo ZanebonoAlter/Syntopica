@@ -24,13 +24,13 @@ const check = (name, ok) => checks.push([name, ok]);
 
 /* ---------- 段一：纯函数 ---------- */
 {
-	// quota-gate 真实 reason 形态（含 额度/剩余/窗口/重置/阻断）
+	// 额度类错误文本形态（含额度/剩余/窗口/重置）
 	const quota = classifyFailure({
-		errorText: '智谱 GLM（zai-coding-cn）额度不足，本次 Agent 派发已阻断。\n剩余情况：5h 窗口剩余 8%\n重置时间：2 小时后',
-		started: undefined, // quota-gate 拦截：tool_call 未发生
+		errorText: '智谱 GLM（zai-coding-cn）额度不足（429）。\n剩余情况：5h 窗口剩余 8%\n重置时间：2 小时后',
+		started: undefined, // 派发前失败：tool_call 未发生
 	});
 	check('quota-block 命中', quota.category === 'quota-block');
-	check('quota 拦截 stage=dispatch', quota.stage === 'dispatch');
+	check('派发前失败 stage=dispatch', quota.stage === 'dispatch');
 	check('quota diag 单行（首行）', !quota.diag.includes('\n') && quota.diag.includes('额度不足'));
 
 	// 有序优先：timeout 文本同时含 model-error 关键词时 timeout 先中
@@ -195,13 +195,13 @@ const check = (name, ok) => checks.push([name, ok]);
 
 	(async () => {
 		await emit('session_start', { reason: 'new' });
-		// 失败派发：quota 拦截（无 tool_call 起点）
+		// 失败派发：额度不足（无 tool_call 起点）
 		await emit('tool_result', {
 			toolName: 'Agent',
 			toolCallId: 'tc1',
 			isError: true,
 			input: { subagent_type: 'Explore', description: '探索X', model: 'zai-coding-cn/glm-5.3', run_in_background: false, prompt: 'p'.repeat(100) },
-			content: [{ type: 'text', text: '智谱 GLM 额度不足，本次 Agent 派发已阻断。\n剩余情况：窗口剩余 3%' }],
+			content: [{ type: 'text', text: '智谱 GLM 额度不足（429）。\n剩余情况：窗口剩余 3%' }],
 			details: { status: 'error' },
 		});
 		// 成功派发：不产出 failure（后台派发带 agentId，验证绑定暂存路径）

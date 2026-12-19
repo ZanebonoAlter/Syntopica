@@ -55,19 +55,22 @@ BEGIN
     'categories',
     'reading_behaviors',
     'user_preferences',
-    -- Layer 6: 叙事工坊增强面板（与 dump-sanitizer 白名单同步，2026-09-22）
-    'analysis_methods',
-    'reference_roles',
+    -- 叙事工坊增强面板 + 版块信号。名单须与 dump-sanitizer/tables.go 白名单逐表一致，
+    -- 漏表 = 残留旧行主键冲突 → 容器重启循环（2026-12-13 事故），
+    -- 由 scripts/deploy/demo-entrypoint.smoke.sh 把关。
     'board_persistent_topics',
     'composite_components',
     'board_topic_watches',
+    'board_signal_discovery',
+    'board_signal_candidate',
     'topic_enrichment_result',
     'topic_lifeline_context',
     'topic_lane_snapshots',
     'topic_enrichment_qa',
     'topic_enrichment_review',
     'cross_board_relations',
-    'board_upgrade_suggestions'
+    'board_upgrade_suggestions',
+    'topic_key_event_markers'
   ] LOOP
     BEGIN
       EXECUTE format('TRUNCATE TABLE %I RESTART IDENTITY CASCADE', t);

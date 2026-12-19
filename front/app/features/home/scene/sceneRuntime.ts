@@ -17,6 +17,7 @@ import type { StationId, StationPoints } from './stations'
 export interface FrameView {
   r: number
   phi: number
+  anchors?: CityModel['anchors']
 }
 
 export type FrameCallback = (points: StationPoints, view: FrameView) => void
@@ -53,6 +54,9 @@ export interface SceneRuntime {
   onFrame(cb: FrameCallback): () => void
   /** 画布拾取：按下到抬起位移 ≤5px 且按住 <700ms 才算点击；返回取消函数 */
   onStationPick(cb: StationPickCallback): () => void
+  setBoardBays: CityModel['setBoardBays']
+  pickBayAt(clientX: number, clientY: number): number | null
+  pickGliderAt(clientX: number, clientY: number): boolean
   pickStationAt(clientX: number, clientY: number): number | null
   /** 空格切换播放的开关（阅读层 / 弹窗打开时关掉） */
   setSpaceHotkey(enabled: boolean): void
@@ -115,6 +119,13 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
   let disposed = false
   let contextLost = false
   let focusFrame: { box: StationNode['box']; center: typeof orbit.tTarget } | undefined
+  let bufferRaf = 0
+  let pendingW = 0
+  let pendingH = 0
+  let appliedW = 0
+  let appliedH = 0
+  let appliedDpr = 0
+  let bufferStable = false
 
   function setLensZoom(zoom: number): void {
     if (camera.zoom === zoom) return
@@ -128,6 +139,69 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     setLensZoom(focusZoom({ ...orbit, tTarget: focusFrame.center }, focusFrame.box, camera.aspect, camera.near))
   }
 
+  function bufferDpr(w: number, h: number): number {
+    return Math.min(window.devicePixelRatio || 1, 2, 3840 / w, 2160 / h)
+  }
+
+  function cancelBufferCheck(): void {
+    if (bufferRaf) cancelAnimationFrame(bufferRaf)
+    bufferRaf = 0
+    bufferStable = false
+  }
+
+  /** 重分配 WebGL 绘图缓冲（贵）：一次折叠 / 展开、一次拖拽停下只走这里一次。 */
+  function applyDrawingBuffer(w: number, h: number): void {
+    const dpr = bufferDpr(w, h)
+    const sizeChanged = w !== appliedW || h !== appliedH
+    if (bufferRaf) cancelAnimationFrame(bufferRaf)
+    bufferRaf = 0
+    bufferStable = false
+    pendingW = w
+    pendingH = h
+    appliedW = w
+    appliedH = h
+    appliedDpr = dpr
+    renderer.setDrawingBufferSize(w, h, dpr)
+    // The canvas host already excludes the dock. Fit in that viewport, not the whole window.
+    city.setAspect(w / h)
+    if (sizeChanged) updateFocusLens()
+    // setDrawingBufferSize 改 canvas.width/height 会立刻清空画布；这一帧的 frame() 已先于本回调跑过，
+    // 不同步补画的话用户会看到一帧空白（黑屏一闪）直到下一帧。同一帧内同步重绘，浏览器不会把空画布呈现出来。
+    renderer.render(scene, camera)
+  }
+
+  function scheduleBufferCheck(): void {
+    if (!bufferRaf) bufferRaf = requestAnimationFrame(commitIfStable)
+  }
+
+  // 连续两次 rAF 读到相同尺寸才算稳定：拖拽 / 高度过渡期间尺寸每帧都变 → 一直等；一停下一帧即稳定。
+  function commitIfStable(): void {
+    bufferRaf = 0
+    if (disposed || contextLost) return
+    const w = container.clientWidth
+    const h = container.clientHeight
+    if (w < 1 || h < 1) return
+    if (w === appliedW && h === appliedH && bufferDpr(w, h) === appliedDpr) {
+      pendingW = w
+      pendingH = h
+      bufferStable = false
+      return
+    }
+    if (w !== pendingW || h !== pendingH) {
+      pendingW = w
+      pendingH = h
+      bufferStable = false
+      scheduleBufferCheck()
+      return
+    }
+    if (!bufferStable) {
+      bufferStable = true
+      scheduleBufferCheck()
+      return
+    }
+    applyDrawingBuffer(w, h)
+  }
+
   function resize(): void {
     if (disposed || contextLost) return
     const w = container.clientWidth
@@ -136,11 +210,22 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     const sizeChanged = w !== cssW || h !== cssH
     cssW = w
     cssH = h
-    const dpr = Math.min(window.devicePixelRatio || 1, 2, 3840 / w, 2160 / h)
-    renderer.setDrawingBufferSize(w, h, dpr)
     // The canvas host already excludes the dock. Fit in that viewport, not the whole window.
     city.setAspect(w / h)
     if (sizeChanged) updateFocusLens()
+    const dpr = bufferDpr(w, h)
+    if (!appliedW) {
+      // 首帧或上下文恢复后缓冲还没分配：立即同步分配（恢复路径不等 rAF）。
+      applyDrawingBuffer(w, h)
+      return
+    }
+    if (w === appliedW && h === appliedH && dpr === appliedDpr) return
+    if (w !== pendingW || h !== pendingH) {
+      pendingW = w
+      pendingH = h
+      bufferStable = false
+    }
+    scheduleBufferCheck()
   }
 
   const ro = new ResizeObserver(resize)
@@ -173,7 +258,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     city.updateCamera(dt)
     applyClockHour()
     const points = city.projectStations(cssW, cssH)
-    const view: FrameView = { r: orbit.r, phi: orbit.phi }
+    const view: FrameView = { r: orbit.r, phi: orbit.phi, anchors: city.anchors }
     for (const cb of frameCallbacks) cb(points, view)
     renderer.render(scene, camera)
     opts.onTick?.()
@@ -265,12 +350,16 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     for (const cb of pickCallbacks) cb(hit)
   }
 
-  function pickStationAt(clientX: number, clientY: number): number | null {
+  function pickAt<R>(clientX: number, clientY: number, pick: (x: number, y: number) => R): R | null {
     const r = canvas.getBoundingClientRect()
     if (!r.width || !r.height || clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null
     const nx = ((clientX - r.left) / r.width) * 2 - 1
     const ny = -((clientY - r.top) / r.height) * 2 + 1
-    return city.pickStation(nx, ny)
+    return pick(nx, ny)
+  }
+
+  function pickStationAt(clientX: number, clientY: number): number | null {
+    return pickAt(clientX, clientY, city.pickStation)
   }
 
   function onWheel(e: WheelEvent): void {
@@ -300,6 +389,11 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
     if (disposed) return
     e.preventDefault()
     contextLost = true
+    cancelBufferCheck()
+    // 上下文恢复后绘图缓冲必须重分配，标记为未分配让 onContextRestored → resize() 同步补上。
+    appliedW = 0
+    appliedH = 0
+    appliedDpr = 0
     suspend()
   }
 
@@ -388,6 +482,9 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
       return () => frameCallbacks.delete(cb)
     },
     pickStationAt,
+    setBoardBays: city.setBoardBays,
+    pickBayAt: (x, y) => pickAt(x, y, city.pickBay),
+    pickGliderAt: (x, y) => pickAt(x, y, city.pickGlider) ?? false,
     onStationPick(cb) {
       pickCallbacks.add(cb)
       return () => pickCallbacks.delete(cb)
@@ -403,6 +500,7 @@ export function createSceneRuntime(T: ThreeModule, container: HTMLElement, opts:
       disposed = true
       cameraControls.delete(container)
       stop()
+      cancelBufferCheck()
       ro.disconnect()
       dprQuery?.removeEventListener('change', watchDpr)
       canvas.removeEventListener('pointerdown', onPointerDown)

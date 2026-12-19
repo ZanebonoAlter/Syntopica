@@ -32,7 +32,7 @@ func populateThreadArticles(threads []repository.Thread, tagArticleMap map[uint]
 				}
 			}
 		}
-		threads[i].RelatedArticleIDs = stablePartitionSuspectLast(articleIDs, suspectArticleIDs)
+		threads[i].RelatedArticleIDs = stablePartitionSuspectLast(articleIDs, suspectArticleIDs) //nolint:gosec // 误报：i 来自 for i := range threads
 	}
 }
 

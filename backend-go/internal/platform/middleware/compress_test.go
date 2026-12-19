@@ -131,18 +131,6 @@ func TestCompressSkip(t *testing.T) {
 		}
 	})
 
-	t.Run("streaming path untouched", func(t *testing.T) {
-		for path := range streamingPaths {
-			r := newCompressTestRouter("text/event-stream", big)
-			req := httptest.NewRequest(http.MethodGet, path, nil)
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, req)
-			if enc := w.Header().Get("Content-Encoding"); enc != "" {
-				t.Fatalf("streaming path %s got Content-Encoding %q", path, enc)
-			}
-		}
-	})
-
 	t.Run("existing content-encoding not double-compressed", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
 		r := gin.New()
@@ -193,51 +181,6 @@ func TestCompressSkip(t *testing.T) {
 			t.Fatalf("HEAD status = %d, want %d", w.Code, http.StatusOK)
 		}
 	})
-}
-
-// TestCompressStreaming asserts that a streaming endpoint on the whitelist
-// still delivers its events chunk by chunk (≥2 observed writes) — the
-// compression layer must not buffer them into one blob.
-func TestCompressStreaming(t *testing.T) {
-	path := "/api/topic-tags/merge-preview/scan/stream"
-	proceed := make(chan struct{})
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.Use(Compress())
-	r.GET(path, func(c *gin.Context) {
-		c.Header("Content-Type", "text/event-stream")
-		_, _ = c.Writer.WriteString("data: chunk-0\n\n")
-		c.Writer.Flush()
-		<-proceed
-		_, _ = c.Writer.WriteString("data: chunk-1\n\n")
-		c.Writer.Flush()
-	})
-	srv := httptest.NewServer(r)
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + path)
-	if err != nil {
-		t.Fatalf("GET failed: %v", err)
-	}
-	defer resp.Body.Close()
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" {
-		t.Fatalf("streaming response got Content-Encoding %q", enc)
-	}
-	first := make([]byte, len("data: chunk-0\n\n"))
-	if _, err := io.ReadFull(resp.Body, first); err != nil {
-		t.Fatalf("first chunk read failed: %v", err)
-	}
-	if string(first) != "data: chunk-0\n\n" {
-		t.Fatalf("first chunk = %q, want exactly chunk-0 (not merged)", first)
-	}
-	close(proceed)
-	rest, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("rest read failed: %v", err)
-	}
-	if string(rest) != "data: chunk-1\n\n" {
-		t.Fatalf("second chunk = %q, want chunk-1", rest)
-	}
 }
 
 // TestCompressNegotiation covers the Accept-Encoding parsing variants from

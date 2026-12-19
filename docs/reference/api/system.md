@@ -141,9 +141,11 @@ curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
 
 ### GET /api/poll
 
-前端常驻状态的单一批量对账端点（harden-go-same-origin-serving，client-poll-budget 契约）：一次请求同时返回调度器状态、标签队列计数、Embedding 队列计数与通知未读数，替代前端三处独立轮询。复用分项端点的既有查询，**三个旧端点保留**（`/api/schedulers/status`、`/api/tag-queue/status`、`/api/notifications/unread-count`）供已打开的旧标签页继续工作。
+前端常驻状态的单一批量对账端点（harden-go-same-origin-serving，client-poll-budget 契约）：一次请求同时返回调度器状态、标签队列计数、Embedding 队列计数、通知未读数与最近入站文章，替代前端三处独立轮询。复用分项端点的既有查询，**三个旧端点保留**（`/api/schedulers/status`、`/api/tag-queue/status`、`/api/notifications/unread-count`）供已打开的旧标签页继续工作。
 
 `tag_queue` 与 `embedding_queue` 是日报双队列清空判据的两个环节，**量纲不同**：前者按**文章**（`tag_jobs.article_id`），后者按**标签**（`embedding_queues.tag_id`）——不得合并为同一计数。日报自动生成要求两者均 `pending + processing == 0`；只暴露标签队列会让客户端误判「队列已清空」。
+
+`recent_ingests`（2026-12-19 `rework-home-transport-and-board-bays`，首页 ②→③ 卡车只读气泡用）：最近入站的 ≤8 篇文章，`articles.created_at DESC, articles.id DESC`，按红线 6 用 `created_at` 且**不过滤 archived**（入库流量例外，不得套到存量统计）；窄投影 `{ id, feed_id, feed_title, title, created_at }`，`feed_title` 来自 INNER JOIN `feeds`（源已删的文章自然不出现）；无文章时为 `[]`。查询失败沿既有口径整包 500（客户端保旧值、气泡不冒）。
 
 **响应**：
 
@@ -154,7 +156,10 @@ curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
     "schedulers": [],
     "tag_queue": { "pending": 0, "processing": 0, "completed": 0, "failed": 0, "total": 0, "completed_today": 0 },
     "embedding_queue": { "pending": 0, "processing": 0, "completed": 0, "failed": 0, "total": 0, "completed_today": 0 },
-    "notifications": { "unread": 0 }
+    "notifications": { "unread": 0 },
+    "recent_ingests": [
+      { "id": 200749, "feed_id": 11, "feed_title": "示例源", "title": "示例文章标题", "created_at": "2026-12-19T00:13:39+08:00" }
+    ]
   },
   "analysis_paused": false,
   "analysis_paused_at": "",

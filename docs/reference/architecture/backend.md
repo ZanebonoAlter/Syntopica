@@ -50,7 +50,7 @@ c.Stream(func(w io.Writer) bool {
 **前端消费模式：**
 
 ```ts
-const es = new EventSource('/api/topic-tags/merge-preview/scan/stream')
+const es = new EventSource('/api/xxx/scan/stream')
 es.onmessage = (e) => { progress.value = JSON.parse(e.data) }
 es.onerror = () => es.close() // 扫描完成或出错时自动断开
 ```
@@ -64,7 +64,7 @@ es.onerror = () => es.close() // 扫描完成或出错时自动断开
 
 **当前使用 SSE 的功能：**
 
-- 标签合并全量扫描进度（`GET /api/topic-tags/merge-preview/scan/stream`）
+- 无（原有标签合并预览 SSE 端点已随 retire-tag-merge 移除）
 
 ### WebSocket
 
@@ -105,10 +105,10 @@ backend-go/
 │   │   ├── repository/
 │   │   └── service/               # RSS 解析、内容补全、Firecrawl
 │   ├── tagmanagement/             # 标签系统域
-│   │   ├── handler/               # board/tag/merge/embedding API
+│   │   ├── handler/               # board/tag/embedding API
 │   │   ├── repository/
 │   │   ├── models/                # 域独占模型（BoardComposition/EmbeddingConfig 等 11 个）
-│   │   └── service/               # core/auxlabel/auxrepair/board/merge/watched/sourcestats
+│   │   └── service/               # core/auxlabel/auxrepair/board/watched/sourcestats
 │   ├── topicgraph/                # 主题图谱域
 │   │   ├── handler/               # daily_report/watch/margin_notes API
 │   │   ├── repository/
@@ -211,14 +211,13 @@ internal/<domain>/
 
 ### `internal/tagmanagement/`
 
-标签系统域：主题标签、语义板、辅助标签、合并、embedding。
+标签系统域：主题标签、语义板、辅助标签、embedding。
 
-- `handler/`：board CRUD/match/upgrade、tag 管理、embedding 队列、合并 re-embedding
+- `handler/`：board CRUD/match/upgrade、tag 管理、embedding 队列
 - `service/core/`：标签提取、co-tag 扩展、元数据标注
 - `service/auxlabel/`：辅助标签管理
 - `service/auxrepair/`：辅助标签描述修复执行链（持久任务 / 租约执行器 / 事务内原子保存 description+向量 / 匹配刷新）
 - `service/board/`：语义板匹配与概念
-- `service/merge/`：标签合并
 - `service/watched/`：关注标签
 - `repository/`：标签域数据访问
 
@@ -251,7 +250,7 @@ internal/<domain>/
 
 - `platform/airouter`：管理 provider 和 capability route
 - 调度器采用 `BaseScheduler` + `JobFunc` 工厂模式：新增调度任务只需写一个 `JobFunc` 函数 + 一行注册
-- 9 个调度任务：`auto_refresh`、`aux_label_cleanup`、`blocked_article_recovery`、`content_completion`、`daily_report`、`firecrawl`、`log_cleanup`、`preference_update`、`tag_quality_score`
+- 调度任务以 `runtime.go` 的 Registry 注册为准，包括 `auto_refresh`、`aux_label_cleanup`、`blocked_article_recovery`、`content_completion`、`daily_report`、`firecrawl`、`log_cleanup`、`preference_profile_update`、`rsshub_catalog_sync`、`topic_tag_maintenance` 等。
 
 ### 标签系统（`tagmanagement` 域）
 
@@ -261,7 +260,6 @@ internal/<domain>/
 - `service/auxlabel/`：辅助标签管理与 GC
 - `service/auxrepair/`：描述修复任务执行器（见下「辅助标签描述修复执行链」）
 - `service/board/`：语义板匹配与概念
-- `service/merge/`：标签合并
 - `service/watched/`：关注标签管理
 
 ### 主题图谱（`topicgraph` 域）
@@ -314,12 +312,9 @@ Event 标签采用多行 embedding 策略：
 
 生成时序：`findOrCreateTag` 创建 Tag → `generateTagDescription` 生成描述+关键词 → 保存到 `metadata.event_keywords` → 入队 embedding queue → 队列 worker 生成 identity + semantic + 所有 event_keyword embedding。
 
-#### Tag 合并（`tagmanagement/service/merge`）
+#### 标签维护（`tagmanagement/service/core`）
 
-合并相似 Tag 时采用硬删除策略，不再使用 `status='merged'` 或 `status='inactive'`：
-
-- `HardMergeTags(sourceID, targetID)` 迁移 article_topic_tags → 迁移 topic_tag_relations (children) → DELETE topic_tag_embeddings → DELETE topic_tags 源行
-- `tag_quality_score` 调度器定期重算标签质量分
+- `topic_tag_maintenance` 每小时对账辅助标签 ref_count、仅更新有变化的标签 feed_count、清理孤儿辅助标签
 
 #### SemanticBoard 匹配（`tagmanagement/service/board`）
 
@@ -363,7 +358,6 @@ tagmanagement (根包，routes + wire)
     ├── topicgraph
     ├── service/board (SemanticBoard 匹配、升级、回填)
     ├── service/auxlabel (辅助标签 GC、L1/L2/L3 匹配)
-    ├── service/merge (Tag 合并)
     ├── service/watched (关注标签)
     └── service/core (标签提取、co-tag 扩展)
 ```
@@ -457,7 +451,7 @@ favicon 获取走 RSS channel link（`parsed.Link`，站点首页）的 host 拼
 - `ai_providers` / `ai_routes` / `ai_route_providers`：AI 路由配置
 - `scheduler_tasks`：scheduler 最近执行状态、耗时、错误、结果摘要
 - 主题图谱相关模型：`topic_tags`、`topic_tag_analyses`、`topic_tag_embeddings` 等
-  - `topic_tags.quality_score`：按频率、共现、来源分散度、语义默认分得到的客观质量分
+  - `topic_tags.quality_score`：已冻结，2026-12 下线，无消费方，历史值保留
 - 叙事板相关模型：`narrative_boards`、`semantic_labels`（label_type=board）
   - `narrative_boards.semantic_board_id`：关联持久化 SemanticBoard
   - `topic_tag_board_labels`：tag-SemanticBoard 匹配结果

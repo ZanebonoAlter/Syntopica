@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useId } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import type { HomeMapDataKey, HomeMapSnapshot } from '~/api'
 import AppTooltip from '~/components/common/AppTooltip.vue'
 import AppButton from '~/components/ui/AppButton.vue'
 import AppGlassSurface from '~/components/ui/AppGlassSurface.vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import {
   SETTINGS_PATH_RUNTIME_SCHEDULERS, STAGE_STATIONS,
   dockReportCoverage, reportsOnLatest, type DockStage, type HomeMapDerivation, type HomeStageId,
@@ -28,24 +29,33 @@ const emit = defineEmits<{
   'manage-feeds': []
   retry: []
   'retry-queue': [kind: 'tag' | 'embedding']
-  'open-reading': []
+  'open-reading': [{ feedId?: string }]
   'open-queue': [kind?: 'tag' | 'embedding']
   navigate: [path: string]
   'open-boards': []
   'open-report': []
 }>()
 
-const collapsed = defineModel<boolean>('collapsed', { required: true })
-const requestedCollapsed = ref(collapsed.value)
+// 首页是 SPA（nuxt.config ssr:false），setup 阶段就能读偏好：首帧直接渲染成偏好高度，
+// 不在 onMounted 翻转——那会播一段 200→52 过渡并多分配一次画布缓冲（review R-7）。
 const storageKey = 'syntopica-home-dock'
+function readPreference(): boolean {
+  try {
+    return localStorage.getItem(storageKey) === 'collapsed'
+  } catch {
+    return false
+  }
+}
+const collapsed = defineModel<boolean>('collapsed', { required: true })
+const requestedCollapsed = ref(collapsed.value || readPreference())
+collapsed.value = requestedCollapsed.value
 const contentId = useId()
 
-onMounted(() => {
-  try {
-    collapsed.value = requestedCollapsed.value = localStorage.getItem(storageKey) === 'collapsed'
-  } catch {
-    // Storage can be unavailable; the dock still works in this tab.
-  }
+// 高度与内容并行：坞高 / 地图高与 dock-view 各自走同一条 200ms 曲线，互不等待。
+// 不用 @after-leave 串行——慢机器上 Vue 的离场超时兑底会把两次过渡排成一次跳变（实机 trace 复现）。
+// 不叠骨架意 out-in 自己挡（旧内容完全离场才挂新内容），与高度何时变无关。
+watch(requestedCollapsed, (next) => {
+  collapsed.value = next
 })
 
 function toggle() {
@@ -58,6 +68,8 @@ function toggle() {
 }
 
 const failed = computed(() => props.snapshotFailed || (!props.snapshot.pollReconciled && props.snapshot.pollFailed === true))
+// 全局重试的触发条件：首屏全失败，或任一格的端点读不到——重试只在把手，格内不放（主 spec「格内 MUST NOT 各放重试」）
+const showRetry = computed(() => failed.value || stages.value.some((stage) => stage.problem))
 const stageReads: Record<HomeStageId, [HomeMapDataKey, string][]> = {
   1: [['articles', '文章统计']],
   2: [],
@@ -97,7 +109,7 @@ function stageAction(stage: DockStage): { label: string; run: () => void } {
         const schedulerAlert = halted.find(item => item.action === 'view_schedulers')
         if (schedulerAlert) return go('看调度器', schedulerAlert.actionPath)
       }
-      return { label: '读文章', run: () => emit('open-reading') }
+      return { label: '读文章', run: () => emit('open-reading', {}) }
     case 2: {
       const stations: readonly number[] = STAGE_STATIONS[2]
       const alert = props.derived.alerts.find(item => item.level === 'halted' && stations.includes(item.station))
@@ -131,24 +143,30 @@ function detail(stage: HomeStageId) {
 </script>
 
 <template>
-  <AppGlassSurface as="section" class="foreground-dock" style="--glass-surface-radius: 0px" :class="{ 'is-collapsed': collapsed }" aria-label="首页流程">
+  <AppGlassSurface
+    as="section" class="foreground-dock" :class="{ 'is-collapsed': collapsed }"
+    :style="{ '--glass-surface-radius': '0px', zIndex: Z_INDEX.homeDock }" aria-label="首页流程"
+  >
+    <div class="dock-handle" data-testid="dock-handle" role="group" aria-label="坞控制">
+      <AppTooltip :content="requestedCollapsed ? '点击展开' : '点击收起'" :placement="requestedCollapsed ? 'right' : 'top'" :delay="400" multiline>
+        <AppButton
+          size="sm" variant="ghost" icon-only class="dock-handle-button" :aria-expanded="!requestedCollapsed"
+          :aria-controls="contentId" :aria-label="requestedCollapsed ? '展开前景坞' : '折叠前景坞'" @click="toggle"
+        >
+          <Icon :icon="requestedCollapsed ? 'mdi:chevron-up' : 'mdi:chevron-down'" class="size-4" aria-hidden="true" />
+        </AppButton>
+      </AppTooltip>
+      <AppButton
+        v-if="showRetry" size="sm" variant="ghost" icon-only class="dock-handle-button dock-retry"
+        aria-label="读取失败，重试" @click="emit('retry')"
+      >
+        <Icon icon="mdi:refresh" class="size-4" aria-hidden="true" />
+      </AppButton>
+    </div>
     <div class="dock-scroll scroll-thin">
       <div class="dock-track">
-        <div class="dock-controls" data-testid="dock-controls">
-          <AppTooltip :content="requestedCollapsed ? '点击展开' : '点击收起'" :placement="requestedCollapsed ? 'right' : 'top'" :delay="400" multiline>
-            <AppButton
-              size="sm" variant="ghost" class="size-8" :aria-expanded="!requestedCollapsed"
-              :aria-controls="contentId" :aria-label="requestedCollapsed ? '展开前景坞' : '折叠前景坞'" @click="toggle"
-            >
-              <Icon :icon="requestedCollapsed ? 'mdi:chevron-up' : 'mdi:chevron-down'" class="size-4" aria-hidden="true" />
-            </AppButton>
-          </AppTooltip>
-          <AppButton v-if="failed" size="sm" variant="ghost" class="dock-retry size-8" aria-label="读取失败，重试" @click="emit('retry')">
-            <Icon icon="mdi:refresh" class="size-4" aria-hidden="true" />
-          </AppButton>
-        </div>
         <div :id="contentId" class="dock-content" role="region" aria-label="四阶段流程">
-          <Transition name="dock-view" mode="out-in" @before-enter="collapsed = requestedCollapsed">
+          <Transition name="dock-view" mode="out-in">
             <div v-if="requestedCollapsed" key="summary" class="dock-summary" data-testid="dock-summary">
               <ol>
                 <li v-for="stage in stages" :key="stage.stage" :data-alert="failed ? 'unknown' : stage.level">
@@ -195,13 +213,15 @@ function detail(stage: HomeStageId) {
                 <div class="dock-stage-metric glass-state-stack">
                   <Transition name="glass-state">
                     <HomeDockMetricSkeleton v-if="stage.loading" :stage="stage.stage" />
-                    <div v-else-if="stage.problem" class="dock-problem" role="status">
+                    <div v-else-if="stage.problem && !failed" class="dock-problem" role="status">
                       <span>{{ stage.problem }}</span>
-                      <AppButton size="sm" variant="secondary" @click="emit('retry')">重试</AppButton>
                     </div>
-                    <div v-else-if="!failed && (!stage.missing || stage.stage === 2 || stage.stage === 4)" class="dock-stage-metric">
+                    <div v-else-if="!stage.missing || stage.stage === 2 || stage.stage === 4" class="dock-stage-metric" :data-failed="failed || undefined">
                       <div v-if="stage.empty" class="dock-empty">{{ stage.empty }}</div>
-                      <HomeDockArticles v-else-if="stage.stage === 1" :snapshot="snapshot" @navigate="emit('navigate', $event)" />
+                      <HomeDockArticles
+                        v-else-if="stage.stage === 1" :snapshot="snapshot" :failed="failed"
+                        @navigate="emit('navigate', $event)" @open-reading="emit('open-reading', $event)"
+                      />
                       <HomeDockTagging
                         v-else-if="stage.stage === 2" :snapshot="snapshot" :retrying="retrying"
                         @retry="emit('retry')" @retry-queue="emit('retry-queue', $event)" @navigate="emit('navigate', $event)"
@@ -236,31 +256,57 @@ function detail(stage: HomeStageId) {
   font-family: var(--font-sans);
 }
 
+/* 坞高跟地图高同一条曲线同步过渡（D2）：提高权重，不被 AppGlassSurface 的 box-shadow 过渡覆掉。 */
+.foreground-dock.foreground-dock {
+  /* 与 AppGlassSurface 的 box-shadow 过渡并列（简写会整个覆盖掉它） */
+  transition:
+    height var(--duration-base) var(--ease-spring),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
 .foreground-dock.is-collapsed { height: var(--home-dock-height, 52px); }
 .dock-scroll { height: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
 
 .dock-track {
   display: grid;
-  grid-template-columns: 56px repeat(4, minmax(0, 1fr));
-  min-width: 1016px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-width: 960px;
   height: 100%;
 }
 
-.dock-controls {
+.is-collapsed .dock-track { min-width: 0; }
+
+/* 把手骑在坞上沿正中，不占栅格：20px 高的条重叠只占 10px，留在格头 16px padding 内，不压格头。 */
+.dock-handle {
+  position: absolute;
+  top: -10px;
+  left: 50%;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-content: start;
-  padding-block-start: 12px;
-  border-inline-end: 1px solid var(--color-border-subtle);
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  min-width: 32px;
+  height: 20px;
+  padding: 0 4px;
+  transform: translateX(-50%);
+  border: 1px solid var(--glass-edge);
+  border-block-end: 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--glass-bg);
+  box-shadow: var(--shadow-subtle);
 }
 
-.is-collapsed .dock-track { min-width: 0; }
-.is-collapsed .dock-controls { flex-wrap: nowrap; align-content: center; padding-block-start: 0; }
-.is-collapsed .dock-controls:has(.dock-retry) :deep(button) { width: 26px; padding-inline: 0; }
+.dock-handle-button {
+  width: 24px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 4px;
+}
+
 .dock-retry { color: var(--color-error-text); }
 
-.dock-content { grid-column: 2 / -1; min-width: 0; min-height: 0; }
+.dock-content { grid-column: 1 / -1; min-width: 0; min-height: 0; }
 .dock-stages {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -394,6 +440,8 @@ function detail(stage: HomeStageId) {
   flex-direction: column;
   min-height: 0;
 }
+/* 读取失败时四格保留旧快照（不清空），内容降透明示意「这是旧值」；瓦片由 :disabled 挡住不发请求 */
+.dock-stage-metric[data-failed] { opacity: 0.55; }
 .foreground-dock :deep(.app-skeleton__sheen) { animation-iteration-count: 1; }
 .dock-empty {
   display: grid;
@@ -440,6 +488,7 @@ function detail(stage: HomeStageId) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .foreground-dock.foreground-dock { transition: none; }
   .dock-view-enter-active,
   .dock-view-leave-active { transition: none; }
   .dock-summary.dock-view-enter-from, .dock-stages.dock-view-enter-from { opacity: 1; transform: none; }

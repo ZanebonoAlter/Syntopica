@@ -138,9 +138,9 @@ func TestCatalogExportJSONShapeOmitsSensitiveFields(t *testing.T) {
 	}
 
 	// rsshub 条目携带上游 ns/path 与人工说明，不携带 feed_url。
-	rsshubEntry := result.Export.Entries[0] // stable_key 排序：rss:shape < test/shape? 比较 "rss:shape" vs "test/shape"：'r'<'t'，rss 在前
+	// stable_key 排序：rss:shape < test/shape? 比较 "rss:shape" vs "test/shape"：'r'<'t'，rss 在前
 	require.Equal(t, "rss:shape", result.Export.Entries[0].StableKey)
-	rsshubEntry = result.Export.Entries[1]
+	rsshubEntry := result.Export.Entries[1]
 	require.Equal(t, "test/shape", rsshubEntry.StableKey)
 	require.Equal(t, "Test", rsshubEntry.RouteNamespace)
 	require.Equal(t, "Shape", rsshubEntry.RoutePath)

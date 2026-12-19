@@ -75,8 +75,9 @@ func TestEmbedCacheHitLogsNullTokenUsage(t *testing.T) {
 	_, err = router.Embed(context.Background(), req, CapabilityEmbedding) // hit → cache
 	require.NoError(t, err)
 
+	callLogs.drain(nil)
 	var rows []models.AICallLog
-	require.NoError(t, store.db.Where("operation = ?", "tagmanagement.embedding").Order("id ASC").Find(&rows).Error)
+	require.NoError(t, store.db.Where("operation = ?", "tagmanagement.embedding").Order("created_at ASC, id ASC").Find(&rows).Error)
 	require.Len(t, rows, 2)
 	require.Contains(t, rows[0].TokenUsage, "\"total\":5", "provider call must record real usage")
 	require.Empty(t, rows[1].TokenUsage, "cache hit must not fabricate usage")
@@ -198,8 +199,9 @@ func TestEmbedCacheHitLogsCallWithCacheHitMeta(t *testing.T) {
 	_, err = router.Embed(context.Background(), req, CapabilityEmbedding)
 	require.NoError(t, err)
 
+	callLogs.drain(nil)
 	var logs []models.AICallLog
-	require.NoError(t, store.db.Order("id ASC").Find(&logs, "capability = ?", string(CapabilityEmbedding)).Error)
+	require.NoError(t, store.db.Order("created_at ASC, id ASC").Find(&logs, "capability = ?", string(CapabilityEmbedding)).Error)
 	require.Len(t, logs, 2)
 
 	first, second := logs[0], logs[1]
@@ -231,6 +233,7 @@ func TestEmbedCacheExcludedOperationBypassesCache(t *testing.T) {
 	require.NoError(t, store.db.Model(&models.AIEmbeddingCache{}).Count(&count).Error)
 	require.Equal(t, int64(0), count, "excluded operation must not write cache rows")
 
+	callLogs.drain(nil)
 	var logs []models.AICallLog
 	require.NoError(t, store.db.Find(&logs, "operation = ?", "section.embedding").Error)
 	require.Len(t, logs, 2)

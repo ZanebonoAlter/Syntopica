@@ -11,14 +11,13 @@
 4. `database.RunAutoMigrate` + `RunMigrations` 建表与版本化迁移（监听之后才跑；失败语义不变：AutoMigrate 失败只 warn，版本化迁移失败致命）
 5. 各业务域 `InitRepository(database.DB)`：`admin`、`reader`、`taggingdomain`、`topicgraph`
 6. `taggingdomain.EnsureVectorDimensionOnce()` 校正 `semantic_labels.embedding` 向量维度与 embedder 一致
-7. `tracing.InitTracerProvider(database.DB, traceCfg)` 初始化 OpenTelemetry tracing
-8. 根据配置切换 Gin `debug/release` 模式
-9. 创建**完整** `gin.Engine`（CORS / Recovery / otelgin / Compress / 就绪门 + `app.SetupStaticFiles` + `app.SetupRoutes`），再用 `SwapHandler` 原子替掉 bootstrap 路由——完整路由的 handler 会解引用域单例，只能在域初始化之后建
-10. `app.StartRuntime()` 启动后台 scheduler 与内容补全服务（`DEMO_READ_ONLY=1` 时跳过，`runtime` 传 nil）
-11. `app.SetupGracefulShutdown(runtime, srv)` 注册优雅退出（所有模式都注册；这一步同时标记「初始化结束」，degraded 期挂起的关停请求从这里才能开跑）
-12. 置 ready：`gate.SetReady()` + `{"event":"ready","port":N,"stages":{...}}`
-13. 外部库模式在这时启动父进程监视（需设置有效的 `SYNTOPICA_PARENT_PID`）
-14. `app.RunServer(srv, done)` 等关停序列完成；main 正常 return（不再 `os.Exit`，`tracer Shutdown` / `logging.Close` 等 defer 真实执行）
+7. 根据配置切换 Gin `debug/release` 模式
+8. 创建**完整** `gin.Engine`（CORS / Recovery / Compress / 就绪门 + `app.SetupStaticFiles` + `app.SetupRoutes`），再用 `SwapHandler` 原子替掉 bootstrap 路由——完整路由的 handler 会解引用域单例，只能在域初始化之后建
+9. `app.StartRuntime()` 启动后台 scheduler 与内容补全服务（`DEMO_READ_ONLY=1` 时跳过，`runtime` 传 nil）
+10. `app.SetupGracefulShutdown(runtime, srv)` 注册优雅退出（所有模式都注册；这一步同时标记「初始化结束」，degraded 期挂起的关停请求从这里才能开跑）
+11. 置 ready：`gate.SetReady()` + `{"event":"ready","port":N,"stages":{...}}`
+12. 外部库模式在这时启动父进程监视（需设置有效的 `SYNTOPICA_PARENT_PID`）
+13. `app.RunServer(srv, done)` 等关停序列完成；main 正常 return（不再 `os.Exit`，`logging.Close` 等 defer 真实执行）
 
 所以 `cmd/server` 现在只是薄入口，真正的运行时装配已经集中在 `internal/app/`。
 
@@ -67,7 +66,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 - `Firecrawl`：抓取文章完整正文（readability 进程内主力，Firecrawl 仅在 readability 不合格时兜底 SPA 站点）
 - `BlockedArticleRecovery`：恢复因 Firecrawl 配置变更等原因阻塞的文章
 - `DailyReport`：基于活跃主题标签生成每日叙事摘要
-- `TagQualityScore`：重算 `topic_tags.quality_score`
+- `TopicTagMaintenance`：对账辅助标签引用数和标签来源数，清理孤儿辅助标签
 - `LogCleanup`：清理过期日志
 - `AuxLabelCleanup`：清理辅助标签
 
@@ -98,7 +97,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 - `content_completion`：60 秒检查一次
 - `firecrawl`：300 秒检查一次
 - `blocked_article_recovery`：3600 秒检查一次
-- `tag_quality_score`：3600 秒检查一次
+- `topic_tag_maintenance`：3600 秒检查一次
 - `daily_report`：86400 秒检查一次（每天一次）
 - `log_cleanup`：86400 秒检查一次（每天一次）
 - `aux_label_cleanup`：3600 秒检查一次
@@ -111,7 +110,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 监听地址与进程级开关（都只走环境变量）：
 
 - **监听地址**：`SERVER_LISTEN_ADDR`（`host:port`）优先于 `:<SERVER_PORT>`；端口写 `0` 由系统分配，实际端口看 `listening` 事件。不设则与以前完全一样，监听全接口。
-- **父进程监视**：`SYNTOPICA_PARENT_PID` 为正整数并且边车 stdin 是管道时，读到 EOF 即优雅关停（`reason=parent-exited`）。Unix 还每秒比较父进程号；Windows 的父进程号不随父进程退出改变，靠管道检测。服务器装法不设这个变量。
+- **父进程监视**：`SYNTOPICA_PARENT_PID` 为正整数时启用，两条信号取先到——① Windows 用 `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject` 等父进程句柄，父进程终止即失效（强杀也必然触发）；② 边车 stdin 是管道时读到 EOF（壳退出关掉写端）。Unix 额外每秒比较父进程号。触发后一律 `RequestShutdown("parent-exited")`。服务器装法不设这个变量；边车 stdin 不是管道时只靠句柄/父进程号。
 - **阶段耗时**：上面每个启动阶段都单独计时，随 `ready` 事件的 `stages` 字段输出——它是「ready 到底慢在哪」的唯一数据源。
 
 ## 当前路由面
@@ -168,7 +167,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 - `rsshub_catalog_sync`
 - `content_completion`
 - `firecrawl`
-- `tag_quality_score`
+- `topic_tag_maintenance`
 - `daily_report`
 - `log_cleanup`
 - `aux_label_cleanup`
@@ -180,9 +179,9 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 
 但能力不是完全对称的：
 
-- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`tag_quality_score`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一状态查询
-- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`tag_quality_score`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一 trigger
-- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`tag_quality_score`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持 `reset` / `interval`
+- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`topic_tag_maintenance`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一状态查询
+- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`topic_tag_maintenance`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持统一 trigger
+- `auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`topic_tag_maintenance`、`daily_report`、`log_cleanup`、`aux_label_cleanup`、`blocked_article_recovery` 支持 `reset` / `interval`
 
 ## Scheduler 状态现在能看到什么
 
@@ -199,7 +198,7 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 
 ### 数据库存档状态
 
-当前 10 个调度器（`auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`blocked_article_recovery`、`daily_report`、`tag_quality_score`、`log_cleanup`、`aux_label_cleanup`）都通过 `NewTaskPersistence` 把最近一轮执行结果写进 `scheduler_tasks`，包含：
+当前 10 个调度器（`auto_refresh`、`preference_profile_update`、`rsshub_catalog_sync`、`content_completion`、`firecrawl`、`blocked_article_recovery`、`daily_report`、`topic_tag_maintenance`、`log_cleanup`、`aux_label_cleanup`）都通过 `NewTaskPersistence` 把最近一轮执行结果写进 `scheduler_tasks`，包含：
 
 - `last_execution_time`
 - `next_execution_time`
@@ -256,14 +255,14 @@ stdout 生命周期事件（每行一个 JSON，中间可以夹普通日志）�
 | --- | --- | --- |
 | 信号 | `SIGINT` / `SIGTERM`（`SetupGracefulShutdown` 注册） | `signal` |
 | HTTP | `POST /admin/shutdown`（仅环回 + JSON；先回 200 再 `go` 关停） | `http:<请求体 reason>`，空则 `http:unspecified` |
-| 父进程监视 | `SYNTOPICA_PARENT_PID` 为正整数时，壳接入的 stdin 管道关闭；Unix 上父进程号变化也会触发 | `parent-exited` |
+| 父进程监视 | `SYNTOPICA_PARENT_PID` 为正整数时，父进程句柄失效（Windows）或壳接入的 stdin 管道关闭；Unix 上父进程号变化也会触发 | `parent-exited` |
 
 序列开始与结束各往 stdout 打一行 `shutdown` 事件（`step` 分别是 `start` 与 `done`，`reason` 带触发原因），壳据此知道「已经在下线」还是「已经下完」。序列本身按**固定五步**执行（graceful-shutdown-hardening change 重构、board-health-triage-advice 插入 repair 步；实现见 `backend-go/internal/app/runtime.go`）：
 
 1. **① `srv.Shutdown`（5s 上限）**：先关 listener——**端口立即释放**（不再等进程退出），同时排空在途 HTTP 请求；超时强制关闭（有界优先）
 2. **② 描述修复 worker 停止（外包 10s 上限）**：先 `appCancel()` 取消应用生命周期 ctx，再在独立 goroutine 里 `stopRepairExecutorFn()` join worker（DB 释放前不允许还有 worker 在写）；超时只告警、不谎称已 join，也不阻断后续步骤。demo 模式（`runtime == nil`）时 worker 从未启动，本步为 no-op
 3. **③ `Registry.StopAll(30s)`**（`runtime != nil` 时）：逐个停调度器，上限保持历史值；超时只记 warn
-4. **④ 工作队列停止（外包 10s 上限）**：`tagging.StopAllWorkers()`（tag queue / embedding / merge-reembedding 三队列）在独立 goroutine 里跑，外层 `select` + 10s 兜底；超时只告警不重试（卡死的 worker 随进程退出，队列持久化保证可恢复）。`workers.go` 本体零改动
+4. **④ 工作队列停止（外包 10s 上限）**：`tagging.StopAllWorkers()`（tag queue / embedding 两队列）在独立 goroutine 里跑，外层 `select` + 10s 兜底；超时只告警不重试（卡死的 worker 随进程退出，队列持久化保证可恢复）
 5. **⑤ 停包内库**：先关闭连接池，再用 `pg_ctl stop -m fast`（12s），超时再用 `-m immediate`（5s）。外部库跳过此步。
 
 关停耗时汇总一行：`shutdown steps: http=…s repair=…s registry=…s workers=…s total=…s pg=…ms`。任一步 panic / 异常 / 超时都**不阻断后续步骤**（每步独立 recover，失败记 warn）；序列结束 `close(done)` → main 正常 return → 执行 tracer flush、`logging.Close()` 等 defer。`DEMO_READ_ONLY=1` 不启动调度器，但仍会摘 HTTP 端口；端口占用等启动错误仍以非零退出码结束。

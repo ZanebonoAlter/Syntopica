@@ -1,0 +1,69 @@
+# I0 性能基线专用测量栈（establish-performance-baseline task 1.2）。
+#
+# 与日常实例零重叠，所有名称都带 syntopica-i0 前缀：
+#   - 项目名固定 syntopica-i0（脚本一律 docker compose -p syntopica-i0 -f <本文件>）
+#   - 数据：命名卷 syntopica-i0-pgdata（不绑定 ./data）
+#   - 网络：syntopica-i0（internal: true，容器无外网路由）
+#   - 宿主端口只绑回环 127.0.0.1:5433（日常是 0.0.0.0:5432）
+#   - 不设 container_name（Compose 会自动生成 syntopica-i0-postgres-1）
+#
+# 只有一个服务：数据库。应用进程不进容器——方案 A 从工作树 go build，用
+# systemd-run --user 起在宿主上（见 start.sh 与 README「A/B 决策」）。
+#
+# 注意：只发布 PG 端口到回环，不发布应用端口；应用 :5180 由 systemd 单元直接
+# 监听局域网（设计 B-01「仅发布应用端口到受控局域网」）。
+
+name: syntopica-i0
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg18-trixie
+    restart: "no"
+    environment:
+      POSTGRES_DB: syntopica_i0
+      POSTGRES_USER: syntopica_i0
+      POSTGRES_PASSWORD: syntopica_i0
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    # 首次初始化建 pgvector 扩展。init 脚本只读挂载自仓库，不改仓库。
+    volumes:
+      - syntopica-i0-pgdata:/var/lib/postgresql
+      - type: bind
+        source: ../../../../docker/postgres/init
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      # 只绑回环，日常实例的 5432 不受影响。容器内仍是 5432。
+      - "127.0.0.1:5433:5432"
+    # 小库即可；shared_buffers 压低避免与日常实例争 1GB 大页缓存。
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=40
+      - -c
+      - effective_cache_size=256MB
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syntopica_i0 -d syntopica_i0"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - syntopica-i0
+
+volumes:
+  syntopica-i0-pgdata:
+    name: syntopica-i0-pgdata
+
+networks:
+  syntopica-i0:
+    name: syntopica-i0
+    internal: true

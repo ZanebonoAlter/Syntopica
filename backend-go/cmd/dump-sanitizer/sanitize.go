@@ -18,6 +18,11 @@ type ExportSpec struct {
 	// VectorColumns are columns whose SELECT projection is replaced with
 	// NULL::vector, so the embedding never leaves the source DB.
 	VectorColumns map[string]bool
+	// NullIfMissing maps a column to an EXISTS subquery (using the table's own
+	// name for correlation, `:days` is substituted). When the subquery is false
+	// the value is exported as NULL — used for nullable FKs whose target row is
+	// outside this export's window, so the seed never violates a FK on import.
+	NullIfMissing map[string]string
 	// Sanitizers map column name → transformation applied to the raw string
 	// value before it is emitted as an INSERT literal.
 	Sanitizers map[string]func(string) string

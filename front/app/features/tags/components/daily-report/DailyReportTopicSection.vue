@@ -488,6 +488,7 @@ watch(() => props.focusSectionId, async (requestedId) => {
                     mode="review"
                     :thread-id="thread.id"
                     :topic-id="section.persistent_topic_id"
+                    :suppress-unowned-note="section.topic_match_confidence === 'unmatched'"
                     :view="keyEvents.threadView(thread.id)"
                     @mark="onKeyEventMark(section, thread)"
                     @dismiss="onKeyEventDismiss(section, thread)"

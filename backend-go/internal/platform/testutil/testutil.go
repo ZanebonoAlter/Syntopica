@@ -3,6 +3,7 @@ package testutil
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,12 +32,24 @@ import (
 // Docker container via testcontainers-go. It has NO default DSN and reads NO
 // environment variable that could redirect it at the developer's docker-compose
 // Postgres (which is the production database). An earlier revision connected to
-// the production database and truncated it — that path no longer exists.
+// the production database and truncated it — that path no longer exists. The
+// only environment variable this package ever sets is
+// TESTCONTAINERS_HOST_OVERRIDE (see below), which selects the host used to reach
+// the testcontainers sidecar/mapped ports; it can never supply a DSN.
 //
 // Container cleanup is delegated entirely to the Testcontainers Ryuk sidecar
-// (this package intentionally never calls TerminateContainer). If the Ryuk image
-// cannot be pulled — default `testcontainers/ryuk:<version>` — the container is
-// created but never reclaimed, and the test still passes: the leak is silent.
+// (this package intentionally never calls TerminateContainer), and that cleanup
+// only works if the Ryuk handshake succeeds. On this host the handshake via the
+// IPv6 loopback `[::1]` is reset by the peer (`read ack: connection reset by
+// peer`); testcontainers-go logs "Reaper handshake failed" and swallows the
+// error, so Ryuk never registers its container filter and the container leaks.
+// We therefore pin TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1 (unless the caller
+// already set it) before the first container starts, forcing the handshake over
+// IPv4 loopback. testcontainers-go resolves and caches the Docker host on first
+// use (daemonHostLocked), so this must happen before any testcontainers call.
+// If the Ryuk image cannot be pulled —
+// default `testcontainers/ryuk:<version>` — the container is created but never
+// reclaimed, and the test still passes: the leak is silent.
 // Image list, symptoms and cleanup: docs/reference/standard/backend/testing.md
 
 const (
@@ -51,11 +64,12 @@ const (
 )
 
 var (
-	startOnce sync.Once // starts the container + opens the connection, once per process
-	resetMu   sync.Mutex
-	cachedDB  *gorm.DB
-	startErr  error
-	cachedDSN string // container connection string; used to reopen the pool after a schema rebuild
+	startOnce        sync.Once // starts the container + opens the connection, once per process
+	hostOverrideOnce sync.Once // pins TESTCONTAINERS_HOST_OVERRIDE before the first container starts
+	resetMu          sync.Mutex
+	cachedDB         *gorm.DB
+	startErr         error
+	cachedDSN        string // container connection string; used to reopen the pool after a schema rebuild
 
 	// Golden-schema state. migrateOnce builds the schema once per process;
 	// every later SetupTestDB call resets via ResetTestData (fast path).
@@ -117,9 +131,23 @@ func TestDBDSN(t *testing.T) string {
 	return cachedDSN
 }
 
+// ensureReaperHostOverride pins TESTCONTAINERS_HOST_OVERRIDE to IPv4 loopback
+// unless the caller already set it. testcontainers-go resolves and caches the
+// Docker host on first use, so this must run before the first tcpostgres.Run
+// call.
+func ensureReaperHostOverride() {
+	hostOverrideOnce.Do(func() {
+		if os.Getenv("TESTCONTAINERS_HOST_OVERRIDE") == "" {
+			_ = os.Setenv("TESTCONTAINERS_HOST_OVERRIDE", "127.0.0.1")
+		}
+	})
+}
+
 // startContainerAndConnect starts the isolated pgvector container and opens a
 // cached *gorm.DB against it. Runs exactly once per process via startOnce.
 func startContainerAndConnect() error {
+	ensureReaperHostOverride()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -146,11 +174,10 @@ func startContainerAndConnect() error {
 	// Verbatim copy of production (database.InitDB): AutoMigrate must NOT create
 	// FK constraints, because the versioned migrations are the source of truth
 	// for which FKs exist. Production drops several FKs on purpose (e.g.
-	// fk_topic_tag_relations_*, fk_merge_reembedding_queues_*) so that
-	// MergeTags/HardMergeTags can hard-delete a tag still referenced from those
-	// tables. With the default gorm.Config{} AutoMigrate would CREATE those FKs
-	// and never drop them, leaving the test DB stricter than production and
-	// breaking those code paths for no real reason.
+	// fk_topic_tag_relations_*) so that tag cleanup paths can delete a tag still
+	// referenced from those tables. With the default gorm.Config{} AutoMigrate
+	// would CREATE those FKs and never drop them, leaving the test DB stricter
+	// than production and breaking those code paths for no real reason.
 	db, err := openGorm(connStr)
 	if err != nil {
 		return fmt.Errorf("gorm open: %w", err)
@@ -493,10 +520,9 @@ func runTestMigrations(t *testing.T, db *gorm.DB) error {
 			&tagmodels.BoardComposition{}, &tagmodels.BoardUpgradeSuggestion{},
 			&tagmodels.BoardHealthSnapshot{},
 			&tagmodels.CompositeComponent{}, &tagmodels.EmbeddingConfig{},
-			&tagmodels.MergeReembeddingQueue{}, &tagmodels.TagCategoryMeta{},
+			&tagmodels.TagCategoryMeta{},
 			&tagmodels.TopicTagAnalysis{}, &tagmodels.TopicTagBoardLabel{},
 			&tagmodels.TopicTagEmbedding{}, &tagmodels.TopicTagSemanticLabel{},
-			&tagmodels.TagMergeSuggestion{},
 			// 相关事件派生缓存（enable-story-cross-day-continuation）：
 			// tagmanagement/wire.go 的同一份注册清单（此处不能 blank import 域根，会循环）。
 			&tagmodels.RelatedEventEmbedding{},

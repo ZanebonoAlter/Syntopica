@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -14,30 +13,25 @@ import (
 	"syntopica-backend/internal/platform/testutil"
 )
 
-// Story repository tests (add-event-story-heat batch 2c) on in-memory
-// SQLite — same style as tagmanagement's tagger_fingerprint_test.go: pure
-// read/modify/write paths, no Postgres-specific SQL. The pgvector recall
-// (<=>) runs only on Postgres (testutil.SetupTestDB) and is covered here
-// only through its SQLite degradation contract (nil, nil).
+// Story repository tests (add-event-story-heat batch 2c) on the isolated
+// testcontainer PG (golden schema = production AutoMigrate + versioned
+// migrations: FKs, NOT NULLs, jsonb/vector types all in place). Repository
+// tests must not use in-memory SQLite — the pgvector recall (<=>) below runs on
+// the same handle as the portable read/modify/write paths.
 
 func setupStoryTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:story-%s-%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(
-		&models.TopicTag{},
-		&models.Article{},
-		&BoardDailyReport{},
-		&DailyReportSection{},
-		&DailyReportThread{},
-		&BoardStory{},
-		&StorySignal{},
-	))
-	t.Cleanup(func() {
-		if sqlDB, err := db.DB(); err == nil {
-			_ = sqlDB.Close()
-		}
-	})
+	db := testutil.SetupTestDB(t)
+	// board_stories.board_id carries fk_board_stories_board → semantic_labels(id)
+	// (ON DELETE CASCADE), so the board ids these story fixtures hardcode (1, 2)
+	// must exist. ResetTestData truncates semantic_labels RESTART IDENTITY on
+	// every SetupTestDB call, so these two inserts always land on ids 1 and 2.
+	require.NoError(t, db.Create(&models.SemanticLabel{
+		Label: "story-board-1", Slug: "story-board-1", LabelType: "board", Status: "active",
+	}).Error)
+	require.NoError(t, db.Create(&models.SemanticLabel{
+		Label: "story-board-2", Slug: "story-board-2", LabelType: "board", Status: "active",
+	}).Error)
 	return db
 }
 
@@ -160,17 +154,29 @@ func TestSaveThreadsScopeDegradesToSingleWhenTagLookupFails(t *testing.T) {
 	boardID := uint(1)
 	reportID := seedStoryReport(t, db, boardID, time.Now())
 	sectionID := seedStorySection(t, db, reportID, nil)
-	require.NoError(t, db.Migrator().DropTable(&models.TopicTag{}))
+
+	// The golden schema is process-wide: a committed DROP would break every later
+	// test. PostgreSQL DDL is transactional, so the drop and the save both run in
+	// one transaction that is always rolled back (CASCADE also detaches the FKs
+	// pointing at topic_tags — all of that rolls back with the transaction).
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { _ = tx.Rollback().Error })
+	require.NoError(t, tx.Exec("DROP TABLE topic_tags CASCADE").Error)
 
 	// Even unknown tag ids must save as single — scope derivation must never
-	// block the save (warning path).
+	// block the save (missing-table / degraded path).
 	threads := []DailyReportThread{
 		{Title: "t", TagIDs: mustStoryJSON([]uint{7, 8})},
 	}
-	require.NoError(t, repo.SaveThreads(db, reportID, sectionID, threads))
+	require.NoError(t, repo.SaveThreads(tx, reportID, sectionID, threads))
 	var saved DailyReportThread
-	require.NoError(t, db.Where("report_id = ?", reportID).First(&saved).Error)
+	require.NoError(t, tx.Where("report_id = ?", reportID).First(&saved).Error)
 	assert.Equal(t, ThreadScopeSingle, saved.Scope)
+
+	require.NoError(t, tx.Rollback().Error)
+	require.True(t, db.Migrator().HasTable(&models.TopicTag{}),
+		"the rolled-back DDL must leave the golden schema intact")
 }
 
 // ── ListUnassignedThreads (task 3.4 skip filters) ───────────────────────────
@@ -439,15 +445,7 @@ func TestSetTagFingerprintTrustedPreservesAndSkips(t *testing.T) {
 	_ = before
 }
 
-// ── Recall degradation + list path ──────────────────────────────────────────
-
-func TestRecallStoryCandidatesSQLiteReturnsNilForCallerFallback(t *testing.T) {
-	db := setupStoryTestDB(t)
-	repo := NewTopicGraphRepository(db)
-	cands, err := repo.RecallStoryCandidates(1, "[0.1,0.2]", time.Now().AddDate(0, 0, -14), 10)
-	require.NoError(t, err)
-	assert.Empty(t, cands, "SQLite (tests) degrades to the list path by contract")
-}
+// ── Recall + list path ───────────────────────────────────────────────────────
 
 func TestListRecentStoryCandidatesFiltersAndOrder(t *testing.T) {
 	db := setupStoryTestDB(t)
@@ -480,7 +478,7 @@ func TestListRecentStoryCandidatesFiltersAndOrder(t *testing.T) {
 	}
 }
 
-func TestGetStoryArticleIDsPortablePath(t *testing.T) {
+func TestGetStoryArticleIDsPostgresPath(t *testing.T) {
 	db := setupStoryTestDB(t)
 	repo := NewTopicGraphRepository(db)
 	boardID := uint(1)
@@ -540,7 +538,9 @@ func TestCreateBoardStoryAppliesDefaults(t *testing.T) {
 	db := setupStoryTestDB(t)
 	repo := NewTopicGraphRepository(db)
 	story := &BoardStory{
-		BoardID:       7,
+		// board_stories.board_id references semantic_labels(id); board 1 is
+		// seeded by setupStoryTestDB.
+		BoardID:       1,
 		Title:         "t",
 		FirstSeenDate: time.Now(),
 		LastSeenDate:  time.Now(),
@@ -627,21 +627,24 @@ func TestRecallStoryCandidatesPostgresLatestThreadEvidence(t *testing.T) {
 }
 
 func TestCollectBoardIDsForDateMissingTagTables(t *testing.T) {
+	db := setupStoryTestDB(t)
 	for _, missing := range []string{"topic_tags", "topic_tag_board_labels", "article_topic_tags", "articles"} {
 		t.Run(missing, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-			require.NoError(t, err)
-			sqlDB, err := db.DB()
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = sqlDB.Close() })
-			for _, table := range []string{"topic_tags", "topic_tag_board_labels", "article_topic_tags", "articles"} {
-				if table != missing {
-					require.NoError(t, db.Exec("CREATE TABLE "+table+" (id INTEGER)").Error)
-				}
-			}
-			ids, err := NewTopicGraphRepository(db).CollectBoardIDsForDate(time.Now())
+			// PostgreSQL DDL is transactional: drop the dependency table inside a
+			// transaction that always rolls back, so the process-wide golden schema
+			// stays intact for the tests that follow.
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			t.Cleanup(func() { _ = tx.Rollback().Error })
+			require.NoError(t, tx.Exec("DROP TABLE "+missing+" CASCADE").Error) //nolint:gosec // G201: table names are the fixed constant list above
+
+			ids, err := NewTopicGraphRepository(tx).CollectBoardIDsForDate(time.Now())
 			require.NoError(t, err)
 			require.Empty(t, ids)
+
+			require.NoError(t, tx.Rollback().Error)
+			require.True(t, db.Migrator().HasTable(missing),
+				"the rolled-back DDL must leave the golden schema intact")
 		})
 	}
 }

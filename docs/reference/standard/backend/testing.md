@@ -33,6 +33,8 @@ doc-impact-applies: _test.go, backend-go/internal/testutil, tests/workflow, test
 
 轻量 CRUD 测试（无 pgvector 依赖）可继续用内存 SQLite（`glebarez/sqlite` + `mode=memory`），参考 `internal/reader/service/feed_service_test.go` 的 `setupFeedsTestDB` 模式。`admin/handler`、`platform/airouter`、`reader/*`、`topicgraph/handler` 等包仍用内存 SQLite。
 
+**夹具不得访问真实外网**（change `fix-refresh-feed-tests-offline`）：测试夹具不得让被测代码访问真实外部主机；需要 HTTP 的用例用 `httptest` 本地服务，包含被测代码内部的二次请求（图标探测、favicon 下载等）——例如 RSS 夹具的频道 `<link>` 也要指向本地服务，否则刷新会去探测真实站点，耗时随外网波动。
+
 ## `testutil.SetupTestDB` 使用模式
 
 集成测试标准入口函数，**进程级「黄金 schema」模型**——首次调用构建一次 schema，后续调用走轻量重置：
@@ -234,7 +236,9 @@ SQLite 内存测试每次新建**空库**，迁移在有数据时的行为（回
 
 > **泄漏有三类，不是只有 `exited`**：`created`（建了没跑）/ `exited`（跑完没回收）/ **`running`（测试进程已死、容器还在跑，解着一个空转的 postgres）**。2026-12-10 排查时就撞到 8 个 `running` 的残留（已跑 7~8 小时），而当时的清理命令只挑 `exited`，这一类永远清不到。
 >
-> 判据：带 `org.testcontainers` 标签 ∧（`exited` ∨ `created` ∨（`running` 且创建超过 2 小时））。**不带该标签的容器一律不算泄漏物。**
+> 判据（**含四道身份校验**，标签不是所有权证明）：带 `org.testcontainers` 标签 ∧（`exited` ∨ `created` ∨（`running` 且**本次启动**至今超过 2 小时））**且同时**：① 无 `com.docker.compose.*` 标签（Compose 管理的永不算）；② **没有任何 bind mount**（testcontainers 用匿名卷，生产库是 `./data` bind mount）；③ 不是回收器（`org.testcontainers.reaper=true` 或镜像含 `ryuk`）；④ 名称不是 `syntopica-postgres`。**身份不明（inspect 失败/字段缺失）只报不删。**
+>
+> 两个容易搞错的地方：① 超龄看 **`State.StartedAt`** 而不是创建时间——创建很久但刚重启、测试仍在用的容器会被误杀；② `running` 的容器**默认只报告不删除**，要删得显式 `--force-running`。
 >
 > 日常巡检：`bash scripts/harness/sd-card-io-guard.sh`（默认 dry-run）会把三类都列出来；确认后加 `--apply` 才真删。
 
@@ -248,15 +252,50 @@ docker ps -a --filter name=ryuk # 无输出（sidecar 根本没起来）= 命中
 **清理**：只删带 `org.testcontainers` 标签的测试容器，**不要**动 compose 管理的生产库与数据目录：
 
 ```bash
-# 先看清单（含状态与创建时间），确认没有活跃测试容器再动手
+# 先看清单（含状态与启动时间），确认没有活跃测试容器再动手
 docker ps -a --filter label=org.testcontainers=true --format '{{.Names}}\t{{.Status}}\t{{.CreatedAt}}'
 ```
 
-> 更推荐直接用巡检脚本而不是手敲 `docker rm`：它自带「生产容器与回收器永不入候选」的硬保护（`bash scripts/harness/sd-card-io-guard.sh --apply`）。
+> 更推荐直接用巡检脚本而不是手敲 `docker rm`：它自带四道身份校验 + 「running 默认只报」的保护（`bash scripts/harness/sd-card-io-guard.sh --apply`；清 running 需再加 `--force-running`）。
+
+> 删 exited 容器用的是 `docker rm -f -v`，会连匿名卷一起删——这对测试容器是对的（它们的数据本来就是临时的），也因为如此，**任何带 bind mount 的容器必须被排除在候选外**（否则会真删掉挂载目录里的东西）。
 
 > `syntopica-postgres` 是 `docker-compose.pg.yml` 的持久化容器（数据在 `./data/`），MUST NOT 被当泄漏物删除。
 
 **修复**：补齐 `testcontainers/ryuk:0.13.0` 后，再跑一次集成测试，运行前后 `docker ps -aq | wc -l` 应回到同一数字。
+
+### 回收依赖 Ryuk 握手成功（`TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`）
+
+镜像在也不等于回收生效：Ryuk 必须完成握手并登记过滤器（日志含 `adding filter`），容器才会在测试进程退出后被回收。本机实测 testcontainers-go v0.42 经 IPv6 回环 `[::1]` 握手时收到 `read ack: connection reset by peer`，只打一行 `Reaper handshake failed` 就吞掉错误——Ryuk 从未收到过滤器，测试退出后容器静默泄漏（`kill -9` 也不回收）。
+
+`testutil` 在首次启动容器前（`ensureReaperHostOverride`，仅改进程内环境）若 `TESTCONTAINERS_HOST_OVERRIDE` 为空则设为 `127.0.0.1`，强制握手走 IPv4 回环；用户已显式设置该变量时不覆盖。testcontainers-go 首次读取后缓存配置，所以设置必须早于第一次 `tcpostgres.Run`。
+
+**验证命令**（跑一个需要数据库的集成测试，退出后观察标签集合，要求 60 s 内归零）：
+
+```bash
+# 运行前确认标签集合为空
+docker ps -aq --filter label=org.testcontainers=true | wc -l
+# 跑一个集成测试（正常退出或运行中 kill -9 都应被回收）
+cd backend-go && GOMAXPROCS=2 go test -count=1 -run TestDataSourcesKeyResolverChain ./internal/datasources/wiring
+# 退出后每 5 s 查一次，60 s 内应归零
+docker ps -aq --filter label=org.testcontainers=true | wc -l
+```
+
+**泄漏排查命令**：
+
+```bash
+# 1) 看残留容器（含状态）
+docker ps -a --filter label=org.testcontainers=true --format '{{.Names}}\t{{.Status}}\t{{.CreatedAt}}'
+# 2) 找 Ryuk 容器并看日志是否登记了过滤器（应含 adding filter）
+docker ps -a --filter label=org.testcontainers.reaper=true --format '{{.Names}}'
+docker logs <reaper-container-name> 2>&1 | grep -E 'adding filter|client connected'
+# 3) 确认本次测试进程的环境变量是否覆盖了主机
+#    （未设置时 testutil 会补 127.0.0.1；测试进程里 echo $TESTCONTAINERS_HOST_OVERRIDE 不等于空则应见 127.0.0.1）
+# 4) 90 s 仍未回收时，看还有谁连着 Ryuk 端口（日志里暴露的监听端口）
+ss -tnp | grep <ryuk-port>
+```
+
+清理只删带 `org.testcontainers=true` 标签的容器（`docker rm -f -v <id>`），日常 `syntopica-postgres` 与 compose 管理的容器绝不能动。
 
 ## 运行
 

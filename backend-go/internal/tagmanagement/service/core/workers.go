@@ -15,8 +15,6 @@ func StartAllWorkers() {
 
 	StartEmbeddingQueueWorker()
 	logging.Infoln("Embedding queue worker started successfully")
-	StartMergeReembeddingQueueWorker()
-	logging.Infoln("Merge re-embedding queue worker started successfully")
 }
 
 func StopAllWorkers() {
@@ -25,9 +23,6 @@ func StopAllWorkers() {
 
 	logging.Infoln("Stopping embedding queue worker...")
 	StopEmbeddingQueueWorker()
-
-	logging.Infoln("Stopping merge re-embedding queue worker...")
-	StopMergeReembeddingQueueWorker()
 }
 
 // ---- Embedding queue worker lifecycle ----
@@ -43,19 +38,4 @@ func StartEmbeddingQueueWorker() {
 func StopEmbeddingQueueWorker() {
 	embQueueOnce.Do(func() { embQueueSvc = NewEmbeddingQueueService(nil) })
 	embQueueSvc.Stop()
-}
-
-// ---- Merge re-embedding queue worker lifecycle ----
-
-var mergeQueueSvc *MergeReembeddingQueueService
-var mergeQueueOnce sync.Once
-
-func StartMergeReembeddingQueueWorker() {
-	mergeQueueOnce.Do(func() { mergeQueueSvc = NewMergeReembeddingQueueService(nil) })
-	mergeQueueSvc.Start()
-}
-
-func StopMergeReembeddingQueueWorker() {
-	mergeQueueOnce.Do(func() { mergeQueueSvc = NewMergeReembeddingQueueService(nil) })
-	mergeQueueSvc.Stop()
 }
