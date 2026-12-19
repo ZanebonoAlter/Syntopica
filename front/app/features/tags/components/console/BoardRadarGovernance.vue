@@ -2,8 +2,8 @@
 /**
  * 雷达总览治理宿主（rework-workshop-into-radar-and-desk 8A/R-18 拆分）。
  *
- * 单点持有 useTagsPage 全局治理状态，承接报头「更多」菜单五项
- * （扩充版块/匹配回填/匹配规则/标签合并/标签池）与全部真实 dialogs、回填进度、
+ * 单点持有 useTagsPage 全局治理状态，承接报头「更多」菜单四项
+ * （扩充版块/匹配回填/匹配规则/标签池）与全部真实 dialogs、回填进度、
  * 标签池两页签；新建版块流程（确认→创建→成功回程）也在此完成，创建成功
  * emit board-created 由视图重拉总览并进入新版块（顺序与旧实现一致）。
  * 旧治理 dialog 的既有接口零改动，不扩到 semanticBoards 其它 API。
@@ -12,7 +12,6 @@ import { ref } from 'vue'
 import AddSemanticBoardDialog from '~/features/tags/components/AddSemanticBoardDialog.vue'
 import UpgradeSuggestionPanel from '~/features/tags/components/UpgradeSuggestionPanel.vue'
 import MatchingConfigDialog from '~/features/tags/components/MatchingConfigDialog.vue'
-import TagMergePreview from '~/features/tags/components/TagMergePreview.vue'
 import BackfillProgress from '~/features/tags/components/BackfillProgress.vue'
 import AuxiliaryLabelPool from '~/features/tags/components/AuxiliaryLabelPool.vue'
 import CompositeLabelPool from '~/features/tags/components/CompositeLabelPool.vue'
@@ -20,7 +19,7 @@ import { useTagsPage } from '~/features/tags/composables/useTagsPage'
 import { useSemanticBoardsApi } from '~/api/semanticBoards'
 import { useNotify } from '~/composables/useNotify'
 
-export type RadarAdvancedKind = 'upgrade' | 'backfill' | 'matching' | 'merge' | 'labels'
+export type RadarAdvancedKind = 'upgrade' | 'backfill' | 'matching' | 'labels'
 
 const props = defineProps<{
   addBoardVisible: boolean
@@ -41,8 +40,6 @@ const poolTab = ref<'aux' | 'composite'>('aux')
 const {
   boards: govBoards,
   auxiliaryLabels,
-  auxClusters,
-  auxUnclusteredCount,
   auxLoading,
   auxSearchQuery,
   auxStatusFilter,
@@ -53,7 +50,6 @@ const {
   upgradePersistedGenerating,
   showUpgradeDialog,
   showMatchingConfigDialog,
-  showMergePreview,
   matchingConfig,
   matchingConfigLoading,
   matchingConfigSaving,
@@ -67,9 +63,7 @@ const {
   handleTriggerBackfill,
   handleOpenMatchingConfig,
   handleSaveMatchingConfig,
-  handleMergeComplete,
   loadAuxiliaryLabels,
-  loadClusters,
   handleUpdatePage,
   handleDisableAuxLabel,
   handleMergeAuxLabel,
@@ -82,11 +76,9 @@ function openAdvanced(kind: RadarAdvancedKind): void {
     void handleTriggerBackfill()
   }
   else if (kind === 'matching') void handleOpenMatchingConfig()
-  else if (kind === 'merge') showMergePreview.value = true
   else {
     labelsOpen.value = true
     void loadAuxiliaryLabels()
-    void loadClusters()
   }
 }
 
@@ -139,7 +131,6 @@ async function handleAddBoard(data: {
     @save="handleSaveMatchingConfig"
     @cancel="showMatchingConfigDialog = false"
   />
-  <TagMergePreview :visible="showMergePreview" @close="showMergePreview = false" @merged="handleMergeComplete" />
   <div v-if="backfillTask" class="rd-backfill" data-testid="radar-backfill-progress">
     <BackfillProgress :task="backfillTask" />
   </div>
@@ -151,8 +142,6 @@ async function handleAddBoard(data: {
     <AuxiliaryLabelPool
       v-if="poolTab === 'aux'"
       :labels="auxiliaryLabels"
-      :clusters="auxClusters"
-      :unclustered-count="auxUnclusteredCount"
       :loading="auxLoading"
       :search-query="auxSearchQuery"
       :status-filter="auxStatusFilter"
@@ -163,7 +152,6 @@ async function handleAddBoard(data: {
       @disable="handleDisableAuxLabel"
       @merge="handleMergeAuxLabel"
       @refresh="loadAuxiliaryLabels"
-      @select-cluster="() => {}"
     />
     <CompositeLabelPool v-else @changed="loadAuxiliaryLabels" />
   </AppDialog>

@@ -1,14 +1,9 @@
 package database
 
 import (
-	"bytes"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-
-	"syntopica-backend/internal/platform/logging"
 )
 
 // TestSequenceNeedsHealBoundaryMatrix covers the six input classes required by
@@ -40,22 +35,4 @@ func TestSequenceNeedsHealBoundaryMatrix(t *testing.T) {
 			require.Equal(t, tc.wantTarget, target)
 		})
 	}
-}
-
-// TestHealSequenceDriftSkipsWhenCatalogUnavailable covers the enumeration-error
-// branch (tasks 4 「目录查询失败不影响启动」): on a database without the
-// PostgreSQL catalogs the candidate query fails, the helper logs a WARN and
-// reports zero repairs — it must not surface an error that would block startup
-// (design D7).
-func TestHealSequenceDriftSkipsWhenCatalogUnavailable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-
-	var buf bytes.Buffer
-	logging.SetWriters(&buf, &buf)
-	t.Cleanup(logging.ResetWriters)
-
-	require.Zero(t, HealSequenceDrift(db))
-	require.Contains(t, buf.String(), "Sequence drift self-check skipped",
-		"a failed catalog enumeration must be logged as non-fatal")
 }

@@ -28,6 +28,10 @@ doc-impact-applies: front/app/pages/, front/app/features/, front/app/components/
 
 治理/设置类浏览筛选页面默认 `contained`（宽屏居中，不随父容器无限拉宽）；带常驻侧栏或列表-详情联动的页面选 `workspace` 或 `split` 并记录各栏最小宽度。
 
+**全高 split（可选）**：设置工作区等需要固定页面、主从栏独立滚动的场景，使用 `<AppPageShell mode="split" full-height>`。壳体高度为 `100dvh` 减去壳体外的页头高度（CSS 变量 `--shell-header-offset`，默认 `0px`），不超过父容器的确定高度。主栏和从栏各自 `overflow-y: auto`。开关默认关闭，仅对 `split` 生效，不改变四种模式的宽度规则。
+
+**嵌套全高**：内层用 `as="section" :gutter="0"` 避免重复主地标和留白。外层的 `--shell-header-offset` 会被继承，按视口计算的高度不一定等于内层剩余空间。参照设置页的能力路由：父容器有确定的可用高度，设 `display: flex; flex-direction: column; height: 100%; min-height: 0`，内层壳体（`.routes-split`）设 `flex: 1; min-height: 0`，让它在扣除同级工具栏后填满剩余空间。
+
 #### Scenario: 新增治理列表页
 
 - **WHEN** 新增以浏览、筛选和治理为主且无需多栏联动的列表页面
@@ -280,6 +284,7 @@ UI 复审 MUST NOT 只覆盖本次 change 新增组件/原型对照；涉及共�
 | `rework-workshop-into-radar-and-desk`（原始登记） | L0 `/tags` 雷达、L1 `/tags/:boardId` 版块态势（L0 右栏底部新增常驻管线状态块，`add-radar-pipeline-status` 增补；L1 右轨「当日日报」块内新增「当日其他话题」子块，`add-other-topics-to-context-rail` 增补） | 观看便利：4K 本地屏一次看全（三栏常驻 + 矩阵不靠滚动寻找），非挂墙数据大屏 | ≥1440×900 / 1920×1080 / 4K（150% 缩放 → 2560×1440 CSS px） | 页面本身 `overflow: hidden`；只有矩阵舞台/归档列表/编排画布内部滚动；版块栏与治理右轨各自独立滚动；L0 右栏改「上滚下驻」两段容器——上段内容区（今日该读 / 今天可能升温）独立滚动、下段管线状态块常驻右栏底部不随之滚动（`add-radar-pipeline-status` 增补） | <1440px 回落 `workspace` + 页面滚动；<768px 按窄屏线性化：L0 雷达单列（隐藏迷你泳道矩阵）、L1 只渲染版块摘要（泳道列表 + 每行 14 天迷你条 + 最新日报入口，矩阵/右轨不渲染）、L3 阅读台单栏（索引收为顶部锚点条），编排入口提示「新建泳道需要宽屏或横屏」 |
 | `add-home-pipeline-status-page` | `/` 首页脉络地图（`rework-home-map-content-first` 增补底部前景坞） | 十站 3D 舞台需要固定视口栅格 | 1440×900 / 1920×1080 | 页面级不滚动，舞台内可自由缩放；前景坞横跨视口底，<1240px 坞内单行横向滚动 | `<768px` 不渲染地图，回落单栏阅读壳 |
 | ↳ `rework-home-dock-visual-first` 增补 | 同上，只改坞的解剖：坞内轨道 `56px \| 4 × minmax(0,1fr)`（左端控制列 + 四个等宽阶段格），「下一步」区删除，坞高 200 / 折叠 52（晚间现代化：无衬线 + 等宽数字、最小 12px） | 图形为主、零说明句零数字；动作并入格头右端刊头槽；动效允许只动 transform / opacity / box-shadow 的 keyframes | 同上 | 同上；窄格（240px）格头细线收短箭头、状态词隐藏，动作不丢 | 同上（不新增分区、不改模式枚举，`ui-approval` 已于 2026-12-09 重置并通过） |
+| ↳ `rework-home-dock-handle-and-source-jump` 增补（2026-12-17） | 同上，只改坞的解剖：坞内轨道 `4 × minmax(0,1fr)`（**左端控制列删除**，四格铺满、最小宽 1016 → 960）；折叠按钮改为**骑在坞上沿正中的把手**（`position:absolute; top:-10px; left:50%; translateX(-50%)`，不占栅格；把手条 32×20 上圆下方，按钮 24×16；读取失败时重试图标并排在把手内、仍是全坞唯一全局重试）；坞高 200 / 折叠 52 不变，但**坞高与地图画布高各自用 `height` 过渡同步连续变化**（`--duration-base` + `--ease-spring`，登记在册的布局属性动画例外，仅此两处），画布缓冲在尺寸稳定后只重分配一次 | 同上；① 格正常源瓦片可点（`AppButton`，进 tab 序列，点开三栏阅读层按 `feedId` 过滤），待修托盘图标仍只 hover | 同上 | 同上；把手不压任一格头（坞内重叠 10px < 格头 padding-top 16px） | 同上（不新增分区、不改模式枚举，`ui-approval` 2026-12-17 approved） |
 
 登记后如信息架构或布局模式再变（例如新增第五区），MUST 回到该 change 的 `ui-design.md` 重置 `ui-approval` 并更新本表。
 
@@ -304,7 +309,7 @@ UI 复审 MUST NOT 只覆盖本次 change 新增组件/原型对照；涉及共�
 | `MarginNotesRail.vue` | 9100 | 主动重构该批注侧栏时改取 `Z_INDEX.readingDialog` |
 | `ArticlePreviewModal.vue` | 9100 / 9200（本地常量） | 主动重构该预览弹窗时改取 `Z_INDEX.readingDialog` / `Z_INDEX.readingFullscreen` |
 | ~~`AppTooltip.vue`~~ | ~~9999~~ | ✅ 已收敛（`standardize-ui-primitives-and-motion`）：内胆换 `UTooltip`，层级取 `Z_INDEX.toast` |
-| ~~`FeedActionMenu.vue`~~ | ~~9999~~ | ✅ 已收敛（同上）：改 `AppDropdownMenu`，层级取 `popover` 档 |
+| ~~`FeedActionMenu.vue`~~ | ~~9999~~ | ✅ 已收敛（同上）：改 `AppDropdownMenu`，层级取 `popover` 档；组件已随 `remove-sidebar-feed-action-menu` 删除 |
 | ~~`NotifyContainer.vue`~~ | ~~9999（Tailwind `z-[9999]`）~~ | ✅ 已收敛（同上）：层级取 `Z_INDEX.toast` |
 | ~~`AppSidebarDrawer.vue`~~ | ~~1000 / 1001~~ | ✅ 已收敛（同上）：遮罩 `Z_INDEX.dialog` + 面板 `nestedOverlayZ(Z_INDEX.dialog)` |
 | `DateAssociationMarker.vue` | 1000 | 主动重构该标记时收敛到档位表（`Z_INDEX.dialog`） |

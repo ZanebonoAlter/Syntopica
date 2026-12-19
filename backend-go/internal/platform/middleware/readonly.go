@@ -21,9 +21,7 @@ func IsDemoReadOnly() bool {
 // In demo mode it:
 //   - allows CORS preflight (OPTIONS),
 //   - allows GET (the only method needed to browse the product),
-//   - rejects every other method with 405,
-//   - additionally rejects two GET SSE endpoints that trigger background work
-//     (tag merge scan/evaluate streams).
+//   - rejects every other method with 405.
 func ReadOnly() gin.HandlerFunc {
 	if !IsDemoReadOnly() {
 		return func(c *gin.Context) { c.Next() }
@@ -38,17 +36,6 @@ func ReadOnly() gin.HandlerFunc {
 
 		// Non-GET methods mutate state or trigger workloads; block them.
 		if c.Request.Method != http.MethodGet {
-			c.AbortWithStatusJSON(http.StatusMethodNotAllowed, gin.H{
-				"error": "read-only demo",
-			})
-			return
-		}
-
-		// A handful of GET endpoints stream long-running side effects (embedding
-		// generation + LLM calls). Block them explicitly.
-		path := c.Request.URL.Path
-		if strings.HasSuffix(path, "/merge-preview/scan/stream") ||
-			strings.HasSuffix(path, "/merge-preview/evaluate/stream") {
 			c.AbortWithStatusJSON(http.StatusMethodNotAllowed, gin.H{
 				"error": "read-only demo",
 			})

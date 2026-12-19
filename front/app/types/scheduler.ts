@@ -85,7 +85,6 @@ export interface SchedulerLastRunSummary {
 	timed_out?: boolean
 	// Fields from scheduler job results
 	last_ai_call_logs_deleted?: number
-	last_otel_spans_deleted?: number
 	affected_count?: number
 	recovered_count?: number
 	updated_count?: number

@@ -171,7 +171,7 @@ func DeduplicateTags(ctx context.Context, tags []repository.TagInput, articleIDS
 	var result []repository.TagInput
 	for i, a := range alive {
 		if a {
-			result = append(result, tags[i])
+			result = append(result, tags[i]) //nolint:gosec // 误报：alive 与 tags 等长且由 range alive 索引
 		}
 	}
 	return result

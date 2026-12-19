@@ -44,10 +44,6 @@ func newMockAirouter() *mockAirouter {
 	}
 }
 
-func (m *mockAirouter) add(operation string, msgPrefix string, content string) {
-	m.results[operation+"|"+msgPrefix] = content
-}
-
 func (m *mockAirouter) Chat(ctx context.Context, req airouter.ChatRequest) (*airouter.ChatResult, error) {
 	m.calls = append(m.calls, req)
 
@@ -767,22 +763,4 @@ func TestFormatPeriodLabel(t *testing.T) {
 			}
 		})
 	}
-}
-
-// weekBoundaries returns (Monday 00:00, Monday 00:00 next week) for t.
-func weekBoundaries(t time.Time) (mon, nextMon time.Time) {
-	return weekRange(t)
-}
-
-// weekRange helper for test use.
-func weekRange(t time.Time) (from, to time.Time) {
-	weekday := t.Weekday()
-	daysFromMonday := int(weekday) - int(time.Monday)
-	if daysFromMonday < 0 {
-		daysFromMonday += 7
-	}
-	monday := t.AddDate(0, 0, -daysFromMonday)
-	from = time.Date(monday.Year(), monday.Month(), monday.Day(), 0, 0, 0, 0, t.Location())
-	to = from.AddDate(0, 0, 7)
-	return
 }

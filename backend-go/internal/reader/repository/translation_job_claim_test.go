@@ -1,53 +1,35 @@
 package repository
 
 import (
-	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/testutil"
 )
 
 // ============================================================================
 // 翻译作业领取 / 租约 fencing 包级测试（add-feed-auto-translate R-1）
-// 文件型 sqlite：只有独立连接池才能验证「两个 worker 抢同一条作业」。
+// 隔离 testcontainer PG：并发用例的两个 worker 各开一个事务、各拿一条池连接，
+// 靠数据库真实的行锁/条件更新定胜负（生产语义，不用单连接 SQLite 假并发）。
 // ============================================================================
 
-func openTranslationClaimDB(t *testing.T, dsn string) *gorm.DB {
+func setupTranslationClaimTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
-	raw, err := db.DB()
-	require.NoError(t, err)
-	// 一个句柄一条连接：让两个句柄真的是两条独立连接，而不是同池复用。
-	raw.SetMaxOpenConns(1)
-	return db
+	// golden schema 已由生产迁移建出 uq_translation_jobs_article_active 与
+	// fk_translation_jobs_article，不再手工建唯一索引。
+	return testutil.SetupTestDB(t)
 }
 
-func setupTranslationClaimTestDB(t *testing.T) (*gorm.DB, string) {
-	t.Helper()
-	dsn := fmt.Sprintf("file:%s", filepath.Join(t.TempDir(), "claim.db"))
-	db := openTranslationClaimDB(t, dsn)
-	require.NoError(t, db.AutoMigrate(&models.Feed{}, &models.Article{}, &models.TranslationJob{}))
-	// 生产迁移 20261210_0001 建的部分唯一索引（sqlite 测试库由 AutoMigrate 建模）。
-	require.NoError(t, db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_translation_jobs_article_active
-		ON translation_jobs (article_id) WHERE status IN ('pending', 'leased')`).Error)
-	return db, dsn
-}
-
-// 两个独立连接同时领取同一条作业：只有一方拿到，attempt_count 只 +1。
+// 两个并发事务同时领取同一条作业：只有一方拿到，attempt_count 只 +1。
 func TestClaimTranslationJobsConcurrentClaimLeasesOnce(t *testing.T) {
-	db, dsn := setupTranslationClaimTestDB(t)
+	db := setupTranslationClaimTestDB(t)
 	feed, article := seedTranslationArticle(t, db, "translation-claim-race")
 	job, err := EnqueueTranslation(db, article.ID, feed.ID, models.TranslationReasonArticleCreated, false)
 	require.NoError(t, err)
-
-	second := openTranslationClaimDB(t, dsn)
 
 	type claimResult struct {
 		claimed []models.TranslationJob
@@ -55,12 +37,13 @@ func TestClaimTranslationJobsConcurrentClaimLeasesOnce(t *testing.T) {
 	}
 	start := make(chan struct{})
 	results := make(chan claimResult, 2)
-	for _, handle := range []*gorm.DB{db, second} {
-		go func(handle *gorm.DB) {
+	for range 2 {
+		go func() {
 			<-start
-			claimed, _, claimErr := ClaimTranslationJobs(handle, 1, time.Minute)
+			// 同一个池的两个事务各占一条连接，彼此独立。
+			claimed, _, claimErr := ClaimTranslationJobs(db, 1, time.Minute)
 			results <- claimResult{claimed: claimed, err: claimErr}
-		}(handle)
+		}()
 	}
 	close(start)
 
@@ -80,7 +63,7 @@ func TestClaimTranslationJobsConcurrentClaimLeasesOnce(t *testing.T) {
 
 // 租约过期：leased → pending 被回收，可再次领取。
 func TestClaimTranslationJobsReclaimsExpiredLease(t *testing.T) {
-	db, _ := setupTranslationClaimTestDB(t)
+	db := setupTranslationClaimTestDB(t)
 	feed, article := seedTranslationArticle(t, db, "translation-claim-expired")
 	job, err := EnqueueTranslation(db, article.ID, feed.ID, models.TranslationReasonArticleCreated, false)
 	require.NoError(t, err)
@@ -110,7 +93,7 @@ func TestClaimTranslationJobsReclaimsExpiredLease(t *testing.T) {
 
 // 用完重试次数的 pending 作业在领取时收口为 failed，文章同步转 failed。
 func TestClaimTranslationJobsExhaustsSpentAttempts(t *testing.T) {
-	db, _ := setupTranslationClaimTestDB(t)
+	db := setupTranslationClaimTestDB(t)
 	feed, article := seedTranslationArticle(t, db, "translation-claim-exhausted")
 	job, err := EnqueueTranslation(db, article.ID, feed.ID, models.TranslationReasonArticleCreated, false)
 	require.NoError(t, err)
@@ -140,7 +123,7 @@ func TestClaimTranslationJobsExhaustsSpentAttempts(t *testing.T) {
 
 // 租约 fencing：作业被回收重领后，旧持有者的完成写入必须被拒且不落库。
 func TestMarkTranslationJobCompletedRejectsLostLease(t *testing.T) {
-	db, _ := setupTranslationClaimTestDB(t)
+	db := setupTranslationClaimTestDB(t)
 	feed, article := seedTranslationArticle(t, db, "translation-fencing")
 	_, err := EnqueueTranslation(db, article.ID, feed.ID, models.TranslationReasonArticleCreated, false)
 	require.NoError(t, err)

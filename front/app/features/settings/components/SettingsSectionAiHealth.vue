@@ -3,20 +3,22 @@ import { Icon } from '@iconify/vue'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAIAdminApi } from '~/api'
+import type { AICallLogSuccessMode } from '~/api/aiAdmin'
 import type { AIHealthSnapshot } from '~/types'
 import AppSectionHeader from '~/components/ui/AppSectionHeader.vue'
-import AppToggle from '~/components/ui/AppToggle.vue'
 import AppButton from '~/components/ui/AppButton.vue'
+import AppSelect from '~/components/ui/AppSelect.vue'
+import AppSkeleton from '~/components/ui/AppSkeleton.vue'
 import DegradationPanel from './DegradationPanel.vue'
 import { useHealthReprobe } from '~/composables/useHealthReprobe'
+import { useNotify } from '~/composables/useNotify'
 
 const router = useRouter()
+const notify = useNotify()
 
 const loading = ref(false)
-const saving = ref(false)
 const error = ref<string | null>(null)
 const snapshot = ref<AIHealthSnapshot | null>(null)
-const autoStart = ref(false)
 const { reprobing, reprobeHealth } = useHealthReprobe()
 
 const capabilityLabels: Record<string, string> = {
@@ -44,29 +46,10 @@ async function loadHealth() {
     const res = await useAIAdminApi().getHealth()
     if (!res.success || !res.data) throw new Error(res.error || '加载 AI 健康状态失败')
     snapshot.value = res.data
-    autoStart.value = res.data.auto_start_models
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载 AI 健康状态失败'
   } finally {
     loading.value = false
-  }
-}
-
-async function toggleAutoStart(value: boolean) {
-  if (saving.value) return
-  saving.value = true
-  error.value = null
-  const previous = autoStart.value
-  autoStart.value = value
-  try {
-    const res = await useAIAdminApi().setAutoStartModels(value)
-    if (!res.success || !res.data) throw new Error(res.error || '保存失败')
-    autoStart.value = res.data.enabled
-  } catch (err) {
-    autoStart.value = previous
-    error.value = err instanceof Error ? err.message : '保存失败'
-  } finally {
-    saving.value = false
   }
 }
 
@@ -75,13 +58,76 @@ async function handleReprobe() {
   const snap = await reprobeHealth()
   if (snap) {
     snapshot.value = snap
-    autoStart.value = snap.auto_start_models
   }
 }
 
-onMounted(() => { void loadHealth() })
+/** 调用日志记录模式（ai-logging「成功调用记录模式开关」）：改选即保存，失败回滚到改选前的值 */
+const LOG_MODE_OPTIONS: { label: string, value: AICallLogSuccessMode }[] = [
+  { label: '仅失败与降级', value: 'off' },
+  { label: '抽样记录成功（1/10）', value: 'sampled' },
+  { label: '全部记录', value: 'all' },
+]
 
-/** 降级事件「定位」：跳能力路由 section，并携带 focus_capability 供链式卡片滚动+脉冲 */
+const LOG_MODE_LABELS: Record<AICallLogSuccessMode, string> = {
+  off: '仅失败与降级',
+  sampled: '抽样记录成功',
+  all: '全部记录',
+}
+
+const logMode = ref<AICallLogSuccessMode | null>(null)
+const logModeLoading = ref(true)
+const logModeSaving = ref(false)
+const logModeLoadError = ref<string | null>(null)
+
+function normalizeLogMode(raw: unknown): AICallLogSuccessMode | null {
+  return raw === 'off' || raw === 'sampled' || raw === 'all' ? raw : null
+}
+
+async function loadLogMode() {
+  logModeLoading.value = true
+  logModeLoadError.value = null
+  try {
+    const res = await useAIAdminApi().getSettings()
+    if (!res.success || !res.data) throw new Error(res.error || '读取调用日志记录模式失败')
+    // 旧后端不带该字段时按后端默认值 off 处理，不报读取失败
+    logMode.value = normalizeLogMode(res.data.ai_call_log_success_mode) ?? 'off'
+  } catch (err) {
+    logMode.value = null
+    logModeLoadError.value = err instanceof Error ? err.message : '读取调用日志记录模式失败'
+  } finally {
+    logModeLoading.value = false
+  }
+}
+
+function rollbackLogMode(prev: AICallLogSuccessMode, detail: string) {
+  logMode.value = prev
+  notify.error(detail || `保存失败，已恢复为 ${LOG_MODE_LABELS[prev]}`)
+}
+
+async function pickLogMode(next: string) {
+  const prev = logMode.value
+  const nextMode = normalizeLogMode(next)
+  if (!prev || !nextMode || nextMode === prev || logModeSaving.value) return
+  logMode.value = nextMode
+  logModeSaving.value = true
+  try {
+    const res = await useAIAdminApi().saveSettings({ ai_call_log_success_mode: nextMode })
+    if (!res.success) {
+      rollbackLogMode(prev, res.error || '')
+    }
+  } catch (err) {
+    rollbackLogMode(prev, err instanceof Error ? err.message : '')
+  } finally {
+    logModeSaving.value = false
+  }
+}
+
+onMounted(() => {
+  void loadHealth()
+  void loadLogMode()
+})
+
+/** 降级事件「定位」：跳能力路由 section；路由页把 focus_capability 当选中能力处理 */
 function locateCapability(capability: string) {
   void router.push({ query: { section: 'capability-routes', focus_capability: capability } })
 }
@@ -154,16 +200,6 @@ function locateCapability(capability: string) {
         <p class="health-note">健康快照由启动探测刷新；未就绪时后端每 60 秒自动重试，也可点「重新检测」立即重探。</p>
       </template>
 
-      <div class="health-auto-start">
-        <div class="flex items-center gap-2.5">
-          <AppToggle :model-value="autoStart" :disabled="saving" @update:model-value="toggleAutoStart" />
-          <span class="text-sm font-medium" style="color: var(--color-text-primary)">自动拉起本地模型（auto_start_models）</span>
-        </div>
-        <p class="text-xs mt-1.5" style="color: var(--color-text-muted)">
-          开启后，后端启动时会自动拉起配了启动命令且探测不通的本地模型进程（如 llama.cpp）。命令将以后台方式执行，请确保命令可信。
-        </p>
-      </div>
-
       <div v-if="error" class="rounded-lg px-4 py-2.5 text-xs flex items-center gap-2" style="background: var(--color-error-bg, rgba(196, 47, 60, 0.1)); border: 1px solid var(--color-error-border, rgba(196, 47, 60, 0.25)); color: var(--color-error)">
         <Icon icon="mdi:alert-circle" width="14" height="14" /> {{ error }}
         <AppButton variant="ghost" size="sm" class="ml-auto" @click="loadHealth">重试</AppButton>
@@ -173,10 +209,88 @@ function locateCapability(capability: string) {
 
   <!-- 降级观测块（ai-route-observability）：只读，位于健康快照下方 -->
   <DegradationPanel @locate="locateCapability" />
+
+  <!-- 调用日志记录（ai-logging 成功调用记录模式开关）：改选即保存，位于降级观测块下方 -->
+  <div class="log-mode-card">
+    <AppSectionHeader
+      title="调用日志记录"
+      description="只影响日志明细（失败与降级始终记录），不影响统计数字。"
+      icon-name="mdi:text-box"
+    />
+    <div class="log-mode-row">
+      <div class="log-mode-field" :class="{ 'log-mode-field--loading': logModeLoading }">
+        <div class="log-mode-field__control">
+          <AppSelect
+            :model-value="logMode"
+            :items="LOG_MODE_OPTIONS"
+            :disabled="logModeLoading || logModeSaving || !logMode"
+            aria-label="调用日志记录模式"
+            data-testid="ai-call-log-mode"
+            @update:model-value="pickLogMode"
+          />
+        </div>
+        <!-- 首载占位：与下拉同形，未返回前不闪默认值 -->
+        <AppSkeleton
+          v-if="logModeLoading"
+          class="log-mode-field__skeleton"
+          variant="text"
+          :height="34"
+          data-testid="ai-call-log-mode-skeleton"
+        />
+      </div>
+      <div v-if="logModeLoadError" class="log-mode-load-error" role="alert">
+        <span>{{ logModeLoadError }}</span>
+        <AppButton variant="ghost" size="sm" @click="loadLogMode">重试</AppButton>
+      </div>
+    </div>
+  </div>
   </div>
 </template>
 
 <style scoped>
+.log-mode-card {
+  border-radius: 12px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-elevated);
+  padding: 14px 20px 16px;
+}
+
+.log-mode-card :deep(.app-section-header) {
+  margin-bottom: 10px;
+}
+
+.log-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.log-mode-field {
+  position: relative;
+  width: 220px;
+  max-width: 100%;
+  flex: none;
+}
+
+/* 首载时下拉留在 DOM 里但禁用 + 视觉隐藏，由同形骨架屏占位 */
+.log-mode-field--loading .log-mode-field__control {
+  visibility: hidden;
+}
+
+.log-mode-field__skeleton {
+  position: absolute;
+  inset: 0;
+}
+
+.log-mode-load-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-error);
+}
+
 .health-card {
   border-radius: 12px;
   border: 1px solid var(--color-border-subtle);
@@ -307,10 +421,5 @@ function locateCapability(capability: string) {
   font-size: 11px;
   color: var(--color-text-muted);
   margin: 0;
-}
-
-.health-auto-start {
-  border-top: 1px solid var(--color-border-subtle);
-  padding-top: 16px;
 }
 </style>

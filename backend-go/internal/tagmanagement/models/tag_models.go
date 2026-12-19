@@ -31,22 +31,6 @@ type TopicTagEmbedding struct {
 	TopicTag *models.TopicTag `gorm:"foreignKey:TopicTagID;constraint:OnDelete:CASCADE" json:"topic_tag,omitempty"`
 }
 
-// TagMergeSuggestion records a pair of similar tags proposed for manual merging.
-type TagMergeSuggestion struct {
-	ID            uint      `gorm:"primaryKey" json:"id"`
-	NewTagID      uint      `gorm:"uniqueIndex:idx_tag_merge_suggestion_pair" json:"new_tag_id"`
-	ExistingTagID uint      `gorm:"uniqueIndex:idx_tag_merge_suggestion_pair" json:"existing_tag_id"`
-	NewLabel      string    `gorm:"size:160" json:"new_label"`
-	ExistingLabel string    `gorm:"size:160" json:"existing_label"`
-	Category      string    `gorm:"size:20" json:"category"`
-	Similarity    float64   `gorm:"index:idx_tag_merge_suggestion_status_sim" json:"similarity"`
-	Status        string    `gorm:"size:20;default:pending;index:idx_tag_merge_suggestion_status_sim" json:"status"` // pending, merged, dismissed
-	Source        string    `gorm:"size:20" json:"source"`                                                           // incremental, full_scan
-	LLMVerdict    string    `gorm:"type:text" json:"llm_verdict"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-}
-
 // TopicTagAnalysis 主题标签分析快照
 type TopicTagAnalysis struct {
 	ID           uint64    `gorm:"primaryKey" json:"id"`

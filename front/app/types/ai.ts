@@ -2,6 +2,7 @@
  * AI 相关类型定义（ai-provider-model-overhaul D7/D8：vendor / model / route 三层模型，
  * 字段对齐 backend-go/internal/admin/handler/ai_handler.go 响应，snake_case）
  */
+import type { ApiResponse } from './api'
 
 /**
  * AI 设置数据
@@ -29,6 +30,9 @@ export type StructuredOutputMode = 'json_schema' | 'json_object' | 'none'
 
 /** 模型功能类型（与 provider_type 协议维度正交） */
 export type ModelKind = 'llm' | 'embedding'
+
+/** 模型规格元数据来源：手动填写 / models.dev 目录填入 */
+export type ModelMetadataSource = 'manual' | 'models_dev'
 
 /** provider 协议类型（仅两种 client 实现） */
 export type ProviderType = 'openai_compatible' | 'ollama'
@@ -90,6 +94,16 @@ export interface AIModel {
   /** ok=最近探测可达；stale=上游清单已消失 */
   status: 'ok' | 'stale'
   last_seen_at: string | null
+  /** 显示名称（空=未设置，界面优先展示；回退模型名） */
+  display_name: string | null
+  /** 上下文窗口（tokens；null=未设置） */
+  context_window: number | null
+  /** 最大输出 tokens（null=未设置） */
+  max_output_tokens: number | null
+  /** 是否支持图片输入 */
+  supports_vision: boolean
+  /** 模型规格元数据来源 */
+  metadata_source: ModelMetadataSource
   /** GET /ai/models 附加：vendor 摘要 */
   vendor?: { id: number; name: string; provider_type: ProviderType; base_url: string }
   /** enabled && status=ok && vendor.enabled（绑定候选过滤，列表端点附加） */
@@ -136,12 +150,42 @@ export interface RouteSaveRequest {
   bindings: Array<{ model_id: number; thinking_level?: ThinkingLevel | null }>
 }
 
-/** PUT /ai/models/:id 请求体（thinking_level 空串=清除，继承全局默认档） */
+/** PUT /ai/models/:id 请求体（空串 / 0=清除；metadata_source 缺省或空串保持原值） */
 export interface AIModelUpdateRequest {
   enabled?: boolean
   model_kind?: ModelKind
   thinking_level?: string | null
   supports_xhigh_max?: boolean
+  display_name?: string
+  context_window?: number
+  max_output_tokens?: number
+  supports_vision?: boolean
+  metadata_source?: ModelMetadataSource
+}
+
+/** POST /ai/models/:id/test 响应 data */
+export interface AIModelTestData {
+  latency_ms: number
+  model_kind: ModelKind
+}
+
+/** GET /ai/model-catalog/lookup 命中元数据 */
+export interface AIModelCatalogData {
+  source: string
+  provider_id: string
+  provider_name: string
+  model_id: string
+  model_name: string
+  context_window: number | null
+  max_output_tokens: number | null
+  /** 目录未提供图片模态信息时为 null（填入时不覆盖草稿） */
+  supports_vision: boolean | null
+}
+
+/** GET /ai/model-catalog/lookup 响应（found/reason 由 apiClient 顶层透传） */
+export type AIModelCatalogLookupResponse = ApiResponse<AIModelCatalogData> & {
+  found?: boolean
+  reason?: 'not_found' | 'upstream_unavailable'
 }
 
 /** POST /ai/vendors/:id/models/refresh 响应：清单 diff */
@@ -155,6 +199,14 @@ export interface VendorModelsRefreshResult {
 export interface VendorDeleteResult {
   deleted_models: number
   detached_bindings: number
+}
+
+/** GET /api/ai/embedding-dimension：已写入向量中行数最多的维度和模型组合。 */
+export interface EmbeddingDimensionInfo {
+  empty: boolean
+  dimension: number | null
+  model: string | null
+  rows: number
 }
 
 /** GET /api/ai/health 的单条路由健康明细 */

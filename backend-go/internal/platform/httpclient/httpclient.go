@@ -1,8 +1,7 @@
-// Package httpclient provides a factory for outbound *http.Client instances
-// whose transport is wrapped with OpenTelemetry (otelhttp) so every outbound
-// call becomes a SpanKind=Client span with trace context (traceparent)
-// propagated to downstream services. Business code constructs clients via
-// httpclient.New instead of bare &http.Client{}.
+// Package httpclient provides a factory for outbound *http.Client instances.
+// Business code constructs clients via httpclient.New instead of bare
+// &http.Client{}. The outbound-OpenTelemetry transport wrapping was retired
+// by retire-otel-tracing together with the otel_spans storage chain.
 package httpclient
 
 import (
@@ -14,19 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
-
-// instrumentHTTP toggles otelhttp transport wrapping. Set once at startup
-// from main.go via SetInstrumentation based on config.Tracing.InstrumentHTTP.
-var instrumentHTTP = true
-
-// SetInstrumentation toggles otelhttp wrapping globally. When false, New
-// returns a plain client (current behaviour, for troubleshooting).
-func SetInstrumentation(enabled bool) {
-	instrumentHTTP = enabled
-}
 
 // proxyURLValue holds the globally configured outbound proxy as a *url.URL
 // (typed nil when unset). Stored atomically and read per request by the
@@ -125,10 +112,9 @@ func WithTimeout(d time.Duration) Option {
 	}
 }
 
-// WithTransport sets a custom base RoundTripper. When instrumentation is on,
-// this is wrapped by otelhttp; otherwise used as-is. An explicit transport
-// overrides both the crawling scope and the global proxy (caller takes
-// responsibility for proxying).
+// WithTransport sets a custom base RoundTripper used as-is. An explicit
+// transport overrides both the crawling scope and the global proxy (caller
+// takes responsibility for proxying).
 func WithTransport(rt http.RoundTripper) Option {
 	return func(c *http.Client) {
 		if rt != nil {
@@ -152,9 +138,7 @@ func WithCrawlScope() Option {
 	}
 }
 
-// New returns an *http.Client. When instrumentation is enabled, its transport
-// is wrapped with otelhttp.NewTransport so outbound calls produce
-// SpanKind=Client spans and propagate traceparent.
+// New returns an *http.Client.
 //
 // Default (no WithCrawlScope): an always-direct transport — stdlib defaults
 // with proxying disabled entirely, regardless of SetProxy or the
@@ -176,10 +160,6 @@ func New(opts ...Option) *http.Client {
 	if base == nil {
 		base = sharedDirect()
 	}
-	if instrumentHTTP {
-		c.Transport = otelhttp.NewTransport(base)
-	} else {
-		c.Transport = base
-	}
+	c.Transport = base
 	return c
 }

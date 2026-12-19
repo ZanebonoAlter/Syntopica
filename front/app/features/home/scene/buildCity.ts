@@ -20,8 +20,8 @@ import { station01, station02, station03, station04, station05 } from './station
 import type { TagLineParts } from './stationsHarbor'
 import { station06 } from './stationTower'
 import type { TowerParts } from './stationTower'
-import { station07 } from './stationHall'
-import type { HallParts } from './stationHall'
+import { HALL, station07 } from './stationHall'
+import type { BoardBays, HallParts } from './stationHall'
 import { station08, station09, station10 } from './stationsTown'
 import type { DiscoveryParts, PrintParts, ReaderParts } from './stationsTown'
 import { buildSky } from './sky'
@@ -31,8 +31,8 @@ import type { Dynamics } from './movers'
 import { animateDynamics } from './animate'
 import { batchStationMovers } from './instanceBatches'
 import { applyHour } from './dayNight'
-import type { DayNightCtx, HourSample } from './dayNight'
-import { INK_NIGHT_HEX, COOL_HEX, WARM_HEX } from './palette'
+import type { DayNightCtx, HourSample, SmokePuff } from './dayNight'
+import { INK_NIGHT_HEX, COOL_HEX, SMOKE_HEX, WARM_HEX } from './palette'
 import { createOrbit, fovForAspect, orbitPosition, stepOrbit } from './cameraRig'
 import type { OrbitState } from './cameraRig'
 import { lerp, smoothstep } from './mathx'
@@ -43,6 +43,11 @@ const ANCHOR_LIFT_STEP = 3
 const FOG_HEX = '#d8e6ee'
 const FOG_NEAR = 170
 const FOG_FAR = 470
+/** ⑦ 工位建造节拍：从西到东每跨延迟 0.06s，各用 0.35s smoothstep 立到 1；烟 1.5s 散开淡出。 */
+const BAY_BUILD_DELAY = 0.06
+const BAY_BUILD_DURATION = 0.35
+const BAY_SMOKE_DURATION = 1.5
+const BAY_SMOKE_COUNT = 6
 
 export interface StationNode {
   def: StationDef
@@ -56,7 +61,24 @@ export interface StationNode {
   lift: number
 }
 
+export interface SceneAnchor {
+  x: number
+  y: number
+  visible: boolean
+  index: number
+}
+
+export interface SceneAnchors {
+  bays: SceneAnchor[]
+  trucks: SceneAnchor[]
+  glider?: SceneAnchor
+}
+
 export interface CityModel {
+  readonly anchors: SceneAnchors
+  setBoardBays(boards: BoardBays): void
+  pickBay(ndcX: number, ndcY: number): number | null
+  pickGlider(ndcX: number, ndcY: number): boolean
   readonly T: ThreeModule
   readonly scene: Scene
   readonly camera: PerspectiveCamera
@@ -138,6 +160,12 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
   const stations: StationNode[] = []
   for (const def of STATION_DEFS) {
     const b = captureStation(T, k, def, builders[def.id])
+    // ⑦ 全部改为动态件，静态批的 verticesSince 不再包含厂房。
+    if (def.id === 7) {
+      b.box.setFromObject(hall.plinth)
+      for (const bay of hall.bays) b.box.expandByObject(bay.g)
+      b.topY = b.box.max.y
+    }
     const fallbackY = b.box.min.y + (b.topY - b.box.min.y) * 0.4
     stations.push({
       def, box: b.box, topY: b.topY, lift: 0,
@@ -150,9 +178,40 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
   const farBand = { value: 0 }
   const flushed = flushKit(k, height, farBand)
   const skyParts: SkyParts = buildSky(k, farBand)
+  // ⑦ 建造烟：复用 ④ 烟的几何与色（不新增 role），只在首屏 0 → N 时放一次。
+  const baySmoke: SmokePuff[] = []
+  const baySmokeGeo = skyParts.smoke[0]!.m.geometry
+  for (let i = 0; i < BAY_SMOKE_COUNT; i++) {
+    const mat = k.own(new T.MeshBasicMaterial({ color: SMOKE_HEX, transparent: true, opacity: 0, depthWrite: false }))
+    const m = new T.Mesh(baySmokeGeo, mat)
+    m.name = 'bay-smoke'
+    m.visible = false
+    scene.add(m)
+    baySmoke.push({ m, mat, ph: i / BAY_SMOKE_COUNT })
+  }
   const dynamics = createDynamics(k, { lighthouse, tagLine, tower, hall, report, discovery, reader, smoke: skyParts.smoke, clouds: [] })
 
-  const syncStationMovers = batchStationMovers(k, hall, discovery, reader)
+  const { sync: syncStationMovers, syncBays } = batchStationMovers(k, hall, discovery, reader)
+  const { x0, bw, z, y, d, nb } = HALL
+  const workshop = stations.find(s => s.def.id === 7)!
+  const bayBoxes = hall.bays.map(({ cx }) => new T.Box3(
+    new T.Vector3(cx - bw / 2, y, z - d / 2 - 4),
+    new T.Vector3(cx + bw / 2, y + 5, z + d / 2),
+  ))
+  const bayAnchors: Vector3[] = []
+  let bayShown = 0
+  let bayKnown = false
+  let baySmokePlayed = false
+  let baySmokeStart: number | null = null
+  const bayBuildStart: (number | null)[] = Array.from({ length: nb }, () => null)
+  const gliderBox = new T.Box3()
+  const gliderSize = new T.Vector3(3.2, 3.2, 3.2)
+  // 不进 flushKit 烘焙的接触阴影；昼夜系统按当前基座尺寸更新投影。
+  const shadow = new T.Mesh(k.ownGeometry(new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), flushed.shadowMat)
+  shadow.renderOrder = 3
+  scene.add(shadow)
+  const hallShadow = { m: shadow, x: workshop.def.x, z, w: nb * bw + 1.2, d: d + 0.8, h: 7, groundY: height(workshop.def.x, z) }
+  flushed.shadows.push(hallShadow)
 
   const scratch: DayNightCtx['scratch'] = {
     c1: new T.Color(),
@@ -169,7 +228,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     fog,
     reg: k.reg,
     shadows: flushed.shadows,
-    smoke: skyParts.smoke,
+    smoke: [...skyParts.smoke, ...baySmoke],
     glowMat: flushed.glowMat,
     beamMat: dynamics.beamMat,
     shadowMat: flushed.shadowMat,
@@ -227,7 +286,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     const dist = ray.direction.length()
     ray.direction.divideScalar(dist)
     for (const s of stations) {
-      if (s === self) continue
+      if (s === self || (s === workshop && !hall.plinth.visible)) continue
       const h = ray.intersectBox(s.box, hit)
       if (h && h.distanceTo(camera.position) < dist - 0.5) return false
     }
@@ -238,7 +297,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     const base = s.topY + 0.4
     let lift = 0
     for (; lift <= ANCHOR_LIFT_MAX; lift += ANCHOR_LIFT_STEP) {
-      s.anchor.set(s.def.x, base + lift, s.def.z)
+      s.anchor.set(s.roofAnchor.x, base + lift, s.def.z)
       if (visibleFrom(s.anchor, s)) break
     }
     s.lift = Math.min(lift, ANCHOR_LIFT_MAX)
@@ -253,9 +312,46 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     }
   }
 
+  const world = new T.Vector3()
+  let anchors: SceneAnchors = { bays: [], trucks: [] }
   let style: SceneStyle = 'B'
   let hour = initialHour
   flushed.setStyle(style)
+  /** ⑦ 建造动画与首屏烟：用场景时钟 dynamics.anim 驱动，不新开定时器。 */
+  function updateBays(anim: number): boolean {
+    let changed = false
+    for (const { index, g } of hall.bays) {
+      const start = bayBuildStart[index]
+      if (!g.visible || start == null) continue
+      const p = Math.min(1, Math.max(0, (anim - start) / BAY_BUILD_DURATION))
+      const next = Math.max(0.001, smoothstep(0, 1, p))
+      if (Math.abs(g.scale.y - next) > 1e-4) {
+        g.scale.y = next
+        g.updateMatrix()
+        changed = true
+      }
+      if (p >= 1) bayBuildStart[index] = null
+    }
+    if (baySmokeStart !== null) {
+      const t = (anim - baySmokeStart) / BAY_SMOKE_DURATION
+      if (t >= 1) {
+        baySmokeStart = null
+        baySmoke.forEach((p) => { p.m.visible = false; p.mat.opacity = 0 })
+      } else if (t >= 0) {
+        const cx = x0 + (bayShown * bw) / 2
+        for (const [i, p] of baySmoke.entries()) {
+          const spread = (i - (baySmoke.length - 1) / 2) * 1.6
+          const drift = (i % 2 === 0 ? -1 : 1) * (0.8 + i * 0.15)
+          p.m.position.set(cx + spread + drift * t * 2.3, y + 6 + t * 4.8, z - t * 1.4)
+          p.m.scale.setScalar(0.7 + t * 2.2)
+          p.mat.opacity = 0.55 * (1 - t) * smoothstep(0, 0.15, t)
+          p.m.visible = true
+        }
+      }
+    }
+    return changed
+  }
+
   const model: CityModel = {
     T,
     scene,
@@ -265,6 +361,71 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
     dayNight,
     dynamics,
     stationGroups: flushed.stationGroups,
+    get anchors() { return anchors },
+
+    setBoardBays(boards) {
+      // null：从没收到过真实板块 → 0 跨（不画空厂房，红线 4）；收到过 → 保上次（poll 失败不闪回 0）。
+      if (boards === null && bayKnown) return
+      const n = boards === null ? 0 : Math.min(nb, boards.length)
+      const prev = bayShown
+      if (boards !== null) bayKnown = true
+      bayAnchors.length = n
+      for (const { index, g, east, cx } of hall.bays) {
+        const visible = index < n
+        g.visible = visible
+        if (visible) {
+          bayAnchors[index] ??= new T.Vector3(cx, y + 4.2, z)
+          if (index >= prev) {
+            g.scale.y = 0.001
+            bayBuildStart[index] = dynamics.anim + index * BAY_BUILD_DELAY
+          }
+        } else {
+          bayBuildStart[index] = null
+        }
+        east.visible = index === n - 1
+        // 牌数是数据：未知（null）就不画牌，不填示意值（红线 4）。
+        const count = boards === null ? 0 : boards[index]?.lanes.length ?? 0
+        hall.plates[index]!.forEach((m, j) => { m.visible = visible && j < count })
+        hall.chutes[index]!.forEach((m, j) => { m.visible = visible && j < count })
+      }
+      if (n > 0 && prev === 0 && !baySmokePlayed) {
+        baySmokePlayed = true
+        baySmokeStart = dynamics.anim
+        baySmoke.forEach((p) => { p.m.visible = true })
+      }
+      bayShown = n
+      for (const { g } of hall.bays) g.updateMatrix()
+      hall.plinth.visible = shadow.visible = n > 0
+      hall.plinth.scale.x = Math.max(0.001, n / nb)
+      hallShadow.w = (nb * bw + 1.2) * hall.plinth.scale.x
+      hallShadow.x = hall.plinth.position.x + hallShadow.w / 2
+      workshop.box.max.x = x0 + n * bw + 0.6
+      workshop.roofAnchor.x = workshop.fallbackAnchor.x = x0 + n * bw / 2
+      syncBays()
+      syncStationMovers()
+      applyHour(dayNight, hour)
+    },
+
+    pickBay(nx, ny) {
+      raycaster.setFromCamera(ndc.set(nx, ny), camera)
+      let nearest = Infinity
+      let result: number | null = null
+      for (const { index, g } of hall.bays) {
+        if (!g.visible || !raycaster.ray.intersectBox(bayBoxes[index]!, hit)) continue
+        const distance = hit.distanceToSquared(camera.position)
+        if (distance < nearest) {
+          nearest = distance
+          result = index
+        }
+      }
+      return result
+    },
+
+    pickGlider(nx, ny) {
+      raycaster.setFromCamera(ndc.set(nx, ny), camera)
+      gliderBox.setFromCenterAndSize(dynamics.searchBranch.cargo.getWorldPosition(world), gliderSize)
+      return raycaster.ray.intersectsBox(gliderBox)
+    },
 
     setStyle(next) {
       if (next === style) return
@@ -298,6 +459,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
 
     animate(dt) {
       animateDynamics(dynamics, dt, dayNight.night, dayNight.tint)
+      if (updateBays(dynamics.anim)) syncBays()
       syncStationMovers()
       skyParts.waterU.uTime.value = dynamics.anim
     },
@@ -319,6 +481,20 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
           fallback: projectAnchor(s.fallbackAnchor, width, height),
         }
       }
+      const project = (point: Vector3, index: number): SceneAnchor => {
+        const { x, y, inFrustum } = projectAnchor(point, width, height)
+        return { x, y, index, visible: inFrustum }
+      }
+      const projectTruck = ({ g }: { g: Group }, i: number): SceneAnchor => {
+        const anchor = project(g.getWorldPosition(world), i)
+        // 停机时货车整组隐藏：锚点跟着不可见，气泡不会悬在空位。
+        return { ...anchor, visible: anchor.visible && g.visible }
+      }
+      anchors = {
+        bays: bayAnchors.map(project),
+        trucks: dynamics.trucks.map(projectTruck),
+        glider: project(dynamics.searchBranch.cargo.getWorldPosition(world), 0),
+      }
       return out
     },
 
@@ -328,6 +504,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
       let best: StationId | null = null
       let bestD = Infinity
       for (const s of stations) {
+        if (s === workshop && !hall.plinth.visible) continue
         const h = raycaster.ray.intersectBox(s.box, hit)
         if (!h) continue
         const d = h.distanceTo(camera.position)
@@ -347,7 +524,7 @@ export function buildCity(T: ThreeModule, scene: Scene, initialHour: number): Ci
       scene.clear()
     },
   }
-  model.applyHour(initialHour)
+  model.setBoardBays(null)
   model.animate(0) // 减动或首拍即停时也有正确的初始位姿。
   return model
 }

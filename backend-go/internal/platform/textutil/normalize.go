@@ -1,9 +1,7 @@
 // Package textutil holds pure text-manipulation helpers shared across layers.
 // It is a leaf package (no syntopica-internal dependencies) so it can be
 // imported from both internal/platform/database and
-// internal/tagmanagement/service/core without forming an import cycle
-// (core itself depends on database via quality_score, so database cannot
-// import core back).
+// internal/tagmanagement/service/core without forming an import cycle.
 package textutil
 
 import (

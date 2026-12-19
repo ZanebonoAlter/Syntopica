@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"syntopica-backend/internal/datasources"
-	"syntopica-backend/internal/datasources/wiring"
+	"syntopica-backend/internal/datasources/wiring" //nolint:depguard // backend-architecture-gates: 临时豁免 admin/handler→datasources/wiring，解除条件=B 档收口时改走 datasources root 门面 re-export
 	"syntopica-backend/internal/platform/aisettings"
 	"syntopica-backend/internal/platform/database"
 	"syntopica-backend/internal/platform/logging"

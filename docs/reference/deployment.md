@@ -80,8 +80,14 @@ demo 镜像 tag 默认 `latest`；**远端旧 tag 镜像不删**，回滚用 `DE
 → 安全断言（无 ai_call_logs / 无 schema_migrations / ai_providers.api_key 全空；
    任一命中即中止，不归档不推送——宁可演示数据旧一周）
 → seed 归档轮换（demo/seed/seed-YYYYMMDD-HHMM.sql，只留最近 2 份，gitignore 不入库）
-→ deploy-remote.sh --demo（构建镜像→推送→拉起）→ /health 复检
+→ deploy-remote.sh --demo（构建镜像→推送→拉起）→ /health 复检 → 等容器日志出现 `[demo] seed import complete`
+   （`/health` 在灌 seed 前就 200，不代表可用——2026-12-13 清场名单漏表致导入主键冲突、
+   容器重启循环 2073 次而 health 阶段报成功；`IMPORT_TIMEOUT` 默认 600s，超时即失败）
 ```
+
+**清场名单与导出白名单必须一致**：`demo/entrypoint.sh` 导入前清空的表 = `backend-go/cmd/dump-sanitizer/tables.go`
+导出的表。给导出加表时必须同步改 entrypoint，改完跑 `bash scripts/deploy/demo-entrypoint.smoke.sh`
+（纯文本比对，点名差异表；漏表 = demo postgres 不重启时残留旧行 → 主键冲突 → 重启循环）。
 
 **安装**（一次性，本机是开发树莓派；演示机零改动）：
 
@@ -240,7 +246,7 @@ cargo run -j 2 -- --local
 | 边车就绪前退出 | 失败页显示退出码；包文件不全会指出缺项，收到过 `stage` 事件则附上边车日志路径 |
 | 启动超时 | 60s 没收到新事件即超时，每收到一条事件就续期，但总等待不超过 180s。超时结束边车并显示失败页 |
 | 就绪后边车退出 | 转失败页「本地服务已退出」，点「重试」重新启动（新随机端口） |
-| 壳被强杀 | 边车 stdin 管道读到 EOF 后走优雅关停并停库；Unix 还会检测父进程号变化，Windows 靠管道 |
+| 壳被强杀 | 两条信号取先到：父进程句柄失效（Windows，内核对象，强杀也必然触发）、边车 stdin 管道读到 EOF；Unix 还会检测父进程号变化。触发后边车优雅关停并停库，不留孤儿 PostgreSQL |
 
 **已知限制**：
 
@@ -425,6 +431,24 @@ bash scripts/dev/start-dev.sh back --restart   # 或手动重启 go run
 **红线量、排查顺序、明确不该做的事**（例如为什么不能调小 `max_wal_size`、为什么 `write=` 不是卡顿证据、为什么 `autovacuum_count=0` 不能当证据）→ [standard/backend/storage-io.md](./standard/backend/storage-io.md)。
 
 **日常巡检**：`bash scripts/harness/sd-card-io-guard.sh`（默认 dry-run）检查 IO 延迟、磁盘水位、WAL 体积、表膨胀、testcontainers 泄漏、journald 生效状态；`--snapshot` 写现场快照到 `~/.syntopica/logs/`。
+
+#### journald 必须落到磁盘（否则重启后查不到上一轮）
+
+树莓派官方包 `raspberrypi-sys-mods` 在 `/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf` 里写了 `Storage=volatile`，它**排在你改的 `/etc/systemd/journald.conf` 之后**，会把它覆盖掉——这就是「明明配了 persistent、重启后日志还是没了」的原因。正确做法是加一个**文件名排序更靠后**的 drop-in（systemd 按文件名合并，后者覆盖前者）：
+
+```bash
+sudo mkdir -p /etc/systemd/journald.conf.d        # 本机原本没有这个目录
+sudo tee /etc/systemd/journald.conf.d/99-persistent-storage.conf >/dev/null <<'EOF'
+[Journal]
+Storage=persistent
+EOF
+sudo systemctl restart systemd-journald && sudo journalctl --flush
+```
+
+- **不要改 `/usr/lib/` 里那个文件**：`raspberrypi-sys-mods` 一升级就覆盖回去，而且没人会想到是这个原因。
+- 判据取**合并后的末值**且只认 `[Journal]` 段：`systemd-analyze cat-config systemd/journald.conf | awk '/^\[Journal\]/{f=1;next} /^\[/{f=0} f&&/^Storage=/{v=$0} END{print v}'`。
+- 落盘后会占 SD 卡空间，上限由主配置 `SystemMaxUse=1G` 控制（实测 283MB）。这是**有意用少量 SD 写入换重启后的证据**。
+- 跨重启判据不是「`--list-boots` 有两行」（那只证明有历史），而是**上一轮的 boot ID 仍在列表里**——巡检脚本会保存基线并在下一轮核对。
 
 ### PostgreSQL autovacuum 调优（docker-compose.pg.yml）
 
@@ -627,16 +651,18 @@ PostgreSQL 数据通过 `./data/` 目录挂载持久化（`deploy/compose/docker
 **定时备份（每日自动，add-pg-key-tables-backup）**：
 
 - 脚本：`scripts/db/backup-key-tables.sh`（也可手动跑）；输出 `backups/pg-key-<timestamp>.dump`（`pg_dump -Fc` 自定义格式，单份约 1GB）+ 同时间戳的行数基线 `backups/pg-key-<timestamp>.dump.counts.tsv`（每行「表名\t行数」，覆盖档内全部表，供恢复侧逐表比对）
-- 范围：**排除法**——排除日志/追踪/缓存/队列等可再生表（`ai_call_logs`、`otel_spans`、`ai_embedding_cache`、`firecrawl_jobs`、`tag_jobs`、`embedding_queues`、`merge_reembedding_queues`、`notifications`、`discovery_runs`、`discovery_run_items`、`cross_board_relation_runs`、`topic_watch_hits`、`scheduler_tasks`、`reading_behaviors`），其余表全部自动纳入；**新加日志/缓存类表须手动补进脚本内 `EXCLUDED` 清单**。已知边界：排除表的 serial 序列（如 `ai_call_logs_id_seq`）会作为空壳进档（pg_dump 18 无序列级排除），恢复无害——PG 对同名序列直接复用，AutoMigrate 建表不受影响（已实测）
+- 范围：**排除法**——排除日志/追踪/缓存/队列等可再生表（`ai_call_logs`、`ai_embedding_cache`、`firecrawl_jobs`、`tag_jobs`、`embedding_queues`、`notifications`、`discovery_runs`、`discovery_run_items`、`cross_board_relation_runs`、`topic_watch_hits`、`scheduler_tasks`），其余表全部自动纳入（含不可再生的 `reading_behaviors`，旧档无法恢复这部分）；**新加日志/缓存类表须手动补进脚本内 `EXCLUDED` 清单**。已知边界：排除表的 serial 序列（如 `ai_call_logs_id_seq`）会作为空壳进档（pg_dump 18 无序列级排除），恢复无害——PG 对同名序列直接复用，AutoMigrate 建表不受影响（已实测）
 - ⚠️ **`schema_migrations`（迁移历史）必须随档走**（不在排除清单里）：它不是可再生数据，而是**恢复保真的必要输入**——档内缺它，恢复后的库会在**有数据的库上**从零重放整条版本迁移链（DDL 落在存量数据上 ⇒ 维度/约束冲突风险）。历史表述「恢复时 AutoMigrate 自动重跑」不成立：AutoMigrate 只建表/加列，重放版本迁移的是 Phase 2 `runDatabaseMigrations`
-- 定时：crontab 每日 04:00（Asia/Shanghai），日志追加 `logs/db-backup.log`；同一时刻至多一个备份进程（flock）
+- 定时：crontab 每日 04:00（Asia/Shanghai），日志追加 `logs/db-backup.log`；同一时刻至多一个备份进程（flock）。入口先建日志目录；失败或每小时检查无 30 小时内的非空备份与行数文件对时，查 `journalctl -t syntopica-backup`。本机告警不外发，cron 停服或仓库不可达需独立监测。
 - 保留：仅成功备份后轮转，按档名时间戳保留最近 7 份（行数基线随对应档一并删除，不留孤儿）；失败不删旧档、不留残档
 
 重装/检查 crontab 条目（幂等）：
 
 ```bash
 crontab -l | grep backup-key-tables || \
-  (crontab -l 2>/dev/null; echo '0 4 * * * cd '$PWD' && bash scripts/db/backup-key-tables.sh >> logs/db-backup.log 2>&1') | crontab -
+  # crontab -e 替换旧行，路径按实际仓库调整，勿重复追加
+  0 4 * * * cd /home/zanebono/software/Syntopica && bash scripts/db/backup-watch.sh run
+  15 * * * * cd /home/zanebono/software/Syntopica && bash scripts/db/backup-watch.sh check
 ```
 
 **手工备份（即时全量 SQL 文本，供快速肉眼检视）**：
@@ -735,20 +761,8 @@ curl -s -X POST http://127.0.0.1:5100/admin/shutdown \
 
 ## 监控
 
-后端内置了 OpenTelemetry 分布式追踪，使用自定义的 GORM Span Exporter。追踪数据写入 PostgreSQL 的 `otel_spans` 表。
+> **已退役（2026-12-16，change `retire-otel-tracing`）**：后端内置的 OpenTelemetry 追踪已整体下线——`otel_spans` 表由迁移 `20261216_0001` 一次性 DROP（无 UI 消费、3 天 TTL、备份本就排除），导出器 / `otelgin` 中间件 / GORM 插桩 / 出站 HTTP 包装 / `/api/traces` 六接口全部删除。部署本版本后重启一次即完成，无需手工操作；`config.yaml` 残留的 `tracing:` 段与 `TRACE_*` 环境变量会被忽略。
+>
+> 替代观测入口：`ai_call_logs`（`/api/ai/call-logs`、`/api/ai/sessions/:session_id`，只有 `call_logs` 不再有 `timeline`）、AI 降级观测 `/api/ai/observability/degradations`、调度器状态 `/api/schedulers/status`、`logs/app.log`。细节见 [`architecture/tracing.md`](architecture/tracing.md)，表结构变更见 [`database/SCHEMA_CHANGELOG.md`](database/SCHEMA_CHANGELOG.md)。
 
-> **命名说明**：代码中该导出器名为 `SQLiteSpanExporter`，这是从早期 SQLite 版本遗留下来的历史命名，实际功能是将 span 数据写入 PostgreSQL，与 SQLite 无关。保留此命名仅避免不必要的破坏性重命名。
-
-主要追踪配置：
-- **库**：`go.opentelemetry.io/otel`，全局应用 `otelgin` HTTP 中间件到所有路由
-- **导出器**：自定义 `SQLiteSpanExporter`，通过 GORM 将 span 写入 `otel_spans` 表
-- **HTTP 中间件**：`otelgin.Middleware(tracing.ServiceName)` 为所有 HTTP handler 捕获请求级 span
-- **追踪的调度器操作**：auto_refresh、firecrawl、content_completion、auto_summary、preference_update、digest
-- **追踪的领域操作**：AI summary 队列批处理、AI router chat
-- **数据保留**：7 天（通过 `tracing.DefaultConfig()` 配置）
-- **缓冲区**：100 个 span，每 5 秒刷新
-- **查询 API**：后端通过 `internal/platform/tracing/handler.go` 暴露追踪查询端点 — 最近追踪、按 trace ID 查询、时间线视图、统计、按操作/状态/时长搜索、OTLP JSON 导出
-
-没有配置外部监控服务（Sentry、Datadog、New Relic）。内置追踪为 feed 刷新周期、AI 操作和 HTTP 请求延迟提供基础可观测性。
-
-可通过应用内置的追踪 UI 或直接查询 `otel_spans` 表查看追踪数据。
+没有配置外部监控服务（Sentry、Datadog、New Relic）。

@@ -11,8 +11,8 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: openai-codex/gpt-6.2-sol
-thinking: medium
+model: minimax-cn/DeepSeek-Flash
+thinking: max
 name: impl-medium
 ---
 

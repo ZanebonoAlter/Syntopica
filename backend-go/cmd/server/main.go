@@ -12,7 +12,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
-	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"syntopica-backend/internal/admin"
 	appbootstrap "syntopica-backend/internal/app"
 	"syntopica-backend/internal/dataenrichment"
@@ -25,7 +24,6 @@ import (
 	"syntopica-backend/internal/platform/localpg"
 	"syntopica-backend/internal/platform/logging"
 	"syntopica-backend/internal/platform/middleware"
-	"syntopica-backend/internal/platform/tracing"
 	"syntopica-backend/internal/reader"
 	taggingdomain "syntopica-backend/internal/tagmanagement"
 	"syntopica-backend/internal/topicgraph"
@@ -131,6 +129,7 @@ func run() int {
 		if pid := appbootstrap.ParentPID(); pid > 0 {
 			appbootstrap.WatchParent(pid)
 			appbootstrap.WatchParentPipe()
+			appbootstrap.WatchParentProcess(pid)
 		}
 		pg, err := localpg.Ensure(appbootstrap.StartupContext(), localpg.Options{
 			BinDir: binDir, DataDir: dataDir, Logger: sidecarLog, OnStage: progress,
@@ -196,8 +195,6 @@ func run() int {
 		}
 	}
 
-	// flushTracer 在 main 结束时刷新遥测尾部（provider 在 domain 阶段建成）。
-	var flushTracer func()
 	if !appbootstrap.ShutdownRequested() {
 		var initErr error
 		stage("domain", func() {
@@ -234,13 +231,6 @@ func run() int {
 			// Runs once at startup on the global DB (not inside any transaction) to avoid DDL lock contention.
 			taggingdomain.EnsureVectorDimensionOnce(context.Background())
 
-			traceCfg := tracing.DefaultConfig()
-			if config.AppConfig != nil {
-				traceCfg.SampleRatio = config.AppConfig.Tracing.SampleRatio
-				traceCfg.InstrumentGORM = config.AppConfig.Tracing.InstrumentGORM
-				traceCfg.InstrumentHTTP = config.AppConfig.Tracing.InstrumentHTTP
-			}
-			httpclient.SetInstrumentation(traceCfg.InstrumentHTTP)
 			// 启动与运行期共用 SetProxy；仅抓取域消费此配置，AI 与数据增强直连。
 			if cfg, _, err := aisettings.LoadProxyConfig(); err == nil {
 				if u, ok := cfg["http_proxy_url"].(string); ok {
@@ -251,24 +241,9 @@ func run() int {
 					}
 				}
 			}
-			tp, err := tracing.InitTracerProvider(database.DB, traceCfg)
-			if err != nil {
-				logging.Warnf("Failed to initialize tracing: %v", err)
-				return
-			}
-			flushTracer = func() {
-				// 关停时刷新遥测尾部：带 5s 超时（替换原 context.Background() 的可能无限等待）。
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if err := tp.Shutdown(ctx); err != nil {
-					logging.Warnf("Failed to shutdown tracer: %v", err)
-				}
-			}
-
 			// 域初始化完成后才建得起完整路由（handler 注册解引用域单例）；就绪门紧贴路由
 			// （Compress / CORS / Recovery 之内），直到 SetReady 前拦掉一切业务请求。
 			r := gin.Default()
-			r.Use(otelgin.Middleware(tracing.ServiceName))
 			if config.AppConfig != nil {
 				r.Use(middleware.CORS(config.AppConfig))
 			}
@@ -289,10 +264,6 @@ func run() int {
 			return 1
 		}
 	}
-	if flushTracer != nil {
-		defer flushTracer()
-	}
-
 	// In public read-only demo mode (DEMO_READ_ONLY=1) we skip all background
 	// schedulers (RSS refresh, LLM daily reports, firecrawl crawling, etc.) so
 	// they cannot mutate the sanitized snapshot or burn non-existent AI credits.
@@ -325,6 +296,7 @@ func run() int {
 		if pid := appbootstrap.ParentPID(); pid > 0 {
 			appbootstrap.WatchParent(pid)
 			appbootstrap.WatchParentPipe()
+			appbootstrap.WatchParentProcess(pid)
 		}
 	}
 

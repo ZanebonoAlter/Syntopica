@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Z_INDEX } from '~/components/ui/layout-contract'
 import AppTabs from '~/components/ui/AppTabs.vue'
 
 /**
@@ -20,13 +21,15 @@ const tabItems = computed(() => props.tabs.map(tab => ({ label: tab.label, value
 </script>
 
 <template>
-  <div class="settings-tabs-nav">
-    <AppTabs
-      :model-value="modelValue"
-      :items="tabItems"
-      aria-label="设置分区"
-      @update:model-value="emit('update:modelValue', $event)"
-    />
+  <div class="settings-tabs-nav" :style="{ zIndex: Z_INDEX.header }">
+    <div class="settings-tabs-nav__track scroll-thin">
+      <AppTabs
+        :model-value="modelValue"
+        :items="tabItems"
+        aria-label="设置分区"
+        @update:model-value="emit('update:modelValue', $event)"
+      />
+    </div>
   </div>
 </template>
 
@@ -34,25 +37,21 @@ const tabItems = computed(() => props.tabs.map(tab => ({ label: tab.label, value
 .settings-tabs-nav {
   position: sticky;
   top: 0;
-  margin: -24px -28px 20px;
-  padding: 0 28px;
+  margin: calc(-1 * var(--settings-padding)) calc(-1 * var(--settings-padding)) 16px;
+  padding-inline: var(--settings-padding);
   background: var(--color-bg-base);
 }
 
-.settings-tabs-nav :deep(.app-tabs) {
-  flex-wrap: nowrap;
+.settings-tabs-nav__track {
   overflow-x: auto;
+}
+
+.settings-tabs-nav__track :deep(.app-tabs) {
+  flex-wrap: nowrap;
   border-bottom: 1px solid var(--color-border-subtle);
 }
 
-.settings-tabs-nav :deep(.app-tabs__trigger) {
+.settings-tabs-nav__track :deep(.app-tabs__trigger) {
   flex-shrink: 0;
-}
-
-@media (max-width: 767.98px) {
-  .settings-tabs-nav {
-    margin: -16px -16px 16px;
-    padding: 0 16px;
-  }
 }
 </style>

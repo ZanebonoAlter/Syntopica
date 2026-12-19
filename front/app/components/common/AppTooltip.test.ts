@@ -9,7 +9,6 @@ const UTooltipStub = defineComponent({
   props: {
     text: String,
     disabled: Boolean,
-    placement: String,
     delayDuration: Number,
     content: Object,
     ui: Object,
@@ -69,10 +68,10 @@ describe('AppTooltip', () => {
     expect(content?.querySelector('.whitespace-pre-line')).not.toBeNull()
   })
   it('聚焦打开提示，保留 content / placement / delay API', async () => {
-    mountTooltip({ placement: 'bottom' })
+    mountTooltip({ placement: 'left' })
     expect(wrapper!.findComponent(UTooltipStub).props()).toMatchObject({
       text: '提示内容',
-      placement: 'bottom',
+      content: { side: 'left' },
       delayDuration: 0,
     })
     await openTooltip()

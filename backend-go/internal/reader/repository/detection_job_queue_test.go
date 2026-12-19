@@ -6,41 +6,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
-	"syntopica-backend/internal/platform/database"
+	"syntopica-backend/internal/platform/testutil"
 )
 
 // ============================================================================
 // 判定作业队列包级测试（add-ai-generated-article-detection task 3.1）
 // ============================================================================
 
-// setupDetectionJobQueueTestDB 装一份单连接内存 sqlite（单连接把并发写序列化在
-// 驱动层，避免 shared-cache 抖动；乐观锁语义不受影响）。
+// setupDetectionJobQueueTestDB 装修离的 testcontainer PG（golden schema）：生产迁移
+// 已建出 uq_detection_jobs_article_active 部分唯一索引，并发用例真并发跑在
+// PostgreSQL 的连接池上（不再用单连接 sqlite 把写序列化在驱动层）。
 func setupDetectionJobQueueTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s-%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("raw db handle: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-
-	database.DB = db
+	db := testutil.SetupTestDB(t)
 	InitRepository(db)
-	if err := db.AutoMigrate(&models.Feed{}, &models.Article{}, &models.DetectionJob{}); err != nil {
-		t.Fatalf("migrate test db: %v", err)
-	}
-	// 生产迁移 20261120_0003 建出的部分唯一索引（sqlite 测试库由 AutoMigrate 建模，
-	// 不走版本化迁移）：入队幂等的数据库级兜底就是它，整组用例都在这个约束下跑。
-	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_detection_jobs_article_active ON detection_jobs (article_id) WHERE status IN ('pending', 'leased')`).Error; err != nil {
-		t.Fatalf("create partial unique index: %v", err)
-	}
 	return db
 }
 
@@ -416,9 +398,9 @@ func TestClaimDetectionJobsOrderedByPriorityThenNewest(t *testing.T) {
 
 // ── 入队数据库级幂等（add-ai-generated-article-detection task 3.5，与 tag_jobs 同型）──
 //
-// 并发口径（review R-7）：夹具是单连接 sqlite，goroutine 的写在驱动层串行执行，
-// `…Repeatedly…` 用例验证的是「重复入队幂等」，不是真并发双插；真并发窗口由 PG
-// 迁移用例（部分唯一索引拒重复）与冲突分支用例（TestInsertDetectionJob…）覆盖。
+// 并发口径：夹具是真 PostgreSQL（生产迁移已建出部分唯一索引），`…Repeatedly…` 用例的
+// 8 个 goroutine 是**真并发**——窗口由数据库级部分唯一索引关闭，不再依赖单连接串行化；
+// 冲突分支用例（TestInsertDetectionJob…）直接驱动撞索引后的复用路径。
 
 // TestInsertDetectionJobRidesConflictPathWhenActiveJobExists 直接驱动插入分支的
 // 撞索引路径：目标文章已有活动作业（等价于并发事务抢先插入并提交后的状态）时，
@@ -466,8 +448,8 @@ func TestInsertDetectionJobRidesConflictPathWhenActiveJobExists(t *testing.T) {
 // 抓取失败 / 入库即判定可能同秒落到同篇文章）：落库结果必须只有一条未完成作业，
 // 且每次入队都成功（复用而非报错）。
 //
-// 并发窗口说明（review R-7）：单连接串行执行，本用例验证「重复入队幂等」；
-// 真并发窗口由 PG 迁移用例（TestDetectionJobUniqueMigration…）与冲突分支用例覆盖。
+// 并发窗口说明：真 PostgreSQL 上的 8 个并发事务，唯一索引 + ON CONFLICT 路径保证
+// 不会双插（不再是单连接串行化的弱化版本）。
 func TestEnqueueDetectionJobRepeatedlyKeepsOneActiveJob(t *testing.T) {
 	db := setupDetectionJobQueueTestDB(t)
 	article := seedDetectionArticle(t, db, "repeat")
@@ -566,5 +548,215 @@ func TestRideDetectionJobConflictReusesActiveJobOnRetry(t *testing.T) {
 	}
 	if inserts != 2 || lookups != 2 || reapplied != 1 {
 		t.Fatalf("retry path = %d inserts / %d lookups / %d reapply, want 2/2/1", inserts, lookups, reapplied)
+	}
+}
+
+// nil 句柄与 limit<=0 的守卫顺序：limit<=0 先返回非 nil 空切片，其余空句柄路径
+// 返回 gorm.ErrInvalidDB。
+func TestClaimDetectionJobsGuardOrder(t *testing.T) {
+	var nilQueue *DetectionJobQueue
+	for _, limit := range []int{0, -1} {
+		jobs, err := nilQueue.Claim(limit, time.Minute)
+		if err != nil {
+			t.Fatalf("nil queue Claim(limit=%d): %v", limit, err)
+		}
+		if jobs == nil || len(jobs) != 0 {
+			t.Fatalf("nil queue Claim(limit=%d) = %#v, want non-nil empty slice", limit, jobs)
+		}
+	}
+
+	nilDBQueue := NewDetectionJobQueue(nil)
+	jobs, err := nilDBQueue.Claim(0, time.Minute)
+	if err != nil || jobs == nil || len(jobs) != 0 {
+		t.Fatalf("nil db Claim(0) = (%#v, %v), want non-nil empty slice and nil error", jobs, err)
+	}
+	if jobs, err := nilDBQueue.Claim(1, time.Minute); err != gorm.ErrInvalidDB || jobs != nil {
+		t.Fatalf("nil db Claim(1) = (%#v, %v), want nil, gorm.ErrInvalidDB", jobs, err)
+	}
+	if err := nilQueue.MarkCompleted(1); err != gorm.ErrInvalidDB {
+		t.Fatalf("nil queue MarkCompleted err = %v, want gorm.ErrInvalidDB", err)
+	}
+	if err := nilDBQueue.MarkCompleted(1); err != gorm.ErrInvalidDB {
+		t.Fatalf("nil db MarkCompleted err = %v, want gorm.ErrInvalidDB", err)
+	}
+	if err := nilQueue.MarkFailed(models.DetectionJob{ID: 1}, "boom", time.Minute); err != gorm.ErrInvalidDB {
+		t.Fatalf("nil queue MarkFailed err = %v, want gorm.ErrInvalidDB", err)
+	}
+	if err := nilDBQueue.MarkFailed(models.DetectionJob{ID: 1}, "boom", time.Minute); err != gorm.ErrInvalidDB {
+		t.Fatalf("nil db MarkFailed err = %v, want gorm.ErrInvalidDB", err)
+	}
+}
+
+// Claim 写回租约字段并持久化（LeasedAt / LeaseExpiresAt / AttemptCount）。
+func TestClaimDetectionJobsWritesLeaseFields(t *testing.T) {
+	db := setupDetectionJobQueueTestDB(t)
+	article := seedDetectionArticle(t, db, "lease-fields")
+	queue := NewDetectionJobQueue(db)
+	if err := queue.Enqueue(DetectionJobRequest{ArticleID: article.ID, Reason: DetectionJobReasonArticleIngested}); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	lease := 7 * time.Minute
+	before := time.Now()
+	jobs, err := queue.Claim(1, lease)
+	after := time.Now()
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("claimed jobs = %d, want 1", len(jobs))
+	}
+	job := jobs[0]
+	if job.Status != string(models.JobStatusLeased) || job.AttemptCount != 1 {
+		t.Fatalf("claimed fields = status %q attempt %d, want leased/1", job.Status, job.AttemptCount)
+	}
+	if job.LeasedAt == nil || job.LeaseExpiresAt == nil {
+		t.Fatalf("lease timestamps missing: %+v", job)
+	}
+	if !job.LeaseExpiresAt.Equal(job.LeasedAt.Add(lease)) {
+		t.Fatalf("lease expiry = %v, want leased_at+lease %v", job.LeaseExpiresAt, job.LeasedAt.Add(lease))
+	}
+	if job.LeasedAt.Before(before.Add(-2*time.Second)) || job.LeasedAt.After(after.Add(2*time.Second)) {
+		t.Fatalf("leased_at = %v, want near now", job.LeasedAt)
+	}
+
+	var got models.DetectionJob
+	if err := db.First(&got, job.ID).Error; err != nil {
+		t.Fatalf("reload job: %v", err)
+	}
+	if got.Status != string(models.JobStatusLeased) || got.AttemptCount != 1 || got.LeasedAt == nil || got.LeaseExpiresAt == nil {
+		t.Fatalf("persisted lease fields = %+v", got)
+	}
+	if !got.LeaseExpiresAt.After(time.Now()) {
+		t.Fatalf("persisted lease expiry = %v, want future", got.LeaseExpiresAt)
+	}
+}
+
+// MarkCompleted 清空租约与 last_error 并置 completed。
+func TestMarkCompletedDetectionJobClearsLeaseAndError(t *testing.T) {
+	db := setupDetectionJobQueueTestDB(t)
+	article := seedDetectionArticle(t, db, "mark-completed")
+	now := time.Now()
+	leaseExpiry := now.Add(time.Minute)
+	job := models.DetectionJob{
+		ArticleID:      article.ID,
+		Status:         string(models.JobStatusLeased),
+		Priority:       3,
+		AttemptCount:   2,
+		MaxAttempts:    5,
+		AvailableAt:    now,
+		LeasedAt:       &now,
+		LeaseExpiresAt: &leaseExpiry,
+		LastError:      "previous failure",
+		Reason:         DetectionJobReasonArticleIngested,
+	}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatalf("create job: %v", err)
+	}
+
+	if err := NewDetectionJobQueue(db).MarkCompleted(job.ID); err != nil {
+		t.Fatalf("mark completed: %v", err)
+	}
+
+	var got models.DetectionJob
+	if err := db.First(&got, job.ID).Error; err != nil {
+		t.Fatalf("reload job: %v", err)
+	}
+	if got.Status != string(models.JobStatusCompleted) {
+		t.Errorf("status = %q, want completed", got.Status)
+	}
+	if got.LeasedAt != nil || got.LeaseExpiresAt != nil {
+		t.Errorf("lease must be cleared, got leased_at=%v lease_expires_at=%v", got.LeasedAt, got.LeaseExpiresAt)
+	}
+	if got.LastError != "" {
+		t.Errorf("last_error = %q, want empty", got.LastError)
+	}
+	if got.Priority != 3 || got.AttemptCount != 2 || got.MaxAttempts != 5 || got.Reason != DetectionJobReasonArticleIngested {
+		t.Errorf("MarkCompleted changed unrelated fields: %+v", got)
+	}
+}
+
+// MarkFailed 两分支的接线回归：未达上限回 pending 并按退避后移 available_at；
+// 达上限置 failed、available_at 取当前时刻并清租约。
+func TestMarkFailedDetectionJobBranches(t *testing.T) {
+	db := setupDetectionJobQueueTestDB(t)
+	queue := NewDetectionJobQueue(db)
+	base := time.Now()
+	leaseExpiry := base.Add(time.Minute)
+	oldAvailable := base.Add(-time.Hour)
+
+	belowArticle := seedDetectionArticle(t, db, "mark-failed-below")
+	belowJob := models.DetectionJob{
+		ArticleID:      belowArticle.ID,
+		Status:         string(models.JobStatusLeased),
+		AttemptCount:   1,
+		MaxAttempts:    5,
+		AvailableAt:    oldAvailable,
+		LeasedAt:       &base,
+		LeaseExpiresAt: &leaseExpiry,
+		LastError:      "old",
+		Reason:         DetectionJobReasonArticleIngested,
+	}
+	if err := db.Create(&belowJob).Error; err != nil {
+		t.Fatalf("create below-max job: %v", err)
+	}
+	maxArticle := seedDetectionArticle(t, db, "mark-failed-max")
+	maxJob := models.DetectionJob{
+		ArticleID:      maxArticle.ID,
+		Status:         string(models.JobStatusLeased),
+		AttemptCount:   5,
+		MaxAttempts:    5,
+		AvailableAt:    oldAvailable,
+		LeasedAt:       &base,
+		LeaseExpiresAt: &leaseExpiry,
+		LastError:      "old",
+		Reason:         DetectionJobReasonArticleIngested,
+	}
+	if err := db.Create(&maxJob).Error; err != nil {
+		t.Fatalf("create max-attempt job: %v", err)
+	}
+
+	backoff := 2 * time.Minute
+	before := time.Now()
+	if err := queue.MarkFailed(belowJob, "transient", backoff); err != nil {
+		t.Fatalf("mark failed below max: %v", err)
+	}
+	if err := queue.MarkFailed(maxJob, "exhausted", 10*time.Minute); err != nil {
+		t.Fatalf("mark failed at max: %v", err)
+	}
+	after := time.Now()
+
+	var gotBelow models.DetectionJob
+	if err := db.First(&gotBelow, belowJob.ID).Error; err != nil {
+		t.Fatalf("reload below-max job: %v", err)
+	}
+	if gotBelow.Status != string(models.JobStatusPending) {
+		t.Errorf("below-max status = %q, want pending", gotBelow.Status)
+	}
+	if gotBelow.LeasedAt != nil || gotBelow.LeaseExpiresAt != nil {
+		t.Errorf("below-max lease must be cleared: %+v", gotBelow)
+	}
+	if gotBelow.LastError != "transient" {
+		t.Errorf("below-max last_error = %q, want transient", gotBelow.LastError)
+	}
+	if gotBelow.AvailableAt.Before(before.Add(backoff-2*time.Second)) || gotBelow.AvailableAt.After(after.Add(backoff+2*time.Second)) {
+		t.Errorf("below-max available_at = %v, want near %v", gotBelow.AvailableAt, before.Add(backoff))
+	}
+
+	var gotMax models.DetectionJob
+	if err := db.First(&gotMax, maxJob.ID).Error; err != nil {
+		t.Fatalf("reload max-attempt job: %v", err)
+	}
+	if gotMax.Status != string(models.JobStatusFailed) {
+		t.Errorf("max-attempt status = %q, want failed", gotMax.Status)
+	}
+	if gotMax.LeasedAt != nil || gotMax.LeaseExpiresAt != nil {
+		t.Errorf("max-attempt lease must be cleared: %+v", gotMax)
+	}
+	if gotMax.LastError != "exhausted" {
+		t.Errorf("max-attempt last_error = %q, want exhausted", gotMax.LastError)
+	}
+	if gotMax.AvailableAt.Before(before.Add(-2*time.Second)) || gotMax.AvailableAt.After(after.Add(2*time.Second)) {
+		t.Errorf("max-attempt available_at = %v, want near now", gotMax.AvailableAt)
 	}
 }

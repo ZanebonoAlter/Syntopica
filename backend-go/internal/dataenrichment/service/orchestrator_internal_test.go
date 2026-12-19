@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -658,5 +659,101 @@ func TestTopicPrompts_NoAuthorProfileNoBoardSchema(t *testing.T) {
 		if strings.Contains(analyze, bad) {
 			t.Errorf("analyze prompt must not carry evidence type quota %q", bad)
 		}
+	}
+}
+
+// ── analyze: 一次纠错重试（parse/depth 失败回注 + 耗尽错误包裹）───────────────
+
+const analyzeRetryValidSinglePoint = `{
+	"form": "single_point",
+	"lens": "测试视角",
+	"analysis": {
+		"impact": {"implication": "i", "ripple": "r", "benchmark": "b"},
+		"evidence": [{"source_type": "news", "ref": "ctx1"}],
+		"depth": {
+			"system_reframe": "sr",
+			"mechanism_layers": [{"layer": "L", "deep_logic": "d", "basis": "b"}],
+			"boundary": "边界",
+			"evidence_chain": [{"source_type": "news", "ref": "ctx1", "quote": "q"}]
+		}
+	}
+}`
+
+func TestAnalyze_RetriesOnceWithErrorFeedback(t *testing.T) {
+	router := &internalMockRouter{responses: []*airouter.ChatResult{
+		{Content: "not json"},
+		{Content: analyzeRetryValidSinglePoint},
+	}}
+	orch := &OrchestratorService{airouter: router, capability: internalTestCap}
+	out, err := orch.analyze(context.Background(), "analyze-sess", FormSinglePoint, "测试视角", "lifeline", "ctx", nil)
+	if err != nil {
+		t.Fatalf("second attempt must recover: %v", err)
+	}
+	if out == nil || out.Form != FormSinglePoint {
+		t.Fatalf("unexpected output: %+v", out)
+	}
+	if len(router.calls) != 2 {
+		t.Fatalf("want 2 analyze calls, got %d", len(router.calls))
+	}
+	for i, c := range router.calls {
+		if c.Operation != "data_enrichment.analyze" || c.SessionID != "analyze-sess" || !c.JSONMode {
+			t.Fatalf("call %d request fields wrong: %+v", i, c)
+		}
+		if c.Capability != internalTestCap || c.Temperature == nil {
+			t.Fatalf("call %d capability/temperature wrong: %+v", i, c)
+		}
+		if len(c.Messages) != 1 || c.Messages[0].Role != "user" {
+			t.Fatalf("call %d messages wrong: %+v", i, c.Messages)
+		}
+	}
+	retryPrompt := router.calls[1].Messages[0].Content
+	if !strings.HasPrefix(retryPrompt, router.calls[0].Messages[0].Content) {
+		t.Fatal("retry prompt must keep the original prompt as prefix")
+	}
+	for _, want := range []string{
+		"上次输出解析失败：analyze parse: ",
+		"请按上述 schema 重新输出完整 JSON（非 sparse 形态必须含完整 depth 块：system_reframe 非空、mechanism_layers≥1、boundary 非空、evidence_chain≥1），不要输出 markdown 包裹。",
+	} {
+		if !strings.Contains(retryPrompt, want) {
+			t.Fatalf("retry prompt missing %q", want)
+		}
+	}
+}
+
+func TestAnalyze_ChatErrorRetriesWithWrappedFeedback(t *testing.T) {
+	errChat := errors.New("upstream down")
+	router := &chatErrRouter{
+		internalMockRouter: &internalMockRouter{responses: []*airouter.ChatResult{{Content: analyzeRetryValidSinglePoint}}},
+		err:                errChat,
+	}
+	orch := &OrchestratorService{airouter: router, capability: internalTestCap}
+	out, err := orch.analyze(context.Background(), "analyze-sess", FormSinglePoint, "测试视角", "lifeline", "", nil)
+	if err != nil {
+		t.Fatalf("chat error must recover on retry: %v", err)
+	}
+	if out == nil || out.Form != FormSinglePoint || len(router.calls) != 2 {
+		t.Fatalf("unexpected retry result: out=%+v calls=%d", out, len(router.calls))
+	}
+	retryPrompt := router.calls[1].Messages[0].Content
+	if !strings.Contains(retryPrompt, "上次输出解析失败：analyze chat: upstream down") {
+		t.Fatalf("retry prompt must carry the wrapped chat error: %q", retryPrompt)
+	}
+}
+
+func TestAnalyze_ExhaustedWrapsLastError(t *testing.T) {
+	router := &internalMockRouter{responses: []*airouter.ChatResult{
+		{Content: "garbage-1"},
+		{Content: "garbage-2"},
+	}}
+	orch := &OrchestratorService{airouter: router, capability: internalTestCap}
+	out, err := orch.analyze(context.Background(), "analyze-sess", FormSinglePoint, "测试视角", "lifeline", "", nil)
+	if err == nil || out != nil {
+		t.Fatalf("two unusable attempts must error, got out=%+v err=%v", out, err)
+	}
+	if len(router.calls) != 2 {
+		t.Fatalf("no third analyze call, got %d", len(router.calls))
+	}
+	if !strings.HasPrefix(err.Error(), "analyze (after retry): analyze parse: ") {
+		t.Fatalf("exhausted error must keep the original wrap chain, got: %v", err)
 	}
 }

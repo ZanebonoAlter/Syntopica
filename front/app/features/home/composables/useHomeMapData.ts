@@ -21,6 +21,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { usePollBundle, type PollSample } from '~/composables/usePollBundle'
+import type { RecentIngest } from '~/api/poll'
 import { useApiStore } from '~/stores/api'
 import {
   normalizeAiHealthRoute,
@@ -149,6 +150,8 @@ export function useHomeMapData() {
   const embeddingQueueStatus = useState<NonNullable<HomeMapSnapshot['embeddingQueue']>>('embedding-queue-progress:status', () => ({ ...EMPTY_QUEUE_COUNTS }))
   const embeddingQueueReady = useState<boolean>('embedding-queue-progress:ready', () => false)
   const unreadCount = useState<number>('notifications:unread-count', () => 0)
+  /** 最近入站：null = 缺段 / 未知（不冒泡）；[] = 明确无数据。 */
+  const recentIngests = useState<RecentIngest[] | null>('poll:recent-ingests', () => null)
 
   // ── 端点槽位：null = 从未成功（缺省，不列）；stale[key] = 本次失败沿用了旧值 ──
   const feeds = ref<HomeFeedsSummary | null>(null)
@@ -376,7 +379,10 @@ export function useHomeMapData() {
 
   return {
     snapshot,
+    recentIngests,
     pollSample,
+    /** 最近一次 poll 对账是否失败（旧值仍沿用，气泡据此不冒）。 */
+    failed: pollFailed,
     ingestSample,
     loading,
     /** 各段最近一次失败原因（成功后清除）；纯读。 */

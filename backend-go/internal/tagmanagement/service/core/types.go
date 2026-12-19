@@ -60,8 +60,6 @@ type TopicTag struct {
 	FeedCount    int      `json:"feed_count,omitempty"`  // Distinct feed count referencing this tag
 	IsAbstract   bool     `json:"is_abstract,omitempty"` // True if this is an abstract (parent) tag
 	ChildSlugs   []string `json:"child_slugs,omitempty"` // Slugs of child tags (only for abstract tags)
-	QualityScore float64  `json:"quality_score,omitempty"`
-	IsLowQuality bool     `json:"is_low_quality,omitempty"`
 	IsWatched    bool     `json:"is_watched,omitempty"`
 	ArticleCount int      `json:"article_count,omitempty"`
 }
@@ -142,10 +140,4 @@ type PendingArticle struct {
 	FeedName  string `json:"feed_name"`
 	FeedIcon  string `json:"feed_icon,omitempty"`
 	FeedColor string `json:"feed_color,omitempty"`
-}
-
-type SimilarityEdge struct {
-	TagAID     uint
-	TagBID     uint
-	Similarity float64
 }

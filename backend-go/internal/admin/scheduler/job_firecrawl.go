@@ -12,6 +12,7 @@ import (
 	"syntopica-backend/internal/admin/repository"
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/queueutil"
 	"syntopica-backend/internal/platform/scheduler"
 	"syntopica-backend/internal/platform/ws"
 	content "syntopica-backend/internal/reader"
@@ -290,21 +291,7 @@ func firecrawlLeaseDuration(config *content.FirecrawlConfig) time.Duration {
 }
 
 func firecrawlFailureBackoff(attempt int) time.Duration {
-	if attempt <= 1 {
-		return time.Minute
-	}
-	backoff := time.Duration(1<<minInt(attempt-1, 4)) * time.Minute
-	if backoff > 30*time.Minute {
-		return 30 * time.Minute
-	}
-	return backoff
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return queueutil.BackoffMinute(attempt)
 }
 
 func broadcastFirecrawlProgress(batchID, status string, total, completed, failed int, current *ws.FirecrawlArticleProgress, processingCount *int32) {

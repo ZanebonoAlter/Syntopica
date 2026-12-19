@@ -37,8 +37,7 @@
 - **THEN** 该 job 文件 import `internal/platform/scheduler` 且 lint 通过
 
 ### Requirement: 共享模型白名单
-
-`internal/models` SHALL 只保留被 2 个及以上业务域引用的共享模型；单一业务域独占的模型 MUST 位于所属域包内。共享模型清单 SHALL 以 depguard 配置旁的白名单注释为唯一权威登记处（当前 18 项 = 12 个多业务域共享〔AISettings、Article、ArticleTopicTag、Category、EmbeddingQueue、Feed、FirecrawlJob、ReadingBehavior、SemanticLabel、TagJob、TopicTag、TopicTagRelation〕+ 6 个跨 platform 层共享〔AIProvider、AIRoute、AIRouteProvider、AICallLog、AIEmbeddingCache、Notification〕，增删以注释为准），清单外模型落回 models 时 MUST 在同 change 内更新白名单与理由。
+`internal/models` SHALL 只保留被 2 个及以上业务域引用的共享模型；单一业务域独占的模型 MUST 位于所属域包内。共享模型白名单由 `internal/models/whitelist_test.go` 守，条目以测试表为准（`sharedModelWhitelist`：模型名 | 消费域 | 理由；`go test ./internal/models/` 双向校验未登记的导出 struct 与幽灵条目），清单外模型落回 models 时 MUST 在同 change 内更新白名单与理由。
 
 #### Scenario: 单域模型不落在 models
 - **WHEN** 新增 GORM 模型仅一个业务域使用
@@ -46,7 +45,7 @@
 
 #### Scenario: 白名单模型新增需登记
 - **WHEN** 一个域内模型出现第二个业务域消费者
-- **THEN** 迁回 `internal/models` 时 MUST 同步在白名单注释登记模型名与消费域
+- **THEN** 迁回 `internal/models` 时 MUST 同步更新白名单表（模型名 | 消费域 | 理由）
 
 ### Requirement: depguard 边界规则持续生效
 

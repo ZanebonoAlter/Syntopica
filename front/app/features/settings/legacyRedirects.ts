@@ -15,14 +15,15 @@ export const LEGACY_SECTION_REDIRECT: Record<string, { section: SectionKey, tab:
   // SearXNG 面板已下线（switch-margin-note-search-to-deepseek D6）：旧键落到「网页搜索」
   searxng: { section: 'datasources-network', tab: 'web-search' },
   rsshub: { section: 'datasources-network', tab: 'rsshub' },
-  datasources: { section: 'datasources-network', tab: 'datasources' },
+  datasources: { section: 'runtime-status', tab: 'datasource-status' },
   proxy: { section: 'datasources-network', tab: 'proxy' },
   'ai-health': { section: 'runtime-status', tab: 'ai-health' },
   queues: { section: 'runtime-status', tab: 'queues' },
   schedulers: { section: 'runtime-status', tab: 'schedulers' },
 }
 
-/** 旧子 tab 键 → 新 tab 键：`searxng` 面板下线后旧深链落到「网页搜索」而非默认 Firecrawl。 */
-export const LEGACY_TAB_REDIRECT: Record<string, string> = {
-  searxng: 'web-search',
+/** 仅在数据源与网络内解析；旧研究数据源链接指向诊断区的连通状态。 */
+export const LEGACY_TAB_REDIRECT: typeof LEGACY_SECTION_REDIRECT = {
+  searxng: LEGACY_SECTION_REDIRECT.searxng!,
+  datasources: LEGACY_SECTION_REDIRECT.datasources!,
 }

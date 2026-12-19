@@ -114,7 +114,7 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 | `AppTabs` | 分区 tab（内胆 reka-ui `Tabs`，只渲染触发器、内容由宿主渲染；键盘 ←→ 切换） | `modelValue`、`items`（`{ label, value }[]`）、`disabled`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | 手搓 `role="tab"` 按钮组（设置页原 `SettingsTabsNav`） |
 | `AppSegmentedControl` | 互斥筛选的分段控件（内胆 reka-ui `RadioGroup`；选中项 `aria-checked`） | `modelValue`、`items`（`{ label, value }[]`）、`size`（`sm` / `md` / `lg`）、`disabled`、`ariaLabel`、`dataTestid`；`update:modelValue` / `change` | 三份手写分段按钮（`FeedMasterList` / `FeedSourceQualityBlock` / `SettingsSectionQueues`）；MUST NOT 拿 `AppTabs` 顶替（tab 是分区切换、分段控件是互斥筛选，混用会把 `role=tab` 贴到筛选器上） |
 | `AppPopover` | 锚定瞬时浮层容器（内胆 `UPopover`；行处理状态、通知面板、列表标题栏两个筛选面板） | `open`、`hostZ`、`disabled`、`mode`（`click` / `hover`）；`update:open`；插槽 `default`（触发器）/ `content` | 手写 `.head-pop` 面板、floating-ui 自绘 popover |
-| `AppDropdownMenu` | 锚定菜单（内胆 `UDropdownMenu`；顶栏溢出 / 订阅源更多 / 文章状态「更多操作」） | `open`、`hostZ`、`disabled`；`update:open`；插槽 `default` / `content` / `item` | 手写「更多」菜单、floating-ui 菜单 |
+| `AppDropdownMenu` | 锚定菜单（内胆 `UDropdownMenu`；顶栏溢出 / 文章状态「更多操作」） | `open`、`hostZ`、`disabled`；`update:open`；插槽 `default` / `content` / `item` | 手写「更多」菜单、floating-ui 菜单 |
 | `AppTooltip` | 悬浮提示（内胆 `UTooltip`，层级 `toast`） | `content`、`disabled`、`placement`、`delay`（400） | 原生 `title=` 充当可访问名、floating-ui 自绘 tooltip |
 | `AppProgress` | 只读进度条：单段用 `UProgress`，分段及不确定态用 reka-ui `Progress`；减少动态效果时不做过渡 | `label`（可访问名）、`value`（`null` 为不确定态）、`max`、`secondary`（第二段）、`status`（`neutral` / `warning` / `error`）、`valueText`、`size`（`xs` / `sm` / `md`） | 手写 `role="progressbar"`、拼叠多条进度条 |
 | `AppSkeleton` | 骨架屏（静止底色 + 独立高光层，统一 shimmer `--animate-skeleton`） | `variant`（`text` / `rect` / `circle`）、`width`、`height`、`lines`、`label`、`dataTestid` | 各自前缀的骨架屏类（`fsq-skeleton` / `obs-skeleton` 等）、纯 spinner 列表加载态、单块 `rect` 填满整块内容区 |
@@ -146,7 +146,7 @@ editorial / magazine（杂志感），**禁止回退到蓝紫色 SaaS 视觉**�
 - 按压：实心 / 描边按钮 `active:scale-[.98]` + 颜色加深；ghost / 纯图标只加深；MUST NOT 改变布局尺寸。焦点环：2px `--color-input-focus`、偏移 2px、仅 `:focus-visible`；MUST NOT 出现无替代的 `outline: none`。
 - 浮层进出场 = 透明度 0→1 + 6px 位移，进场 base ease-out、出场 fast ease-in；Esc / 点外部即刻触发关闭、焦点回触发控件。库弹层（Popover / Select / DropdownMenu）经 `app.config.ts` 对应 `content` 槽位换成同一套（`data-[state=open]:animate-in fade-in slide-in-from-top-1.5 duration-(--duration-base) ease-out`，closed 反向 fast + ease-in）。
 - 减动：`@media (prefers-reduced-motion: reduce)` 一条全局兜底（`main.css`：`*`、`*::before`、`*::after` 的 animation / transition 时长压到 0.01ms、迭代 1 次、delay 0），对库弹层与工具类同样生效；MUST NOT 逐组件写 `motion-reduce:` 分支。
-- 动画只用 `transform` / `opacity`，MUST NOT 动画布局属性、MUST NOT `transition-all`、MUST NOT 新写无限循环的脉冲；共享 keyframes 不新写（Tailwind 内置 `spin` / `pulse`、tw-animate-css `animate-in fade-in`）。登记在册的唯一例外：日报 Peel 翻页转场（`composables/usePeelTransition.ts` + `components/PeelTransition.vue`，gsap 时间线，不受 CSS 兜底影响）。
+- 动画只用 `transform` / `opacity`，MUST NOT 动画布局属性、MUST NOT `transition-all`、MUST NOT 新写无限循环的脉冲；共享 keyframes 不新写（Tailwind 内置 `spin` / `pulse`、tw-animate-css `animate-in fade-in`）。登记在册的例外：① 日报 Peel 翻页转场（`composables/usePeelTransition.ts` + `components/PeelTransition.vue`，gsap 时间线，不受 CSS 兜底影响）；② 首页前景坞 `.foreground-dock` 与 `.home-map` 的同步 `height` 过渡（`rework-home-dock-handle-and-source-jump`，两侧声明一致 `--duration-base` + `--ease-spring`，仅此两处、各自 `prefers-reduced-motion` 下 `transition: none`，见 `layout.md` 坞解剖）。
 
 ### 骨架屏（同形占位）
 

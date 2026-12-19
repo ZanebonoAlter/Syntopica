@@ -7,13 +7,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
-// TestNew_DefaultClientHasTransport 验证默认构造的 client 有非空 transport。
+// TestNew_DefaultClientHasTransport 验证默认构造的 client 有非空 transport，
+// 且就是进程级 direct transport（retire-otel-tracing：otelhttp 包装已移除，
+// 出站调用不再产生 SpanKind=Client span）。
 func TestNew_DefaultClientHasTransport(t *testing.T) {
-	SetInstrumentation(true)
 	c := New()
 	if c == nil {
 		t.Fatal("New returned nil client")
@@ -21,27 +20,8 @@ func TestNew_DefaultClientHasTransport(t *testing.T) {
 	if c.Transport == nil {
 		t.Fatal("default transport is nil")
 	}
-}
-
-// TestNew_InstrumentedWrapsWithOtelHTTP 验证 InstrumentHTTP=true 时
-// transport 被 otelhttp 包装（对应 spec: LLM 调用出现在 trace）。
-func TestNew_InstrumentedWrapsWithOtelHTTP(t *testing.T) {
-	SetInstrumentation(true)
-	defer SetInstrumentation(true)
-	c := New()
-	if _, ok := c.Transport.(*otelhttp.Transport); !ok {
-		t.Fatalf("expected *otelhttp.Transport when instrumented, got %T", c.Transport)
-	}
-}
-
-// TestNew_DisabledReturnsPlainTransport 验证 InstrumentHTTP=false 时
-// transport 不含 otelhttp 包装（对应 spec: 可按配置关闭）。
-func TestNew_DisabledReturnsPlainTransport(t *testing.T) {
-	SetInstrumentation(false)
-	defer SetInstrumentation(true)
-	c := New()
-	if _, ok := c.Transport.(*otelhttp.Transport); ok {
-		t.Fatalf("expected plain transport when disabled, got *otelhttp.Transport")
+	if c.Transport != sharedDirect() {
+		t.Fatalf("expected the shared direct transport (no tracing wrapper), got %T", c.Transport)
 	}
 }
 
@@ -53,29 +33,12 @@ func TestWithTimeout(t *testing.T) {
 	}
 }
 
-// TestWithTransport 验证自定义 transport 被保留并（启用时）被 otelhttp 包装。
+// TestWithTransport 验证自定义 transport 被原样保留（不再被 tracing 包装）。
 func TestWithTransport(t *testing.T) {
-	SetInstrumentation(true)
-	defer SetInstrumentation(true)
 	custom := &http.Transport{}
 	c := New(WithTransport(custom))
-	if _, ok := c.Transport.(*otelhttp.Transport); !ok {
-		t.Fatalf("expected *otelhttp.Transport wrapping custom base, got %T", c.Transport)
-	}
-}
-
-// TestSetInstrumentation_TogglesGlobally 验证开关全局生效。
-func TestSetInstrumentation_TogglesGlobally(t *testing.T) {
-	SetInstrumentation(false)
-	c1 := New()
-	if _, ok := c1.Transport.(*otelhttp.Transport); ok {
-		t.Fatal("disabled should not wrap")
-	}
-	SetInstrumentation(true)
-	defer SetInstrumentation(true)
-	c2 := New()
-	if _, ok := c2.Transport.(*otelhttp.Transport); !ok {
-		t.Fatal("enabled should wrap")
+	if c.Transport != custom {
+		t.Fatalf("expected custom base transport to be kept as-is, got %T", c.Transport)
 	}
 }
 
@@ -85,10 +48,8 @@ func TestSetInstrumentation_TogglesGlobally(t *testing.T) {
 // 由 TestNew_DefaultAlwaysDirect 覆盖。对已构造 client 的即时生效行为由
 // failover_test.go 专门覆盖。
 func TestSetProxy_AppliesToNewClients(t *testing.T) {
-	SetInstrumentation(false) // 裸 transport，方便断言 base
 	t.Cleanup(func() {
 		SetProxy("")
-		SetInstrumentation(true)
 	})
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Host != "target.example.com" {
@@ -117,10 +78,8 @@ func TestSetProxy_AppliesToNewClients(t *testing.T) {
 // client 与新 client 共享同一实例——这是运行时改配置对既有 client 即时生效
 // 的根基，行为级断言见 failover_test.go 的 TestRuntimeClearProxyTakesEffect。
 func TestSetProxy_EmptyClearsProxy(t *testing.T) {
-	SetInstrumentation(false)
 	t.Cleanup(func() {
 		SetProxy("")
-		SetInstrumentation(true)
 	})
 	if err := SetProxy("http://proxy.example.com:8080"); err != nil {
 		t.Fatalf("SetProxy: %v", err)
@@ -152,10 +111,8 @@ func TestSetProxy_RejectsUnsupportedScheme(t *testing.T) {
 
 // TestNew_WithTransportOverridesProxy 验证显式 WithTransport 覆盖全局代理。
 func TestNew_WithTransportOverridesProxy(t *testing.T) {
-	SetInstrumentation(false)
 	t.Cleanup(func() {
 		SetProxy("")
-		SetInstrumentation(true)
 	})
 	if err := SetProxy("http://proxy.example.com:8080"); err != nil {
 		t.Fatalf("SetProxy: %v", err)
@@ -199,10 +156,8 @@ func TestNew_DefaultAlwaysDirect(t *testing.T) {
 	if sharedDirect().Proxy != nil {
 		t.Fatal("sharedDirect must have Proxy disabled")
 	}
-	// 默认 client 共享同一进程级 direct transport（关 otel 包装后新建两个比 base）。
-	SetInstrumentation(false)
+	// 默认 client 共享同一进程级 direct transport。
 	c1, c2 := New(), New()
-	SetInstrumentation(true)
 	if c1.Transport != c2.Transport {
 		t.Fatal("expected unscoped clients to share the direct transport")
 	}
@@ -218,8 +173,6 @@ func TestWithCrawlScope_EnvFallbackRoute(t *testing.T) {
 	if err := SetProxy(""); err != nil {
 		t.Fatalf("SetProxy empty: %v", err)
 	}
-	SetInstrumentation(false)
-	defer SetInstrumentation(true)
 	client := New(WithCrawlScope())
 	ft, ok := client.Transport.(*failoverTransport)
 	if !ok {

@@ -3,6 +3,7 @@ package airouter
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -369,6 +370,125 @@ func TestDeleteVendorCascadeCounts(t *testing.T) {
 }
 
 // W8-8：绑定被级联摘空后线路保留，调用该能力返回既有 ErrNoProviders（不 panic）。
+// rework-ai-model-manager-and-nav-badges 1.3：规格字段校验收敛在 UpsertModel（design D3）。
+func TestUpsertModelSpecValidation(t *testing.T) {
+	db := setupAIRouterTestDB(t)
+	store := NewStore(db)
+	vendor := seedVendor(t, db, "local", "http://127.0.0.1:8080/v1")
+
+	// Create 默认：来源 manual、图片输入关闭、可空规格为 NULL。
+	m := &models.AIModel{VendorID: vendor.ID, Name: "qwen3", Enabled: true}
+	require.NoError(t, store.UpsertModel(m))
+	load := func(id uint) models.AIModel {
+		var got models.AIModel
+		require.NoError(t, db.Where("id = ?", id).First(&got).Error)
+		return got
+	}
+	loaded := load(m.ID)
+	require.Equal(t, "manual", loaded.MetadataSource)
+	require.False(t, loaded.SupportsVision)
+	require.Nil(t, loaded.DisplayName)
+	require.Nil(t, loaded.ContextWindow)
+	require.Nil(t, loaded.MaxOutputTokens)
+
+	// Create 路径直接带规格：去空白、0 归一为 NULL。
+	blank, zero := "  ", 0
+	displayName := " Qwen3 "
+	m = &models.AIModel{VendorID: vendor.ID, Name: "qwen3-vl", Enabled: true, DisplayName: &blank,
+		ContextWindow: &zero, MaxOutputTokens: &zero, SupportsVision: true, MetadataSource: " models_dev "}
+	require.NoError(t, store.UpsertModel(m))
+	loaded = load(m.ID)
+	require.Nil(t, loaded.DisplayName)
+	require.Nil(t, loaded.ContextWindow)
+	require.Nil(t, loaded.MaxOutputTokens)
+	require.True(t, loaded.SupportsVision)
+	require.Equal(t, "models_dev", loaded.MetadataSource)
+
+	// 非法规格逐项拒绝，且不落库。
+	longName, contextWindow, maxOutput := strings.Repeat("x", 201), 128000, 8192
+	negative, small := -1, 1024
+	rejections := []struct {
+		name, want string
+		patch      func(*models.AIModel)
+	}{
+		{"negative context", "不能为负数", func(m *models.AIModel) { m.ContextWindow = &negative }},
+		{"negative output", "不能为负数", func(m *models.AIModel) { m.MaxOutputTokens = &negative }},
+		{"output > context", "最大输出不能大于上下文窗口", func(m *models.AIModel) { m.ContextWindow = &small; m.MaxOutputTokens = &maxOutput }},
+		{"name too long", "display_name", func(m *models.AIModel) { m.DisplayName = &longName }},
+		{"unknown source", "metadata_source 非法", func(m *models.AIModel) { m.MetadataSource = "other" }},
+	}
+	for _, tc := range rejections {
+		next := models.AIModel{VendorID: vendor.ID, Name: "next-" + tc.name, Enabled: true, ContextWindow: &contextWindow,
+			MaxOutputTokens: &maxOutput, SupportsVision: true, MetadataSource: "models_dev"}
+		tc.patch(&next)
+		err := store.UpsertModel(&next)
+		require.Error(t, err, tc.name)
+		require.Contains(t, err.Error(), tc.want)
+		var count int64
+		require.NoError(t, db.Model(&models.AIModel{}).Where("name = ?", next.Name).Count(&count).Error)
+		require.Zero(t, count, tc.name)
+	}
+
+	// 边界：恰好 200 字符、输出等于上下文、来源归一到 manual。
+	displayName = strings.Repeat("x", 200)
+	same := 8192
+	m = &models.AIModel{VendorID: vendor.ID, Name: "edge", Enabled: true, DisplayName: &displayName,
+		ContextWindow: &same, MaxOutputTokens: &same, MetadataSource: " "}
+	require.NoError(t, store.UpsertModel(m))
+	loaded = load(m.ID)
+	require.Equal(t, 200, len(*loaded.DisplayName))
+	require.Equal(t, "manual", loaded.MetadataSource)
+
+	// Save 路径：已落库的 models_dev 能改回 manual、true 能改回 false。
+	m = &models.AIModel{VendorID: vendor.ID, Name: "flip", Enabled: true, SupportsVision: true, MetadataSource: "models_dev"}
+	require.NoError(t, store.UpsertModel(m))
+	m.SupportsVision, m.MetadataSource = false, "manual"
+	require.NoError(t, store.UpsertModel(m))
+	loaded = load(m.ID)
+	require.False(t, loaded.SupportsVision)
+	require.Equal(t, "manual", loaded.MetadataSource)
+}
+
+// rework-ai-model-manager-and-nav-badges 1.4：刷新只动 last_seen_at / status，预置的规格与
+// 启用 / 思考配置保持不变；新拉入的模型规格全空、来源 manual、默认未启用。
+func TestRefreshVendorModelsKeepsModelSpec(t *testing.T) {
+	db := setupAIRouterTestDB(t)
+	store := NewStore(db)
+	vendor := seedVendor(t, db, "deepseek", "https://api.deepseek.com/v1")
+	displayName, contextWindow, maxOutput := "DeepSeek Chat", 128000, 8192
+	configured := models.AIModel{VendorID: vendor.ID, Name: "deepseek-chat", ModelKind: ModelKindLLM, Enabled: true,
+		ThinkingLevel: strPtr("high"), SupportsXhighMax: true, DisplayName: &displayName, ContextWindow: &contextWindow,
+		MaxOutputTokens: &maxOutput, SupportsVision: true, MetadataSource: "models_dev"}
+	require.NoError(t, db.Create(&configured).Error)
+
+	result, err := store.RefreshVendorModels(context.Background(), vendor.ID,
+		func(ctx context.Context, v models.AIVendor) ([]string, error) {
+			return []string{"deepseek-chat", "deepseek-reasoner"}, nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, []string{"deepseek-reasoner"}, result.Added)
+
+	var kept models.AIModel
+	require.NoError(t, db.First(&kept, configured.ID).Error)
+	require.True(t, kept.Enabled)
+	require.Equal(t, "high", *kept.ThinkingLevel)
+	require.True(t, kept.SupportsXhighMax)
+	require.Equal(t, displayName, *kept.DisplayName)
+	require.Equal(t, contextWindow, *kept.ContextWindow)
+	require.Equal(t, maxOutput, *kept.MaxOutputTokens)
+	require.True(t, kept.SupportsVision)
+	require.Equal(t, "models_dev", kept.MetadataSource)
+
+	var added models.AIModel
+	require.NoError(t, db.Where("name = ?", "deepseek-reasoner").First(&added).Error)
+	require.False(t, added.Enabled)
+	require.Nil(t, added.DisplayName)
+	require.Nil(t, added.ContextWindow)
+	require.Nil(t, added.MaxOutputTokens)
+	require.False(t, added.SupportsVision)
+	require.Equal(t, "manual", added.MetadataSource)
+}
+
 func TestLoadRouteWithModelsEmptyAfterDetachReturnsNoProviders(t *testing.T) {
 	db := setupAIRouterTestDB(t)
 	store := NewStore(db)

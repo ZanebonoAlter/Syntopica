@@ -3,9 +3,11 @@
  * 思考档下拉（ai-provider-model-overhaul 4.3 交付 1，specs/ai-thinking-levels）。
  * 空值=继承模型默认档（选项文案带模型默认档中文，未配置回退全局默认 medium）；
  * 模型未声明 supports_xhigh_max 时不暴露 xhigh/max 两档（可用性钳制）。
- * 选中非继承档时 emit('override')，父层（链项）据 modelValue 渲染「覆盖」徽章。
+ * 选中非继承档时 emit('override')，触发按钮显示当前覆盖档。
  */
-import AppSelect from '~/components/ui/AppSelect.vue'
+import { Icon } from '@iconify/vue'
+import AppButton from '~/components/ui/AppButton.vue'
+import RouteModelPopover from './RouteModelPopover.vue'
 import { computed } from 'vue'
 import type { ThinkingLevel } from '~/types'
 
@@ -58,19 +60,38 @@ function onChange(raw: string) {
 </script>
 
 <template>
-  <AppSelect
-    class="thinking-level-select"
-    :model-value="modelValue ?? 'inherit'"
-    :items="items"
-    :disabled="disabled"
-    aria-label="思考档（留空继承模型默认档）"
-    size="sm"
-    @change="onChange"
-  />
+  <RouteModelPopover label="思考档（留空继承模型默认档）" :disabled="disabled">
+    <template #trigger>
+      <span class="thinking-label">思考档</span>
+      <span class="thinking-short">思考：</span>
+      <span :class="{ override: modelValue }">{{ modelValue ? LEVEL_LABELS[modelValue] : '继承' }}</span>
+      <Icon icon="mdi:chevron-down" aria-hidden="true" />
+    </template>
+    <template #default="{ close }">
+      <AppButton
+        v-for="item in items"
+        :key="item.value"
+        variant="ghost"
+        size="sm"
+        class="level"
+        :disabled="disabled"
+        :data-level="item.value"
+        :aria-pressed="item.value === (modelValue ?? 'inherit')"
+        @click="onChange(item.value); close()"
+      >
+        {{ item.label }}
+      </AppButton>
+    </template>
+  </RouteModelPopover>
 </template>
 
 <style scoped>
-.thinking-level-select {
-  min-width: 88px;
+.thinking-short { display: none; }
+@container chain (width < 500px) {
+  .thinking-label { display: none; }
+  .thinking-short { display: inline; }
 }
+.level { display: flex; width: 100%; justify-content: flex-start; padding: 8px 12px; }
+.level[aria-pressed="true"] { background: var(--color-accent-subtle); }
+.override, .level[aria-pressed="true"] { color: var(--color-accent-hover); font-weight: 600; }
 </style>

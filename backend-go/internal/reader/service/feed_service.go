@@ -24,6 +24,11 @@ import (
 // source, different cap: excerpt ≤200, summary ≤300.
 const descriptionSummaryMaxRunes = 300
 
+// feedLookupBatchSize caps how many distinct links one refresh dedupe SELECT
+// carries. It is an initial ceiling, not a byte limit: long bodies still need
+// peak-memory measurement.
+const feedLookupBatchSize = 50
+
 type FeedService struct {
 	rssParser *RSSParser
 	iconStore *IconStore
@@ -72,75 +77,96 @@ func (s *FeedService) RefreshFeed(ctx context.Context, feedID uint) (err error) 
 		feed.IconSource = newSource
 	}
 
-	var existingLinks []string
-	repository.Repo.DB().Model(&models.Article{}).
-		Where("feed_id = ?", feed.ID).
-		Pluck("link", &existingLinks)
-	linkSet := make(map[string]bool, len(existingLinks))
-	for _, l := range existingLinks {
-		linkSet[l] = true
-	}
-
-	articlesAdded := 0
-	// seenInDoc 管「本文档内是否处理过这个 link」，与 linkSet（库里有没有）职责
-	// 分开。同一 link 在文档内出现多次且内容不同时会每轮触发两次「变化→改写→
-	// 清标签→入队」（feed 31 的 167936 每小时被双写实证），因此每个 link 只处理
-	// 一个变体：pubDate 最新的那条。pubDate 缺失或相等时回退首现——不再依赖
-	// 「RSS 文档 newest-first」这条无法校验的惯例（review R-2：oldest-first 源会
-	// 把库内行永久钉在最旧变体上）。
-	//
-	// 遍历仍按文档顺序、在首现位置处理选中的变体，保持 MaxArticles「文档靠前
-	// 优先」的既有语义；标记在处理前落下——同一文档内的重复副本即使首次处理
-	// 失败也不该再走一遍。
+	// 文档内每个 link 只处理一个变体：先按 pubDate 最新选代表（pubDate 缺失或
+	// 相等时回退首现，不再依赖「RSS 文档 newest-first」这条无法校验的惯例），
+	// 再按首现位置收集待处理条目。遍历仍按文档顺序、在首现位置处理选中的
+	// 变体，保持 MaxArticles「文档靠前优先」的既有语义；同 link 的后续副本
+	// 跳过——同一文档内的重复副本即使首次处理失败也不该再走一遍。
 	variants := newestEntryByLink(parsed.Entries)
 	seenInDoc := make(map[string]bool, len(variants))
+	orderedEntries := make([]ParsedEntry, 0, len(variants))
 	for _, entry := range parsed.Entries {
 		if entry.Link == "" {
 			continue
 		}
-
 		if seenInDoc[entry.Link] {
 			continue
 		}
 		seenInDoc[entry.Link] = true
-
 		if chosen, ok := variants[entry.Link]; ok {
 			entry = chosen
 		}
+		orderedEntries = append(orderedEntries, entry)
+	}
 
-		if linkSet[entry.Link] {
-			// Same link already stored in this feed: apply the update
-			// semantics (dedupe-rss-articles D2) — skip when content is
-			// unchanged, refresh the stored row when it actually changed.
-			// Titles no longer participate in dedupe (live-news feeds roll
-			// titles under one URL).
-			if err := s.refreshExistingArticle(feed, entry); err != nil {
-				logging.Warnf("Error refreshing existing article for link %s (feed %d): %v", entry.Link, feed.ID, err)
+	articlesAdded := 0
+	for start := 0; start < len(orderedEntries); start += feedLookupBatchSize {
+		end := start + feedLookupBatchSize
+		if end > len(orderedEntries) {
+			end = len(orderedEntries)
+		}
+		batch := orderedEntries[start:end]
+		links := make([]string, 0, len(batch))
+		for _, entry := range batch {
+			links = append(links, entry.Link)
+		}
+
+		rows, lookupErr := repository.Repo.LookupFeedArticlesByLinks(feed.ID, links)
+		if lookupErr != nil {
+			// A failed dedupe read must not be mistaken for a batch of misses:
+			// drop the whole batch, keep rows committed by earlier batches, do
+			// not write success metadata or run cleanup, and report failure.
+			wrapped := fmt.Errorf("lookup feed %d articles (batch ending at %d): %w", feed.ID, end, lookupErr)
+			s.updateFeedError(&feed, wrapped)
+			return wrapped
+		}
+		byLink := make(map[string]repository.FeedArticleProjection, len(rows))
+		for _, row := range rows {
+			// Order("id ASC") makes the first row the lowest id, matching the
+			// old First(Order("id ASC")) representative for legacy duplicate rows.
+			if _, exists := byLink[row.Link]; !exists {
+				byLink[row.Link] = row
 			}
-			continue
 		}
 
-		article := s.buildArticleFromEntry(feed, entry)
+		reachedLimit := false
+		for _, entry := range batch {
+			if existing, ok := byLink[entry.Link]; ok {
+				// Same link already stored in this feed: apply the update
+				// semantics (dedupe-rss-articles D2) — skip when content is
+				// unchanged, refresh the stored row when it actually changed.
+				// Titles no longer participate in dedupe (live-news feeds roll
+				// titles under one URL).
+				if err := s.refreshExistingArticle(feed, entry, existing); err != nil {
+					logging.Warnf("Error refreshing existing article for link %s (feed %d): %v", entry.Link, feed.ID, err)
+				}
+				continue
+			}
 
-		if article.PubDate == nil {
-			now := time.Now().In(models.ShanghaiTZ)
-			article.PubDate = &now
+			article := s.buildArticleFromEntry(feed, entry)
+
+			if article.PubDate == nil {
+				now := time.Now().In(models.ShanghaiTZ)
+				article.PubDate = &now
+			}
+
+			if err := repository.Repo.DB().Create(&article).Error; err != nil {
+				// Unique-index conflicts from a concurrent refresh of the same feed
+				// land here and are swallowed on purpose (dedupe-rss-articles D5).
+				continue
+			}
+
+			if err := s.enqueueArticleProcessing(feed, article, models.TranslationReasonArticleCreated); err != nil {
+				logging.Errorf("Error enqueueing processing for article %d (feed %d): %v", article.ID, feed.ID, err)
+			}
+
+			articlesAdded++
+			if feed.MaxArticles > 0 && articlesAdded >= feed.MaxArticles {
+				reachedLimit = true
+				break
+			}
 		}
-
-		if err := repository.Repo.DB().Create(&article).Error; err != nil {
-			// Unique-index conflicts from a concurrent refresh of the same feed
-			// land here and are swallowed on purpose (dedupe-rss-articles D5).
-			continue
-		}
-
-		linkSet[entry.Link] = true
-
-		if err := s.enqueueArticleProcessing(feed, article, models.TranslationReasonArticleCreated); err != nil {
-			logging.Errorf("Error enqueueing processing for article %d (feed %d): %v", article.ID, feed.ID, err)
-		}
-
-		articlesAdded++
-		if feed.MaxArticles > 0 && articlesAdded >= feed.MaxArticles {
+		if reachedLimit {
 			break
 		}
 	}
@@ -211,19 +237,7 @@ func (s *FeedService) enqueueArticleProcessing(feed models.Feed, article models.
 //     stale topic tags, and re-enqueue processing. Retagging then rides the
 //     existing completion-event path (tag_jobs reasons firecrawl_completed /
 //     summary_completed / article_created) instead of calling the AI inline.
-func (s *FeedService) refreshExistingArticle(feed models.Feed, entry ParsedEntry) error {
-	var existing models.Article
-	if err := repository.Repo.DB().
-		Where("feed_id = ? AND link = ?", feed.ID, entry.Link).
-		Order("id ASC").
-		First(&existing).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			// Deleted inside the refresh window; let the next refresh re-insert.
-			return nil
-		}
-		return err
-	}
-
+func (s *FeedService) refreshExistingArticle(feed models.Feed, entry ParsedEntry, existing repository.FeedArticleProjection) error {
 	// 归档行是冻结快照（article-archive-instead-of-delete 语义的延伸）：不再跟进
 	// 上游标题/正文修订，不清标签、不重入队——全量历史型源每轮回放归档行时不再
 	// 产生写放大与无效作业。feed 元数据（title/last_refresh_at 等）照常更新，不受
@@ -281,9 +295,17 @@ func (s *FeedService) refreshExistingArticle(feed models.Feed, entry ParsedEntry
 		updates["pub_date"] = fresh.PubDate
 	}
 	result := repository.Repo.DB().Model(&models.Article{}).
-		Where("id = ? AND COALESCE(archived, false) = false", existing.ID).Updates(updates)
-	if result.Error != nil || result.RowsAffected == 0 {
+		Where("id = ? AND feed_id = ? AND link = ? AND COALESCE(archived, false) = false", existing.ID, feed.ID, existing.Link).
+		Where("COALESCE(title, '') = ? AND COALESCE(description, '') = ? AND COALESCE(content, '') = ?", existing.Title, existing.Description, existing.Content).
+		Updates(updates)
+	if result.Error != nil {
 		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		// Lost a race with archive/delete/concurrent revision after the batch
+		// pre-read: the stored row no longer matches the snapshot this update
+		// was built from, so leave it alone (no tag drop, no re-enqueue).
+		return nil
 	}
 
 	// Stale tags describe the old content: drop them (retag re-creates any
@@ -310,7 +332,15 @@ func (s *FeedService) refreshExistingArticle(feed models.Feed, entry ParsedEntry
 		logging.Warnf("Error recomputing tag_count for refreshed article %d: %v", existing.ID, err)
 	}
 
-	if err := s.enqueueArticleProcessing(feed, existing, models.TranslationReasonContentChanged); err != nil {
+	// Queue consumers only need identity fields on a revision: Firecrawl
+	// snapshots ID+Link, detection and tagging key on ID, and translation
+	// reloads the current feed switches and article row inside its own
+	// transaction. Never pass unprojected fields as zero values.
+	if err := s.enqueueArticleProcessing(feed, models.Article{
+		ID:     existing.ID,
+		FeedID: existing.FeedID,
+		Link:   existing.Link,
+	}, models.TranslationReasonContentChanged); err != nil {
 		logging.Errorf("Error enqueueing processing for refreshed article %d (feed %d): %v", existing.ID, feed.ID, err)
 	}
 	return nil

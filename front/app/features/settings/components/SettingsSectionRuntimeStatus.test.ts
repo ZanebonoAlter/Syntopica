@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import SettingsSectionRuntimeStatus from './SettingsSectionRuntimeStatus.vue'
+import health from './SettingsSectionAiHealth.vue?raw'
+import queues from './SettingsSectionQueues.vue?raw'
+import tags from './TagQueuePanel.vue?raw'
+import embeddings from '~/features/ai/components/EmbeddingQueuePanel.vue?raw'
+import schedulers from './SettingsSectionSchedulers.vue?raw'
+import sources from './SettingsSectionDatasourceStatus.vue?raw'
 
 /**
  * 复合 section「运行状态」（settings-workspace spec：复合 section 进入默认子 tab /
@@ -33,6 +39,10 @@ vi.mock('./SettingsSectionSchedulers.vue', () => ({
   default: { name: 'SchedulersStub', template: '<div data-testid="panel-schedulers" />' },
 }))
 
+vi.mock('./SettingsSectionDatasourceStatus.vue', () => ({
+  default: { template: '<div data-testid="panel-datasource-status" />' },
+}))
+
 beforeEach(() => {
   replaceMock.mockClear()
   for (const k of Object.keys(routeQuery)) delete routeQuery[k]
@@ -40,22 +50,34 @@ beforeEach(() => {
 })
 
 describe('SettingsSectionRuntimeStatus（复合 section 子 tab）', () => {
-  it('渲染 3 个子 tab，默认落 AI 健康', () => {
+  it('诊断面板无可编辑配置控件，AI 健康不再提供自动拉起开关', () => {
+    for (const panel of [health, queues, tags, embeddings, schedulers, sources]) {
+      expect(panel).not.toMatch(/<(?:input|textarea|select|AppInput|AppSelect|AppToggle)\b|role="switch"/)
+    }
+    expect(health).not.toContain('自动拉起本地模型')
+  })
+
+  it('渲染 4 个子 tab，默认落 AI 健康', () => {
     const wrapper = mount(SettingsSectionRuntimeStatus)
     const tabs = wrapper.findAll('[role="tab"]')
-    expect(tabs.map(t => t.text())).toEqual(['AI 健康', '队列', '定时任务'])
+    expect(tabs.map(t => t.text())).toEqual(['AI 健康', '队列', '调度器状态', '数据源连通状态'])
     expect(tabs[0]!.attributes('aria-selected')).toBe('true')
     expect(wrapper.find('[data-testid="panel-ai-health"]').exists()).toBe(true)
   })
 
-  it('切到定时任务：router.replace 携带 tab=schedulers，面板切换', async () => {
+  it('切到调度器状态：router.replace 携带 tab=schedulers，面板切换', async () => {
     const wrapper = mount(SettingsSectionRuntimeStatus)
-    const tab = wrapper.findAll('[role="tab"]').find(t => t.text() === '定时任务')!
-    await tab.trigger('click')
+    const tab = wrapper.findAll('[role="tab"]').find(t => t.text() === '调度器状态')!
+    await tab.trigger('mousedown')
 
     expect(replaceMock).toHaveBeenCalledWith({ query: { section: 'runtime-status', tab: 'schedulers' } })
     await nextTick()
     expect(wrapper.find('[data-testid="panel-schedulers"]').exists()).toBe(true)
+  })
+
+  it('数据源连通状态可直达', () => {
+    routeQuery.tab = 'datasource-status'
+    expect(mount(SettingsSectionRuntimeStatus).find('[data-testid="panel-datasource-status"]').exists()).toBe(true)
   })
 
   it('旧键 3 枚（ai-health/queues/schedulers）作为 tab 值全部合法', () => {

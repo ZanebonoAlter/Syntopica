@@ -71,14 +71,17 @@ func TestStoryHeatIncludesArchivedArticleEvidence(t *testing.T) {
 	repo := NewTopicGraphRepository(db)
 	at := time.Date(2026, 11, 5, 12, 0, 0, 0, storyHeatZone)
 	story := seedStoryLine(t, db, 1, "archived-evidence", "", "", at)
-	require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", story).Update("lane_id", 7).Error)
+	// board_stories.lane_id references board_persistent_topics(id)
+	// (fk_board_stories_lane): the lane has to be a real topic row.
+	laneID := seedTestActiveTopic(t, db, 1, "archived-evidence-lane", at)
+	require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", story).Update("lane_id", laneID).Error)
 	article := seedHeatSignal(t, db, story, 1, at.Add(-24*time.Hour))
 	require.NoError(t, db.Model(&models.Article{}).Where("id = ?", article).Update("archived", true).Error)
 
 	heat, lanes, err := repo.ComputeBoardHeat(1, at)
 	require.NoError(t, err)
 	assert.InDelta(t, 0.5, heat[story], 1e-6)
-	assert.InDelta(t, math.Pow(0.5, 24.0/72), lanes[7], 1e-6)
+	assert.InDelta(t, math.Pow(0.5, 24.0/72), lanes[laneID], 1e-6)
 }
 
 func TestLaneHeatIndependentWindowAndMergedSurvivor(t *testing.T) {
@@ -88,8 +91,12 @@ func TestLaneHeatIndependentWindowAndMergedSurvivor(t *testing.T) {
 	a := seedStoryLine(t, db, 1, "a", "", "", at)
 	b := seedStoryLine(t, db, 1, "b", "", "", at)
 	c := seedStoryLine(t, db, 1, "c", "", "", at)
+	// board_stories.lane_id references board_persistent_topics(id)
+	// (fk_board_stories_lane): both lanes have to be real topic rows.
+	laneA := seedTestActiveTopic(t, db, 1, "lane-window-a", at)
+	laneB := seedTestActiveTopic(t, db, 1, "lane-window-b", at)
 	for _, story := range []uint{a, b, c} {
-		require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", story).Update("lane_id", 7).Error)
+		require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", story).Update("lane_id", laneA).Error)
 	}
 	seedHeatSignal(t, db, a, 1, at.Add(-72*time.Hour))
 	seedHeatSignal(t, db, a, 1, at.Add(-96*time.Hour))
@@ -99,20 +106,20 @@ func TestLaneHeatIndependentWindowAndMergedSurvivor(t *testing.T) {
 	heat, lanes, err := repo.ComputeBoardHeat(1, at)
 	require.NoError(t, err)
 	assert.Empty(t, heat)
-	assert.InDelta(t, 1+math.Pow(0.5, 14*24.0/72), lanes[7], 1e-6)
+	assert.InDelta(t, 1+math.Pow(0.5, 14*24.0/72), lanes[laneA], 1e-6)
 
 	// Source and survivor share feed 1; the newest evidence wins once.
 	seedHeatSignal(t, db, a, 1, at.Add(-24*time.Hour))
 	seedHeatSignal(t, db, b, 1, at.Add(-48*time.Hour))
 	seedHeatSignal(t, db, b, 4, at)
 	require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", a).
-		Updates(map[string]any{"merged_into": b, "status": StoryStatusMerged, "lane_id": 8}).Error)
+		Updates(map[string]any{"merged_into": b, "status": StoryStatusMerged, "lane_id": laneB}).Error)
 	heat, lanes, err = repo.ComputeBoardHeat(1, at)
 	require.NoError(t, err)
 	assert.InDelta(t, 1.5, heat[b], 1e-6)
 	assert.NotContains(t, heat, a)
-	assert.NotContains(t, lanes, uint(8))
-	assert.InDelta(t, math.Pow(0.5, 24.0/72)+1+math.Pow(0.5, 14*24.0/72), lanes[7], 1e-6)
+	assert.NotContains(t, lanes, laneB)
+	assert.InDelta(t, math.Pow(0.5, 24.0/72)+1+math.Pow(0.5, 14*24.0/72), lanes[laneA], 1e-6)
 
 	// Legacy two-hop rows resolve to the final survivor without creating chains.
 	require.NoError(t, db.Model(&BoardStory{}).Where("id = ?", b).

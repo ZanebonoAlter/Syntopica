@@ -11,7 +11,7 @@ import { Icon } from '@iconify/vue'
 import { useBackNavigation } from '~/composables/useBackNavigation'
 import type { RadarSubKind } from '~/features/tags/composables/useBoardRadarOverview'
 
-type AdvancedKind = 'upgrade' | 'backfill' | 'matching' | 'merge' | 'labels'
+type AdvancedKind = 'upgrade' | 'backfill' | 'matching' | 'labels'
 
 defineProps<{
   dateText: string
@@ -84,7 +84,6 @@ function pick(kind: AdvancedKind, event: MouseEvent): void {
           <button type="button" data-testid="radar-more-upgrade" @click="pick('upgrade', $event)">扩充版块</button>
           <button type="button" data-testid="radar-more-backfill" @click="pick('backfill', $event)">匹配回填（全库）</button>
           <button type="button" data-testid="radar-more-matching" @click="pick('matching', $event)">匹配规则</button>
-          <button type="button" data-testid="radar-more-merge" @click="pick('merge', $event)">标签合并</button>
           <button type="button" data-testid="radar-more-labels" @click="pick('labels', $event)">标签池</button>
         </div>
       </details>

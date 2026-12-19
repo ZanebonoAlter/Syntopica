@@ -95,8 +95,8 @@ function preExistingDb(setup) {
 		check('既有库写入新 kind 后 user_version 仍为 1', db1b.prepare('PRAGMA user_version').get().user_version === 1);
 		db1b.close();
 		// append-only 幂等：重复同 payload 追加两条独立事件（不改写既有行）
-		logEvent(t1, { kind: 'policy.decision', sessionId: 's1', payload: { policy: 'quota-gate', action: 'fail-open', reasonCode: 'quota-query-failed' } });
-		logEvent(t1, { kind: 'policy.decision', sessionId: 's1', payload: { policy: 'quota-gate', action: 'fail-open', reasonCode: 'quota-query-failed' } });
+		logEvent(t1, { kind: 'policy.decision', sessionId: 's1', payload: { policy: 'spec-gate', action: 'block', reasonCode: 'archive-check-failed' } });
+		logEvent(t1, { kind: 'policy.decision', sessionId: 's1', payload: { policy: 'spec-gate', action: 'block', reasonCode: 'archive-check-failed' } });
 		const dupRows = queryBySession(t1, 's1', ['policy.decision']);
 		check('重复同 payload append-only 保留三条独立事件', dupRows.length === 3 && dupRows[1].id < dupRows[2].id);
 		// 子进程冷开库：既有行不改写、新旧 kind 共存（事件追加不可变）

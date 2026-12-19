@@ -67,6 +67,28 @@ describe('AppPageShell 可访问 DOM 语义', () => {
     expect(aside.classes()).toContain('app-page-shell__aside')
   })
 
+  it('仅显式开启的 split 使用全高双栏，切换模式后不影响宽度契约', async () => {
+    const wrapper = mount(AppPageShell, {
+      props: { mode: 'split', gutter: 0 },
+      slots: { default: '详情', aside: '列表' },
+    })
+    expect(wrapper.classes()).not.toContain('is-full-height')
+    expect(wrapper.get('main').classes()).not.toContain('scroll-thin')
+    const vars = shellVars(wrapper)
+    await wrapper.setProps({ fullHeight: true })
+    expect(wrapper.classes()).toContain('is-full-height')
+    expect(wrapper.get('main').text()).toBe('详情')
+    expect(wrapper.get('aside').text()).toBe('列表')
+    // 全高模式下主从栏各自滚动，按 unify-inner-scrollbar-style 挂 .scroll-thin
+    expect(wrapper.get('main').classes()).toContain('scroll-thin')
+    expect(wrapper.get('aside').classes()).toContain('scroll-thin')
+    expect(shellVars(wrapper)).toEqual(vars)
+
+    await wrapper.setProps({ mode: 'workspace' })
+    expect(wrapper.classes()).not.toContain('is-full-height')
+    expect(wrapper.get('main').classes()).not.toContain('scroll-thin')
+  })
+
   it('split 无 aside 插槽时不渲染空侧栏', () => {
     const wrapper = mount(AppPageShell, { props: { mode: 'split' }, slots: { default: '<p>x</p>' } })
     expect(wrapper.find('aside').exists()).toBe(false)

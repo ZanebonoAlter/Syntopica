@@ -15,6 +15,7 @@ import type { ClockMode } from './clock'
 import { emptyStationPoints, HALT_STATIONS } from './stations'
 import type { HaltStationId, PulseStationId, StationId } from './stations'
 import type { StationPoint } from './types'
+import type { BoardBays } from './stationHall'
 import type { FrameCallback, SceneRuntime, StationPickCallback } from './sceneRuntime'
 import { createSceneRuntime } from './sceneRuntime'
 import { applyThroughput, type FlowLoads, type FlowRates } from './movers'
@@ -42,6 +43,8 @@ export interface HomeSceneHandle {
   onFrame(cb: FrameCallback): () => void
   /** 画布拾取（位移 >5px 或长按不算点击）；返回取消函数 */
   onStationPick(cb: StationPickCallback): () => void
+  pickBay(clientX: number, clientY: number): number | null
+  pickGlider(clientX: number, clientY: number): boolean
   pickStationAt(clientX: number, clientY: number): number | null
   destroy(): void
 }
@@ -59,6 +62,7 @@ export interface HomeSceneOptions {
     ingest: Readonly<Ref<HomeIngestSample | null>>
     stageCut?: Readonly<Ref<HomeStageId | null>>
     report?: Readonly<Ref<SceneDailyReport | null>>
+    boards?: Readonly<Ref<BoardBays>>
     readSnapshot: () => HomeMapSnapshot
   }
 }
@@ -247,6 +251,7 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
       if (flow?.report?.value?.state === 'printing') rt.city.dynamics.setPrinting(true)
       attachCallbacks(rt)
       runtime = rt
+      if (flow?.boards) lateWatchers.push(watch(flow.boards, v => rt.setBoardBays(v), { immediate: true }))
       ready.value = true
       rt.start()
     } catch (err) {
@@ -320,6 +325,8 @@ export function useHomeScene(container: Ref<HTMLElement | null>, enabled: MaybeR
         off?.()
       }
     },
+    pickBay: (x, y) => runtime?.pickBayAt(x, y) ?? null,
+    pickGlider: (x, y) => runtime?.pickGliderAt(x, y) ?? false,
     pickStationAt(clientX, clientY) {
       return runtime?.pickStationAt(clientX, clientY) ?? null
     },

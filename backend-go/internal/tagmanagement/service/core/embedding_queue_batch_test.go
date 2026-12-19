@@ -6,6 +6,7 @@ package core
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"gorm.io/gorm"
@@ -17,13 +18,16 @@ import (
 
 // fakeBatchEmbedder 记录批量调用次数与批量大小（按 embedding_type 分桶）。
 type fakeBatchEmbedder struct {
+	mu         sync.Mutex       // worker 池并发调用时保护 batchCalls
 	batchCalls map[string][]int // embedding_type → 每次 batch 的标签数
 	saveFails  map[uint]bool    // tagID → SaveEmbedding 强制失败
 	db         *gorm.DB
 }
 
 func (f *fakeBatchEmbedder) GenerateEmbeddingsBatch(_ context.Context, tags []*models.TopicTag, embeddingType string) ([]*tagmodels.TopicTagEmbedding, error) {
+	f.mu.Lock()
 	f.batchCalls[embeddingType] = append(f.batchCalls[embeddingType], len(tags))
+	f.mu.Unlock()
 	out := make([]*tagmodels.TopicTagEmbedding, 0, len(tags))
 	for _, tag := range tags {
 		out = append(out, &tagmodels.TopicTagEmbedding{

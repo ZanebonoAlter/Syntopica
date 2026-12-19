@@ -115,17 +115,6 @@ func addInvChain(router *mockAirRouter, synthResp string) {
 	router.addResponse(synthResp)
 }
 
-// addInvChainWithSelector appends a chain whose method selector picks the
-// given method ids (selector → hypothesize → research → synthesize).
-func addInvChainWithSelector(router *mockAirRouter, synthResp string, idReasons ...[2]string) {
-	entries := make([]string, 0, len(idReasons))
-	for _, ir := range idReasons {
-		entries = append(entries, fmt.Sprintf(`{"id":%s,"reason":"%s"}`, ir[0], ir[1]))
-	}
-	router.addResponse(`{"selected":[` + strings.Join(entries, ",") + `]}`)
-	addInvChain(router, synthResp)
-}
-
 func invCallOps(router *mockAirRouter) []string {
 	ops := make([]string, 0, len(router.Calls))
 	for _, c := range router.Calls {

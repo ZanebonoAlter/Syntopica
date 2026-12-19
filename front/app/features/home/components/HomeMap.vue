@@ -19,8 +19,11 @@ import { deriveHomeMap, type GlobalStatusAction } from '../composables/deriveHom
 import { useHomeMapData } from '../composables/useHomeMapData'
 import { getSceneCameraControls } from '../scene/sceneRuntime'
 import { STATION_DEFS, type StationId } from '../scene/stations'
+import type { BoardBays } from '../scene/stationHall'
 import { useHomeScene, type SceneDailyReport } from '../scene/useHomeScene'
 import HomeBadgesLayer from './HomeBadgesLayer.vue'
+import HomeBoardBaysLayer from './HomeBoardBaysLayer.vue'
+import HomeMoverBubbles from './HomeMoverBubbles.vue'
 import HomeControlBar, { HOME_READING_CLOSE } from './HomeControlBar.vue'
 import HomeForegroundDock from './HomeForegroundDock.vue'
 import HomeFunctionDialog from './HomeFunctionDialog.vue'
@@ -41,7 +44,7 @@ defineSlots<{
 }>()
 
 const emit = defineEmits<{
-  'open-reading': [payload: { feedId?: string; articleId?: string }]
+  'open-reading': [payload: { feedId?: string; articleId?: string; boardId?: string }]
   'open-daily-report': [payload: { boardId?: string; date?: string }]
   'navigate-daily-report': [payload: { boardId: string; date: string }]
   'open-function': [which: 'search' | 'discovery']
@@ -112,6 +115,15 @@ const sceneReport = computed<SceneDailyReport | null>(() => {
   const printing = today === 'generating' && sample.hasSchedulers && sample.hasBothQueueLoads
   return { date: todayReports.date, state: printing ? 'printing' : 'idle' }
 })
+/** ⑦ 工位数据驱动：活跃板按 display_order 排、泳道数取 overview 同名板（缺段时泳道数 0）。 */
+const bayBoards = computed<BoardBays>(() => {
+  const active = data.snapshot.value.boards
+  if (!active) return null
+  const lanesById = new Map((data.snapshot.value.overview?.boards ?? []).map(board => [board.boardId, board.lanes]))
+  return active
+    .toSorted((a, b) => a.displayOrder - b.displayOrder)
+    .map(board => ({ id: board.id, lanes: lanesById.get(board.id) ?? [] }))
+})
 const scene = useHomeScene(canvasHost, () => mounted.value && !narrow.value, {
   spaceHotkey: () => !mapBlocked.value,
   flow: {
@@ -119,9 +131,11 @@ const scene = useHomeScene(canvasHost, () => mounted.value && !narrow.value, {
     ingest: data.ingestSample,
     stageCut,
     report: sceneReport,
+    boards: bayBoards,
     readSnapshot: () => data.snapshot.value,
   },
 })
+const bubbles = ref<InstanceType<typeof HomeMoverBubbles> | null>(null)
 const { ready, failed, hour, playing, clockMode } = scene
 const cameraFocused = ref(false)
 
@@ -279,7 +293,10 @@ function finishQueueClose() {
 }
 
 watch([overlayActive, narrow], (blocked) => {
-  if (blocked.some(Boolean)) closeStation()
+  if (blocked.some(Boolean)) {
+    closeStation()
+    bubbles.value?.hide()
+  }
   if (narrow.value) {
     closeFunction(false)
     closeTour(false)
@@ -315,6 +332,27 @@ function onMapPointerMove(event: PointerEvent) {
   hoveredStation.value = STATION_DEFS.find(station => station.id === id)?.id ?? null
 }
 
+function onCanvasClick(event: MouseEvent) {
+  if (mapBlocked.value) return
+  if (event.target !== canvasHost.value?.firstElementChild) return
+  // 滑翔机比站体小，优先响应（否则末段整截被 ⑥ 的包围盒吃掉）。
+  if (scene.pickGlider(event.clientX, event.clientY)) {
+    bubbles.value?.toggleGliderNote()
+    return
+  }
+  const bayIndex = scene.pickBay(event.clientX, event.clientY)
+  if (bayIndex !== null) {
+    const boardId = bayBoards.value?.[bayIndex]?.id
+    if (boardId) {
+      bubbles.value?.hide()
+      emit('open-reading', { boardId })
+      return
+    }
+  }
+  if (scene.pickStationAt(event.clientX, event.clientY) !== null) return
+  if (bubbles.value?.hide()) event.preventDefault()
+}
+
 const unsubscribePick = scene.onStationPick((id) => {
   const station = STATION_DEFS.find(station => station.id === id)
   if (!station) {
@@ -332,6 +370,10 @@ function onMapKey(event: KeyboardEvent) {
     event.stopPropagation()
   }
   if (event.key !== 'Escape' || event.defaultPrevented || mapBlocked.value) return
+  if (bubbles.value?.hide()) {
+    event.preventDefault()
+    return
+  }
   const id = activeStation.value
   if (id === null) return
   event.preventDefault()
@@ -410,7 +452,7 @@ function runStatusAction(action: GlobalStatusAction) {
       <template v-if="!narrow">
         <div
           v-if="!failed" ref="canvasHost" class="home-canvas-host" data-home-target="scene"
-          :style="{ zIndex: Z_INDEX.homeCanvas }" @click.self="closeStation"
+          :style="{ zIndex: Z_INDEX.homeCanvas }" @click.self="closeStation" @click="onCanvasClick"
         />
         <div v-if="cameraFocused && ready" ref="overview" class="home-overview" :style="{ zIndex: Z_INDEX.header }">
           <AppButton class="home-overview-button" variant="secondary" size="sm" @click="onReturnToOverview">
@@ -428,10 +470,15 @@ function runStatusAction(action: GlobalStatusAction) {
             @toggle-analysis="toggleAnalysis" @open-reading="emit('open-reading', {})" @close-reading="closeReading?.()" @tour-request="startTour"
           />
         </div>
+        <HomeBoardBaysLayer
+          :scene="scene" :boards="data.snapshot.value.overview?.boards ?? null" :bay-boards="bayBoards"
+          @open-reading="emit('open-reading', { boardId: $event.boardId })"
+        />
         <HomeBadgesLayer
           :scene="scene" :control="control" :overview="overview" :alerts="derived.alerts" :active-station="activeStation"
           @open-station="openStation($event)"
         />
+        <HomeMoverBubbles ref="bubbles" :scene="scene" :recent-ingests="data.recentIngests" :failed="data.failed" />
         <Transition
           name="home-station" type="animation" :css="motion !== 'reduce'"
           @before-leave="el => el.setAttribute('inert', '')"
@@ -484,7 +531,7 @@ function runStatusAction(action: GlobalStatusAction) {
     <HomeForegroundDock
       v-if="!narrow" v-model:collapsed="dockCollapsed" :snapshot="data.snapshot.value" :derived="derived" :errors="data.errors"
       :loading="!mounted || data.loading.value" :snapshot-failed="data.snapshotReadFailed.value" :retrying="queueRetrying"
-      @retry="retrySnapshot" @retry-queue="retryQueue" @open-reading="emit('open-reading', {})"
+      @retry="retrySnapshot" @retry-queue="retryQueue" @open-reading="emit('open-reading', $event)"
       @manage-feeds="focusAndOpenStation(1)" @open-queue="openQueue" @navigate="navigateToDestination"
       @open-boards="openBoards" @open-report="navigateLatestDailyReport"
     />
@@ -499,7 +546,12 @@ function runStatusAction(action: GlobalStatusAction) {
   background: var(--color-bg-base);
 }
 
-.home-map { position: relative; height: calc(100% - var(--home-dock-height)); }
+.home-map {
+  position: relative;
+  height: calc(100% - var(--home-dock-height));
+  /* 与坞高同一条曲线同步过渡（D2），两边声明一字不差。 */
+  transition: height var(--duration-base) var(--ease-spring);
+}
 .home-canvas-host { position: absolute; inset: 0; }
 .home-overview {
   position: absolute;
@@ -544,4 +596,8 @@ function runStatusAction(action: GlobalStatusAction) {
 @keyframes home-queue-fade-out { to { opacity: 0; } }
 .home-queue-heading,
 :global(.ad-panel:has(.home-queue-glass) :is(.ad-close, .ad-body)) { position: relative; }
+
+@media (prefers-reduced-motion: reduce) {
+  .home-map { transition: none; }
+}
 </style>

@@ -6,31 +6,9 @@ package repository
 
 import (
 	"testing"
-	"time"
 
 	"gorm.io/gorm"
 )
-
-// seedLandscapeTopic creates a persistent topic with the given lifecycle fields
-// and a 1-dim embedding (test-DB vector column accepts it).
-func seedLandscapeTopic(t *testing.T, db *gorm.DB, boardID uint, label, status string, hitCount, cons int, lastSeen time.Time) BoardPersistentTopic {
-	t.Helper()
-	topic := BoardPersistentTopic{
-		SemanticBoardID: boardID,
-		Label:           label,
-		Embedding:       FloatsToPgVector([]float64{0}),
-		Status:          status,
-		Source:          TopicSourceAuto,
-		FirstSeenDate:   NormalizeReportDate(lastSeen),
-		LastSeenDate:    NormalizeReportDate(lastSeen),
-		HitCount:        hitCount,
-		ConsecutiveHits: cons,
-	}
-	if err := db.Create(&topic).Error; err != nil {
-		t.Fatalf("seed persistent topic: %v", err)
-	}
-	return topic
-}
 
 // assignSection links a section to a topic (mirrors the assignment write that
 // production performs inside SaveReport).

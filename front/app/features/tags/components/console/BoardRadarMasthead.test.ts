@@ -87,6 +87,12 @@ describe('BoardRadarMasthead — 主页入口归位到操作区（8F / FB-13）'
     expect(governance.classes()).toContain('rd-action-btn')
   })
 
+  it('治理菜单不再渲染标签合并入口，其余入口仍在', () => {
+    const wrapper = mountMasthead()
+    const ids = wrapper.findAll('[data-testid="radar-more"] button').map(b => b.attributes('data-testid'))
+    expect(ids).toEqual(['radar-more-upgrade', 'radar-more-backfill', 'radar-more-matching', 'radar-more-labels'])
+  })
+
   it('同组成员仍在同一操作区：主页紧邻治理、治理之后是新建版块', () => {
     const wrapper = mountMasthead()
     const actions = wrapper.find('.rd-issue-actions')

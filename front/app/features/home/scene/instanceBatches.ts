@@ -24,6 +24,9 @@ function batch(k: GeoKit, sources: Mesh[], materials: MeshBasicMaterial[]): () =
     k.scene.add(mesh)
     return [material, { mesh, used: 0, dirty: false }]
   }))
+  // 工位合批后仍按原组的显隐和局部坐标提交，不能让隐藏跨的货物单独浮出来。
+  const parents = sources.map(m => m.parent === k.scene ? null : m.parent)
+  const pose = new k.T.Matrix4()
   const outlines = sources.map((source) => {
     // Transparent flap ink keeps its original per-object sorting and shares the face pose.
     const ink = source.children[0]
@@ -47,16 +50,18 @@ function batch(k: GeoKit, sources: Mesh[], materials: MeshBasicMaterial[]): () =
     for (const [i, source] of sources.entries()) {
       const ink = outlines[i]
       if (ink) ink.visible = source.visible
-      if (!source.visible) continue
+      const parent = parents[i]
+      if (!source.visible || parent?.visible === false) continue
       const role = roles.get(source.material as MeshBasicMaterial)!
       source.updateMatrix()
       if (ink) ink.matrixWorldNeedsUpdate = true
       const { mesh } = role
       const index = role.used++
       const data = mesh.instanceMatrix.array
-      const elements = source.matrix.elements
+      const matrix = parent ? pose.multiplyMatrices(parent.matrix, source.matrix) : source.matrix
+      const elements = matrix.elements
       if (elements.some((value, j) => Math.fround(value) !== data[index * 16 + j])) {
-        mesh.setMatrixAt(index, source.matrix)
+        mesh.setMatrixAt(index, matrix)
         role.dirty = true
       }
     }
@@ -67,23 +72,36 @@ function batch(k: GeoKit, sources: Mesh[], materials: MeshBasicMaterial[]): () =
   }
 }
 
-export function batchStationMovers(k: GeoKit, hall: HallParts, discovery: DiscoveryParts, reader: ReaderParts): () => void {
-  const plates = new Map<string, Mesh[]>()
-  for (const { m, g } of hall.lanePlates) {
-    // Each plate geometry is the same pitch/box repeated; vertex count identifies the repetition count.
-    const key = `${g}|${positionOf(m.geometry).count}`
-    const group = plates.get(key) ?? []
-    group.push(m)
-    plates.set(key, group)
+export function batchStationMovers(k: GeoKit, hall: HallParts, discovery: DiscoveryParts, reader: ReaderParts): { sync: () => void, syncBays: () => void } {
+  // 同角色的窗、屋顶可能同顶点数却不同形，建城时只合并坐标完全相同的件。
+  const fixed: Mesh[][] = []
+  for (const bay of hall.bays) {
+    bay.g.updateMatrix()
+    for (const m of bay.fixed) {
+      const pos = positionOf(m.geometry).array
+      const group = fixed.find(([first]) => {
+        if (first!.material !== m.material) return false
+        const other = positionOf(first!.geometry).array
+        return pos.length === other.length && pos.every((v, i) => v === other[i])
+      })
+      if (group) group.push(m)
+      else fixed.push([m])
+    }
   }
+  const syncFixed = fixed.map(group => batch(k, group, [group[0]!.material as MeshBasicMaterial]))
   const sync = [
-    ...Array.from(plates.values(), group => batch(k, group, [group[0]!.material as MeshBasicMaterial])),
+    ...LANE_TIER.map((role, tier) => batch(k, hall.plates.map(row => row[tier]!), [k.matOf(role)])),
     batch(k, hall.beltItems.map(({ m }) => m), ['crateA', ...LANE_TIER].map(role => k.matOf(role))),
     // ⑨ 翻牌与建件时一样用该站的站级开关材质，停机才跟着整站去饱和
     batch(k, discovery.flaps.map(({ m }) => m), FLAP_ROLES.map(role => k.stationMat(9, role))),
     batch(k, reader.papers.map(({ m }) => m), [k.matOf('sign')]),
   ]
-  return () => {
-    for (const update of sync) update()
+  return {
+    sync() {
+      for (const update of sync) update()
+    },
+    syncBays() {
+      for (const update of syncFixed) update()
+    },
   }
 }

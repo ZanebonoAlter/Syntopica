@@ -8,8 +8,8 @@
 // into two groups:
 //
 //   - Scheduler JobFuncs: wrap with scheduler.PauseAware (which calls IsPaused).
-//   - Long-lived workers (TagQueue / EmbeddingQueue / MergeReembeddingQueue):
-//     call IsPaused directly in the lease loop.
+//   - Long-lived workers (TagQueue / EmbeddingQueue): call IsPaused directly
+//     in the lease loop.
 //
 // There are two readings of the switch:
 //

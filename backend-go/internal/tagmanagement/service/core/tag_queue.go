@@ -13,6 +13,7 @@ import (
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/analysispause"
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/queueutil"
 	"syntopica-backend/internal/platform/tracing"
 	"syntopica-backend/internal/platform/ws"
 	"syntopica-backend/internal/tagmanagement/repository"
@@ -324,14 +325,7 @@ func (q *TagQueue) processJob(ctx context.Context, job models.TagJob) {
 }
 
 func (q *TagQueue) failureBackoff(attempt int) time.Duration {
-	if attempt <= 1 {
-		return time.Minute
-	}
-	backoff := time.Duration(1<<min(attempt-1, 4)) * time.Minute
-	if backoff > 30*time.Minute {
-		return 30 * time.Minute
-	}
-	return backoff
+	return queueutil.BackoffMinute(attempt)
 }
 
 func (q *TagQueue) broadcastTagCompleted(jobID, articleID uint, tags []TopicTag) {
@@ -379,11 +373,4 @@ func (q *TagQueue) broadcastTagFailed(jobID, articleID uint, errMsg string) {
 	}
 
 	hub.BroadcastRaw(data)
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

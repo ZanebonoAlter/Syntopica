@@ -2,13 +2,10 @@ package repository
 
 import (
 	"context"
-	"fmt"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -115,12 +112,10 @@ func TestBlendCentroidWithAnchor(t *testing.T) {
 // 边界」): the default is 0.5, a custom value is honoured, the range
 // endpoints are legal and an illegal value falls back to the default.
 //
-// Runs on in-memory SQLite (no Docker) so it also runs under -short.
+// Runs on the isolated testcontainer PG (golden schema; skipped under -short via
+// SetupTestDB) — repository tests must not use in-memory SQLite.
 func TestLoadPersistentTopicConfig_CentroidAnchorWeight(t *testing.T) {
-	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", name)), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.AISettings{}))
+	db := testutil.SetupTestDB(t)
 
 	const key = "persistent_topic_centroid_anchor_weight"
 	setWeight := func(t *testing.T, value string) {

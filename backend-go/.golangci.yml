@@ -1,3 +1,5 @@
+# 后端架构守门配置总览（五条规则 | 工具 | 基线 | 解除方式）见
+# docs/reference/standard/backend/package-layout.md「机器守门」。
 version: "2"
 
 linters:
@@ -97,6 +99,10 @@ linters:
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
             - pkg: syntopica-backend/internal/discovery/models
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/reader/search
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/datasources/wiring
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
         reader-boundary:
           files:
             - "**/internal/reader/**"
@@ -149,6 +155,10 @@ linters:
             - pkg: syntopica-backend/internal/discovery/repository
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
             - pkg: syntopica-backend/internal/discovery/models
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/admin/scheduler
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/datasources/wiring
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
         tagmanagement-boundary:
           files:
@@ -203,6 +213,12 @@ linters:
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
             - pkg: syntopica-backend/internal/discovery/models
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/admin/scheduler
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/reader/search
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/datasources/wiring
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
         topicgraph-boundary:
           files:
             - "**/internal/topicgraph/**"
@@ -256,6 +272,12 @@ linters:
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
             - pkg: syntopica-backend/internal/discovery/models
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/admin/scheduler
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/reader/search
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/datasources/wiring
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
         dataenrichment-boundary:
           files:
             - "**/internal/dataenrichment/**"
@@ -308,6 +330,12 @@ linters:
             - pkg: syntopica-backend/internal/discovery/repository
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
             - pkg: syntopica-backend/internal/discovery/models
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/admin/scheduler
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/reader/search
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/datasources/wiring
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
         datasources-boundary:
           files:
@@ -368,6 +396,10 @@ linters:
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
             - pkg: syntopica-backend/internal/discovery/models
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/admin/scheduler
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/reader/search
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
         discovery-boundary:
           files:
             - "**/internal/discovery/**"
@@ -422,47 +454,21 @@ linters:
             - pkg: syntopica-backend/internal/datasources/models
               desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
 
+            - pkg: syntopica-backend/internal/admin/scheduler
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/reader/search
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
+            - pkg: syntopica-backend/internal/datasources/wiring
+              desc: "跨域深路径 import 禁止：只许 import 对方 root 门面包（如 syntopica-backend/internal/tagmanagement）；模型引用经 root re-export。见 spec backend-package-boundaries / change decouple-backend-domains。"
     errcheck:
       exclude-functions:
         - (net/http.ResponseWriter).Write
         - (*github.com/gin-gonic/gin.Context).JSON
 
-# ============================================================================
-# internal/models 共享模型白名单（唯一权威登记处）
-# 规则：internal/models 只保留被 2 个及以上业务域引用的共享模型
-# （spec backend-package-boundaries「共享模型白名单」）。
-# 单域独占模型必须定义在所属域 models/ 子包；新增/移除白名单项须在
-# 同 change 内更新本注释（模型名 | 消费域 | 理由）。
-# decouple-backend-domains 后基线（18 项 + 1 例外）：
-#   多业务域共享（12）：
-#     AISettings          | admin/dataenrichment/topicgraph… | AI 设置 KV，全域读
-#     Article             | reader/tagmanagement/topicgraph… | 文章主实体
-#     ArticleTopicTag     | reader/tagmanagement/topicgraph  | 文章-标签关联
-#     Category            | reader                            | 与 Feed 组合消费（Feed 共享连带）
-#     EmbeddingQueue      | tagmanagement/admin              | 嵌入队列
-#     Feed                | reader/tagmanagement/discovery…  | 订阅源主实体
-#     FirecrawlJob        | reader/admin(dataenrichment)     | 抓取任务
-#     ReadingBehavior     | admin/reader                     | 阅读行为
-#     SemanticLabel       | tagmanagement/discovery/topicgraph | 语义标签
-#     TagJob              | tagmanagement/admin              | 标签任务队列
-#     TopicTag            | tagmanagement/discovery/topicgraph | 标签主实体
-#     TopicTagRelation    | tagmanagement/topicgraph         | 标签关系
-#   跨 platform 层共享（6）：
-#     AIProvider          | admin + platform/airouter        | 路由配置
-#     AIRoute             | admin + platform/airouter        | 路由配置
-#     AIRouteProvider     | admin + platform/airouter        | 路由配置
-#     AICallLog           | admin + platform/airouter        | 调用日志
-#     AIVendor            | admin + platform/airouter/websearch | AI 供应商注册表（基线后补登：搜索凭据复用它，见 switch-margin-note-search-to-deepseek R-15）
-#     AIEmbeddingCache    | tagmanagement + platform/airouter | 嵌入缓存
-#     Notification        | admin/topicgraph + platform/notification | 通知
-#   例外（非 GORM 表，登记留痕）：
-#     FeedStats           | reader 独占；Feed.ToDict 签名耦合（方法须定义在
-#                          | Feed 所在包），非 GORM 模型不触发「单域模型
-#                          | 不落在 models」场景，暂留并以此注释为准。
-# ============================================================================
+# internal/models 共享模型白名单唯一权威登记处：internal/models/whitelist_test.go（go test ./internal/models/ 双向校验）。
 
 run:
-  tests: false
+  tests: true
 
 
 formatters:

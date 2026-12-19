@@ -47,7 +47,7 @@ export function getSchedulerDisplayName(name: string): string {
 		aux_label_cleanup: "辅助标签清理",
 		preference_profile_update: "兴趣画像重算",
 		rsshub_catalog_sync: "订阅源目录同步",
-		tag_quality_score: "标签质量评分",
+		topic_tag_maintenance: "标签维护",
 		log_cleanup: "日志清理",
 		daily_report: "每日报告",
 		board_upgrade_suggest: "版块升级建议",
@@ -72,7 +72,7 @@ export function getSchedulerIcon(name: string): string {
 		aux_label_cleanup: "mdi:tag-minus-outline",
 		preference_profile_update: "mdi:account-heart-outline",
 		rsshub_catalog_sync: "mdi:radar",
-		tag_quality_score: "mdi:tag-outline",
+		topic_tag_maintenance: "mdi:tag-outline",
 		log_cleanup: "mdi:broom",
 		daily_report: "mdi:newspaper-variant-outline",
 		blocked_article_recovery: "mdi:file-restore-outline",
@@ -96,7 +96,7 @@ export function getSchedulerColor(name: string): string {
 		aux_label_cleanup: "from-teal-500 to-emerald-500",
 		preference_profile_update: "from-indigo-500 to-blue-500",
 		rsshub_catalog_sync: "from-cyan-500 to-blue-500",
-		tag_quality_score: "from-purple-500 to-pink-500",
+		topic_tag_maintenance: "from-purple-500 to-pink-500",
 		log_cleanup: "from-slate-500 to-gray-500",
 		daily_report: "from-amber-500 to-yellow-500",
 		blocked_article_recovery: "from-orange-500 to-red-500",
@@ -181,13 +181,8 @@ export function formatLastRunSummary(
 		case "log_cleanup": {
 			const logs = (summary as Record<string, unknown>)
 				.last_ai_call_logs_deleted as number | undefined;
-			const spans = (summary as Record<string, unknown>)
-				.last_otel_spans_deleted as number | undefined;
-			const parts: string[] = [];
-			if (logs !== undefined) parts.push(`${logs} 条 AI 日志`);
-			if (spans !== undefined) parts.push(`${spans} 条追踪`);
-			return parts.length > 0
-				? `清理了 ${parts.join("、")}`
+			return logs !== undefined
+				? `清理了 ${logs} 条 AI 日志`
 				: summary.reason || "";
 		}
 		case "aux_label_cleanup": {

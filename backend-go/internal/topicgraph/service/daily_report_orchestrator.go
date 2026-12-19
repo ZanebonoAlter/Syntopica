@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -318,7 +319,7 @@ func GenerateDailyReport(ctx context.Context, boardID uint, date time.Time) (*re
 	}
 	if len(embedTexts) > 0 {
 		embedCtx, embedSpan := tracing.Tracer(tracing.ServiceName).Start(ctx, "workflow.daily_report.section_embedding")
-		embedResult, embedErr := airouter.NewRouter().Embed(embedCtx, airouter.EmbeddingRequest{
+		embedResult, embedAttempts, embedErr := embedSectionTexts(embedCtx, airouter.NewRouter().Embed, airouter.EmbeddingRequest{
 			Input:     embedTexts,
 			Operation: "section.embedding",
 			SessionID: SessionIDFromContext(ctx),
@@ -326,11 +327,18 @@ func GenerateDailyReport(ctx context.Context, boardID uint, date time.Time) (*re
 				"operation": "daily_report_section_embedding",
 				"board_id":  boardID,
 			},
-		}, airouter.CapabilityEmbedding)
+		}, len(embedTexts))
 		embedSpan.End()
 		if embedErr != nil {
-			logging.Warnf("daily-report: section embedding failed for board %d: %v", boardID, embedErr)
-		} else if len(embedResult.Embeddings) >= len(embedTexts) {
+			switch {
+			case errors.Is(embedErr, context.Canceled) || errors.Is(embedErr, context.DeadlineExceeded):
+				logging.Warnf("daily-report: section embedding cancelled for board %d after %d attempts: %v", boardID, embedAttempts, embedErr)
+			case embedAttempts > 1:
+				logging.Errorf("daily-report: section embedding failed for board %d after %d attempts: %v (%d sections stay without embedding and will be unmatched)", boardID, embedAttempts, embedErr, len(embedIndices))
+			default:
+				logging.Warnf("daily-report: section embedding failed for board %d: %v", boardID, embedErr)
+			}
+		} else {
 			for j, idx := range embedIndices {
 				sections[idx].Embedding = repository.FloatsToPgVector(embedResult.Embeddings[j])
 				sections[idx].EmbeddingModel = embedResult.Model

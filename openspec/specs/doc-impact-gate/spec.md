@@ -172,14 +172,6 @@ pi 扩展 `.pi/extensions/spec-gate.ts` SHALL 拦截 bash 工具中匹配 `opens
 - **WHEN** 命令带 `--force` 或 `SPEC_GATE_BYPASS=1`
 - **THEN** 归档放行且记录一条 warning（不静默）
 
-### Requirement: quota-gate fail-open 落盘可观测
-
-quota-gate 在额度查询失败而放行（fail-open）时 MUST 追加一条 custom_message 落盘记录（含失败原因），使"查询失败放行"与"未触发"在会话记录中可区分。
-
-#### Scenario: 查询失败放行留痕
-- **WHEN** quota 查询接口失败且按 fail-open 策略放行派发
-- **THEN** 会话记录中出现一条 custom_message 说明"quota 查询失败已放行"及原因
-
 ### Requirement: 全量测试软守卫（test-scope-guard）
 
 pi 扩展 `.pi/extensions/test-scope-guard.ts` SHALL 仅在识别出**真·全量后端测试**时介入提醒：命令中存在以 `go` 为可执行文件、`test` 为子命令的调用段，其包参数为**裸** `./...` 或 `...`，且该调用段的**生效工作目录**解析为仓库根下的 `backend-go` 目录（取该段之前最后一个 `cd <path>`，相对会话 cwd 解析并规整；无 `cd` 时取会话 cwd）。判定 MUST NOT 依赖"命中 `...` 即全量"的单正则。

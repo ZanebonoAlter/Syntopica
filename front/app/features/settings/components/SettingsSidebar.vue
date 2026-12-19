@@ -21,29 +21,26 @@ const emit = defineEmits<{
   close: []
 }>()
 
-interface SectionGroup {
-  group: string
-  items: SectionMeta[]
+const zones = {
+  content: '内容',
+  config: '配置',
+  diagnostics: '诊断',
 }
 
-/** sections 按 group 顺序聚合（保持 sections 数组声明顺序） */
-const groups = computed<SectionGroup[]>(() => {
-  const ordered: SectionGroup[] = []
-  for (const section of props.sections) {
-    const last = ordered[ordered.length - 1]
-    if (last && last.group === section.group) {
-      last.items.push(section)
-    } else {
-      ordered.push({ group: section.group, items: [section] })
-    }
-  }
-  return ordered
-})
+const groups = computed(() => Object.entries(zones).map(([zone, group]) => ({
+  group,
+  items: props.sections.filter(section => section.zone === zone),
+})))
+
+/** 仅「AI 模型」与「能力路由」两项可能亮红点（其余 section 即使带 alert 也不渲染） */
+function hasAlert(section: SectionMeta): boolean {
+  return section.alert === true && (section.key === 'ai-providers' || section.key === 'capability-routes')
+}
 </script>
 
 <template>
   <!-- Desktop sidebar -->
-  <aside class="settings-sidebar">
+  <div class="settings-sidebar">
     <nav class="settings-sidebar__nav" data-onboarding="settings-nav">
       <template v-for="group in groups" :key="group.group">
         <p class="settings-sidebar__group-title" aria-hidden="true">{{ group.group }}</p>
@@ -59,10 +56,14 @@ const groups = computed<SectionGroup[]>(() => {
         >
           <Icon :icon="section.icon" width="18" height="18" />
           <span>{{ section.label }}</span>
+          <template v-if="hasAlert(section)">
+            <span class="settings-sidebar__dot" title="未配置" aria-hidden="true" />
+            <span class="sr-only">未配置</span>
+          </template>
         </AppButton>
       </template>
     </nav>
-  </aside>
+  </div>
 
   <!-- Mobile overlay + drawer -->
   <AppSidebarDrawer :open="mobileOpen" label="设置导航" @close="emit('close')">
@@ -81,6 +82,10 @@ const groups = computed<SectionGroup[]>(() => {
           >
             <Icon :icon="section.icon" width="18" height="18" />
             <span>{{ section.label }}</span>
+            <template v-if="hasAlert(section)">
+              <span class="settings-sidebar__dot" title="未配置" aria-hidden="true" />
+              <span class="sr-only">未配置</span>
+            </template>
           </AppButton>
         </template>
       </nav>
@@ -91,11 +96,6 @@ const groups = computed<SectionGroup[]>(() => {
 <style scoped>
 /* Desktop sidebar */
 .settings-sidebar {
-  width: 200px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--color-border-subtle);
-  background: var(--color-bg-elevated);
-  overflow-y: auto;
   padding: 12px 8px;
 }
 
@@ -152,10 +152,13 @@ const groups = computed<SectionGroup[]>(() => {
   color: var(--color-accent);
 }
 
-/* Hide desktop sidebar on narrow screens */
-@media (max-width: 767.98px) {
-  .settings-sidebar {
-    display: none;
-  }
+.settings-sidebar__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-error);
+  flex-shrink: 0;
+  margin-left: auto;
 }
+
 </style>

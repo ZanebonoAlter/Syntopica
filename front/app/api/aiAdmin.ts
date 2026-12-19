@@ -2,6 +2,8 @@ import { apiClient } from './client'
 import type {
   ApiResponse,
   AIModel,
+  AIModelCatalogLookupResponse,
+  AIModelTestData,
   AIModelUpdateRequest,
   AIRoute,
   AIVendor,
@@ -10,6 +12,7 @@ import type {
   AIHealthSnapshot,
   AIHealthReprobeResult,
   DegradationReport,
+  EmbeddingDimensionInfo,
   RouteSaveRequest,
   VendorDeleteResult,
   VendorModelsRefreshResult,
@@ -26,8 +29,16 @@ interface VendorTestResult {
   models: string[]
 }
 
+/** 成功调用记录模式（ai-logging「成功调用记录模式开关」）：off 仅记失败与降级 / sampled 每 10 条取 1 / all 全记 */
+export type AICallLogSuccessMode = 'off' | 'sampled' | 'all'
+
+/** GET/POST /ai/settings 的载荷：其余字段仍按未知透传（normalizeSettings 自行取名） */
+export type AISettingsData = Record<string, unknown> & {
+  ai_call_log_success_mode?: AICallLogSuccessMode
+}
+
 export function useAIAdminApi() {
-  async function getSettings(): Promise<ApiResponse<Record<string, unknown>>> {
+  async function getSettings(): Promise<ApiResponse<AISettingsData>> {
     return apiClient.get('/ai/settings')
   }
 
@@ -37,6 +48,8 @@ export function useAIAdminApi() {
     model?: string
     /** 日报生成时刻（HH:MM，restructure-settings-navigation D6：定时任务面板复用本端点） */
     daily_report_time?: string
+    /** 成功调用记录模式：非法值后端 400；保存成功后 30 秒内全局生效 */
+    ai_call_log_success_mode?: AICallLogSuccessMode
   }): Promise<ApiResponse<void>> {
     return apiClient.post('/ai/settings', data)
   }
@@ -88,6 +101,17 @@ export function useAIAdminApi() {
     return apiClient.put(`/ai/models/${id}`, data)
   }
 
+  /** 模型级连通性测试（业务失败 HTTP 200 + success=false） */
+  async function testModel(id: number): Promise<ApiResponse<AIModelTestData>> {
+    return apiClient.post(`/ai/models/${id}/test`)
+  }
+
+  /** 按模型名（可选供应商名）查询 models.dev 目录元数据；未命中/上游不可达仍 200 */
+  async function lookupModelMetadata(model: string, vendor?: string): Promise<AIModelCatalogLookupResponse> {
+    const query = apiClient.buildQueryParams({ model, vendor: vendor || undefined })
+    return apiClient.get(`/ai/model-catalog/lookup${query ? `?${query}` : ''}`) as Promise<AIModelCatalogLookupResponse>
+  }
+
   // ---- Route ----
 
   async function listRoutes(): Promise<ApiResponse<AIRoute[]>> {
@@ -103,6 +127,10 @@ export function useAIAdminApi() {
   async function getDegradations(window: '24h' | '7d', capability?: string): Promise<ApiResponse<DegradationReport>> {
     const query = apiClient.buildQueryParams({ window, capability: capability || undefined })
     return apiClient.get(`/ai/observability/degradations${query ? `?${query}` : ''}`)
+  }
+
+  async function getEmbeddingDimension(): Promise<ApiResponse<EmbeddingDimensionInfo>> {
+    return apiClient.get('/ai/embedding-dimension')
   }
 
   // ---- Health ----
@@ -131,9 +159,12 @@ export function useAIAdminApi() {
     testVendorInline,
     listModels,
     updateModel,
+    testModel,
+    lookupModelMetadata,
     listRoutes,
     saveRoute,
     getDegradations,
+    getEmbeddingDimension,
     getHealth,
     reprobeHealth,
     setAutoStartModels,

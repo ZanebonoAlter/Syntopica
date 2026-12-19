@@ -22,6 +22,13 @@ function tabByName(wrapper: ReturnType<typeof mountTabs>['wrapper'], label: stri
 }
 
 describe('SettingsTabsNav', () => {
+  it('诊断区四项共用一个 tablist，支持末项深链', () => {
+    const tabs = ['AI 健康', '队列', '调度器状态', '数据源连通状态'].map(label => ({ label, key: label }))
+    const wrapper = mount(SettingsTabsNav, { props: { tabs, modelValue: '数据源连通状态' } })
+    expect(wrapper.get('.settings-tabs-nav [role="tablist"]').findAll('[role="tab"]')).toHaveLength(4)
+    expect(wrapper.get('[aria-selected="true"]').text()).toBe('数据源连通状态')
+  })
+
   it('renders the navigation tabs and marks the current item', () => {
     const { wrapper } = mountTabs('datasources')
 

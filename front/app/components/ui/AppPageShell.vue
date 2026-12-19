@@ -9,6 +9,8 @@ interface Props {
   gutter?: number
   /** 主内容语义标签（默认 main；嵌套在既有 main 内时传 div/section） */
   as?: string
+  /** 仅 split：占满可用高度，主从栏独立滚动 */
+  fullHeight?: boolean
   /** split 侧栏最小宽度 */
   asideMin?: string
   /** split 侧栏位置 */
@@ -19,11 +21,15 @@ const props = withDefaults(defineProps<Props>(), {
   mode: 'contained',
   gutter: 24,
   as: 'main',
+  fullHeight: false,
   asideMin: '280px',
   asideSide: 'right',
 })
 
 const slots = useSlots()
+
+/** 全高 split 的主从栏是内滚动容器，遵守统一内滚动条契约（.scroll-thin） */
+const paneClass = computed(() => (props.mode === 'split' && props.fullHeight ? 'scroll-thin' : ''))
 
 const styleVars = computed(() => {
   const max = SHELL_MAX_WIDTH[props.mode]
@@ -36,15 +42,20 @@ const styleVars = computed(() => {
 </script>
 
 <template>
-  <div class="app-page-shell" :data-shell-mode="mode" :style="styleVars">
+  <div
+    class="app-page-shell"
+    :class="{ 'is-full-height': mode === 'split' && fullHeight }"
+    :data-shell-mode="mode"
+    :style="styleVars"
+  >
     <div
       class="app-page-shell__inner"
       :class="[`is-${mode}`, asideSide === 'left' ? 'aside-left' : 'aside-right']"
     >
-      <component :is="as" class="app-page-shell__main">
+      <component :is="as" class="app-page-shell__main" :class="paneClass">
         <slot />
       </component>
-      <aside v-if="mode === 'split' && slots.aside" class="app-page-shell__aside">
+      <aside v-if="mode === 'split' && slots.aside" class="app-page-shell__aside" :class="paneClass">
         <slot name="aside" />
       </aside>
     </div>
@@ -57,6 +68,20 @@ const styleVars = computed(() => {
   box-sizing: border-box;
   /* 小屏：内容即 100% − gutter×2；上限只在视口更宽时生效 */
   padding-inline: var(--shell-gutter, 24px);
+}
+
+.app-page-shell.is-full-height {
+  height: calc(100dvh - var(--shell-header-offset, 0px));
+  max-height: 100%;
+  min-height: 0;
+}
+
+.is-full-height > .app-page-shell__inner {
+  height: 100%;
+}
+
+.is-full-height > .app-page-shell__inner > :is(.app-page-shell__main, .app-page-shell__aside) {
+  overflow-y: auto;
 }
 
 .app-page-shell__inner {

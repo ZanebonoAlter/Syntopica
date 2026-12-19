@@ -1220,8 +1220,6 @@ func TestShutdownMainSourceContract(t *testing.T) {
 	require.Equal(t, 1, strings.Count(mainSrc, "os.Exit("), "the exit must come after run's defers")
 	require.Contains(t, mainSrc, "appbootstrap.SetupGracefulShutdown(runtime, srv)")
 	require.Contains(t, mainSrc, "appbootstrap.RunServer(srv, done)")
-	require.Contains(t, mainSrc, "context.WithTimeout(context.Background(), 5*time.Second)",
-		"tracer flush 必须有界（替换 context.Background()）")
 	require.NotContains(t, mainSrc, "r.Run(addr)", "启动须显式持有 *http.Server")
 	require.NotContains(t, mainSrc, "logging.Fatalf", "启动失败也不能绕过数据库清理")
 }

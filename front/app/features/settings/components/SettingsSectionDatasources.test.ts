@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import SettingsSectionDatasourceStatus from './SettingsSectionDatasourceStatus.vue'
 import SettingsSectionDatasources from './SettingsSectionDatasources.vue'
 
 /**
@@ -8,6 +9,8 @@ import SettingsSectionDatasources from './SettingsSectionDatasources.vue'
  * FRED key 管理块（同 Comtrade 模式：脱敏回填提示 / 空串保存不清除）、
  * probe 成功/失败行内展示。API 层整体 mock（不拉真实后端）。
  */
+
+vi.mock('@iconify/vue', () => ({ Icon: { template: '<span />' } }))
 
 const listCatalog = vi.fn()
 const probe = vi.fn()
@@ -45,6 +48,12 @@ function mountSection() {
   })
 }
 
+function mountStatus() {
+  return mount(SettingsSectionDatasourceStatus, {
+    global: { stubs: { NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+  })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   listCatalog.mockResolvedValue({ success: true, data_sources: sevenSources })
@@ -54,10 +63,13 @@ beforeEach(() => {
 
 describe('SettingsSectionDatasources（七源目录 + FRED key）', () => {
   it('数据驱动渲染七张源卡（含三个快频源）', async () => {
-    const wrapper = mountSection()
+    const wrapper = mountStatus()
     await flushPromises()
 
     const cards = wrapper.findAll('.grid > div')
+    expect(wrapper.find('input, select, textarea, [role="switch"]').exists()).toBe(false)
+    expect(getComtradeStatus).not.toHaveBeenCalled()
+    expect(getFredStatus).not.toHaveBeenCalled()
     expect(cards.length).toBe(7)
     const names = cards.map(c => c.text())
     expect(names.join()).toContain('Yahoo Finance 日度行情')
@@ -67,13 +79,14 @@ describe('SettingsSectionDatasources（七源目录 + FRED key）', () => {
     expect(wrapper.text()).toContain('日度')
   })
 
-  it('fred 无 key 时卡为 disabled 且展示原因（配置 FRED_API_KEY）', async () => {
-    const wrapper = mountSection()
+  it('缺少订阅 Key 时指向研究数据源配置页', async () => {
+    const wrapper = mountStatus()
     await flushPromises()
 
     const fredCard = wrapper.findAll('.grid > div').find(c => c.text().includes('FRED'))!
-    expect(fredCard.text()).toContain('FRED_API_KEY')
-    expect(fredCard.text()).toContain('未配置')
+    expect(fredCard.text()).toContain('缺少订阅 Key')
+    expect(fredCard.get('a').text()).toBe('配置 → 数据源与网络 → 研究数据源')
+    expect(fredCard.get('a').attributes('href')).toBe('/settings?section=datasources-network&tab=research-data-sources')
   })
 
   it('FRED key 管理块：已配置时占位提示末 4 位；空串保存不清除（提交 api_key 空串）', async () => {
@@ -83,6 +96,8 @@ describe('SettingsSectionDatasources（七源目录 + FRED key）', () => {
     const wrapper = mountSection()
     await flushPromises()
 
+    expect(wrapper.text()).not.toContain('测试连通')
+    expect(listCatalog).not.toHaveBeenCalled()
     const fredBlock = wrapper.findAll('h4').find(h => h.text() === 'FRED API Key')!
     expect(fredBlock.exists()).toBe(true)
     const block = fredBlock.element.closest('.border')!
@@ -101,7 +116,7 @@ describe('SettingsSectionDatasources（七源目录 + FRED key）', () => {
   it('probe 成功行内展示耗时；失败展示 detail', async () => {
     probe.mockResolvedValueOnce({ success: true, data: { code: 'yahoo_finance', elapsed_ms: 412, summary: { rows: 21 } } })
       .mockResolvedValueOnce({ success: false, error_code: 'SOURCE_UNAVAILABLE', message: '缺少 FRED API key', detail: '请在设置界面「研究数据源」配置 FRED key' })
-    const wrapper = mountSection()
+    const wrapper = mountStatus()
     await flushPromises()
 
     const cards = wrapper.findAll('.grid > div')

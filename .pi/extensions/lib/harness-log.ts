@@ -17,7 +17,7 @@
  *   intent.read        30 天（add-intent-pin-checkpoints D3：用户意图块实际送达；同会话同 change 路径只记首次）
  *   mode.set           30 天（legacy：改造前既有行——只读 + TTL 自然消退，写侧已切 stage.set）
  *   spill.write        30 天（tool-output-spill：大工具结果 spill 记账）
- *   policy.decision    30 天（harden-harness-policy-and-spill：spec-gate/quota-gate/test-scope-guard 显著裁决统一记账）
+ *   policy.decision    30 天（harden-harness-policy-and-spill：spec-gate/test-scope-guard 显著裁决统一记账）
  *   edit.map           30 天（coordinate-concurrent-changes：change→编辑文件归属地图，quality-gate 落库侧并集快照）
  *   patrol.check       30 天（test-debt-patrol：测试欠账巡检分片流水，仅流水；欠账生命周期由台账表自身持久化）
  *   change.archive     30 天（task-cost-metrics：归档成功锚点——「普通成功放行零记录」低噪声约束的唯一成功侧事实例外，

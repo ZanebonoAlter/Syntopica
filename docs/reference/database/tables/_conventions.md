@@ -197,8 +197,6 @@ embedding 模型名只有一个来源语义：`airouter.EmbeddingResult.Model` =
 | `user_preferences` | `feed_id` | `feeds` | `id` | **表已废弃**（无 model；DROP 迁移受 `MIGRATIONS_ALLOW_DESTRUCTIVE` 守卫，未开启开关的环境仍残留）——删除路径按存在性探测容错，不依赖它消失 |
 | `user_preferences` | `category_id` | `categories` | `id` | 同上 |
 | `embedding_queues` | `tag_id` | `topic_tags` | `id` | 历史 DB FK 已被迁移 DROP |
-| `merge_reembedding_queues` | `source_tag_id` | `topic_tags` | `id` | 历史 DB FK 已被迁移 DROP |
-| `merge_reembedding_queues` | `target_tag_id` | `topic_tags` | `id` | 历史 DB FK 已被迁移 DROP |
 | `topic_tag_analyses` | `topic_tag_id` | `topic_tags` | `id` | 无 OnDelete |
 | `topic_analysis_cursors` | `topic_tag_id` | `topic_tags` | `id` | 无 OnDelete |
 | `ai_models` | `vendor_id` | `ai_vendors` | `id` | 复合唯一 `(vendor_id, name)`；无 OnDelete，级联删除走应用层单事务（ai-provider-model-overhaul `20261005_0001`） |

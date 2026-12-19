@@ -5,8 +5,12 @@
  * （useAIRoutes/useAIModels 自取），本壳只做 section 装配。
  */
 import AIRouterCapabilityRoutes from '~/features/ai/components/AIRouterCapabilityRoutes.vue'
+
+const emit = defineEmits<{
+  changed: []
+}>()
 </script>
 
 <template>
-  <AIRouterCapabilityRoutes />
+  <AIRouterCapabilityRoutes @changed="emit('changed')" />
 </template>

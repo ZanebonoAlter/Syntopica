@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -458,4 +459,31 @@ func itoa(i int) string {
 		i /= 10
 	}
 	return string(b)
+}
+
+// Chat 失败 → 纠错重试一次：RetryReason 沿用 "board brief chat: " 包裹。
+func TestGenerateBoardBrief_ChatErrorRetryKeepsWrappedReason(t *testing.T) {
+	router := &chatErrRouter{
+		internalMockRouter: &internalMockRouter{responses: []*airouter.ChatResult{{
+			Content: `{"summary":"第二次成功。","observations":[{"id":"o1","lane_id":1,"statement":"观察","basis":"周摘要","as_of_date":"2026-08-26"}],"relationships":[],"uncertainties":[],"research_questions":[]}`,
+		}}},
+		err: errors.New("upstream timeout"),
+	}
+	orch := &OrchestratorService{airouter: router, capability: internalTestCap}
+	brief, meta := orch.generateBoardBrief(context.Background(), boardBriefInput{
+		SessionID: "brief-sess", CardsMD: "cards", Cards: briefTestCards(),
+	})
+	if len(router.calls) != 2 || meta.Degraded {
+		t.Fatalf("second-attempt success must be used: calls=%d meta=%+v", len(router.calls), meta)
+	}
+	want := "board brief chat: upstream timeout"
+	if meta.RetryReason != want || brief.RetryReason != want {
+		t.Fatalf("chat retry reason must keep the wrapped error: brief=%q meta=%q", brief.RetryReason, meta.RetryReason)
+	}
+	if !strings.Contains(router.calls[1].Messages[0].Content, want) {
+		t.Fatalf("retry prompt must carry the wrapped chat error: %q", router.calls[1].Messages[0].Content)
+	}
+	if !strings.Contains(router.calls[1].Messages[0].Content, boardBriefRetryLead) {
+		t.Fatal("retry prompt must carry the corrective note")
+	}
 }

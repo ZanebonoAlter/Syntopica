@@ -221,12 +221,3 @@ func TestQualityBreakdownMigrationRegistered(t *testing.T) {
 		t.Fatalf("expected quality_breakdown migration description, got %q", migration.Description)
 	}
 }
-
-func mustNotContainAny(t *testing.T, text string, needles ...string) {
-	t.Helper()
-	for _, needle := range needles {
-		if strings.Contains(text, needle) {
-			t.Fatalf("expected text not to contain %q", needle)
-		}
-	}
-}

@@ -6,13 +6,8 @@ import SettingsTabsNav from './SettingsTabsNav.vue'
 import SettingsSectionAiHealth from './SettingsSectionAiHealth.vue'
 import SettingsSectionQueues from './SettingsSectionQueues.vue'
 import SettingsSectionSchedulers from './SettingsSectionSchedulers.vue'
+import SettingsSectionDatasourceStatus from './SettingsSectionDatasourceStatus.vue'
 
-/**
- * 复合 section「运行状态」（restructure-settings-navigation）：
- * AI 健康 / 队列 / 定时任务 3 个监控面板合并，内部子 tab 切换；
- * tab 状态由 URL `tab` 参数承载，子 tab 键沿用旧 section 键供旧键重定向。
- * 定时任务面板读写端点为 `/api/ai/settings`（D6 修复，原 `/api/settings` 404）。
- */
 interface SubTab {
   key: string
   label: string
@@ -22,7 +17,8 @@ interface SubTab {
 const tabs: SubTab[] = [
   { key: 'ai-health', label: 'AI 健康', component: SettingsSectionAiHealth },
   { key: 'queues', label: '队列', component: SettingsSectionQueues },
-  { key: 'schedulers', label: '定时任务', component: SettingsSectionSchedulers },
+  { key: 'schedulers', label: '调度器状态', component: SettingsSectionSchedulers },
+  { key: 'datasource-status', label: '数据源连通状态', component: SettingsSectionDatasourceStatus },
 ]
 
 const route = useRoute()

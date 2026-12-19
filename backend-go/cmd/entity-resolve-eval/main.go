@@ -279,6 +279,12 @@ func executeRun(ctx context.Context, opts runOptions, protocol Protocol, samples
 	if err != nil {
 		return fmt.Errorf("run 装配失败（授权已通过，装配未通过）：%w", err)
 	}
+	airouter.StartCallLogs(db)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = airouter.FlushCallLogs(flushCtx)
+	}()
 	runner, err := NewRunner(db, protocol, opts.sessionID, protocolAllowedModels(protocol), deps.provider)
 	if err != nil {
 		return fmt.Errorf("run 装配失败（授权已通过，装配未通过）：%w", err)

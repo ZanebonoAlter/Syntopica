@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   buildQualityZones,
+  countUnmatchedSections,
   createRequestCache,
   groupSectionsByTopic,
   isWatchSection,
@@ -237,6 +238,39 @@ describe('watch-materialized sections sort to zone tail', () => {
     expect(isWatchSection({ lane_tier: 'watch_sentence' } as DailyReportSection)).toBe(true)
     expect(isWatchSection({ lane_tier: 'l1_direct' } as DailyReportSection)).toBe(false)
     expect(isWatchSection({} as DailyReportSection)).toBe(false)
+  })
+})
+
+describe('countUnmatchedSections — 未归属分区计数', () => {
+  function withConfidence(id: number, confidence: string | undefined, topicId?: number): DailyReportSection {
+    return {
+      ...section(id, 0, 0.9, undefined, null),
+      persistent_topic_id: topicId,
+      topic_match_confidence: confidence,
+    } as DailyReportSection
+  }
+
+  it('只数 topic_match_confidence === unmatched', () => {
+    expect(countUnmatchedSections([
+      withConfidence(1, 'unmatched'),
+      withConfidence(2, 'anchor_hit', 2),
+      withConfidence(3, 'unmatched'),
+      withConfidence(4, 'auto_new', 4),
+    ])).toBe(2)
+  })
+
+  it('空话题但非 unmatched（关注物化分区）不计', () => {
+    const watch = {
+      ...withConfidence(5, undefined, undefined),
+      lane_tier: 'watch_keyword',
+    } as DailyReportSection
+    expect(countUnmatchedSections([watch])).toBe(0)
+  })
+
+  it('空数组与 undefined / null 为 0', () => {
+    expect(countUnmatchedSections([])).toBe(0)
+    expect(countUnmatchedSections(undefined)).toBe(0)
+    expect(countUnmatchedSections(null)).toBe(0)
   })
 })
 

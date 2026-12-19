@@ -186,3 +186,29 @@ func TestHealSequenceDriftContinuesAfterSingleTableFailure(t *testing.T) {
 	require.Contains(t, log, "Sequence drift repaired")
 	require.Contains(t, log, "feeds_id_seq")
 }
+
+// TestHealSequenceDriftSkipsWhenCatalogUnavailable covers the enumeration-error
+// branch (tasks 4 「目录查询失败不影响启动」): when the catalog query cannot run,
+// the helper logs a WARN and reports zero repairs — it must not surface an error
+// that would block startup (design D7).
+//
+// The failure is manufactured without a production seam: an isolated handle to
+// the testcontainer has its pool closed after the golden schema exists, so the
+// very first catalog query fails. (The old in-memory-SQLite version of this case
+// lived in sequence_heal_unit_test.go; a unit test file must not open a DB.)
+func TestHealSequenceDriftSkipsWhenCatalogUnavailable(t *testing.T) {
+	testutil.SetupTestDB(t)
+
+	iso := testutil.NewIsolatedDB(t)
+	sqlDB, err := iso.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+
+	var buf bytes.Buffer
+	logging.SetWriters(&buf, &buf)
+	t.Cleanup(logging.ResetWriters)
+
+	require.Zero(t, database.HealSequenceDrift(iso))
+	require.Contains(t, buf.String(), "Sequence drift self-check skipped",
+		"a failed catalog enumeration must be logged as non-fatal")
+}

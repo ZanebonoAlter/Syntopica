@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"syntopica-backend/internal/platform/airouter"
 	"syntopica-backend/internal/platform/logging"
 	"syntopica-backend/internal/platform/tracing"
+	"syntopica-backend/internal/platform/vecutil"
 	"syntopica-backend/internal/topicgraph/repository"
 )
 
@@ -120,19 +120,8 @@ func retrieveAuxLabels(boardID uint, queryVec []float64, cfg WatchSentenceConfig
 // cosineSimilarity computes the cosine of two equal-length vectors. Vectors
 // of differing length or zero norm yield 0 (never a hit).
 func cosineSimilarity(a, b []float64) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, na, nb float64
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+	s, _ := vecutil.Cosine(a, b)
+	return s
 }
 
 // watchQuerySentence resolves the retrieval sentence: explicit Query wins,

@@ -57,9 +57,9 @@ const boardInvestigationBriefProjectionRunes = 3000
 // 属规范要求的调用记录，不进 snapshot）。review Minor 修复：此前 RetryReason
 // 直接携带 lastErr.Error()，内部细节会随快照落库。
 const (
-	hypothesisRetryChat      = "chat_error"
-	hypothesisRetryParse     = "parse_error"
-	hypothesisRetryStructure = "invalid_structure"
+	hypothesisRetryChat      = airouter.RetryChatError
+	hypothesisRetryParse     = airouter.RetryParseError
+	hypothesisRetryStructure = airouter.RetryInvalidStructure
 	hypothesisRetryNoH0      = "no_null_hypothesis"
 )
 
@@ -336,68 +336,61 @@ func mechanicalNullHypothesis(existing []boardHypothesis) boardHypothesis {
 func (o *OrchestratorService) generateBoardHypotheses(ctx context.Context, sessionID string, q BoardInvestigationQuestion, brief *BoardBriefPayload) (*boardHypothesisGeneration, error) {
 	gen := &boardHypothesisGeneration{}
 	prompt := assembleBoardHypothesizePrompt(q, brief)
-	var lastErr error
-	for attempt := 1; attempt <= 2; attempt++ {
-		gen.Attempts = attempt
-		attemptPrompt := prompt
-		if attempt > 1 && lastErr != nil {
-			attemptPrompt = prompt + fmt.Sprintf(boardHypothesizeRetryNote, lastErr.Error())
-		}
-		resp, err := o.airouter.Chat(ctx, airouter.ChatRequest{
-			Capability:  o.capability,
-			Operation:   boardHypothesizeOperation,
-			SessionID:   sessionID,
-			Messages:    []airouter.Message{{Role: "user", Content: attemptPrompt}},
-			Temperature: floatPtr(0.3),
-			JSONMode:    true,
-		})
-		if err != nil {
-			lastErr = fmt.Errorf("board hypothesize chat: %w", err)
-			if attempt == 1 {
-				gen.RetryReason = hypothesisRetryChat
-			}
-			continue
-		}
-		parsed, err := ParseJSONResponse(resp.Content)
-		if err != nil {
-			lastErr = fmt.Errorf("board hypothesize parse: %w", err)
-			if attempt == 1 {
-				gen.RetryReason = hypothesisRetryParse
-			}
-			continue
-		}
-		hs, err := parseBoardHypotheses(parsed)
-		if err != nil {
-			lastErr = err
-			if attempt == 1 {
-				gen.RetryReason = hypothesisRetryStructure
-			}
-			continue
-		}
-		if !hasNullHypothesis(hs) {
-			// M4.3/M4.4：缺零假设（含"只有宏大非零解释"）不可直接进入研究。
-			lastErr = errors.New("hypotheses: no is_null=true zero hypothesis (仅宏大非零解释不可接受)")
-			if attempt == 1 {
-				gen.RetryReason = hypothesisRetryNoH0
-				continue
-			}
-			h0 := mechanicalNullHypothesis(hs)
-			merged := make([]boardHypothesis, 0, boardHypothesisMaxCount)
-			merged = append(merged, h0)
-			for _, h := range hs {
-				if len(merged) >= boardHypothesisMaxCount {
-					break
-				}
-				merged = append(merged, h)
-			}
-			hs = merged
-			gen.H0Injected = true
-			logging.Warnf("board hypothesize: second attempt still lacks H0 — mechanically injected plain null hypothesis")
-		}
-		gen.Hypotheses = hs
-		return gen, nil
+	base := airouter.ChatRequest{
+		Capability:  o.capability,
+		Operation:   boardHypothesizeOperation,
+		SessionID:   sessionID,
+		Messages:    []airouter.Message{{Role: "user", Content: prompt}},
+		Temperature: floatPtr(0.3),
+		JSONMode:    true,
 	}
-	return nil, lastErr
+	outcome, err := airouter.DoChat(ctx, o.airouter, base, airouter.RetryOptions[[]boardHypothesis]{
+		MaxAttempts:   2,
+		WrapChatError: func(err error) error { return fmt.Errorf("board hypothesize chat: %w", err) },
+		Rewrite: func(base airouter.ChatRequest, prev airouter.RetryAttempt) airouter.ChatRequest {
+			base.Messages = []airouter.Message{{Role: "user", Content: prompt + fmt.Sprintf(boardHypothesizeRetryNote, prev.Err.Error())}}
+			return base
+		},
+		Decode: func(res *airouter.ChatResult, attempt int) ([]boardHypothesis, string, error) {
+			parsed, err := ParseJSONResponse(res.Content)
+			if err != nil {
+				return nil, hypothesisRetryParse, fmt.Errorf("board hypothesize parse: %w", err)
+			}
+			hs, err := parseBoardHypotheses(parsed)
+			if err != nil {
+				return nil, hypothesisRetryStructure, err
+			}
+			if !hasNullHypothesis(hs) {
+				// M4.3/M4.4：缺零假设（含"只有宏大非零解释"）不可直接进入研究。
+				noH0Err := errors.New("hypotheses: no is_null=true zero hypothesis (仅宏大非零解释不可接受)")
+				if attempt == 1 {
+					return nil, hypothesisRetryNoH0, noH0Err
+				}
+				h0 := mechanicalNullHypothesis(hs)
+				merged := make([]boardHypothesis, 0, boardHypothesisMaxCount)
+				merged = append(merged, h0)
+				for _, h := range hs {
+					if len(merged) >= boardHypothesisMaxCount {
+						break
+					}
+					merged = append(merged, h)
+				}
+				hs = merged
+				gen.H0Injected = true
+				logging.Warnf("board hypothesize: second attempt still lacks H0 — mechanically injected plain null hypothesis")
+			}
+			return hs, "", nil
+		},
+	})
+	gen.Attempts = outcome.Attempts
+	if outcome.FirstFailure != nil {
+		gen.RetryReason = outcome.FirstFailure.Reason
+	}
+	if err != nil {
+		return nil, outcome.LastFailure.Err
+	}
+	gen.Hypotheses = outcome.Value
+	return gen, nil
 }
 
 // ── 阶段装配（hypothesize，供 4.4/4.6 复用）───────────────────────────────

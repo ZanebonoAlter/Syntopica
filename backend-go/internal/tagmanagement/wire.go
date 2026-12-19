@@ -54,14 +54,12 @@ func init() {
 		&tagmodels.BoardUpgradeSuggestion{},
 		&tagmodels.CompositeComponent{},
 		&tagmodels.EmbeddingConfig{},
-		&tagmodels.MergeReembeddingQueue{},
 		&tagmodels.RelatedEventEmbedding{},
 		&tagmodels.TagCategoryMeta{},
 		&tagmodels.TopicTagAnalysis{},
 		&tagmodels.TopicTagBoardLabel{},
 		&tagmodels.TopicTagEmbedding{},
 		&tagmodels.TopicTagSemanticLabel{},
-		&tagmodels.TagMergeSuggestion{},
 	)
 	// 实体主体身份层三表（normalize-event-subject-entities T1：模型清单由
 	// models/entity_subject.go 自带；约束/FK 由迁移 20261112_0001 钉死）。
@@ -98,7 +96,6 @@ type (
 	TagResolutionRequest     = service.TagResolutionRequest
 	TagResolutionResponse    = service.TagResolutionResponse
 	SimilarTagInfo           = service.SimilarTagInfo
-	SimilarityEdge           = service.SimilarityEdge
 	TagMatchResult           = service.TagMatchResult
 	TagCandidate             = service.TagCandidate
 	SemanticBoardMatchResult = service.SemanticBoardMatchResult
@@ -163,13 +160,11 @@ var (
 // ============================================================================
 
 var (
-	RegisterWatchedTagsRoutes           = handler.RegisterWatchedTagsRoutes
-	RegisterTagManagementRoutes         = handler.RegisterTagManagementRoutes
-	RegisterTagMergePreviewRoutes       = handler.RegisterTagMergePreviewRoutes
-	RegisterTagQueueRoutes              = handler.RegisterTagQueueRoutes
-	RegisterSemanticBoardRoutes         = handler.RegisterSemanticBoardRoutes
-	RegisterEmbeddingQueueRoutes        = handler.RegisterEmbeddingQueueRoutes
-	RegisterMergeReembeddingQueueRoutes = handler.RegisterMergeReembeddingQueueRoutes
+	RegisterWatchedTagsRoutes    = handler.RegisterWatchedTagsRoutes
+	RegisterTagManagementRoutes  = handler.RegisterTagManagementRoutes
+	RegisterTagQueueRoutes       = handler.RegisterTagQueueRoutes
+	RegisterSemanticBoardRoutes  = handler.RegisterSemanticBoardRoutes
+	RegisterEmbeddingQueueRoutes = handler.RegisterEmbeddingQueueRoutes
 	// RegisterAuxiliaryDescriptionRepairRoutes registers the four
 	// description-repair resources (board-health-triage-advice tasks
 	// 2.2/2.5/2.6). The service is injected so the routes and the background
@@ -179,7 +174,7 @@ var (
 
 // ============================================================================
 // Cross-domain facade additions (decouple-backend-domains Batch 3):
-// admin (poll_handler, board upgrade job, tag quality job) and reader
+// admin (poll_handler, board upgrade job) and reader
 // (article_handler, feed_board_stats_handler) previously reached into
 // tagmanagement/handler + service/{watched,sourcestats,board} subpackages
 // directly. They now consume these root re-exports only.
@@ -206,9 +201,6 @@ var (
 	FeedBoardHitStats = sourcestats.FeedBoardHitStats
 	ParseWindow       = sourcestats.ParseWindow
 )
-
-// Quality scoring (was: admin job → tagmanagement/service).
-var ComputeAllQualityScores = service.ComputeAllQualityScores
 
 // Semantic board upgrade (was: admin job → tagmanagement/service/board).
 type (

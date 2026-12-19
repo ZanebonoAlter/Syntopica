@@ -1,8 +1,8 @@
 # AI Session 聚合端点
-
-> `GET /api/ai/sessions/:session_id` — 按编排 session 一次性返回「业务调用日志 + 链路时间线」，供观测台一次请求拿全貌。
+> `GET /api/ai/sessions/:session_id` — 按编排 session 一次性返回该 session 的业务调用日志，供观测台一次请求拿全貌。
 >
 > 由 `otel-tracing-completion` change 引入。依赖前置 `ai-call-logging-schema`（session_id / trace_id 桥梁）。
+> **2026-12-16 起（retire-otel-tracing D4）**：`otel_spans` 表退役，响应里不再有 `timeline`，也去掉了依赖 span 的 `summary.span_count`；`call_logs` 部分（`ai_call_logs` 查询与字段）一字未改。
 
 ## 路径
 
@@ -14,52 +14,44 @@ GET /api/ai/sessions/:session_id
 
 ## 作用
 
-一次日报编排（cluster_tags / highlights / cluster_threads / merge / embedding 多次 LLM 调用）在观测层是「一个 session、一条时间线」。本端点把分散两处的数据聚合：
+一次日报编排（cluster_tags / highlights / cluster_threads / merge / embedding 多次 LLM 调用）在观测层是「一个 session」的调用记录。本端点把该 session 的业务调用日志一次取全：
 
-- **业务调用日志**：`ai_call_logs`（按 `session_id`，主键）
-- **链路时间线**：`otel_spans`（通过 call_logs 的 `trace_id` 反查关联）
+- **业务调用日志**：`ai_call_logs`（按 `session_id` 过滤，按 `created_at` 升序）
 
-避免前端自己拼两次请求、自己对齐 session_id / trace_id。
-
-## 聚合策略：trace_id 反查（非 attribute jsonb 查）
-
-**不**直接按 `otel_spans.attributes` 里的 `ai.session_id` 做 jsonb 查询（数组 JSON，性能与可读性差）。改用 trace_id 反查：
-
-1. `SELECT * FROM ai_call_logs WHERE session_id = ? ORDER BY created_at` → call_logs + trace_id 去重集合
-2. `SELECT * FROM otel_spans WHERE trace_id IN (?) ORDER BY start_time_unix_nano` → 完整链路（`QuerySpansByTraceIDs`）
-3. `BuildSpanTree` 组装 timeline 树
+（以前的第二块数据「链路时间线 `otel_spans`」已随表退役，不再返回。）
 
 ## 响应
 
 ```json
 {
   "success": true,
+  "success_mode": "off",
   "data": {
     "session_id": "daily_report_42_ab12cd34",
     "summary": {
       "call_count": 6,
-      "span_count": 14,
       "started_at": "2026-07-04T...",
       "ended_at": "2026-07-04T...",
       "total_tokens": { "prompt": 12340, "completion": 890, "total": 13230 },
       "error_count": 0
     },
-    "call_logs": [ { "operation": "...", "prompt": "...", "token_usage": {...}, "trace_id": "...", ... } ],
-    "timeline": [ { "name": "workflow.daily_report.generate", "children": [...] } ]
+    "call_logs": [ { "operation": "...", "prompt": "...", "token_usage": {...}, "trace_id": "...", ... } ]
   }
 }
 ```
 
+- `success_mode`（顶层，与 `success` / `data` 平级）：当前**成功记录模式** `off|sampled|all`。`off`（默认）/ `sampled` 下 `ai_call_logs` 只落失败行与非首次尝试即成功的成功行（顺位迁移 / 结构化降级），响应里的 `call_logs` 不是完整过程、`summary.total_tokens` 与 `call_count` 是**下界**（行为规则见 [`standard/backend/ai-logging.md`](../standard/backend/ai-logging.md)）
 - `summary.total_tokens`：该 session 下所有 call_logs 的 `token_usage` 之和（prompt / completion / total 分别聚合；malformed 行跳过，不让单行失败拖垮整次聚合）
-- `summary.span_count`：含编排 span + LLM / embed span
-- `summary.started_at` / `ended_at`：取 call_logs 与 otel_spans 的最早 / 最晚时间
-- `timeline`：`BuildSpanTree` 组装的 span 树（根节点 `workflow.daily_report.generate`，children = 各编排步骤；`BuildSpanTree` 递归构建，保留多层嵌套）
+- `summary.started_at` / `ended_at`：取 call_logs 的最早 / 最晚 `created_at`
+- `call_logs[].trace_id`：照旧返回（`ai_call_logs.trace_id` 列与 `idx_call_logs_trace` 索引保留，不在本次退役范围）
+
+**已移除的键**：`data.timeline`（span 树）、`summary.span_count`（按 `otel_spans` 行数计）。
 
 ## 空态
 
-session 不存在时返回 `success=true` + 空 `call_logs`（`[]`）+ 空 `timeline`（`[]`）+ 零值 summary，**不报 404**，便于前端空态统一处理。
+session 不存在时返回 `success=true` + 空 `call_logs`（`[]`）+ 零值 summary，**不报 404**，便于前端空态统一处理。成功记录模式为 `off` 时，一个所有调用都首次即成功的 session 也会得到这种空态（同样是 `success=true` + 空数组 + `success_mode:"off"`，不是 404）——因为普通成功行未落库，而不是 session 不存在。
 
 ## 关联
 
-- 编排业务 span（`workflow.daily_report.*`）由同 change 的 task 2 在日报管线埋点，通过 trace_id 自动串进 timeline——埋点越多 timeline 越完整，本端点自动受益。
-- 业务日志字段详见 [`ai-call-logs.md`](ai-call-logs.md)；链路 span 结构详见 [`traces.md`](traces.md) + [`architecture/tracing.md`](../architecture/tracing.md)。
+- 业务日志字段详见 [`ai-call-logs.md`](ai-call-logs.md)。
+- 链路 span 存储已退役（`/api/traces` 六接口 404），见 [`architecture/tracing.md`](../architecture/tracing.md)。

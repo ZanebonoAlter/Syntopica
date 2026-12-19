@@ -52,18 +52,20 @@ func NewStore(db *gorm.DB) *Store {
 func (s *Store) LogCall(ctx context.Context, logEntry *models.AICallLog) {
 	ctx, span := otel.Tracer(tracing.ServiceName).Start(ctx, "Store.LogCall")
 	defer span.End()
-	if logEntry == nil || s.db == nil {
+	if logEntry == nil {
 		return
 	}
 	if spanCtx := trace.SpanContextFromContext(ctx); spanCtx.HasTraceID() {
 		logEntry.TraceID = spanCtx.TraceID().String()
 	}
-	// token_usage 列是 JSONB，空串不是合法 JSON；空值时省略该列让 DB 置 NULL。
-	if logEntry.TokenUsage == "" {
-		_ = s.db.Omit("token_usage").Create(logEntry).Error
-		return
+	filtered := false
+	if s.db != nil {
+		filtered = callLogs.Submit(logEntry)
 	}
-	_ = s.db.Create(logEntry).Error
+	if out, ok := ctx.Value(outcomeKey{}).(*callOutcome); ok {
+		out.key.route, out.key.provider, out.key.model = logEntry.RouteName, logEntry.ProviderName, logEntry.Model
+		out.success, out.degraded, out.unlogged = logEntry.Success, logEntry.MustLog, filtered
+	}
 }
 
 // SaveEmbeddingCache persists one embedding result with ON CONFLICT DO NOTHING

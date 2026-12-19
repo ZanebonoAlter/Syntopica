@@ -99,28 +99,6 @@ Event 标签延迟 embedding: 描述+关键词生成后入队
 
 Event 类标签不随入库立即向量化，而是等描述与关键词生成后才入队，产出 semantic 与 event_keyword 两路 embedding。
 
-##### 标签合并预览（scan → evaluate → 分组 → 合并）
-
-> 该工作流替代了已废弃的「标签自动合并 scheduler」（见 `flow/scheduler.md`，旧 scheduler 已不存在）。合并不再由定时任务自动执行，而是由用户驱动的 scan → evaluate → 分组 → dismiss/merge 流水线完成。
-
-路由（`tagmanagement/handler/tag_merge_preview_handler.go` + `service/merge/` + `service/core/`，挂在 `/api/topic-tags` 下）：
-
-| 端点 | 语义 |
-| ---- | ---- |
-| `POST /api/topic-tags/merge-preview/scan` | 启动异步全量扫描（`StartFullScan` 单例锁，已在跑返回 409） |
-| `GET /api/topic-tags/merge-preview/scan/stream` | SSE 流式推送扫描进度 |
-| `POST /api/topic-tags/merge-preview/evaluate` | 启动异步 LLM 评估（`StartEvaluation`，对候选对逐个裁决） |
-| `GET /api/topic-tags/merge-preview/evaluate/stream` | SSE 流式推送评估进度 |
-| `GET /api/topic-tags/merge-preview` | 读 pending 的 `TagMergeSuggestion`，过滤 `should_merge=false`，按目标标签分组返回 |
-| `GET /api/topic-tags/merge-preview/status` | 返回 scan/eval 是否在跑 |
-| `POST /api/topic-tags/merge-preview/add-to-group` | 手动把标签加入某合并组（`source=manual`，`OnConflict DoNothing`） |
-| `POST /api/topic-tags/merge-preview/dismiss` | 标记候选对 `status=dismissed` |
-| `POST /api/topic-tags/merge-with-name` | 真正执行硬合并：事务内 `FOR UPDATE` 锁两端 → 可选 rename + slug 冲突检测 → `HardMergeTags` → 提交后 `EnqueueMergeReembedding` 入重算队列 → 相关 suggestion 标 `merged` |
-
-工作流：**scan**（全量扫描候选对，SSE 进度）→ **evaluate**（LLM 评估每对，SSE 进度）→ **merge-preview** 列表（按 target 分组）→ 用户对每组 **dismiss** / **add-to-group** / **merge-with-name**。合并后源标签的文章/关系迁移到目标标签，并触发 `merge-reembedding` 队列重算 embedding（见下「队列与回填运维」）。
-
-前端（`features/tags/components/`）：`TagMergePreview.vue`、`TagMergeGroup.vue`、`composables/useTagMergePreview.ts`、`api/tagMergePreview.ts`。后端 service：`service/merge/tag_merge_suggest.go`、`service/core/merge_suggestions.go`、`service/core/hard_merge.go`、`service/core/merge_reembedding_queue.go`。
-
 ##### 标签级 watched tags
 
 用户可在标签管理里关注（watch）任意标签，用于按标签筛选文章/日报。这与 `flow/daily-report.md` / `flow/topic-graph.md` 的**话题级** topic-watch（watch 持久话题 → 日报评估命中）是两套独立机制：一个 watch 的是**标签**，一个 watch 的是**持久话题**。
@@ -525,7 +503,6 @@ SemanticBoard 管理面板
 | ---- | -------- |
 | `GET /api/semantic-boards/suggest-auxiliaries?label=&description=` | 全局建议：embed 查询文本 → 与 active aux cosine 排序，分页返回候选 |
 | `GET /api/semantic-boards/:id/suggest-auxiliaries` | 版块级建议：以版块 `label+description` 为查询，排除已在该版块 composition 里的 aux |
-| `GET /api/auxiliary-labels/clusters` | 聚类：cosine 距离 < 0.2 的连通分量（size≥2），10 分钟缓存，`?refresh=true` 强制重算 |
 | `POST /api/auxiliary-labels/gc` | GC 回收，`mode` ∈ `dry_run/disable/delete/recalculate`，可选 `grace_days` |
 | `POST /api/auxiliary-labels/merge-alias` | alias 合并（source→target） |
 | `POST /api/auxiliary-labels/:id/disable` | 禁用单个 aux |
@@ -641,8 +618,8 @@ flowchart LR
 - **后端组合建议产线**：`backend-go/internal/tagmanagement/service/board/semantic_board_compose.go`（co-tag 共现候选收集 + compose prompt + 幂等过滤；`GenerateSuggestions` 内独立 LLM 轮，冷启动期聚类输入不足也照跑）。
 - **后端版块匹配 / 升级 / 回填**：`backend-go/internal/tagmanagement/service/board/`（`semantic_board_matching.go` 五级优先规则 + 方向校验、`semantic_board_upgrade.go` 四格生成分发（GenerateSuggestions(UpgradeGenerateRequest)）+ compose 确认事务联动（扩充方向含挂载）、`semantic_board_expand.go` 扩充召回（相似+共现双路）+ 版块画像、`semantic_board_expand_prompt.go` 扩充二分类 prompt、`board_upgrade_suggestion_persist.go` `ComputeSuggestionHash` 幂等（mode=direction:source）+ `CountDismissedInCooldown` 冷却、`semantic_board_backfill.go` all/unassigned/board 三模式回填）。
 - **后端版块 handler**：`backend-go/internal/tagmanagement/handler/`（`board_crud_handler.go` 版块 CRUD/运维端点/suggest-auxiliaries/clusters/gc、`board_article_daily_counts_handler.go` 版块文章按日计数（只读聚合，archive-time-chart-range；成员口径与 `board_match_handler.go` 的列表主查询共用 `loadBoardTagIDs`）、`board_match_handler.go` 匹配/rematch-all/matching-config（composite_hits 详情）、`board_upgrade_handler.go` 升级建议资源（含 compose 决策）/backfill job、`composite_label_handler.go` 组合标签 CRUD、`tag_management_handler.go`）。
-- **后端标签关注 / 合并预览 / 队列 handler**：同目录下 `watched_tags_handler.go`（标签级 watched tags）、`tag_merge_preview_handler.go`（scan/evaluate SSE + dismiss/merge-with-name）、`tag_queue_handler.go`、`embedding_queue_handler.go`、`merge_reembedding_queue_handler.go`（见下「队列与回填运维」）。
-- **后端 watched/merge service**：`service/watched/watched_tags_service.go`、`service/merge/tag_merge_suggest.go`、`service/core/{merge_suggestions,hard_merge,merge_reembedding_queue,person_metadata_backfill}.go`。
+- **后端标签关注 / 队列 handler**：同目录下 `watched_tags_handler.go`（标签级 watched tags）、`tag_queue_handler.go`、`embedding_queue_handler.go`（见下「队列与回填运维」）。
+- **后端 watched service**：`service/watched/watched_tags_service.go`、`service/core/person_metadata_backfill.go`。
 - **后端源/版块命中统计（sourcestats）**：`backend-go/internal/tagmanagement/service/sourcestats/`（口径唯一实现）、`handler/board_source_breakdown_handler.go`（版块视角端点）；源视角端点在 reader 域 `internal/reader/handler/feed_board_stats_handler.go`。
 - **后端版块体检（boardhealth）**：`backend-go/internal/tagmanagement/service/boardhealth/`（统计口径/画像 diff/LLM 评分降级/通知冷却/RunCheckup 编排唯一实现；`metrics.go` 两级指标、`signals.go` 三病分诊信号（磁铁分组差/最近邻 top-3/描述词根预筛）、`diff.go` 未收编候选聚合、`llm.go` 合并评分 + 标签级分诊 prompt + `normalizeTriage` 覆盖补齐（`minTriageCoverage` 0.5）、`notify.go` 打扰裁决、`run.go` 轮次编排（`RunCheckupWithOptions` 板块 scope + 6h 新鲜度守卫；`perBoardTimeout` 6min 子超时；每板/整轮日志）+ 只读视图）、`handler/board_health_handler.go`（只读端点）；日报尾步挂载 `internal/admin/scheduler/job_daily_report.go`（`runPostReportBoardHealthCheckup` 30min 预算 + `runPostBackfillBoardHealthCheckup` 回填触发，经 tagmanagement root 门面 re-export），手动生成触发在 `internal/topicgraph/handler/daily_report_handler.go`（`triggerBoardHealthCheckup` seam，异步）；扩充召回主路 `service/board/semantic_board_expand.go`（recallMemberDerivedCandidates）；快照模型/迁移 `tagmanagement/models/board_health.go` + `database/postgres_migrations.go` 20261006_0001（FK CASCADE）。
 - **后端共享描述修复（auxrepair）**：`backend-go/internal/tagmanagement/service/auxrepair/`（`auxrepair.go` 读/建任务门面与 DTO、`embedding.go` 事务外 storage 向量生成、`matching.go` 调用既有匹配引擎逐项推进、`executor.go` claim/心跳/失租恢复、`retry.go` 显式重试）、`handler/auxiliary_description_repair_handler.go`（四资源，只绑参数/错误/DTO，不写 SQL）、`repository/auxiliary_description_repair*.go`（任务/冻结范围持久化与版本校验）、`models/auxiliary_description_repair.go`（任务/条目模型）；生产接线 `tagmanagement/wire.go`（`InitDescriptionRepairChain`/`StartDescriptionRepairExecutor`）+ `tagmanagement/routes.go`（挂四个资源）+ `internal/app/runtime.go`（应用生命周期 ctx + 关停先 cancel 再 join worker）；表/迁移见 [database/tables/semantic-labels.md](../database/tables/semantic-labels.md) §5.6-§5.7。
@@ -663,7 +640,6 @@ flowchart LR
 | ----------- | ------ | ---- |
 | tag-queue | `/api/tag-queue/{status,tasks,retry,retag-today}` | 文章打标签任务队列（`TagJob`）。`retag-today` 把今日文章批量重新入队（`force_retag=true`）；对应 `flow/reading.md` 的打标签时机。前端 `features/settings/components/TagQueuePanel.vue` |
 | embedding/queue | `/api/embedding/queue/{status,tasks,retry}` | 标签/版块 embedding 生成队列（`EmbeddingQueueService`）。前端 `features/ai/components/EmbeddingQueuePanel.vue` |
-| embedding/merge-reembedding | `/api/embedding/merge-reembedding/{status,tasks,retry}` | 标签合并后重算 embedding 的独立队列；`merge-with-name` 提交后由 `EnqueueMergeReembedding` 入队（`MergeReembeddingQueueService`） |
 | person-metadata 回填 | `POST /api/embedding/queue/person-metadata/backfill` | 人物标签元数据回填（`service/core/person_metadata_backfill.go` 的 `BackfillPersonMetadata`） |
 | 辅助标签死向量回填 | `POST /api/auxiliary-labels/backfill-embeddings` | 重建 active aux 标签缺失（NULL）的 embedding/merge_embedding（L3 同款生成规则，只补缺列、幂等重触发只处理残余、行级失败跳过）；同步查 pending 数、detached goroutine 异步跑、立即 202 `{pending:N}`，重触发至 pending=0 即完成。存量死向量源自己录：addAlias 曾用缓存结构体（不含向量列）全量 Save 把向量写 NULL（fix-alias-save-vector-wipe 修复 + 回填），完成后建议可选跑 `rematch-all` 让版块挂载重新竞争 |
 
@@ -673,6 +649,10 @@ handler 出处：`tagmanagement/handler/{tag_queue,embedding_queue,merge_reembed
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 | ------ | ------ | ------ | ---------- |
+| 2026-12-18 | retire-tag-merge | 标签合并功能整体下线：删前端合并预览入口/组件、后端 merge 路由与 handler/service/worker；`tag_merge_suggestions` 与 `merge_reembedding_queues` 两表由迁移 `20261218_0001` DROP；保留标签搜索与辅助标签 alias 合并 | [当前变更](../../../openspec/changes/retire-tag-merge/) |
+| 2026-12-16 | extract-queue-claim-skeleton | 三同构队列（detection/firecrawl/tag_job）`Claim` 泛型骨架与 `MarkCompleted`/`MarkFailed` 收敛到 `platform/queueutil`，排序/守卫/Enqueue 与其它队列零变化（arch-remediation B4 第二刀）。 | [change](../../openspec/changes/archive/2026-12-16-extract-queue-claim-skeleton/verify.md) |
+| 2026-12-16 | extract-queue-base-helpers | 抽 `platform/queueutil`：三个同构队列（detection/firecrawl/tag_job）的过期租约回收、耗尽置 failed、Stats 计数与三处分钟指数退避收敛为公共 helper，SQL 与行为零变化（arch-remediation B4 第一刀 A；translation/embedding/merge 队列与 firecrawl 命名未动）。 | [change](../../openspec/changes/archive/2026-12-16-extract-queue-base-helpers/verify.md) |
+| 2026-12-16 | unify-cosine-math | 余弦合一第一刀：5 处同契约余弦实现（board `CosineSimilarity` / boardhealth `cosineSim` / watch `cosineSimilarity` 与 assignment `cosineDistance` / lane `cosineFloats`）收敛到 `platform/vecutil` 内核，边界返回值与调用点零变化（arch-remediation B3 第一刀）。 | [change](../../openspec/changes/archive/2026-12-16-unify-cosine-math/verify.md) |
 | 2026-12-07 | add-daily-report-regenerate-entry | 泳道修正工作面的首义生效时机口径：人工重设首义与归属变更在**落库提交后立即重算质心**（旧的「次日生效」语义作废，`effective_from` 由 `next_report` 改 `immediate`） | [`openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry`](../../../openspec/changes/archive/2026-12-07-add-daily-report-regenerate-entry) |
 | 2026-12-04 | key-event-group-degrade | 关键事件行退化粒度由**整行**改为**逐组**：空间不足先按同日组降级（成本降序、选中日组不参与），放得下的组照常显示完整标题，整行收起只作兜底；降级组节点由 `MM.DD ★N` 改为「日期 + 计数点阵」（≤5 条画点、>5 条或列宽 <88px 退回 `★N`），并在节点下方就地竖排展开当日事件列表（完整标题、不截断、自适折行增高、多列表避让），悬停 `title` 同样列当日全部标题。修的是「事件最密最长的行反而被整行撤标题」的反向激励（版块 1980 的 LLM 生态行 14 天档 5 组 8 条 → 整行只剩 5 个计数胶囊）；不截断 / 列宽 64px 下限 / 4 层上限 / 卡片 / 取数全不动 | [archive/2026-12-05-key-event-group-degrade](../../../openspec/changes/archive/2026-12-05-key-event-group-degrade) |
 | 2026-12-04 | topic-lane-subject-evidence | 泳道工作面首义挑选池放开到同版块全部段落、跨版块不入池、定首义不改被选段落归属（红线 42）；落点展示以 `lane_membership_evidence.landing` 为准、不得拿 `lane_tier` 当落点、不可判定不显示成 0%（红线 43）；后端口径见 `flow/daily-report.md` 红线 72/77/78 | [topic-lane-subject-evidence](../../../openspec/changes/archive/2026-12-06-topic-lane-subject-evidence)（已归档 2026-12-06） |

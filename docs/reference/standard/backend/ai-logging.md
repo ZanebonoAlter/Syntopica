@@ -13,6 +13,8 @@ doc-impact-applies: backend-go/internal/platform/airouter/, backend-go/internal/
 **若调用不被完整、统一地记录，调试时既看不见 prompt 也看不见响应**——出问题（幻觉、死循环、查错数据、token 超支）只能靠猜。
 本规范把"AI 调用必须记什么"从"开发者自觉"提升为**硬约束**，让每一次 AI 调用都可观测、可回放、可审计。
 
+> **2026-12-19 起（async-ai-call-logs-failures-only）**：落库从「每次尝试都写、同步写」收口为「**失败与非首次尝试即成功的行必记，其余成功行按开关** `ai_call_log_success_mode`」，且改为**异步批量写入**；`ai_call_logs` 表为 UNLOGGED（崩溃恢复后清空）。日志不再逐条对齐调用量，但每次逻辑调用仍计入小时计数表 `ai_call_stats_hourly`（观测统计口径不受影响）。
+
 ## Requirements
 
 ### Requirement: 所有 AI 调用必须经 airouter
@@ -29,11 +31,11 @@ doc-impact-applies: backend-go/internal/platform/airouter/, backend-go/internal/
 - **THEN** 走 `airouter.Router.Chat(req)` / `Router.Embed(req)`
 - **AND NOT** 绕过 airouter 直接 `http.Post("/chat/completions")` 或 `/embeddings`
 
-### Requirement: 必须记录完整调用字段
+### Requirement: 必记调用完整记录字段（成功行按开关）
 
 **级别**: MUST
 
-每次 AI 调用的 `AICallLog` SHALL 至少包含下表字段；`messages`（prompt）与 `response` SHALL **完整记录**（超长按「截断与脱敏策略」处理），不得只存摘要。
+落行规则（所有模式下相同）：`success=false` 的失败行与「非首次尝试即成功」的成功行（供应商顺位迁移后成功 `is_fallback=true`，或同供应商结构化降级如 json_schema→json_object 后成功——这类行 `is_fallback=false`，靠 `request_meta.structured_stage` 区分）SHALL 无条件落库；**数据增强域调用（`operation` 以 `data_enrichment.` 开头）也始终全记**——成功行同样无条件落库、不受开关影响（该域切片的输入输出要能靠 `ai_call_logs` 全链路重建，且调用次数少）；判断由写入器 `Submit` 按 operation 前缀做，不走行的 `MustLog` 标记（`MustLog` 承担「非首次尝试即成功」的降级计数语义，混用会把每次数据增强调用都算成降级），因此它们不计入观测统计的降级数。其余成功行 SHALL 按 `ai_settings.ai_call_log_success_mode`（`off` 缺省 / `sampled` 每 10 条取 1 / `all` 全落）决定是否落行，并与其它逻辑调用一样计入小时计数表 `ai_call_stats_hourly`。落库行的 `AICallLog` SHALL 至少包含下表字段；`messages`（prompt）与 `response` SHALL **完整记录**（超长按「截断与脱敏策略」处理），不得只存摘要。
 
 | 字段 | 必填 | 说明 |
 | ------ | ------ | ------ |
@@ -49,10 +51,25 @@ doc-impact-applies: backend-go/internal/platform/airouter/, backend-go/internal/
 
 #### Scenario: 写 AICallLog
 
-- **WHEN** 一次 AI 调用经 airouter 执行
+- **WHEN** 一次 AI 调用经 airouter 执行且该行需要落库（失败行、非首次尝试即成功的成功行，或成功记录模式允许落行的成功行）
 - **THEN** `AICallLog` 写入上表全部 ✅ 字段（`messages` / `response` 完整）
 - **AND NOT** 只存 capability + 响应摘要、不存 prompt（这是历史最大缺口）
 - **AND NOT** `operation` 留空或填无意义值（如 `"chat"`）
+
+#### Scenario: 默认 off 模式下普通成功行不落库
+
+- **WHEN** 成功记录模式为 `off`（缺省），一次未发生降级的成功调用
+- **THEN** `ai_call_logs` 不出现该次调用的行，但 `ai_call_stats_hourly` 的 `calls` 加 1、`unlogged` 加 1
+
+#### Scenario: 失败行与降级行无条件落库
+
+- **WHEN** 成功记录模式为 `off`，一次调用失败，或供应商顺位迁移 / 结构化降级后成功
+- **THEN** 对应行 SHALL 落库（失败行 `success=false`；降级成功行 `success=true`，`is_fallback=true` 或 `request_meta.structured_stage` 标明档位）
+
+#### Scenario: 数据增强调用不受开关影响
+
+- **WHEN** 成功记录模式为 `off`，一次 operation 为 `data_enrichment.board_synthesize` 的调用首次尝试即成功
+- **THEN** `ai_call_logs` SHALL 出现该次调用的成功行（含完整 `prompt` 与 `response_snippet`），小时计数的 `unlogged` SHALL NOT 增加、`degraded` SHALL NOT 增加
 
 > **空响应按失败记录（empty_response）**：provider 边界（`Router.Chat`，`isEmptyChatResponse`）把「HTTP 成功但 assistant content 为空/纯空白或响应为 nil」统一规范化为可重试 `ProviderError{Code:"empty_response"}`，走既有失败日志（记 `error_code=empty_response`，不先记 success）+ attemptErrors 聚合 + ordered fallback——真实事故：glm-5.3-flash `board_synthesize` 两次 HTTP 200 但 content=""，旧逻辑 `callErr==nil` 即记 success 直接消费空文本，导致下游 parser 报 empty text 且不 fallback（board-level-deep-analysis 2026-08-31 修复）。
 
@@ -80,6 +97,80 @@ agent loop 里的**工具调用**（非 LLM 调用）SHALL 留痕，至少记：
 
 - **WHEN** agent loop 执行工具调用（非 LLM 调用）
 - **THEN** 记录工具名 / 参数 / 结果摘要 / 耗时 / 成功失败（单独表 或 `AICallLog` + `call_type='tool'`）
+
+### Requirement: 成功记录模式开关（ai_call_log_success_mode）
+
+**级别**: MUST
+
+系统 SHALL 在 `ai_settings` 提供 `ai_call_log_success_mode`，取值 `off`（默认）/ `sampled`（进程内顺序计数每 10 条取 1）/ `all`；键缺失或值非法时按 `off` 处理。开关 SHALL 经既有 `GET /api/ai/settings`（响应字段 `ai_call_log_success_mode`）与 `POST /api/ai/settings`（同名字段，非法值 400 且不改现值）读写，保存后 30 秒内生效、无需重启（保存路径即时刷新进程内缓存，写入器每 30 秒兜底刷新）。UI 落点：设置页 AI 健康 tab「调用日志记录」小节（`AppSelect`，改选即保存）。
+
+#### Scenario: 非法取值被拒
+
+- **WHEN** `POST /api/ai/settings` 带 `ai_call_log_success_mode="sometimes"`
+- **THEN** 返回 400，现值不变
+
+#### Scenario: 改开关不重启生效
+
+- **WHEN** `POST /api/ai/settings` 把模式从 `off` 改为 `all`
+- **THEN** 30 秒内新产生的成功行开始落库，无需重启进程
+
+### Requirement: 日志异步批量写入与丢弃语义
+
+**级别**: MUST
+
+日志行 SHALL 异步批量落库：`Store.LogCall` 只把行投进进程级有界缓冲（2048），调用方 SHALL NOT 等待数据库写入；后台单 goroutine 攒批（满 50 条或每 1 秒）一条多行 INSERT（批内按 `token_usage` 是否为空分两组，空组保持 SQL NULL），行在正常负载下于调用结束后 5 秒内可见。刷批 SHALL 带 10 秒超时（后台 ctx），SHALL NOT 无限等待数据库。缓冲满或刷批失败时系统 SHALL 丢弃受影响的行、计入小时计数 `dropped` 并打一条带数量的 WARN，SHALL NOT 阻塞调用方、不做无限重试。进程正常停止时缓冲区 SHALL 在有界时间内（≤5 秒，`airouter.FlushCallLogs`，在 workers 停止后、`logging.Close` 之前）排空落库。
+
+#### Scenario: 异步落库不阻塞调用方
+
+- **WHEN** 一次 AI 调用完成并提交日志行
+- **THEN** 调用方在日志行写库之前返回；该行 5 秒内可见于 `ai_call_logs`（成功记录模式允许落行的前提下）
+
+#### Scenario: 缓冲区满不阻塞调用方
+
+- **WHEN** 日志缓冲区已满又有新的日志行提交
+- **THEN** 调用方不被阻塞，该行被丢弃，`ai_call_stats_hourly.dropped` 加 1，日志出现一条含丢弃数量的 WARN
+
+#### Scenario: 停服排空有界
+
+- **WHEN** 进程正常停止
+- **THEN** 缓冲区在 5 秒内排空（含末次计数 UPSERT），进程不会因数据库卡住而挂死
+
+### Requirement: ai_call_logs 表的持久化属性与索引
+
+**级别**: MUST
+
+`ai_call_logs` SHALL 为 **UNLOGGED** 表（不写 WAL，迁移 `20261219_0001`，`RunOutsideTx`）；Postgres 崩溃恢复后该表内容 SHALL 被视为空，系统正常启动、不报错、不阻断任何 AI 调用。小时计数表 `ai_call_stats_hourly` SHALL 为普通 logged 表，崩溃后既有计数不受影响。没有任何查询使用的索引 `idx_ai_call_logs_success` SHALL 删除（模型不再声明该索引，避免 AutoMigrate 重建），其余 6 个索引保留。保留期仍为 `job_log_cleanup.go` 7 天清理。
+
+#### Scenario: 崩溃恢复后日志表为空但不影响运行
+
+- **WHEN** Postgres 非正常退出后恢复启动，`ai_call_logs` 作为 UNLOGGED 表被清空
+- **THEN** 系统正常启动并继续记录新的调用，`ai_call_stats_hourly` 的既有计数保持不变
+
+#### Scenario: 迁移后持久化属性为 unlogged
+
+- **WHEN** 迁移 `20261219_0001` 执行完成
+- **THEN** `pg_class.relname='ai_call_logs'` 的 `relpersistence` 为 `u`，原有行与索引可用；重启（AutoMigrate 再跑）后 `pg_indexes` 中无 `idx_ai_call_logs_success`，其余 6 个索引仍在
+
+### Requirement: 查询入口口径（success_mode）
+
+**级别**: MUST
+
+`GET /api/ai/call-logs` 与 `GET /api/ai/sessions/:session_id` 的响应顶层（与 `success` 平级）以及 `GET /api/ai/observability/degradations` 的 `data.success_mode` SHALL 带 `success_mode`（当前成功记录模式），提示返回数据里的成功行是否完整。`off` / `sampled` 模式下按 session 回放只剩失败行与降级行，session 的 `summary.total_tokens` 是下界；全部调用都首次即成功的 session 在 `off` 模式下 SHALL 返回 `success=true` + 空数组 + `success_mode`（不是 404）。降级观测的 `stats` SHALL 取小时计数表 `ai_call_stats_hourly`（逻辑调用口径），无桶小时（部署前历史）回退按 `ai_call_logs` 行按 `trace_id` 分组计；`events` 仍来自 `ai_call_logs`（失败行与非首次尝试即成功的成功行所有模式下必记，两类事件不丢）。观测块仍无任何写操作。
+
+#### Scenario: off 模式下回放只剩失败与降级
+
+- **WHEN** 成功记录模式为 `off`，`GET /api/ai/call-logs?session_id=<编排 id>`
+- **THEN** 只返回已落库的行（失败行与降级行必在、普通成功行缺失），响应 `success_mode` 为 `off`
+
+#### Scenario: 全成功 session 是空态而非 404
+
+- **WHEN** 成功记录模式为 `off`，`GET /api/ai/sessions/:session_id` 查询一个所有调用都首次即成功的 session
+- **THEN** 返回 `success=true`、空数组与 `success_mode:"off"`，不报 404 / 500
+
+#### Scenario: 关闭成功记录时观测统计不失真
+
+- **WHEN** 成功记录模式为 `off`，窗口内发生 1000 次逻辑调用（10 次全链失败、10 次降级后成功、980 次首次即成功）
+- **THEN** `stats.calls` 为 1000、`stats.failures` 为 10、`stats.degradations` 为 10，事件流含这 10 次降级事件
 
 ### Requirement: 规范清单维护
 
@@ -169,7 +260,7 @@ agent loop 里的**工具调用**（非 LLM 调用）SHALL 留痕，至少记：
 - `GET /api/ai/call-logs`（支持按 operation / session_id / capability / 时间范围过滤）
 - 前端查看视图（按 session 分组回放一次编排）
 
-> 现状：`GET /api/ai/call-logs` 已由 [`ai-call-logging-schema`](../../../../openspec/changes/ai-call-logging-schema) change 实现（支持 operation/session_id/capability/时间范围过滤）。前端查看视图（按 session 分组回放）待后续 change。
+> 现状：`GET /api/ai/call-logs` 已由 [`ai-call-logging-schema`](../../../../openspec/changes/ai-call-logging-schema) change 实现（支持 operation/session_id/capability/时间范围过滤），`GET /api/ai/sessions/:session_id` 与 `GET /api/ai/observability/degradations` 也已上线；三个响应都带 `success_mode`（当前成功记录模式）。`off` / `sampled` 下查询结果只含已落库的行，不能当完整过程；前端查看视图（按 session 分组回放）待后续 change。
 
 ## 资料来源
 
@@ -178,3 +269,4 @@ agent loop 里的**工具调用**（非 LLM 调用）SHALL 留痕，至少记：
 2026-07-07 补 `data_enrichment.debate_distill`（FinGenius 辩论结果提炼）及 Capability 映射表；
 2026-08-31 补版块简报/调查链 4 个 operation、版块 session 规则与 `empty_response` 空响应失败边界（board-level-deep-analysis）。
 2026-10-12 登记日报关键事件推荐 `daily_report.key_event_recommend`（add-topic-key-event-markers：日报尾部异步、非阻塞、AI 只产 suggested）。
+2026-12-19 落行规则改「失败与非首次尝试即成功必记、其余成功按 `ai_call_log_success_mode`（off/sampled/all）」+ 异步批量写入 + `ai_call_logs` 改 UNLOGGED + 新增小时计数表 `ai_call_stats_hourly`（async-ai-call-logs-failures-only）。

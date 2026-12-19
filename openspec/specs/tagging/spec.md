@@ -12,7 +12,7 @@
 
 <!-- from: tagging-domain (2026-05-13 backend-package-restructure) -->
 
-TopicTag / TagMergeSuggestion 的 `Status` 字段 SHALL 保留 GORM `default:` tag（`default:active` / `default:pending`）。该 tag 为功能必需而非风格选择：无 `default:` tag 时 GORM 对零值字段显式 INSERT `""`，DB 层 DEFAULT 无机会生效，产生非法状态行破坏 `status='active'` 类严格过滤（getBoardArticles 等）。其余非状态机字段的 tag 剥除治理（a0b03bdc）维持不变。`SemanticLabel.ContextLayers` 的默认值 SHALL 由 `BeforeCreate` 钩子填充（JSON 数组 default tag 在 reflect.StructTag 语法下无法表达，`\"` 转义写法会损坏 GORM tag 解析导致显式写 NULL）。
+TopicTag 的 `Status` 字段 SHALL 保留 GORM `default:` tag（`default:active`）。该 tag 为功能必需而非风格选择：无 `default:` tag 时 GORM 对零值字段显式 INSERT `""`，DB 层 DEFAULT 无机会生效，产生非法状态行破坏 `status='active'` 类严格过滤（getBoardArticles 等）。其余非状态机字段的 tag 剥除治理（a0b03bdc）维持不变。`SemanticLabel.ContextLayers` 的默认值 SHALL 由 `BeforeCreate` 钩子填充（JSON 数组 default tag 在 reflect.StructTag 语法下无法表达，`\"` 转义写法会损坏 GORM tag 解析导致显式写 NULL）。
 
 #### Scenario: 新建 TopicTag 未显式设 status 默认 active
 
@@ -439,7 +439,7 @@ event 类标签的 LLM 描述生成 SHALL 遵守时间锚纪律：描述中的�
 
 <!-- from: aggregate-tagging (2026-08-22 aggregate-article-tagging) -->
 
-聚合路径 SHALL 以纯代码方式跨片去重（按 `Slugify(label)`，重复时保留首栏目出现者）并将文章级标签上限设为 15。语义级撞车（不同措辞指同一话题）SHALL 交由既有标签合并建议机制处理，SHALL NOT 在本次提取链路中新增 LLM 仲裁调用。
+聚合路径 SHALL 以纯代码方式跨片去重（按 `Slugify(label)`，重复时保留首栏目出现者）并将文章级标签上限设为 15。语义级撞车（不同措辞指同一话题）SHALL NOT 在本次提取链路中新增 LLM 仲裁调用。
 
 聚合路径全部片处理完成后标签数为 0（全片失败或全部空产出）时 SHALL 回落 mono 提取路径（单次调用 LLM 提取），SHALL NOT 让聚合型文章以 0 标签结束打标。【2026-11-12 本 change 起生效】回落链路 SHALL NOT 再含 heuristic（规则词）兜底——规则词兜底打标整体退役（`extractor_heuristic.go` 整文件删除、`extractWithHeuristic` 与 `legacyExtractTopics` 两处兜底分支删除）；mono 提取失败时 SHALL 返回错误、文章不写任何标签，打标任务标记失败并进入既有队列退避重试。「不为 0 标签收尾」的口径随之收窄为「不因聚合切片本身的问题而放弃 mono 回落」。
 
@@ -920,9 +920,8 @@ TagQueue 的 lease 顺序 SHALL 以新任务优先为准：priority 相同时按
 - `tagging/repository/`：仓储与队列持久化
 - `tagging/handler/`：HTTP 处理器
 - `tagging/service/`：业务服务，含下列子包
-  - `service/core/`：标签生命周期编排（`article_tagger.go`、`tag_queue.go`）、标签提取（`extractor_enhanced.go`、`extractor_section.go`）、向量与合并队列、共享 helper
+  - `service/core/`：标签生命周期编排（`article_tagger.go`、`tag_queue.go`）、标签提取（`extractor_enhanced.go`、`extractor_section.go`）、向量与队列、共享 helper
   - `service/board/`：辅助标签入库、SemanticBoard 匹配、升级建议、回填
-  - `service/merge/`：标签合并、聚类、清理
   - `service/watched/`：关注标签管理
   - `service/entity/`：实体身份层（影子态）
   - `service/auxlabel/`、`service/auxrepair/`：辅助标签描述生成与修复
@@ -940,7 +939,7 @@ TagQueue 的 lease 顺序 SHALL 以新任务优先为准：priority 相同时按
 #### Scenario: extraction 子包只做文本提取
 
 - **WHEN** 标签提取函数（`service/core/extractor_enhanced.go` 的 `ExtractTags`）被调用
-- **THEN** 返回单次 LLM 调用的解析结果，不执行 embedding 匹配、标签合并或层级放置
+- **THEN** 返回单次 LLM 调用的解析结果，不执行 embedding 匹配或层级放置
 
 #### Scenario: 按 content_form 分流
 
@@ -996,12 +995,12 @@ TagQueue 的 lease 顺序 SHALL 以新任务优先为准：priority 相同时按
 <!-- from: tagging-domain (2026-05-13 backend-package-restructure) -->
 <!-- kind: impl -->
 
-系统 SHALL 通过 `tagging/workers.go` 暴露 `StartAllWorkers()` 和 `StopAllWorkers()` 函数，统一管理 TagQueue、EmbeddingQueue、MergeReembeddingQueue、BackfillQueue 四个 worker 的启动和停止。
+系统 SHALL 通过 `tagging/workers.go` 暴露 `StartAllWorkers()` 和 `StopAllWorkers()` 函数，统一管理 TagQueue、EmbeddingQueue、BackfillQueue 三个 worker 的启动和停止。
 
 #### Scenario: runtime.go 收敛
 
 - **WHEN** `runtime.go` 调用 `tagging.StartAllWorkers()` 和 `tagging.StopAllWorkers()`
-- **THEN** 4 个 worker 按正确顺序启动和停止，功能等价于原来手动调用
+- **THEN** 3 个 worker 按正确顺序启动和停止，功能等价于原来手动调用
 
 ### Requirement: No behavior change
 

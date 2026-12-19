@@ -11,8 +11,8 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: minimax-cn/MiniMax-M4
-thinking: medium
+model: opencode-go/deepseek-v4.1-flash
+thinking: max
 name: ui-review
 ---
 

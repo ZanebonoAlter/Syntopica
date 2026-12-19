@@ -1,6 +1,7 @@
 package airouter
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/aisettings"
 	"syntopica-backend/internal/platform/database"
 )
 
@@ -22,6 +24,14 @@ func setupAIRouterTestDB(t *testing.T) *gorm.DB {
 		// AutoMigrate 建 AIModel.Vendor 外键约束时依赖它已存在
 		&models.AIVendor{}, &models.AIModel{}, &models.AIRouteModel{}))
 	database.DB = db
+	previous, mode := callLogs, aisettings.CallLogSuccessMode()
+	callLogs = newCallLogWriter(db)
+	require.NoError(t, db.AutoMigrate(&models.AICallStatsHourly{}))
+	require.NoError(t, aisettings.SaveCallLogSuccessMode(t.Context(), db, aisettings.SuccessAll))
+	t.Cleanup(func() {
+		callLogs = previous
+		require.NoError(t, aisettings.SaveCallLogSuccessMode(context.Background(), db, mode))
+	})
 	return db
 }
 

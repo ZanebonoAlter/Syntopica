@@ -29,7 +29,7 @@
 
 ## 5. 文档 → G1 G2 G3
 
-<!-- doc-impact: standard(改了 standard/frontend 的 testing.md 与 layout.md，各一句互指；无 flow 业务行为变化) -->
+<!-- doc-impact: standard(改了 standard/frontend 的 testing.md 与 layout.md，各一句互指；不改业务流程文档) -->
 
 - [x] 5.1 §5.3 / testing.md / layout.md / 两个 agent 模板改动相互一致（`### R-`、`60 步`、`delta`、`convergence`、每批一次调用、每轮一次全量抽检语义一致，无第二套口径）。
 - [x] 5.2 归档前 `bash scripts/harness/doc-impact.sh verify openspec/changes/tighten-ui-acceptance-round-budget` 与 `bash scripts/harness/check-standards.sh --change tighten-ui-acceptance-round-budget` 对账通过（实测：doc-impact 通过、check-standards 398 通过 / 0 失败 / 1 警告「新能力尚无 main spec，归档合并后补」）。

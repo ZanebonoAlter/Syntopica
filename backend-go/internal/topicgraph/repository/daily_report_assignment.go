@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"syntopica-backend/internal/platform/logging"
+	"syntopica-backend/internal/platform/vecutil"
 
 	"gorm.io/gorm"
 )
@@ -36,21 +37,12 @@ func repoParsePgVector(s string) ([]float64, error) {
 }
 
 // cosineDistance = 1 - cosineSimilarity. Mismatched or zero-length vectors
-// return +Inf so the caller treats them as non-matches.
+// return math.MaxFloat64 so the caller treats them as non-matches.
 func cosineDistance(a, b []float64) float64 {
-	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
-		return math.MaxFloat64
+	if d, ok := vecutil.CosineDistance(a, b); ok {
+		return d
 	}
-	var dot, na, nb float64
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
-	}
-	if na == 0 || nb == 0 {
-		return math.MaxFloat64
-	}
-	return 1 - dot/(math.Sqrt(na)*math.Sqrt(nb))
+	return math.MaxFloat64
 }
 
 // topicAnchor pairs a topic id with its parsed matching anchor vector: the

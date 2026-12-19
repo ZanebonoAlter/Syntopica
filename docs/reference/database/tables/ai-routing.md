@@ -77,17 +77,21 @@ vendor 承载协议/认证/端点/进程拉起与适配声明；`preset_id` 非�
 
 唯一约束：`idx_ai_routes_capability_name (name, capability)`。`AIRoute.RouteModels` 为逻辑关联（无 OnDelete）；`strategy`/`priority` 死列随 ai-provider-model-overhaul 从 GORM struct 删除——存量库物理列保留不 DROP（回滚保险，下个大版本清理），`AutoMigrate` 不会为新库重建。
 
-### 3.5 ai_call_logs（AI 调用日志）
+### 3.5 ai_call_logs（AI 调用日志）— **UNLOGGED 表**
+
+> **持久化属性**：**UNLOGGED**（不写 WAL，迁移 `20261219_0001`，`RunOutsideTx`）——Postgres 崩溃恢复后该表内容被清空；业务路径不读日志行，不受影响。归档保留期仍为 7 天（`job_log_cleanup.go`）。
+>
+> **落行规则**（async-ai-call-logs-failures-only 起）：`success=false` 的失败行与「非首次尝试即成功」的成功行（顺位迁移 `is_fallback=true`，或同供应商结构化降级——`is_fallback=false`，靠 `request_meta.structured_stage` 区分）无条件落库；其余成功行按 `ai_settings.ai_call_log_success_mode`（`off` 默认 / `sampled` 每 10 条取 1 / `all`）决定是否落行。写入为异步批量（进程内有界缓冲 + 后台单 goroutine，满 50 条或每 1s 刷批，刷批 10s 超时），不再同步写。每次**逻辑调用**（含未落行的成功调用）另计入下文 3.5.1 的 `ai_call_stats_hourly`。
 
 | 字段名 | 类型 | 约束/默认/索引 | 用途 |
 | -------- | ------ | ------ | ------ |
 | `id` | SERIAL | PK | 主键 |
 | `operation` | VARCHAR(80) | NOT NULL; 复合索引 `idx_call_logs_op_time(operation, created_at)` priority:1 | 业务操作名（如 `daily_report.cluster_tags`） |
-| `capability` | VARCHAR(50) | NOT NULL; index | 能力标识 |
+| `capability` | VARCHAR(50) | NOT NULL; index（`idx_ai_call_logs_capability`） | 能力标识 |
 | `route_name` | VARCHAR(100) | NOT NULL | 路由名称 |
 | `provider_name` | VARCHAR(100) | NOT NULL | 供应商名称（vendor.name；vendor/model 两层化后仍取 vendor 维度） |
 | `model` | VARCHAR(100) | — | 实际调用的模型名 |
-| `success` | BOOLEAN | NOT NULL; index | 是否成功 |
+| `success` | BOOLEAN | NOT NULL（原 `idx_ai_call_logs_success` 已删，见下） | 是否成功 |
 | `is_fallback` | BOOLEAN | DEFAULT false | 是否为降级调用 |
 | `latency_ms` | INTEGER | — | 延迟（毫秒） |
 | `error_code` | VARCHAR(100) | — | 错误码 |
@@ -101,6 +105,29 @@ vendor 承载协议/认证/端点/进程拉起与适配声明；`preset_id` 非�
 | `created_at` | TIMESTAMP | index（`idx_ai_call_logs_created_at`） | 创建时间 |
 
 `operation` / `prompt` / `token_usage` / `session_id` / `model` 五列由迁移 `20260704_0001` 补齐（R2 必记字段）；`idx_call_logs_trace` 由迁移 `20261005_0001` 补齐（降级观测按 trace_id 分组还原降级链）。
+
+**索引剩余 6 个**（`pg_indexes` 口径）：主键 `ai_call_logs_pkey` + `idx_call_logs_session` + `idx_call_logs_op_time` + `idx_call_logs_trace` + `idx_ai_call_logs_created_at` + `idx_ai_call_logs_capability`。**已删 `idx_ai_call_logs_success`**（迁移 `20261219_0001` 的 `DROP INDEX IF EXISTS`，全仓无按 `success` 过滤的查询；`models.AICallLog.Success` 的 index tag 同步去掉，避免 AutoMigrate 建回来）。模型新增不入库的 `MustLog bool gorm:"-"` 标记（Router 在成功分支置位，写入器据此必记，不落列）。
+
+### 3.5.1 ai_call_stats_hourly（AI 调用小时计数）
+
+**普通 logged 表**（迁移 `20261219_0001` 建表，不在 AutoMigrate 注册）：按小时桶喂降级观测 `stats`，口径为**逻辑调用**（一次 `Router.Chat` / `Router.Embed`，含 embedding 缓存命中），每次逻辑调用恰好计入一次，与成功记录模式无关；计数随日志批次 `INSERT … ON CONFLICT DO UPDATE` 增量累加，崩溃恢复后既有计数保留。不自动清理，无独立展示页/API。
+
+| 字段名 | 类型 | 约束/默认/索引 | 用途 |
+| -------- | ------ | ------ | ------ |
+| `bucket_start` | TIMESTAMPTZ | NOT NULL; 复合 PK | 小时桶（逻辑调用开始时间取整点） |
+| `capability` | TEXT | NOT NULL; 复合 PK | 能力标识 |
+| `route_name` | TEXT | NOT NULL; 复合 PK | 路由名称 |
+| `provider_name` | TEXT | NOT NULL; 复合 PK | 起决定作用的尝试的供应商（成功=应答的那次，全链失败=最后尝试） |
+| `model` | TEXT | NOT NULL; 复合 PK | 起决定作用的尝试的模型名 |
+| `calls` | BIGINT | NOT NULL DEFAULT 0 | 逻辑调用数 |
+| `failures` | BIGINT | NOT NULL DEFAULT 0 | 全链失败数 |
+| `degraded` | BIGINT | NOT NULL DEFAULT 0 | 非首次尝试即成功数（= 观测 `degradations`） |
+| `latency_sum_ms` | BIGINT | NOT NULL DEFAULT 0 | 逻辑调用总时长（含信号量排队等待） |
+| `prompt_tokens` / `completion_tokens` | BIGINT | NOT NULL DEFAULT 0 | 各次尝试 usage 之和（不因成功行未落库而少算） |
+| `unlogged` | BIGINT | NOT NULL DEFAULT 0 | 成功行被开关拦下（未落库）的逻辑调用数 |
+| `dropped` | BIGINT | NOT NULL DEFAULT 0 | 被丢弃的行数（缓冲满 / 刷批失败） |
+
+主键：(bucket_start, capability, route_name, provider_name, model)。
 
 ### 3.6 ai_embedding_cache（embedding 结果缓存）
 
@@ -146,6 +173,10 @@ vendor 承载协议/认证/端点/进程拉起与适配声明；`preset_id` 非�
 | `idx_call_logs_op_time` | ai_call_logs | `(operation, created_at)` | `20260704_0001` |
 | `idx_ai_call_logs_created_at` | ai_call_logs | `(created_at)` | AutoMigrate |
 | `idx_call_logs_trace` | ai_call_logs | `(trace_id)` | `20261005_0001` |
+| `idx_ai_call_logs_capability` | ai_call_logs | `(capability)` | AutoMigrate |
+| ~~`idx_ai_call_logs_success`~~ | ai_call_logs | ~~`(success)`~~ | **已删**（`20261219_0001` `DROP INDEX IF EXISTS`；模型 tag 已去，避免 AutoMigrate 重建） |
+
+> 共 6 个 `pg_indexes` 条目：上表 5 个非主键索引 + 主键 `ai_call_logs_pkey`。
 
 ### vendor/model 两层表索引（迁移 `20261005_0001`）
 

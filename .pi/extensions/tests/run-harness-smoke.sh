@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # harness 事实库烟测：lib/harness-log（安全开库/写入查询/TTL）+ failure-classify（白名单纯函数
 # + telemetry 集成）+ spec-gate 检查⑤（验收措辞扫描纯函数 + 归档门禁 policy.decision 记账）+
-# policy-decision（helper 有界收敛 + quota-gate/test-scope-guard 行为 + 低噪声边界）+
+# policy-decision（helper 有界收敛 + test-scope-guard 行为 + 低噪声边界）+
 # tool-output-spill（唯一命名/POSIX 权限/排他写）+
 # dev-process-guard（孤儿 dev 进程治理：八模式纯函数 + decide 分支表 + handler 工厂注入桩回放 +
 # B-12 真实进程版）+ project-profile（externalize-project-profile 新语义：缺省回落 / 非法取值 /
@@ -25,8 +25,6 @@ npx -y esbuild ../spec-gate.ts --bundle --platform=node --format=cjs \
   --outfile=./.sgate.cjs >/dev/null
 npx -y esbuild ../lib/policy-decision.ts --bundle --platform=node --format=cjs \
   --outfile=./.pdec.cjs >/dev/null
-npx -y esbuild ../quota-gate.ts --bundle --platform=node --format=cjs \
-  --outfile=./.qgate.cjs >/dev/null
 npx -y esbuild ../test-scope-guard.ts --bundle --platform=node --format=cjs \
   --outfile=./.tsg.cjs >/dev/null
 npx -y esbuild ../lib/ui-design-gate.ts --bundle --platform=node --format=cjs \
@@ -95,5 +93,5 @@ node intent.smoke.cjs || rc=$?
 node dev-process-guard.smoke.cjs || rc=$?
 node subagent-question-guard.smoke.cjs || rc=$?
 node subagent-context-guard.smoke.cjs || rc=$?
-rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.qgate.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.gcmd.cjs ./.stage.cjs ./.subagent-question-guard.cjs ./.scg.cjs
+rm -f ./.hlog.cjs ./.fcls.cjs ./.tel.cjs ./.spill.cjs ./.sgate.cjs ./.tgset.cjs ./.gsamp.cjs ./.childsess.cjs ./.pdec.cjs ./.tsg.cjs ./.uig.cjs ./.uige.cjs ./.qgateb.cjs ./.emap.cjs ./.srollup.cjs ./.dps.cjs ./.dpg.cjs ./.ssql.cjs ./.qc.cjs ./.pprof.cjs ./.gcmd.cjs ./.stage.cjs ./.subagent-question-guard.cjs ./.scg.cjs
 exit $rc

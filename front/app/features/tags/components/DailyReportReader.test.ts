@@ -472,4 +472,28 @@ describe('DailyReportReader — 阅读台（6.x）', () => {
       resetOverlayStack()
     }
   })
+
+  it('含 unmatched 分区：正文列第一个子节点是报告级提示', async () => {
+    api.getDailyReportDetail.mockImplementation(async (id: number) => {
+      const report = makeDetail(id)
+      report.sections[0] = {
+        ...report.sections[0]!,
+        persistent_topic_id: undefined,
+        persistent_topic: undefined,
+        topic_status_at_report: null,
+        topic_match_confidence: 'unmatched',
+      }
+      return { success: true, data: { report } }
+    })
+    const wrapper = await mountReader()
+    const content = wrapper.find('.drm-content')
+    expect(content.exists()).toBe(true)
+    const first = content.element.firstElementChild
+    expect(first?.getAttribute('data-testid')).toBe('unmatched-notice')
+  })
+
+  it('无 unmatched 分区：不渲染报告级提示', async () => {
+    const wrapper = await mountReader()
+    expect(wrapper.find('[data-testid="unmatched-notice"]').exists()).toBe(false)
+  })
 })

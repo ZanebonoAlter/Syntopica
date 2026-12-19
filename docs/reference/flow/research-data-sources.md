@@ -1,6 +1,6 @@
 # 研究数据源流程（Research Data Sources）
 
-<!-- doc-impact-applies: backend-go/internal/datasources/, front/app/features/settings/components/SettingsSectionDatasources.vue, front/app/features/settings/components/SettingsSectionDatasourcesNetwork.vue, front/app/api/datasources.ts | section=业务约束与不变量 -->
+<!-- doc-impact-applies: backend-go/internal/datasources/, front/app/features/settings/components/SettingsSectionDatasources.vue, front/app/features/settings/components/SettingsSectionDatasourceStatus.vue, front/app/features/settings/components/SettingsSectionDatasourcesNetwork.vue, front/app/api/datasources.ts | section=业务约束与不变量 -->
 > 第 10 个业务域（change integrate-research-data-sources 建立）：为研究对话助手供给结构化、可溯源的官方数据取数。互补：[configuration.md](../configuration.md)「研究数据源」节（配置与口径速查）、[api/datasources.md](../api/datasources.md)（端点契约）、[data-enrichment.md](data-enrichment.md)（工具注册表与 agent loop 宿主）。
 
 ## 需求说明
@@ -51,12 +51,13 @@
 - `backend-go/internal/datasources/wiring/`：`register.go`（栈装配+probe 注册+路由+不可用标注挂点）、`tools.go`（agent 工具适配 `ResearchTools`/`BuildTools` + `appendCatalogMetadata` 目录元数据注入）、`capability.go`（`SourceCapabilityText` 发现侧能力声明块，`Catalog()` 派生）。
 - 设置面：`internal/admin/handler/comtrade_settings_handler.go`（GET/POST `/api/settings/comtrade` 脱敏/空串保留）+ `internal/platform/aisettings/config_store.go`（comtrade_config）+ `wiring.ComtradeKeyResolver`（动态链）。
 - 装配点：`cmd/server/main.go`（`datasources.Init` seed）、`internal/app/router.go`（`wiring.RegisterRoutes`）、`internal/dataenrichment/wire.go`（`toolRegistry.Register(wiring.BuildTools(...)...)`）。
-- 前端：设置页「研究数据源」section（`features/settings/components/SettingsSectionDatasources.vue`：七源状态卡（数据驱动）+测试连通+Comtrade/FRED key 管理；composable `useDatasources.ts`、API `api/datasources.ts`）；研究对话页属后续 change。
+- 前端：配置 → 数据源与网络 → 研究数据源（`section=datasources-network&tab=research-data-sources`，`SettingsSectionDatasources.vue`）管理 Comtrade / FRED 订阅 Key。诊断 → 运行状态 → 数据源连通状态（`section=runtime-status&tab=datasource-status`，`SettingsSectionDatasourceStatus.vue`）按目录展示状态卡和「测试连通」。旧 `section=datasources` 和 `section=datasources-network&tab=datasources` 均跳到诊断区。两处复用 `useDatasources.ts` 和 `api/datasources.ts`。
 
 ## 变更溯源
 
 | 日期 | 变更 | 摘要 | 归档位置 |
 |------|------|------|----------|
+| 2026-12-12 | rework-settings-ia-and-ai-guidance | 订阅 Key 留在配置区，状态卡和测试连通迁到诊断区。 | [change](../../../openspec/changes/archive/2026-12-14-rework-settings-ia-and-ai-guidance) |
 | 2026-11-06 | enable-unbound-jit-injection | 约束标签辖区补全：补后端漏网目录与前端业务区信号，修 5 条孤儿标签；未激活档编辑路径 JIT 注入见 change（本 flow 无业务行为变更） | [`openspec/changes/archive/2026-11-06-enable-unbound-jit-injection`](../../../openspec/changes/archive/2026-11-06-enable-unbound-jit-injection) |
 | 2026-09-19 | integrate-research-data-sources | 建域：四源取数器（EIA/JODI 口径从 energy-mcp Go 化 + WDI/Comtrade 新接）、预算 HTTP 层+TTL 缓存、data_sources 目录表+seed、目录/probe API、agent 工具适配注入（现有工具面不变）、COMTRADE_API_KEY 配置 | [`openspec/changes/archive/2026-09-19-integrate-research-data-sources`](../../../openspec/changes/archive/2026-09-19-integrate-research-data-sources) |
 | 2026-09-22 | board-signal-reports | 研究授权首例：板块信号研究 loop 显式授权四源（唯一例外，经 cutoff 过滤包装层消费，旧流程工具面零变化）+ EIA `weeks` 1~12 官方归档版次 CSV 历史窗口（无 key、缓存键参数化）+ JODI `years` 1~5 显式多年（与 month 互斥、本年 404 回退一次去重、历史年记 gap） | [archive/2026-09-26-board-signal-reports](../../../openspec/changes/archive/2026-09-26-board-signal-reports) |

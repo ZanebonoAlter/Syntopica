@@ -16,12 +16,12 @@
 | `description` | TEXT | — | LLM 生成的标签描述 |
 | `is_canonical` | BOOLEAN | DEFAULT false | 是否为规范标签 |
 | `source` | VARCHAR(20) | DEFAULT 'llm' | 来源：`llm` / `manual`（`heuristic` 已于 2026-11-12 随 retire-heuristic-tag-fallback 退役，存量值由该 change 的清理清零） |
-| `feed_count` | INTEGER | DEFAULT 0 | 引用此标签的不重复 Feed 数；打标路径不增量维护，由 TagQualityScoreJob 周期对账重算 |
+| `feed_count` | INTEGER | DEFAULT 0 | 引用此标签的不重复 Feed 数；打标路径不增量维护，由 TopicTagMaintenanceJob 每小时对账，按不同来源数只写变化行（无关联则归零） |
 | `status` | VARCHAR(20) | NOT NULL DEFAULT 'active'; index | 状态：`active` / `merged` |
 | `merged_into_id` | INTEGER | index | 合并目标标签 ID（**唯一真实 DB FK**：`topic_tags_merged_into_id_fkey ... ON DELETE CASCADE`） |
 | `is_watched` | BOOLEAN | DEFAULT false | 是否为用户关注标签 |
 | `watched_at` | TIMESTAMP | —（`*time.Time`） | 关注时间 |
-| `quality_score` | FLOAT | DEFAULT 0 | 质量评分 |
+| `quality_score` | FLOAT | DEFAULT 0 | 已冻结，2026-12 下线，无消费方，保留历史值 |
 | `metadata` | JSONB | DEFAULT '{}'（serializer:json） | 扩展元数据（见下方 metadata 结构约定） |
 | `kind` | VARCHAR(20) | DEFAULT 'keyword' | **已废弃**，映射到 `category`，保留兼容 |
 | `created_at` | TIMESTAMP | — | 创建时间 |
@@ -130,26 +130,7 @@
 
 唯一约束：`idx_tag_relation_pair (parent_id, child_id)`。两端关联均为逻辑关联（无 OnDelete）。
 
-### 4.7 tag_merge_suggestions（标签合并建议）
-
-记录一对相似标签供人工合并决策。
-
-| 字段名 | 类型 | 约束/默认/索引 | 用途 |
-| -------- | ------ | ------ | ------ |
-| `id` | SERIAL | PK | 主键 |
-| `new_tag_id` | INTEGER | NOT NULL; 复合唯一 `idx_tag_merge_suggestion_pair` | 新标签 ID |
-| `existing_tag_id` | INTEGER | NOT NULL; 复合唯一同上 | 既有标签 ID |
-| `new_label` | VARCHAR(160) | NOT NULL | 新标签名快照 |
-| `existing_label` | VARCHAR(160) | NOT NULL | 既有标签名快照 |
-| `category` | VARCHAR(20) | NOT NULL | 分类 |
-| `similarity` | FLOAT | NOT NULL; 复合索引 `idx_tag_merge_suggestion_status_sim(status, similarity)` | 相似度 |
-| `status` | VARCHAR(20) | NOT NULL DEFAULT 'pending'; 复合索引同上 | 状态：`pending` / `merged` / `dismissed` |
-| `source` | VARCHAR(20) | NOT NULL DEFAULT 'incremental' | 来源：`incremental` / `full_scan` |
-| `llm_verdict` | TEXT | — | LLM 判定文本 |
-| `created_at` | TIMESTAMP | — | 创建时间 |
-| `updated_at` | TIMESTAMP | — | 更新时间 |
-
-### 4.8 tag_category_meta（标签分类默认展示属性，静态元数据）
+### 4.7 tag_category_meta（标签分类默认展示属性，静态元数据）
 
 标签分类（`event` / `person` / `keyword`）的默认展示属性目录（展示名 / 图标 / 颜色）。
 
@@ -175,8 +156,6 @@ erDiagram
     topic_tags ||--o{ ai_summary_topics : "topic_tag_id (已废弃)"
     topic_tags ||--o{ article_topic_tags : "topic_tag_id"
     topic_tags ||--o{ embedding_queues : "tag_id"
-    topic_tags ||--o{ merge_reembedding_queues : "source_tag_id"
-    topic_tags ||--o{ merge_reembedding_queues : "target_tag_id"
     topic_tags ||--o{ topic_analysis_cursors : "topic_tag_id"
     topic_tags ||--o{ topic_tag_analyses : "topic_tag_id"
     topic_tags ||--o{ topic_tag_board_labels : "tag side"
@@ -195,8 +174,6 @@ erDiagram
     articles {
     }
     embedding_queues {
-    }
-    merge_reembedding_queues {
     }
     topic_analysis_cursors {
         BIGSERIAL id PK

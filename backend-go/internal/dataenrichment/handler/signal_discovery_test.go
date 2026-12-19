@@ -563,7 +563,6 @@ func TestSignalList_DerivedStatus(t *testing.T) {
 	reported := seedSignalCandidate(t, db, 5, "2026-08", "已有报告")
 	researching := seedSignalCandidate(t, db, 5, "2026-08", "研究中")
 	seedSignalReportResult(t, db, 5, reported.ID, "2026-08")
-	r, _ := newSignalRouter(t, &mockOrchestrator{}, db, &stubSignalDiscovery{})
 
 	statusOf := func(rows []map[string]any, id uint) map[string]any {
 		for _, row := range rows {

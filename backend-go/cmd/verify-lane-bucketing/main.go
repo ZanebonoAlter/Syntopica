@@ -38,6 +38,10 @@ type line struct {
 }
 
 func main() {
+	os.Exit(runVerifyLaneBucketing())
+}
+
+func runVerifyLaneBucketing() int {
 	sectionID := flag.Uint("section", 7149, "daily_report_sections.id to bucket")
 	source := flag.String("source", "threads", "input lines: threads | tags")
 	temperature := flag.Float64("temp", 0.2, "LLM temperature")
@@ -47,22 +51,28 @@ func main() {
 
 	if err := config.LoadConfig("./configs"); err != nil {
 		fmt.Fprintf(os.Stderr, "load config: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	if config.AppConfig != nil {
 		logging.Init(config.AppConfig.Log.Level, logging.FileConfig{Enabled: false})
 	}
 	if err := database.InitDB(config.AppConfig); err != nil {
 		fmt.Fprintf(os.Stderr, "init db: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	db := database.DB
 	repository.InitRepository(db)
+	airouter.StartCallLogs(db)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = airouter.FlushCallLogs(flushCtx)
+	}()
 
 	meta, err := loadSectionMeta(db, *sectionID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load section: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	fmt.Printf("section #%d  board=%d  date=%s  lane=%q\n", meta.SectionID, meta.BoardID, meta.PeriodDate, meta.TopicLabel)
 	fmt.Printf("  day title : %s\n", meta.ClusterLabel)
@@ -77,11 +87,11 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load lines: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	if len(lines) < 2 {
 		fmt.Fprintf(os.Stderr, "need >=2 lines, got %d\n", len(lines))
-		os.Exit(1)
+		return 1
 	}
 	fmt.Printf("input: %d lines (source=%s)\n", len(lines), *source)
 	for _, l := range lines {
@@ -94,7 +104,7 @@ func main() {
 	content, usage, err := chat(context.Background(), system, user, *temperature)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "chat: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	elapsed := time.Since(started)
 	fmt.Printf("LLM done in %s", elapsed.Round(time.Millisecond))
@@ -106,7 +116,7 @@ func main() {
 	buckets, err := parseBuckets(content, lines)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "parse buckets: %v\nraw:\n%s\n", err, content)
-		os.Exit(1)
+		return 1
 	}
 
 	titleByID := make(map[uint]line, len(lines))
@@ -143,6 +153,7 @@ func main() {
 		}
 	}
 	fmt.Printf("\ncoverage: %d/%d lines, missing=%d duplicated=%d\n", len(lines)-missing, len(lines), missing, dup)
+	return 0
 }
 
 type sectionMeta struct {

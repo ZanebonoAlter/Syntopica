@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"syntopica-backend/internal/platform/notification"
+	"syntopica-backend/internal/reader"
 	tagging "syntopica-backend/internal/tagmanagement"
 )
 
@@ -51,6 +52,12 @@ func GetPollBundle(c *gin.Context) {
 		return
 	}
 
+	recent, err := reader.Repo.ListRecentlyIngested(c.Request.Context(), 8)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+
 	payload := buildSchedulerStatusPayload(schedulers)
 	// Design D4 shape: data carries the three sections; the scheduler block's
 	// top-level semantics (analysis_paused / ai_healthy / routes) stay at the
@@ -60,6 +67,7 @@ func GetPollBundle(c *gin.Context) {
 		"tag_queue":       queue,
 		"embedding_queue": embeddingQueue,
 		"notifications":   gin.H{"unread": unread},
+		"recent_ingests":  recent,
 	}
 	payload["server_time"] = time.Now().Format(time.RFC3339)
 

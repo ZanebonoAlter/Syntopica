@@ -19,7 +19,6 @@ import (
 	"syntopica-backend/internal/admin/scheduler"
 	"syntopica-backend/internal/dataenrichment"
 	"syntopica-backend/internal/discovery"
-	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/aihealth"
 	"syntopica-backend/internal/platform/airouter"
 	"syntopica-backend/internal/platform/aisettings"
@@ -42,90 +41,48 @@ type Runtime struct {
 }
 
 func resetStaleStates() {
-	resetCount := 0
+	ctx := context.Background()
 
-	result := database.DB.Model(&psched.SchedulerTask{}).
-		Where("status = ?", "running").
-		Updates(map[string]interface{}{
-			"status":     "idle",
-			"last_error": "reset on startup: previous process terminated unexpectedly",
-		})
-	resetCount += int(result.RowsAffected)
-
+	resetCount, _ := psched.ResetStaleTasks(ctx)
 	if resetCount > 0 {
 		logging.Infof("Reset %d scheduler task(s) stuck in 'running' state", resetCount)
 	}
 
-	feedResult := database.DB.Model(&models.Feed{}).
-		Where("refresh_status = ?", "refreshing").
-		Updates(map[string]interface{}{
-			"refresh_status": "idle",
-			"refresh_error":  "reset on startup: previous process terminated unexpectedly",
-		})
-	if feedResult.RowsAffected > 0 {
-		logging.Infof("Reset %d feed(s) stuck in 'refreshing' state", feedResult.RowsAffected)
+	feedCount, _ := content.ResetStaleFeeds(ctx)
+	if feedCount > 0 {
+		logging.Infof("Reset %d feed(s) stuck in 'refreshing' state", feedCount)
 	}
 
-	articleResult := database.DB.Model(&models.Article{}).
-		Where("firecrawl_status = ?", "processing").
-		Updates(map[string]interface{}{
-			"firecrawl_status": "pending",
-			"firecrawl_error":  "reset on startup: previous process terminated unexpectedly",
-		})
-	if articleResult.RowsAffected > 0 {
-		logging.Infof("Reset %d article(s) stuck in 'processing' firecrawl state", articleResult.RowsAffected)
+	articleCount, _ := content.ResetStaleArticlesFirecrawl(ctx)
+	if articleCount > 0 {
+		logging.Infof("Reset %d article(s) stuck in 'processing' firecrawl state", articleCount)
 	}
 
-	jobResult := database.DB.Model(&models.FirecrawlJob{}).
-		Where("status = ?", "leased").
-		Updates(map[string]interface{}{
-			"status":           "pending",
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if jobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d firecrawl job(s) stuck in 'leased' state", jobResult.RowsAffected)
+	jobCount, _ := content.ResetStaleFirecrawlJobs(ctx)
+	if jobCount > 0 {
+		logging.Infof("Reset %d firecrawl job(s) stuck in 'leased' state", jobCount)
 	}
 
-	tagJobResult := database.DB.Model(&models.TagJob{}).
-		Where("status = ?", "leased").
-		Updates(map[string]interface{}{
-			"status":           "pending",
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if tagJobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d tag job(s) stuck in 'leased' state", tagJobResult.RowsAffected)
+	tagJobCount, _ := tagging.ResetStaleTagJobs(ctx)
+	if tagJobCount > 0 {
+		logging.Infof("Reset %d tag job(s) stuck in 'leased' state", tagJobCount)
 	}
 
-	// 判定作业与 tag job 同款启动收敛：租约最长 10min，不重置的话崩溃重启后
-	// 残留作业要等租约自然过期才能重领（add-ai-generated-article-detection）。
-	detectionJobResult := database.DB.Model(&models.DetectionJob{}).
-		Where("status = ?", "leased").
-		Updates(map[string]interface{}{
-			"status":           "pending",
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if detectionJobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d detection job(s) stuck in 'leased' state", detectionJobResult.RowsAffected)
+	detectionJobCount, _ := content.ResetStaleDetectionJobs(ctx)
+	if detectionJobCount > 0 {
+		logging.Infof("Reset %d detection job(s) stuck in 'leased' state", detectionJobCount)
 	}
 
-	translationJobResult := database.DB.Model(&models.TranslationJob{}).
-		Where("status = ?", models.TranslationJobStatusLeased).
-		Updates(map[string]any{
-			"status":           models.TranslationJobStatusPending,
-			"leased_at":        nil,
-			"lease_expires_at": nil,
-		})
-	if translationJobResult.Error != nil {
-		logging.Warnf("Reset translation job leases: %v", translationJobResult.Error)
-	} else if translationJobResult.RowsAffected > 0 {
-		logging.Infof("Reset %d translation job(s) stuck in 'leased' state", translationJobResult.RowsAffected)
+	translationJobCount, translationErr := content.ResetStaleTranslationJobs(ctx)
+	if translationErr != nil {
+		logging.Warnf("Reset translation job leases: %v", translationErr)
+	} else if translationJobCount > 0 {
+		logging.Infof("Reset %d translation job(s) stuck in 'leased' state", translationJobCount)
 	}
 }
 
 func StartRuntime() *Runtime {
+	airouter.StartCallLogs(database.DB)
 	resetStaleStates()
 
 	// Sequence drift self-heal（fix-feed-delete-and-sequence-drift D4/D5）：启动期
@@ -199,12 +156,12 @@ func StartRuntime() *Runtime {
 
 	registry.Register("log_cleanup", psched.New(psched.Config{
 		Name:         "Log Cleanup",
-		Description:  "Clean up expired ai_call_logs and otel_spans rows",
+		Description:  "Clean up expired ai_call_logs and ai_embedding_cache rows",
 		Interval:     86400 * time.Second,
 		StartupDelay: 5 * time.Minute,
 		Job:          admin.LogCleanupJob,
 		Persistence: admin.NewTaskPersistence("log_cleanup",
-			"清理过期的 AI 调用日志和追踪数据"),
+			"清理过期的 AI 调用日志和向量缓存"),
 	}))
 
 	registry.Register("aux_label_cleanup", psched.New(psched.Config{
@@ -253,13 +210,13 @@ func StartRuntime() *Runtime {
 	// （回滚边界：只停后台任务，ask/refresh 推荐主链与已发布推荐不受影响）。
 	registerDiscoveryV2Jobs(registry, discovery.LoadDiscoveryV2Enabled(database.DB))
 
-	registry.Register("tag_quality_score", psched.New(psched.Config{
-		Name:        "Tag Quality Score",
-		Description: "Recompute persistent quality scores for topic tags",
+	registry.Register("topic_tag_maintenance", psched.New(psched.Config{
+		Name:        "Topic Tag Maintenance",
+		Description: "Reconcile tag feed counts, auxiliary label ref counts and remove orphan auxiliary labels",
 		Interval:    3600 * time.Second,
-		Job:         psched.PauseAware(admin.TagQualityScoreJob),
-		Persistence: admin.NewTaskPersistence("tag_quality_score",
-			"Recompute persistent quality scores for topic tags"),
+		Job:         admin.TopicTagMaintenanceJob,
+		Persistence: admin.NewTaskPersistence("topic_tag_maintenance",
+			"Reconcile tag feed counts, auxiliary label ref counts and remove orphan auxiliary labels"),
 	}))
 
 	registry.Register("auto_refresh", psched.New(psched.Config{
@@ -676,6 +633,11 @@ func runShutdownSequence(rt *Runtime, srv *http.Server) shutdownTimings {
 		}
 	})
 
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := airouter.FlushCallLogs(flushCtx); err != nil {
+		logging.Warnf("ai_call_logs: shutdown flush: %v", err)
+	}
+	cancelFlush()
 	shutdown.mu.Lock()
 	stopLocalDB := shutdown.stopLocalDB
 	shutdown.mu.Unlock()

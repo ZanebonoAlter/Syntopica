@@ -85,12 +85,6 @@ func (m *wiringFailMatcher) MatchTopicTag(ctx context.Context, topicTagID uint) 
 	return nil, nil
 }
 
-func (m *wiringFailMatcher) callCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.calls)
-}
-
 // wiringSetup wires the domain lifecycle over the testcontainer and registers
 // the domain routes — the SAME path the app uses (app → domain → handler).
 func wiringSetup(t *testing.T, matcher *wiringFailMatcher) (*gorm.DB, *gin.Engine, *wiringStubEmbedder) {
@@ -366,8 +360,9 @@ func TestDescriptionRepairWiringKeepsExistingAuxRoutes(t *testing.T) {
 	w, _ := wiringGet(r, "/api/auxiliary-labels")
 	require.Equal(t, http.StatusOK, w.Code, "the auxiliary-label list must still work")
 
+	// retire-aux-label-clusters: the O(N^2) clustering endpoint is gone.
 	w, _ = wiringGet(r, "/api/auxiliary-labels/clusters")
-	require.Equal(t, http.StatusOK, w.Code, "the auxiliary-label clusters must still work")
+	require.Equal(t, http.StatusNotFound, w.Code, "the auxiliary-label clusters endpoint must be retired")
 }
 
 // TestDescriptionRepairWiringOrderContract (B6 review Low 4): the chain is

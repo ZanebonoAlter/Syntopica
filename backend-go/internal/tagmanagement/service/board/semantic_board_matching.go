@@ -13,6 +13,7 @@ import (
 
 	"syntopica-backend/internal/models"
 	"syntopica-backend/internal/platform/airouter"
+	"syntopica-backend/internal/platform/vecutil"
 	tagmodels "syntopica-backend/internal/tagmanagement/models"
 	"syntopica-backend/internal/tagmanagement/repository"
 	"syntopica-backend/internal/tagmanagement/service/auxlabel"
@@ -1030,20 +1031,10 @@ func (s *SemanticBoardMatchingService) LoadConfig(ctx context.Context) SemanticB
 	return config
 }
 
+// CosineSimilarity is a thin wrapper around platform/vecutil.Cosine.
 func CosineSimilarity(a, b []float64) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, normA, normB float64
-	for i := range a {
-		dot += a[i] * b[i]
-		normA += a[i] * a[i]
-		normB += b[i] * b[i]
-	}
-	if normA == 0 || normB == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
+	s, _ := vecutil.Cosine(a, b)
+	return s
 }
 
 func parseSemanticBoardMatchFloat(value string, fallback float64) float64 {

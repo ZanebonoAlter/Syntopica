@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { nextTick } from 'vue'
-import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { h, nextTick, ref } from 'vue'
+import { usePortal } from '@nuxt/ui/composables/usePortal'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import AppDialog from './AppDialog.vue'
 import { effectiveDialogWidth, Z_INDEX } from './layout-contract'
 
@@ -17,13 +18,15 @@ function mountDialog(props: Record<string, unknown> = {}) {
   })
 }
 
-function dialogEl(): HTMLElement {
-  return document.body.querySelector('.app-dialog') as HTMLElement
+function dialogEl(): HTMLDialogElement {
+  return document.body.querySelector('dialog.app-dialog') as HTMLDialogElement
 }
 
 function overlayEl(): HTMLElement {
   return document.body.querySelector('.app-dialog-overlay') as HTMLElement
 }
+
+enableAutoUnmount(afterEach)
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -61,6 +64,22 @@ describe('AppDialog 尺寸档', () => {
 })
 
 describe('AppDialog 浮层层级（浮层层级契约）', () => {
+  it('弹窗内的 Nuxt UI 浮层挂到当前 dialog，避免被原生模态层隔离', async () => {
+    const probe = {
+      setup() {
+        const portal = usePortal(ref(true))
+        return () => h('span', portal.value.to === dialogEl() ? 'inside' : 'outside')
+      },
+    }
+    mount(AppDialog, {
+      props: { modelValue: true },
+      slots: { default: () => h(probe) },
+      attachTo: document.body,
+    })
+    await nextTick()
+    expect(dialogEl().textContent).toContain('inside')
+  })
+
   it('默认遮罩层级取基础档 Z_INDEX.dialog（1000）', () => {
     mountDialog()
     expect(overlayEl().style.zIndex).toBe(String(Z_INDEX.dialog))
@@ -73,7 +92,7 @@ describe('AppDialog 浮层层级（浮层层级契约）', () => {
 })
 
 describe('AppDialog 语义 opt-in（R38）', () => {
-  it('默认不渲染 role/aria/focus（旧调用零行为变化）', () => {
+  it('默认使用原生语义，不额外设置 role、aria-modal 或 tabindex', () => {
     mountDialog({ title: '旧弹窗' })
     const el = dialogEl()
     expect(el.getAttribute('role')).toBeNull()
@@ -94,16 +113,101 @@ describe('AppDialog 语义 opt-in（R38）', () => {
 })
 
 describe('AppDialog 关闭行为', () => {
+  it('跟随 modelValue 打开和关闭原生模态框', async () => {
+    const wrapper = mountDialog({ modelValue: false })
+    await wrapper.setProps({ modelValue: true })
+    const dialog = dialogEl()
+    expect(dialog.open).toBe(true)
+    await wrapper.setProps({ modelValue: false })
+    expect(dialog.open).toBe(false)
+  })
+
+  it('真实 Transition 退场期间保持 open，移除后关闭并归还焦点', async () => {
+    const trigger = document.createElement('button')
+    document.body.append(trigger)
+    trigger.focus()
+    const wrapper = mount(AppDialog, {
+      props: { modelValue: true, semanticDialog: true },
+      global: { stubs: { transition: false } },
+      attachTo: document.body,
+    })
+    const dialog = dialogEl()
+    await wrapper.setProps({ modelValue: false })
+    expect(dialog.classList.contains('dialog-leave-active')).toBe(true)
+    expect(dialog.open).toBe(true)
+    await vi.waitFor(() => expect(dialog.isConnected).toBe(false))
+    expect(dialog.open).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('挂载弹窗前因禁用失焦，仍能找到本轮更新的触发按钮', async () => {
+    const wrapper = mountDialog({ modelValue: false, semanticDialog: true })
+    const trigger = document.createElement('button')
+    document.body.append(trigger)
+    trigger.focus()
+    const opening = wrapper.setProps({ modelValue: true })
+    trigger.disabled = true
+    trigger.blur()
+    await opening
+    trigger.disabled = false
+    await wrapper.setProps({ modelValue: false })
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('关闭时触发按钮仍禁用，下一 tick 恢复可用后再归还焦点', async () => {
+    const trigger = document.createElement('button')
+    document.body.append(trigger)
+    trigger.focus()
+    const wrapper = mountDialog({ semanticDialog: true })
+    trigger.disabled = true
+    dialogEl().dispatchEvent(new Event('cancel', { cancelable: true }))
+    await wrapper.setProps({ modelValue: false })
+    expect(document.activeElement).not.toBe(trigger)
+    await nextTick()
+    trigger.disabled = false
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+  })
+
+  it('冒泡 Esc 只关闭最上层，后续 cancel 不重复通知，关闭后归还焦点', async () => {
+    const host = mountDialog({ title: '宿主' })
+    const trigger = dialogEl().querySelector('button')!
+    trigger.focus()
+    const nested = mountDialog({ semanticDialog: true })
+    const dialog = document.querySelectorAll('dialog')[1]!
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    dialog.dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true)
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    expect(nested.emitted('update:modelValue')).toEqual([[false]])
+    expect(host.emitted('update:modelValue')).toBeUndefined()
+    await nested.setProps({ modelValue: false })
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('内层已消费的 Esc 不关闭弹窗', () => {
+    const wrapper = mountDialog({ title: '宿主' })
+    const child = dialogEl().querySelector('button')!
+    child.addEventListener('keydown', event => event.stopPropagation(), { once: true })
+    child.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
   it('Escape 触发 update:modelValue(false)（初始即打开也能生效）', async () => {
     const wrapper = mountDialog()
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await Promise.resolve()
+    const cancel = new Event('cancel', { cancelable: true })
+    dialogEl().dispatchEvent(cancel)
+    expect(cancel.defaultPrevented).toBe(true)
+    expect(dialogEl().open).toBe(true)
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false])
   })
 
   it('closeOnEscape=false 时 Escape 不关闭', () => {
     const wrapper = mountDialog({ closeOnEscape: false })
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    const cancel = new Event('cancel', { cancelable: true })
+    dialogEl().dispatchEvent(cancel)
+    expect(cancel.defaultPrevented).toBe(true)
     expect(wrapper.emitted('update:modelValue')).toBeFalsy()
   })
 

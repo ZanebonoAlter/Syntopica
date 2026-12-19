@@ -1,3 +1,4 @@
+import './vitest.consoleStubs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ArchiveMatchPopover from './ArchiveMatchPopover.vue'

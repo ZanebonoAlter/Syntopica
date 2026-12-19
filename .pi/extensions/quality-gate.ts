@@ -305,6 +305,23 @@ function configuredTriggerHit(gate: GateCommandSet, side: GateSide, trigger: Rea
 	return false;
 }
 
+/**
+ * 纯 `_test.go` 改动判定（backend-architecture-gates A3 耗时缓解）：触发集里的 Go 文件非空且
+ * 全部是 `_test.go`。此时后端 lint 追加 `--fast-only`（只跑 fast linters），因为 `run.tests: true`
+ * 后全量 lint 热跑约 3 倍（3.5s→10.3s）；非纯测试改动仍走完整 lint，粘性重跑（trigger 空）也不走捷径。
+ */
+export function isTestOnlyGoChange(trigger: ReadonlySet<string>): boolean {
+	const goFiles = [...trigger].filter((p) => p.endsWith(".go"));
+	return goFiles.length > 0 && goFiles.every((p) => p.endsWith("_test.go"));
+}
+
+/** 给 golangci-lint 的 argv 追加 `--fast-only`（已有则原样返回；不改原数组） */
+export function withFastOnlyLintArgv(argv: readonly string[]): string[] {
+	const bin = (argv[0] ?? "").split(/[\\/]/).pop();
+	if (bin !== "golangci-lint" || argv.includes("--fast-only")) return [...argv];
+	return [...argv, "--fast-only"];
+}
+
 /** selector target 的 label 登记（D2：label = cmd 原文，所属侧 = 声明它的命令的侧）；跨侧冲突 → 丢弃（后声明者让位） */
 function registerTargetLabel(label: string, side: GateSide): boolean {
 	const known = gateLabelSide.get(label);
@@ -355,6 +372,8 @@ interface ConfiguredGateDeps {
 	lockSessionId: string;
 	/** 入选且工具链可达的侧，先 backend 后 frontend */
 	sides: readonly GateSide[];
+	/** 本回合触发集是否纯 `_test.go` 改动（A3 耗时缓解）：为 true 时后端 lint 追加 `--fast-only` */
+	testOnlyGoChange: boolean;
 	gateLog: (cmd: string, code: number, ms: number, output: string, route: SpawnSpec["route"], parser: GateParserKind) => void;
 	failures: string[];
 }
@@ -449,7 +468,11 @@ async function runConfiguredGate(d: ConfiguredGateDeps): Promise<void> {
 				}
 				continue;
 			}
-			const s = buildSpawn({ argv: cmd.argv, cwd: cmd.cwd, timeoutMs: cmd.timeoutMs }, spawnOpts);
+			const argv =
+				d.testOnlyGoChange && side === "backend" && cmd.kind === "lint"
+					? withFastOnlyLintArgv(cmd.argv)
+					: cmd.argv;
+			const s = buildSpawn({ argv, cwd: cmd.cwd, timeoutMs: cmd.timeoutMs }, spawnOpts);
 			if ("rejected" in s) {
 				if (s.rejected === "not-found") {
 					// 执行前解析不到 argv[0] = 环境故障（spec「可执行文件解析失败按环境故障」）：不执行、不落 gate.check、不计粘性
@@ -887,6 +910,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (snapshot === null) snapshot = curr; // lazy 兜底：session_start 未初始化时以当前状态为基线
 		const trigger = computeTriggerSet(snapshot, curr);
+		const testOnlyGoChange = isTestOnlyGoChange(trigger);
 		snapshot = curr; // 判定后更新快照（无论本回合是否跑门禁）
 		if (!touchedCode && stickyFailures.size === 0) return;
 
@@ -1309,6 +1333,7 @@ export default function (pi: ExtensionAPI) {
 				gate: gateSet,
 				lockSessionId,
 				sides: GATE_SIDES_ORDER.filter((s) => (s === "backend" ? isBackend : isFrontend)),
+				testOnlyGoChange,
 				gateLog,
 			failures,
 		});

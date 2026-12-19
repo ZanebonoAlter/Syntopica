@@ -6,7 +6,7 @@
 #       backups/pg-key-<timestamp>.dump.counts.tsv （同时间戳行数基线：每行「表名\t行数」）
 # 保留：最近 7 份 dump（基线文件随对应 dump 一并轮转删除，不留孤儿），成功备份后自动轮转；
 #       失败不轮转、不留残档。
-# 日志：脚本只写 stdout/stderr（带时间戳步骤行），cron 条目重定向到 logs/db-backup.log。
+# 日志：脚本只写 stdout/stderr（带时间戳步骤行），backup-watch.sh 重定向到 logs/db-backup.log。
 #
 # 维护注意：本脚本用「排除法」圈定范围——新加的业务表自动被备份；新加的
 # 日志/缓存/队列/运行时状态表必须手动补进下方 EXCLUDED 清单，否则会进备份档。
@@ -43,23 +43,20 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 PART="$BACKUP_DIR/.pg-key-$STAMP.dump.part"
 COUNTS_PART="$BACKUP_DIR/.pg-key-$STAMP.counts.tsv.part"
 
-# 排除清单（可再生数据：日志/追踪/缓存/队列/通知/运行记录/运行时状态/行为明细）
+# 排除清单（可再生数据：日志/追踪/缓存/队列/通知/运行记录/运行时状态；阅读行为不可再生，随档保留）
 # ⚠ schema_migrations 不在此列表——迁移历史必须随档走（见文件头说明）。
 EXCLUDED=(
   ai_call_logs
-  otel_spans
   ai_embedding_cache
   firecrawl_jobs
   tag_jobs
   embedding_queues
-  merge_reembedding_queues
   notifications
   discovery_runs
   discovery_run_items
   cross_board_relation_runs
   topic_watch_hits
   scheduler_tasks
-  reading_behaviors
 )
 EXCLUDE_ARGS=()
 for t in "${EXCLUDED[@]}"; do

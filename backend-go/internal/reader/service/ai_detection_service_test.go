@@ -77,8 +77,19 @@ func setupAIDetectionTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&models.Feed{}, &models.Article{}, &models.TagJob{}, &models.DetectionJob{},
 		&models.AISettings{}, &models.AIRoute{}, &models.AIVendor{}, &models.AIModel{},
-		&models.AIRouteModel{}, &models.AICallLog{},
+		&models.AIRouteModel{}, &models.AICallLog{}, &models.AICallStatsHourly{},
 	))
+	airouter.StartCallLogs(db)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := airouter.StopCallLogs(ctx); err != nil {
+			t.Logf("stop call log writer: %v", err)
+		}
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer restoreCancel()
+		require.NoError(t, aisettings.SaveCallLogSuccessMode(restoreCtx, db, aisettings.SuccessOff))
+	})
 	return db
 }
 
@@ -259,6 +270,7 @@ func TestDetectArticleThresholdOnlineAdjustment(t *testing.T) {
 // TestDetectArticleAuditSuccessAndFailure 覆盖审计两条路径：成功与失败都写 ai_call_logs。
 func TestDetectArticleAuditSuccessAndFailure(t *testing.T) {
 	db := setupAIDetectionTestDB(t)
+	require.NoError(t, aisettings.SaveCallLogSuccessMode(context.Background(), db, aisettings.SuccessAll))
 
 	router := airouter.NewRouterWithStore(airouter.NewStore(db))
 	router.RegisterClient(airouter.ProviderTypeOpenAICompatible, &fakeAIDetectionProviderClient{content: "0.86"})
@@ -279,6 +291,7 @@ func TestDetectArticleAuditSuccessAndFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, AIDetectionStatusSuspect, result.Status)
 
+	airouter.FlushCallLogsNow()
 	var successLog models.AICallLog
 	require.NoError(t, db.Where("operation = ? AND success = ?", AIDetectionOperation, true).First(&successLog).Error)
 	require.Equal(t, string(airouter.CapabilityAIDetection), successLog.Capability)
@@ -294,6 +307,7 @@ func TestDetectArticleAuditSuccessAndFailure(t *testing.T) {
 	_, err = failingSvc.DetectArticle(context.Background(), failingArticle, false)
 	require.Error(t, err)
 
+	airouter.FlushCallLogsNow()
 	var failureLog models.AICallLog
 	require.NoError(t, failingDB.Where("operation = ? AND success = ?", AIDetectionOperation, false).First(&failureLog).Error)
 	require.Equal(t, "route_not_found", failureLog.ErrorCode)

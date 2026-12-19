@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"syntopica-backend/internal/models"
+	"syntopica-backend/internal/platform/aisettings"
 )
 
 // 降级观测（ai-provider-model-overhaul D6 / specs/ai-route-observability）：
@@ -35,8 +36,7 @@ type DegradationEvent struct {
 	Code       string    `json:"code"`
 }
 
-// DegradationStats 窗口统计：Calls=调用组数（distinct trace），Degradations=
-// 降级事件数（structured+fallback，不含全链失败），Failures=全链失败组数。
+// DegradationStats 按逻辑调用计数，首个小时桶之前按历史 trace 还原。
 type DegradationStats struct {
 	Calls        int64 `json:"calls"`
 	Degradations int64 `json:"degradations"`
@@ -45,9 +45,10 @@ type DegradationStats struct {
 
 // DegradationReport 观测查询结果：Events 按 OccurredAt 降序。
 type DegradationReport struct {
-	Window string             `json:"window"`
-	Stats  DegradationStats   `json:"stats"`
-	Events []DegradationEvent `json:"events"`
+	SuccessMode aisettings.SuccessMode `json:"success_mode"`
+	Window      string                 `json:"window"`
+	Stats       DegradationStats       `json:"stats"`
+	Events      []DegradationEvent     `json:"events"`
 }
 
 // degradationRow 是 ai_call_logs 的观测投影行（只取还原所需的列）。
@@ -167,17 +168,49 @@ func windowLabel(window time.Duration) string {
 	}
 }
 
-// QueryDegradations 聚合窗口内 ai_call_logs 的降级统计与事件流（D6）：
+// 小时桶只负责统计；即使日志被清空，已持久化的计数仍有效。
+func (s *Store) hourlyStats(since, now time.Time) (DegradationStats, time.Time, error) {
+	var buckets []models.AICallStatsHourly
+	err := s.db.Model(&models.AICallStatsHourly{}).
+		Select("bucket_start, SUM(calls) AS calls, SUM(failures) AS failures, SUM(degraded) AS degraded").
+		Where("bucket_start >= ? AND bucket_start <= ?", since.UTC(), now.UTC()).
+		Group("bucket_start").Order("bucket_start ASC").Find(&buckets).Error
+	var totals DegradationStats
+	if err != nil {
+		if !s.db.Migrator().HasTable(&models.AICallStatsHourly{}) {
+			return totals, now, nil
+		}
+		return totals, time.Time{}, err
+	}
+	until := now
+	if len(buckets) > 0 {
+		until = buckets[0].BucketStart
+	}
+	for _, bucket := range buckets {
+		totals.Calls += bucket.Calls
+		totals.Failures += bucket.Failures
+		totals.Degradations += bucket.Degraded
+	}
+	return totals, until, nil
+}
+
+// QueryDegradations 聚合窗口内的降级统计与事件流（D6）：
 //   - 窗口内行按 created_at ASC, id ASC 拉取，trace_id 非空按其分组，
 //     空 trace_id 每行自成组（无 trace 的历史行不丢）；
 //   - capability 过滤只作用于 events（保留精确匹配），stats 保持全窗口口径
 //     （specs/ai-route-observability「按 capability 过滤事件流」）；
 //   - events 按 occurred_at 降序。
 func (s *Store) QueryDegradations(window time.Duration, capability string) (*DegradationReport, error) {
+	now := time.Now()
+	since := now.Add(-window)
+	stats, until, err := s.hourlyStats(since, now)
+	if err != nil {
+		return nil, err
+	}
 	var rows []degradationRow
-	err := s.db.Model(&models.AICallLog{}).
+	err = s.db.Model(&models.AICallLog{}).
 		Select("id, trace_id, capability, provider_name, model, success, is_fallback, error_code, request_meta, created_at").
-		Where("created_at >= ?", time.Now().Add(-window)).
+		Where("created_at >= ? AND created_at < ?", since, now).
 		Order("created_at ASC, id ASC").
 		Find(&rows).Error
 	if err != nil {
@@ -199,12 +232,15 @@ func (s *Store) QueryDegradations(window time.Duration, capability string) (*Deg
 		groups[key] = append(groups[key], r)
 	}
 
-	report := &DegradationReport{Window: windowLabel(window), Events: []DegradationEvent{}}
-	report.Stats.Calls = int64(len(groups))
+	report := &DegradationReport{Window: windowLabel(window), Events: []DegradationEvent{}, Stats: stats, SuccessMode: aisettings.CallLogSuccessMode()}
 	for _, key := range order {
 		events, hasEvent, allFailed := restoreGroup(groups[key])
-		if allFailed {
-			report.Stats.Failures++
+		legacy := groups[key][0].CreatedAt.Before(until)
+		if legacy {
+			report.Stats.Calls++
+			if allFailed {
+				report.Stats.Failures++
+			}
 		}
 		if !hasEvent {
 			continue
@@ -212,7 +248,7 @@ func (s *Store) QueryDegradations(window time.Duration, capability string) (*Deg
 		// Degradations 只计 structured+fallback 迁移（W10-1：全链失败单独算
 		// Failures，不重复计入）；且在 capability 过滤之前——stats 恒为全窗口
 		// 口径，过滤只裁剪 events（specs/ai-route-observability）。
-		if !allFailed {
+		if legacy && !allFailed {
 			report.Stats.Degradations += int64(len(events))
 		}
 		for _, event := range events {

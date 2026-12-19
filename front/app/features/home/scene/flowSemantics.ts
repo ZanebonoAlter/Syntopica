@@ -1,7 +1,7 @@
 import type { StationId } from './stations'
 
 type Entity = 'feed' | 'article' | 'tag' | 'embedding' | 'clue' | 'report' | 'reader' | 'candidate-feed'
-type Carrier = 'sea' | 'road' | 'pipe' | 'rope' | 'path'
+type Carrier = 'sea' | 'road' | 'pipe' | 'rope' | 'path' | 'air'
 type FlowSignal = 'ingest' | 'tag' | 'embedding'
 
 export interface FlowSegment {
@@ -26,5 +26,5 @@ export const FLOWS: readonly FlowSegment[] = [
   { id: 'paper', from: 8, to: 10, carrier: 'road', entity: 'report', driver: null },
   { id: 'reflux', from: 9, to: 1, carrier: 'road', entity: 'candidate-feed', driver: null },
   { id: 'reader-path', from: 10, to: 9, carrier: 'path', entity: 'reader', driver: null },
-  { id: 'search-branch', from: 5, to: 6, carrier: 'path', entity: ['tag', 'embedding'], driver: null },
+  { id: 'search-branch', from: 5, to: 6, carrier: 'air', entity: ['tag', 'embedding'], driver: null },
 ]
