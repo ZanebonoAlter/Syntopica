@@ -1,4 +1,4 @@
-<!-- stage: implement -->
+<!-- stage: archive -->
 <!-- constraint-domains: ai-summary, data-enrichment -->
 
 # I1 · ai_call_logs 异步写 + 默认只记失败 + UNLOGGED

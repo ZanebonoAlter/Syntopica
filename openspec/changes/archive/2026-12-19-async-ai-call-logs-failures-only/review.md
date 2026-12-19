@@ -163,3 +163,9 @@
 - 审毕无发现（重点 10 测试接缝：`flushReq` 只由 `FlushCallLogsNow` 发送，全仓调用点仅 `_test.go`；接缝走的 `drain` 仍按 50 行切块、同一个 `flush`（10s ctx）、channel 2048 与 ticker 1s 未变；生产路径 `run` 的 `flushReq` 分支不可达）
 - 审毕无发现（重点 11 前端：成功无提示；失败 `rollbackLogMode` 回滚 + `notify.error(后端文案)`，后端无文案才用兜底句；在途 `logModeSaving` → `disabled`；首载 `AppSkeleton`；读取失败 `role=alert` + 重试；只新增 `AppSectionHeader/AppSelect/AppButton/AppSkeleton`，`DegradationPanel.vue` 不在本 change 的 `git status` 清单；`aiAdmin.ts` 的 `AICallLogSuccessMode` 联合类型与 settings 载荷字段与后端契约一致）
 - 审毕无发现（重点 13 制品一致性：2048 / 满 50 行·每 1s / 刷批 10s / 排空 ≤5s / 索引 7→6 / `unlogged`＝被开关拦下的逻辑调用数 / `dropped`＝行数 / `success_mode` 四个接口位置，在 spec、design、design-diagram、`ai-logging.md`、`ai-routing.md`、`ai-admin.md`、`ai-call-logs.md`、flow #7/#10/#14/#15 之间一致；仅 R-8/R-9/R-11 列的措辞问题）
+
+## 目标对账
+
+- G1：到了——`Store.LogCall` 只投缓冲，后台单 goroutine 攒批落库；关停日志 `ai_call_logs: shutdown flush rows=0` 证明排空链路生效（verify.md「部署后核验」）。
+- G2：到了——默认 `off`，设置页 AI 健康 tab 有「调用日志记录」下拉（ui-verification/report.md A1–A5）；`GET /api/ai/settings` 缺省返回 `off`，POST 非法值 400。
+- G3：到了——真库 `relpersistence=u`、索引 6 个（verify.md 8.3 / 8.4）；观测统计取自 `ai_call_stats_hourly`（24h `calls=1288 failures=19`，失败事件仍来自 `ai_call_logs`）。
