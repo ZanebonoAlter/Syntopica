@@ -61,7 +61,7 @@
 - [x] 9.4 `bash scripts/harness/ui-verification-trace.sh openspec/changes/rework-home-transport-and-board-bays --schema syntopica-ui` → 通过（派 `impl-light` 实机取证落 `ui-verification/report.md`：⑤→⑥ 空中航线连拍 / 点滑翔机气泡 / 卡车气泡换行与稀疏 / `/api/poll` 含段 / 工位 12→9→0 / hover 卡无 `—` / 点跨进阅读层 / 路口净接三处 / 删 V3、R8、北延路收口 / ⑧ 无路灯 / 预算前后 / 夜间 / 1440 & 1920）
 - [x] 9.5 派 `ui-review` 子线程对照 `ui-design.md` 八节与批准原型验收，意见处置后 `ui-verification/ui-review.md` 建账
 - [x] 9.6 `bash scripts/harness/check-standards.sh --change rework-home-transport-and-board-bays` → 通过
-- [ ] 9.7 `bash scripts/harness/archive-readiness.sh openspec/changes/rework-home-transport-and-board-bays --schema syntopica-ui` → 全绿后 `openspec archive`
+- [x] 9.7 `bash scripts/harness/archive-readiness.sh openspec/changes/rework-home-transport-and-board-bays --schema syntopica-ui` → 全绿后 `openspec archive`
 
 ### 目标对账
 
