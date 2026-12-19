@@ -80,8 +80,14 @@ demo 镜像 tag 默认 `latest`；**远端旧 tag 镜像不删**，回滚用 `DE
 → 安全断言（无 ai_call_logs / 无 schema_migrations / ai_providers.api_key 全空；
    任一命中即中止，不归档不推送——宁可演示数据旧一周）
 → seed 归档轮换（demo/seed/seed-YYYYMMDD-HHMM.sql，只留最近 2 份，gitignore 不入库）
-→ deploy-remote.sh --demo（构建镜像→推送→拉起）→ /health 复检
+→ deploy-remote.sh --demo（构建镜像→推送→拉起）→ /health 复检 → 等容器日志出现 `[demo] seed import complete`
+   （`/health` 在灌 seed 前就 200，不代表可用——2026-12-13 清场名单漏表致导入主键冲突、
+   容器重启循环 2073 次而 health 阶段报成功；`IMPORT_TIMEOUT` 默认 600s，超时即失败）
 ```
+
+**清场名单与导出白名单必须一致**：`demo/entrypoint.sh` 导入前清空的表 = `backend-go/cmd/dump-sanitizer/tables.go`
+导出的表。给导出加表时必须同步改 entrypoint，改完跑 `bash scripts/deploy/demo-entrypoint.smoke.sh`
+（纯文本比对，点名差异表；漏表 = demo postgres 不重启时残留旧行 → 主键冲突 → 重启循环）。
 
 **安装**（一次性，本机是开发树莓派；演示机零改动）：
 

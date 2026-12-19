@@ -32,6 +32,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SEED_FILE="${SEED_FILE:-$REPO_ROOT/demo/seed/seed.sql}"
 SEED_DIR="$(dirname "$SEED_FILE")"
 DEMO_HEALTH_URL="${DEMO_HEALTH_URL:-http://10.11.12.59:5080/health}"
+DEPLOY_SSH_TARGET="${DEPLOY_SSH_TARGET:-zanebono@10.11.12.59}"
+IMPORT_TIMEOUT="${IMPORT_TIMEOUT:-600}"
 LOAD_THRESHOLD="${LOAD_THRESHOLD:-4}"
 DISK_MIN_GB="${DISK_MIN_GB:-5}"
 ARCHIVE_KEEP="${ARCHIVE_KEEP:-2}"
@@ -231,6 +233,25 @@ archive_seed() {
   rotate_archives
 }
 
+# 阶段[health] 附加断言：容器日志出现 seed 导入完成标记。
+# /health 在灌 seed 之前就 200，不能代表 demo 可用（2026-12-13 清场漏表 → 导入主键冲突 →
+# 重启循环 2073 次，当时 health 阶段却报成功）。
+assert_seed_imported() {
+  local waited=0 line
+  while [ "$waited" -lt "$IMPORT_TIMEOUT" ]; do
+    line="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEPLOY_SSH_TARGET" \
+      'docker logs --tail 40 syntopica-demo 2>&1' 2>/dev/null \
+      | grep -m1 -E 'seed import complete|ERROR:' || true)"
+    case "$line" in
+      *'seed import complete'*) return 0 ;;
+      *ERROR:*) log "✗ 容器日志报错: ${line:0:160}"; return 1 ;;
+    esac
+    sleep 5; waited=$((waited + 5))
+  done
+  log "✗ ${IMPORT_TIMEOUT}s 内未见 seed import complete"
+  return 1
+}
+
 main() {
   log "=== 演示环境 seed 每周同步开始 ==="
 
@@ -273,6 +294,7 @@ main() {
   log "阶段[health] 开始：健康复检 ${DEMO_HEALTH_URL}"
   curl -fsS --noproxy '*' --max-time 15 "$DEMO_HEALTH_URL" >/dev/null \
     || die "阶段[health] 失败：演示机健康检查未过"
+  assert_seed_imported || die "阶段[health] 失败：seed 导入未完成，容器可能在重启循环（远端 docker logs syntopica-demo）"
   ok "阶段[health] 完成：演示环境已是最新 seed"
 
   log "=== 演示环境 seed 每周同步全链路完成 ==="
